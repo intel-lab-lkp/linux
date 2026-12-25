@@ -255,6 +255,9 @@ static struct ksmbd_share_config *share_config_request(struct ksmbd_work *work,
 		goto out;
 
 	share->flags = resp->flags;
+	mutex_init(&share->quota_probe_lock);
+	seqcount_mutex_init(&share->quota_probe_seq, &share->quota_probe_lock);
+	init_waitqueue_head(&share->quota_probe_wait);
 	atomic_set(&share->refcount, 1);
 	ksmbd_share_tree_conn_init(share);
 	INIT_LIST_HEAD(&share->veto_list);

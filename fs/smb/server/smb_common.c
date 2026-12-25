@@ -638,6 +638,7 @@ int ksmbd_smb_negotiate_common(struct ksmbd_work *work, unsigned int command)
 			work->send_no_response = 1;
 			ksmbd_conn_set_exiting(conn);
 			ksmbd_conn_unlock(conn);
+			ksmbd_conn_wake_ipc(conn);
 			return 0;
 		}
 

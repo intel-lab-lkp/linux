@@ -548,6 +548,7 @@ static int ksmbd_inode_init(struct ksmbd_inode *ci, struct ksmbd_file *fp)
 	atomic_set(&ci->sop_count, 0);
 	ci->m_flags = 0;
 	ci->m_fattr = 0;
+	INIT_HLIST_NODE(&ci->m_hash);
 	INIT_LIST_HEAD(&ci->m_fp_list);
 	INIT_LIST_HEAD(&ci->m_op_list);
 	init_rwsem(&ci->m_lock);
@@ -560,11 +561,13 @@ static struct ksmbd_inode *ksmbd_inode_get(struct ksmbd_file *fp)
 	struct ksmbd_inode *ci, *tmpci;
 	int rc;
 
-	read_lock(&inode_hash_lock);
-	ci = ksmbd_inode_lookup(fp);
-	read_unlock(&inode_hash_lock);
-	if (ci)
-		return ci;
+	if (!fp->is_quota) {
+		read_lock(&inode_hash_lock);
+		ci = ksmbd_inode_lookup(fp);
+		read_unlock(&inode_hash_lock);
+		if (ci)
+			return ci;
+	}
 
 	ci = kmalloc_obj(struct ksmbd_inode, KSMBD_DEFAULT_GFP);
 	if (!ci)
@@ -576,6 +579,10 @@ static struct ksmbd_inode *ksmbd_inode_get(struct ksmbd_file *fp)
 		kfree(ci);
 		return NULL;
 	}
+
+	/* Quota handles do not share delete or oplock state with the directory. */
+	if (fp->is_quota)
+		return ci;
 
 	write_lock(&inode_hash_lock);
 	tmpci = ksmbd_inode_lookup(fp);
@@ -591,7 +598,8 @@ static struct ksmbd_inode *ksmbd_inode_get(struct ksmbd_file *fp)
 
 static void ksmbd_inode_free(struct ksmbd_inode *ci)
 {
-	ksmbd_inode_unhash(ci);
+	if (!hlist_unhashed_lockless(&ci->m_hash))
+		ksmbd_inode_unhash(ci);
 	kfree(ci);
 }
 
@@ -1186,6 +1194,26 @@ int ksmbd_close_fd(struct ksmbd_work *work, u64 id)
 	return 0;
 }
 
+/* The caller holds a reference until after the idr-owned reference is dropped. */
+void ksmbd_close_fd_by_fp(struct ksmbd_work *work, struct ksmbd_file *fp)
+{
+	struct ksmbd_file_table *ft = &work->sess->file_table;
+	bool closed = false;
+
+	write_lock(&ft->lock);
+	if (fp->f_state == FP_INITED && has_file_id(fp->volatile_id) &&
+	    idr_find(ft->idr, fp->volatile_id) == fp) {
+		set_close_state_blocked_works(fp);
+		fp->f_state = FP_CLOSED;
+		idr_remove(ft->idr, fp->volatile_id);
+		fp->volatile_id = KSMBD_NO_FID;
+		closed = true;
+	}
+	write_unlock(&ft->lock);
+	if (closed)
+		ksmbd_fd_put(work, fp);
+}
+
 void ksmbd_fd_put(struct ksmbd_work *work, struct ksmbd_file *fp)
 {
 	if (!fp)
@@ -1205,12 +1233,7 @@ static bool __sanity_check(struct ksmbd_tree_connect *tcon, struct ksmbd_file *f
 	return true;
 }
 
-struct ksmbd_file *ksmbd_lookup_foreign_fd(struct ksmbd_work *work, u64 id)
-{
-	return __ksmbd_lookup_fd(&work->sess->file_table, id);
-}
-
-struct ksmbd_file *ksmbd_lookup_fd_fast(struct ksmbd_work *work, u64 id)
+struct ksmbd_file *ksmbd_lookup_handle_fast(struct ksmbd_work *work, u64 id)
 {
 	struct ksmbd_file *fp = __ksmbd_lookup_fd(&work->sess->file_table, id);
 
@@ -1221,8 +1244,8 @@ struct ksmbd_file *ksmbd_lookup_fd_fast(struct ksmbd_work *work, u64 id)
 	return NULL;
 }
 
-struct ksmbd_file *ksmbd_lookup_fd_slow(struct ksmbd_work *work, u64 id,
-					u64 pid)
+struct ksmbd_file *ksmbd_lookup_handle_slow(struct ksmbd_work *work, u64 id,
+					    u64 pid)
 {
 	struct ksmbd_file *fp;
 
@@ -1231,16 +1254,41 @@ struct ksmbd_file *ksmbd_lookup_fd_slow(struct ksmbd_work *work, u64 id,
 		pid = work->compound_pfid;
 	}
 
-	fp = __ksmbd_lookup_fd(&work->sess->file_table, id);
-	if (!__sanity_check(work->tcon, fp)) {
-		ksmbd_fd_put(work, fp);
-		return NULL;
-	}
-	if (fp->persistent_id != pid) {
+	fp = ksmbd_lookup_handle_fast(work, id);
+	if (fp && fp->persistent_id != pid) {
 		ksmbd_fd_put(work, fp);
 		return NULL;
 	}
 	return fp;
+}
+
+/* Keep the share root's O_PATH file out of ordinary file operations. */
+static struct ksmbd_file *ksmbd_non_quota_fd(struct ksmbd_work *work,
+					     struct ksmbd_file *fp)
+{
+	if (fp && fp->is_quota) {
+		ksmbd_fd_put(work, fp);
+		return NULL;
+	}
+	return fp;
+}
+
+struct ksmbd_file *ksmbd_lookup_foreign_fd(struct ksmbd_work *work, u64 id)
+{
+	struct ksmbd_file *fp = __ksmbd_lookup_fd(&work->sess->file_table, id);
+
+	return ksmbd_non_quota_fd(work, fp);
+}
+
+struct ksmbd_file *ksmbd_lookup_fd_fast(struct ksmbd_work *work, u64 id)
+{
+	return ksmbd_non_quota_fd(work, ksmbd_lookup_handle_fast(work, id));
+}
+
+struct ksmbd_file *ksmbd_lookup_fd_slow(struct ksmbd_work *work, u64 id,
+					u64 pid)
+{
+	return ksmbd_non_quota_fd(work, ksmbd_lookup_handle_slow(work, id, pid));
 }
 
 struct ksmbd_file *ksmbd_lookup_global_fd(unsigned long long id)
@@ -1466,6 +1514,8 @@ struct ksmbd_file *ksmbd_lookup_fd_cguid(char *cguid)
 
 	read_lock(&global_ft.lock);
 	idr_for_each_entry(global_ft.idr, fp, id) {
+		if (fp->is_quota)
+			continue;
 		if (!memcmp(fp->create_guid,
 			    cguid,
 			    SMB2_CREATE_GUID_SIZE)) {
@@ -1529,7 +1579,7 @@ bool ksmbd_has_other_nonposix_open(struct dentry *dentry)
 			continue;
 		if (inode != file_inode(fp->filp))
 			continue;
-		if (fp->is_posix_ctxt)
+		if (fp->is_posix_ctxt || fp->is_quota)
 			continue;
 
 		ret = true;
@@ -1552,6 +1602,8 @@ bool ksmbd_has_nonposix_open_child(struct ksmbd_file *old_fp)
 		struct dentry *fp_dentry = fp->filp->f_path.dentry;
 
 		if (fp->f_state != FP_INITED)
+			continue;
+		if (fp->is_quota)
 			continue;
 		if (fp_dentry == dentry)
 			continue;
@@ -1607,7 +1659,8 @@ unsigned int ksmbd_open_durable_fd(struct ksmbd_file *fp)
 	return fp->persistent_id;
 }
 
-struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp)
+struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp,
+				 bool quota)
 {
 	struct ksmbd_file *fp;
 	int ret;
@@ -1628,6 +1681,8 @@ struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp)
 	INIT_LIST_HEAD(&fp->lock_list);
 	spin_lock_init(&fp->f_lock);
 	mutex_init(&fp->readdir_lock);
+	init_waitqueue_head(&fp->quota_wait);
+	atomic_set(&fp->quota_busy, 0);
 	atomic_set(&fp->refcount, 1);
 
 	fp->filp		= filp;
@@ -1644,6 +1699,7 @@ struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp)
 	fp->volatile_id		= KSMBD_NO_FID;
 	fp->persistent_id	= KSMBD_NO_FID;
 	fp->f_state		= FP_NEW;
+	fp->is_quota		= quota;
 	fp->f_ci		= ksmbd_inode_get(fp);
 
 	if (!fp->f_ci) {

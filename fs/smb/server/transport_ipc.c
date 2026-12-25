@@ -14,11 +14,16 @@
 #include <linux/socket.h>
 #include <linux/workqueue.h>
 #include <linux/overflow.h>
+#include <linux/statfs.h>
+#include <linux/kdev_t.h>
+#include <linux/fs.h>
+#include <linux/fs_struct.h>
 
 #include "vfs_cache.h"
 #include "transport_ipc.h"
 #include "server.h"
 #include "smb_common.h"
+#include "ksmbd_work.h"
 
 #include "mgmt/user_config.h"
 #include "mgmt/share_config.h"
@@ -30,15 +35,42 @@
 #include "transport_rdma.h"
 
 #define IPC_WAIT_TIMEOUT	(2 * HZ)
+#define QUOTA_PROBE_CACHE_TIMEOUT	(5 * HZ)
+#define QUOTA_PROBE_RETRY_TIMEOUT	HZ
 
 #define IPC_MSG_HASH_BITS	3
 static DEFINE_HASHTABLE(ipc_msg_table, IPC_MSG_HASH_BITS);
 static DECLARE_RWSEM(ipc_msg_table_lock);
 static DEFINE_MUTEX(startup_lock);
+/* Only daemon replacement and reset need to wait for IPC readers. */
+struct percpu_rw_semaphore ksmbd_ipc_daemon_lock;
 
 static DEFINE_IDA(ipc_ida);
 
 static unsigned int ksmbd_tools_pid;
+static unsigned int ksmbd_tools_features;
+static atomic64_t quota_generation = ATOMIC64_INIT(0);
+static atomic64_t quota_cookie __cacheline_aligned_in_smp = ATOMIC64_INIT(0);
+
+static bool ipc_has_features(unsigned int features)
+{
+	/* ipc_msg_send() checks again under the daemon lock. */
+	return (READ_ONCE(ksmbd_tools_features) & features) == features;
+}
+
+static void ipc_set_daemon(unsigned int pid, unsigned int features)
+{
+	static u64 generation;
+
+	guard(percpu_write)(&ksmbd_ipc_daemon_lock);
+	ksmbd_tools_pid = pid;
+	WRITE_ONCE(ksmbd_tools_features, features);
+	/* Publish zero when no daemon can answer quota probes. */
+	if (features & KSMBD_IPC_FEATURE_QUOTA)
+		atomic64_set(&quota_generation, ++generation);
+	else
+		atomic64_set(&quota_generation, 0);
+}
 
 static bool ksmbd_ipc_validate_version(struct genl_info *m)
 {
@@ -62,6 +94,8 @@ struct ksmbd_ipc_msg {
 struct ipc_msg_table_entry {
 	unsigned int		handle;
 	unsigned int		type;
+	u64			quota_cookie;
+	unsigned int		quota_max_entries;
 	wait_queue_head_t	wait;
 	struct hlist_node	ipc_table_hlist;
 
@@ -128,6 +162,10 @@ static const struct nla_policy ksmbd_nl_policy[KSMBD_EVENT_MAX + 1] = {
 	[KSMBD_EVENT_LOGIN_RESPONSE_EXT] = {
 		.len = sizeof(struct ksmbd_login_response_ext),
 	},
+	[KSMBD_EVENT_QUOTA_REQUEST] =
+		NLA_POLICY_MIN_LEN(sizeof(struct ksmbd_quota_request)),
+	[KSMBD_EVENT_QUOTA_RESPONSE] =
+		NLA_POLICY_MIN_LEN(sizeof(struct ksmbd_quota_response)),
 };
 
 static struct genl_ops ksmbd_genl_ops[] = {
@@ -203,6 +241,14 @@ static struct genl_ops ksmbd_genl_ops[] = {
 		.cmd	= KSMBD_EVENT_LOGIN_RESPONSE_EXT,
 		.doit	= handle_generic_event,
 	},
+	{
+		.cmd	= KSMBD_EVENT_QUOTA_REQUEST,
+		.doit	= handle_unsupported_event,
+	},
+	{
+		.cmd	= KSMBD_EVENT_QUOTA_RESPONSE,
+		.doit	= handle_generic_event,
+	},
 };
 
 static struct genl_family ksmbd_genl_family = {
@@ -221,9 +267,13 @@ static void ksmbd_nl_init_fixup(void)
 {
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(ksmbd_genl_ops); i++)
+	/* Keep the legacy IPC ABI. Validate new commands strictly. */
+	for (i = 0; i < ARRAY_SIZE(ksmbd_genl_ops); i++) {
+		if (ksmbd_genl_ops[i].cmd >= ksmbd_genl_family.resv_start_op)
+			continue;
 		ksmbd_genl_ops[i].validate = GENL_DONT_VALIDATE_STRICT |
 						GENL_DONT_VALIDATE_DUMP;
+	}
 
 	ksmbd_genl_family.policy = ksmbd_nl_policy;
 }
@@ -275,12 +325,11 @@ static int handle_response(int type, void *payload, size_t sz)
 	handle = *(unsigned int *)payload;
 
 	ipc_update_last_active();
-	down_read(&ipc_msg_table_lock);
+	down_write(&ipc_msg_table_lock);
 	hash_for_each_possible(ipc_msg_table, entry, ipc_table_hlist, handle) {
 		if (handle != entry->handle)
 			continue;
 
-		entry->response = NULL;
 		/*
 		 * Response message type value should be equal to
 		 * request message type + 1.
@@ -289,6 +338,30 @@ static int handle_response(int type, void *payload, size_t sz)
 			pr_err("Waiting for IPC type %d, got %d. Ignore.\n",
 			       entry->type + 1, type);
 			continue;
+		}
+
+		if (entry->type == KSMBD_EVENT_QUOTA_REQUEST) {
+			struct ksmbd_quota_response resp;
+
+			if (sz < sizeof(resp)) {
+				ret = -EINVAL;
+				break;
+			}
+			memcpy(&resp, payload, sizeof(resp));
+			/* Old daemons may leave the reserved count word nonzero. */
+			if (!entry->quota_max_entries)
+				resp.count = 0;
+			if (resp.cookie != entry->quota_cookie ||
+			    resp.count > entry->quota_max_entries ||
+			    (resp.status && resp.count) ||
+			    sz != struct_size(&resp, entries, resp.count)) {
+				ret = -EINVAL;
+				break;
+			}
+		}
+		if (entry->response) {
+			ret = -EALREADY;
+			break;
 		}
 
 		entry->response = kvzalloc(sz, KSMBD_DEFAULT_GFP);
@@ -303,7 +376,7 @@ static int handle_response(int type, void *payload, size_t sz)
 		ret = 0;
 		break;
 	}
-	up_read(&ipc_msg_table_lock);
+	up_write(&ipc_msg_table_lock);
 
 	return ret;
 }
@@ -405,6 +478,8 @@ out:
 
 static int handle_startup_event(struct sk_buff *skb, struct genl_info *info)
 {
+	struct ksmbd_startup_request *req;
+	bool init_server = false;
 	int ret = 0;
 
 #ifdef CONFIG_SMB_SERVER_CHECK_CAP_NET_ADMIN
@@ -417,6 +492,7 @@ static int handle_startup_event(struct sk_buff *skb, struct genl_info *info)
 
 	if (!info->attrs[KSMBD_EVENT_STARTING_UP])
 		return -EINVAL;
+	req = nla_data(info->attrs[KSMBD_EVENT_STARTING_UP]);
 
 	mutex_lock(&startup_lock);
 	if (!ksmbd_server_configurable()) {
@@ -433,17 +509,16 @@ static int handle_startup_event(struct sk_buff *skb, struct genl_info *info)
 
 		pr_err("Reconnect to a new user space daemon\n");
 	} else {
-		struct ksmbd_startup_request *req;
-
-		req = nla_data(info->attrs[info->genlhdr->cmd]);
 		ret = ipc_server_config_on_startup(req);
 		if (ret)
 			goto out;
-		server_queue_ctrl_init_work();
+		init_server = true;
 	}
 
-	ksmbd_tools_pid = info->snd_portid;
+	ipc_set_daemon(info->snd_portid, req->ipc_features);
 	ipc_update_last_active();
+	if (init_server)
+		server_queue_ctrl_init_work();
 
 out:
 	mutex_unlock(&startup_lock);
@@ -480,7 +555,29 @@ static int handle_generic_event(struct sk_buff *skb, struct genl_info *info)
 
 	payload = nla_data(info->attrs[info->genlhdr->cmd]);
 	sz = nla_len(info->attrs[info->genlhdr->cmd]);
+	if (type == KSMBD_EVENT_QUOTA_RESPONSE) {
+		if (!net_eq(genl_info_net(info), &init_net))
+			return -EPERM;
+		guard(percpu_read)(&ksmbd_ipc_daemon_lock);
+		if (info->snd_portid != ksmbd_tools_pid)
+			return -EPERM;
+		return handle_response(type, payload, sz);
+	}
 	return handle_response(type, payload, sz);
+}
+
+static unsigned int quota_features(unsigned int command)
+{
+	switch (command) {
+	case KSMBD_QUOTA_GET_STATE:
+		return KSMBD_IPC_FEATURE_QUOTA | KSMBD_IPC_FEATURE_QUOTA_STATE;
+	case KSMBD_QUOTA_GET_BATCH:
+	case KSMBD_QUOTA_GET_NEXT_BATCH:
+	case KSMBD_QUOTA_SET_BATCH:
+		return KSMBD_IPC_FEATURE_QUOTA | KSMBD_IPC_FEATURE_QUOTA_BATCH;
+	default:
+		return KSMBD_IPC_FEATURE_QUOTA;
+	}
 }
 
 static int ipc_msg_send(struct ksmbd_ipc_msg *msg)
@@ -489,10 +586,7 @@ static int ipc_msg_send(struct ksmbd_ipc_msg *msg)
 	struct sk_buff *skb;
 	int ret = -EINVAL;
 
-	if (!ksmbd_tools_pid)
-		return ret;
-
-	skb = genlmsg_new(msg->sz, KSMBD_DEFAULT_GFP);
+	skb = genlmsg_new(nla_total_size(msg->sz), KSMBD_DEFAULT_GFP);
 	if (!skb)
 		return -ENOMEM;
 
@@ -507,11 +601,28 @@ static int ipc_msg_send(struct ksmbd_ipc_msg *msg)
 	}
 
 	genlmsg_end(skb, nlh);
+	percpu_down_read(&ksmbd_ipc_daemon_lock);
+	if (!ksmbd_tools_pid) {
+		ret = msg->type == KSMBD_EVENT_QUOTA_REQUEST ? -EOPNOTSUPP : -EINVAL;
+		goto out_unlock;
+	}
+	if (msg->type == KSMBD_EVENT_QUOTA_REQUEST) {
+		struct ksmbd_quota_request *req = (void *)msg->payload;
+		unsigned int features = quota_features(req->command);
+
+		if (!ipc_has_features(features)) {
+			ret = -EOPNOTSUPP;
+			goto out_unlock;
+		}
+	}
 	ret = genlmsg_unicast(&init_net, skb, ksmbd_tools_pid);
+	percpu_up_read(&ksmbd_ipc_daemon_lock);
 	if (!ret)
 		ipc_update_last_active();
 	return ret;
 
+out_unlock:
+	percpu_up_read(&ksmbd_ipc_daemon_lock);
 out:
 	nlmsg_free(skb);
 	return ret;
@@ -606,16 +717,61 @@ static int ipc_validate_msg(struct ipc_msg_table_entry *entry)
 	return entry->msg_sz != msg_sz ? -EINVAL : 0;
 }
 
-static void *ipc_msg_send_request(struct ksmbd_ipc_msg *msg, unsigned int handle)
+static long ipc_wait_response(struct ipc_msg_table_entry *entry,
+			      struct ksmbd_work *work,
+			      unsigned long deadline)
 {
-	struct ipc_msg_table_entry entry;
+	DECLARE_WAITQUEUE(cancel, current);
+	unsigned long now;
+	long ret;
+	int status;
+
+	/* Listen for disconnect and CANCEL without making the SMB request async. */
+	if (work) {
+		add_wait_queue(&work->conn->ipc_wait_q, &cancel);
+		ksmbd_work_start_ipc_wait(work);
+	}
+	now = jiffies;
+	ret = wait_event_interruptible_timeout(entry->wait,
+			(status = ksmbd_work_status(work)) || READ_ONCE(entry->response),
+			time_before(now, deadline) ? deadline - now : 0);
+	if (work) {
+		WRITE_ONCE(work->ipc_waiting, false);
+		remove_wait_queue(&work->conn->ipc_wait_q, &cancel);
+	}
+	return status ?: ret;
+}
+
+static void *ipc_msg_send_request_timeout(struct ksmbd_ipc_msg *msg,
+					  unsigned int handle,
+					  struct ksmbd_work *work,
+					  unsigned long deadline, int *error)
+{
+	struct ipc_msg_table_entry entry = {};
 	int ret;
 
-	if ((int)handle < 0)
+	if ((int)handle < 0) {
+		*error = -EINVAL;
 		return NULL;
+	}
+	ret = ksmbd_work_status(work);
+	/* Distinguish an exhausted budget from a timeout waiting for mountd. */
+	if (!ret && time_after_eq(jiffies, deadline))
+		ret = -ETIME;
+	if (ret) {
+		*error = ret;
+		return NULL;
+	}
 
 	entry.type = msg->type;
-	entry.response = NULL;
+	if (entry.type == KSMBD_EVENT_QUOTA_REQUEST) {
+		const struct ksmbd_quota_request *req = (const void *)msg->payload;
+
+		entry.quota_cookie = req->cookie;
+		if (req->command == KSMBD_QUOTA_GET_BATCH ||
+		    req->command == KSMBD_QUOTA_GET_NEXT_BATCH)
+			entry.quota_max_entries = req->count;
+	}
 	init_waitqueue_head(&entry.wait);
 
 	down_write(&ipc_msg_table_lock);
@@ -623,28 +779,412 @@ static void *ipc_msg_send_request(struct ksmbd_ipc_msg *msg, unsigned int handle
 	hash_add(ipc_msg_table, &entry.ipc_table_hlist, entry.handle);
 	up_write(&ipc_msg_table_lock);
 
-	ret = ipc_msg_send(msg);
+	ret = ksmbd_work_status(work);
+	if (!ret)
+		ret = time_after_eq(jiffies, deadline) ? -ETIME :
+			ipc_msg_send(msg);
 	if (ret) {
 		down_write(&ipc_msg_table_lock);
-		goto out;
+		goto out_free;
 	}
 
-	ret = wait_event_interruptible_timeout(entry.wait,
-					       entry.response != NULL,
-					       IPC_WAIT_TIMEOUT);
-
+	ret = ipc_wait_response(&entry, work, deadline);
 	down_write(&ipc_msg_table_lock);
-	if (entry.response) {
-		ret = ipc_validate_msg(&entry);
-		if (ret) {
-			kvfree(entry.response);
-			entry.response = NULL;
-		}
+	if (ret >= 0)
+		ret = entry.response ? ipc_validate_msg(&entry) : -ETIMEDOUT;
+out_free:
+	if (ret < 0) {
+		kvfree(entry.response);
+		entry.response = NULL;
 	}
-out:
 	hash_del(&entry.ipc_table_hlist);
 	up_write(&ipc_msg_table_lock);
+	*error = ret;
 	return entry.response;
+}
+
+static void *ipc_msg_send_request(struct ksmbd_ipc_msg *msg, unsigned int handle)
+{
+	int error;
+
+	return ipc_msg_send_request_timeout(msg, handle, NULL,
+					    jiffies + IPC_WAIT_TIMEOUT, &error);
+}
+
+struct ksmbd_quota_request *
+ksmbd_ipc_quota_alloc(struct ksmbd_work *work, const struct path *target)
+{
+	struct ksmbd_quota_request *req;
+	struct kstatfs fsstat;
+	struct kstat stat;
+	char *buf, *path;
+	size_t path_len;
+	int ret;
+
+	/* The daemon's quota IDs do not account for mount idmapping. */
+	if (is_idmapped_mnt(target->mnt))
+		return ERR_PTR(-EOPNOTSUPP);
+	if (!ipc_has_features(KSMBD_IPC_FEATURE_QUOTA))
+		return ERR_PTR(-EOPNOTSUPP);
+	ret = vfs_getattr(target, &stat, STATX_BASIC_STATS,
+			  AT_STATX_SYNC_AS_STAT);
+	if (ret)
+		return ERR_PTR(ret);
+	ret = vfs_statfs(target, &fsstat);
+	if (ret)
+		return ERR_PTR(ret);
+	buf = kmalloc(KSMBD_QUOTA_MAX_PATH, KSMBD_DEFAULT_GFP);
+	if (!buf)
+		return ERR_PTR(-ENOMEM);
+	scoped_with_init_fs()
+		path = d_path(target, buf, KSMBD_QUOTA_MAX_PATH);
+	if (IS_ERR(path)) {
+		req = ERR_CAST(path);
+		goto out;
+	}
+	path_len = strlen(path) + 1;
+	req = kzalloc(sizeof(*req) + path_len, KSMBD_DEFAULT_GFP);
+	if (!req) {
+		req = ERR_PTR(-ENOMEM);
+		goto out;
+	}
+	req->session_id = work->sess->id;
+	req->connect_id = work->tcon->id;
+	req->ino = stat.ino;
+	req->dev_major = MAJOR(stat.dev);
+	req->dev_minor = MINOR(stat.dev);
+	req->fsid[0] = fsstat.f_fsid.val[0];
+	req->fsid[1] = fsstat.f_fsid.val[1];
+	req->path_len = path_len;
+	memcpy(req->path, path, path_len);
+out:
+	kfree(buf);
+	return req;
+}
+
+static bool quota_response_valid(const struct ksmbd_quota_request *req,
+				 const struct ksmbd_quota_response *resp)
+{
+	if (resp->status > 0 || resp->status < -MAX_ERRNO)
+		return false;
+	if (resp->status)
+		return true;
+	if (resp->used > S64_MAX || resp->threshold < -1 || resp->limit < -1)
+		return false;
+	if (req->command == KSMBD_QUOTA_GET_STATE &&
+	    (resp->flags & ~KSMBD_QUOTA_STATE_MASK ||
+	     (resp->flags & (KSMBD_QUOTA_STATE_TRACK |
+			     KSMBD_QUOTA_STATE_ENFORCE)) ==
+			    (KSMBD_QUOTA_STATE_TRACK |
+			     KSMBD_QUOTA_STATE_ENFORCE)))
+		return false;
+	if (req->command == KSMBD_QUOTA_GET_NEXT)
+		return resp->uid >= req->uid && resp->uid != U32_MAX;
+	if (req->command == KSMBD_QUOTA_GET_NEXT_BATCH)
+		return true; /* quota_batch_result() checks each UID against the cursor. */
+	return resp->uid == req->uid;
+}
+
+/* handle_response() has checked the cookie, count and exact payload length. */
+static int quota_batch_result(const struct ksmbd_quota_request *req,
+			      const struct ksmbd_quota_response *resp,
+			      struct ksmbd_quota_entry *entries)
+{
+	u32 next = req->uid;
+	unsigned int i;
+
+	if (req->command == KSMBD_QUOTA_SET_BATCH)
+		return resp->count ? -EIO : 0;
+	if (req->command == KSMBD_QUOTA_GET_BATCH && resp->count != req->count)
+		return -EIO;
+	for (i = 0; i < resp->count; i++) {
+		const struct ksmbd_quota_entry *entry = &resp->entries[i];
+
+		if (req->command == KSMBD_QUOTA_GET_BATCH) {
+			if (entry->uid != entries[i].uid)
+				return -EIO;
+			if (entry->status == -ENOENT)
+				continue;
+		} else {
+			if (entry->uid < next || entry->uid == U32_MAX)
+				return -EIO;
+			next = entry->uid + 1;
+		}
+		if (entry->status || entry->used > S64_MAX ||
+		    entry->threshold < -1 || entry->limit < -1)
+			return -EIO;
+	}
+	memcpy(entries, resp->entries, resp->count * sizeof(*entries));
+	return resp->count;
+}
+
+static int ipc_quota_send(struct ksmbd_work *work, struct ksmbd_quota_request *req,
+			  struct ksmbd_quota_response *resp,
+			  struct ksmbd_quota_entry *entries, unsigned long deadline)
+{
+	struct ksmbd_quota_response *reply;
+	struct ksmbd_ipc_msg *msg;
+	size_t len = sizeof(*req) + req->path_len;
+	size_t offset = 0;
+	int handle, ret;
+
+	ret = ksmbd_work_status(work);
+	if (ret)
+		return ret;
+	if (time_after_eq(jiffies, deadline))
+		return -ETIME;
+	if (!ipc_has_features(quota_features(req->command)))
+		return -EOPNOTSUPP;
+	handle = ksmbd_ipc_id_alloc();
+	if (handle < 0)
+		return handle;
+	if (req->command == KSMBD_QUOTA_GET_BATCH ||
+	    req->command == KSMBD_QUOTA_SET_BATCH) {
+		offset = ALIGN(len, 8);
+		len = offset + req->count * sizeof(*entries);
+	}
+	msg = ipc_msg_alloc(len);
+	if (!msg) {
+		ret = -ENOMEM;
+		goto out_handle;
+	}
+	req->handle = handle;
+	req->cookie = atomic64_inc_return(&quota_cookie);
+	msg->type = KSMBD_EVENT_QUOTA_REQUEST;
+	memcpy(msg->payload, req, sizeof(*req) + req->path_len);
+	if (offset)
+		memcpy(msg->payload + offset, entries, len - offset);
+	reply = ipc_msg_send_request_timeout(msg, handle, work, deadline, &ret);
+	if (reply) {
+		if (!quota_response_valid(req, reply))
+			ret = -EIO;
+		else if (reply->status)
+			ret = reply->status;
+		else if (entries)
+			ret = quota_batch_result(req, reply, entries);
+		else
+			*resp = *reply;
+		kvfree(reply);
+	}
+	ipc_msg_free(msg);
+out_handle:
+	ipc_msg_handle_free(handle);
+	return ret;
+}
+
+int ksmbd_ipc_quota_request(struct ksmbd_work *work,
+			    struct ksmbd_quota_request *req,
+			    struct ksmbd_quota_response *resp,
+			    unsigned long deadline)
+{
+	return ipc_quota_send(work, req, resp, NULL, deadline);
+}
+
+/* Return the number of results for reads, zero for updates, or an error. */
+int ksmbd_ipc_quota_batch(struct ksmbd_work *work,
+			  struct ksmbd_quota_request *req,
+			  struct ksmbd_quota_entry *entries,
+			  unsigned int count, unsigned long deadline)
+{
+	unsigned int i;
+	int ret;
+
+	if (!count || count > KSMBD_QUOTA_MAX_ENTRIES)
+		return -EINVAL;
+	if (count > 1 && ipc_has_features(KSMBD_IPC_FEATURE_QUOTA_BATCH)) {
+		switch (req->command) {
+		case KSMBD_QUOTA_GET:
+			req->command = KSMBD_QUOTA_GET_BATCH;
+			break;
+		case KSMBD_QUOTA_GET_NEXT:
+			req->command = KSMBD_QUOTA_GET_NEXT_BATCH;
+			break;
+		case KSMBD_QUOTA_SET:
+			req->command = KSMBD_QUOTA_SET_BATCH;
+			break;
+		default:
+			return -EINVAL;
+		}
+		req->count = count;
+		return ipc_quota_send(work, req, NULL, entries, deadline);
+	}
+
+	/* Older daemons use one request per UID with the same SMB deadline. */
+	for (i = 0; i < count; i++) {
+		struct ksmbd_quota_response resp;
+		struct ksmbd_quota_entry *entry = &entries[i];
+
+		if (req->command != KSMBD_QUOTA_GET_NEXT)
+			req->uid = entry->uid;
+		else if (req->uid == U32_MAX)
+			break;
+		if (req->command == KSMBD_QUOTA_SET) {
+			req->threshold = entry->threshold;
+			req->limit = entry->limit;
+		}
+		ret = ksmbd_ipc_quota_request(work, req, &resp, deadline);
+		if (ret == -ENOENT && req->command == KSMBD_QUOTA_GET_NEXT)
+			break;
+		if (ret == -ENOENT && req->command == KSMBD_QUOTA_GET) {
+			entry->status = -ENOENT;
+			continue;
+		}
+		if (ret)
+			return ret;
+		if (req->command == KSMBD_QUOTA_SET)
+			continue;
+		entry->uid = resp.uid;
+		entry->used = resp.used;
+		entry->threshold = resp.threshold;
+		entry->limit = resp.limit;
+		if (req->command == KSMBD_QUOTA_GET_NEXT)
+			req->uid = resp.uid + 1;
+	}
+	return req->command == KSMBD_QUOTA_SET ? 0 : i;
+}
+
+static int ipc_wait_quota_probe(struct ksmbd_share_config *share,
+				struct ksmbd_work *work,
+				unsigned int seq, unsigned long deadline)
+{
+	DECLARE_WAITQUEUE(wait, current);
+	unsigned long now;
+	long ret;
+	int status;
+
+	/* Wake one successor for a retry, but all waiters for a cached result. */
+	add_wait_queue_exclusive(&share->quota_probe_wait, &wait);
+	ksmbd_work_start_ipc_wait(work);
+	now = jiffies;
+	ret = wait_event_interruptible_timeout(work->conn->ipc_wait_q,
+					       (status = ksmbd_work_status(work)) ||
+					       read_seqcount_retry(&share->quota_probe_seq, seq),
+					       time_before(now, deadline) ? deadline - now : 0);
+	WRITE_ONCE(work->ipc_waiting, false);
+	remove_wait_queue(&share->quota_probe_wait, &wait);
+	if (status)
+		return status;
+	if (ret < 0)
+		return ret;
+	return ret ? 0 : -ETIMEDOUT;
+}
+
+/* Keep request-specific failures out of the share's retry cache. */
+static bool quota_probe_error_cacheable(int err)
+{
+	switch (err) {
+	case -EACCES:
+	case -EPERM:
+	case -ECANCELED:
+	case -ESHUTDOWN:
+	case -EINTR:
+	case -ERESTARTSYS:
+	case -ETIME:	/* Deadline expired before sending. */
+	case -ENOMEM:
+	case -ENOSPC:	/* No free IPC handle. */
+		return false;
+	default:
+		return true;
+	}
+}
+
+int ksmbd_ipc_quota_probe(struct ksmbd_work *work)
+{
+	struct ksmbd_share_config *share = work->tcon->share_conf;
+	struct ksmbd_quota_request *req;
+	struct ksmbd_quota_response resp;
+	unsigned long deadline = jiffies + KSMBD_QUOTA_PROBE_TIMEOUT;
+	unsigned long cache_timeout = 0;
+	unsigned int seq;
+	u64 generation;
+	bool waited = false;
+	int ret;
+
+	if (is_idmapped_mnt(share->vfs_path.mnt))
+		return -EOPNOTSUPP;
+
+	for (;;) {
+		ret = ksmbd_work_status(work);
+		if (ret)
+			goto out_wait;
+		generation = atomic64_read(&quota_generation);
+		if (!generation) {
+			ret = -EOPNOTSUPP;
+			goto out_wait;
+		}
+
+		/* Most filesystem attribute queries only read the cached result. */
+		seq = read_seqcount_begin(&share->quota_probe_seq);
+		if (share->quota_probe_generation == generation &&
+		    time_before(jiffies, share->quota_probe_expires)) {
+			ret = share->quota_probe_status;
+			if (!read_seqcount_retry(&share->quota_probe_seq, seq))
+				return ret;
+			continue;
+		}
+
+		mutex_lock(&share->quota_probe_lock);
+		if (read_seqcount_retry(&share->quota_probe_seq, seq)) {
+			mutex_unlock(&share->quota_probe_lock);
+			continue;
+		}
+		if (!share->quota_probe_inflight) {
+			if (time_after_eq(jiffies, deadline)) {
+				mutex_unlock(&share->quota_probe_lock);
+				ret = -ETIMEDOUT;
+				goto out_wait;
+			}
+			share->quota_probe_inflight = true;
+			mutex_unlock(&share->quota_probe_lock);
+			break;
+		}
+		mutex_unlock(&share->quota_probe_lock);
+		waited = true;
+		ret = ipc_wait_quota_probe(share, work, seq, deadline);
+		if (ret)
+			goto out_wait;
+	}
+
+	req = ksmbd_ipc_quota_alloc(work, &share->vfs_path);
+	if (IS_ERR(req)) {
+		ret = PTR_ERR(req);
+		/* All probes resolve the same share root in userspace_init_fs. */
+		if (ret == -ENAMETOOLONG)
+			cache_timeout = QUOTA_PROBE_RETRY_TIMEOUT;
+	} else {
+		req->command = KSMBD_QUOTA_PROBE;
+		ret = ksmbd_ipc_quota_request(work, req, &resp, deadline);
+		kfree(req);
+		/* A waiter may have sent its probe with little time left. */
+		if (!ret || ret == -EOPNOTSUPP || ret == -ENOSYS ||
+		    ret == -ESRCH || (ret == -ETIMEDOUT && !waited))
+			cache_timeout = QUOTA_PROBE_CACHE_TIMEOUT;
+		else if (quota_probe_error_cacheable(ret))
+			cache_timeout = QUOTA_PROBE_RETRY_TIMEOUT;
+	}
+	mutex_lock(&share->quota_probe_lock);
+	if (generation != atomic64_read(&quota_generation))
+		cache_timeout = 0;
+	write_seqcount_begin(&share->quota_probe_seq);
+	if (cache_timeout) {
+		share->quota_probe_status = ret;
+		share->quota_probe_generation = generation;
+		share->quota_probe_expires = jiffies + cache_timeout;
+	}
+	write_seqcount_end(&share->quota_probe_seq);
+	share->quota_probe_inflight = false;
+	mutex_unlock(&share->quota_probe_lock);
+	if (cache_timeout)
+		wake_up_all(&share->quota_probe_wait);
+	else
+		wake_up_interruptible(&share->quota_probe_wait);
+	return ret;
+
+out_wait:
+	/* A cancelled or expired waiter may have consumed the only wakeup. */
+	if (waited)
+		wake_up_interruptible(&share->quota_probe_wait);
+	return ret;
 }
 
 static int ksmbd_ipc_heartbeat_request(void)
@@ -1014,7 +1554,7 @@ static int __ipc_heartbeat(void)
 	}
 	WRITE_ONCE(server_conf.state, SERVER_STATE_RESETTING);
 	server_conf.ipc_last_active = 0;
-	ksmbd_tools_pid = 0;
+	ipc_set_daemon(0, 0);
 	pr_err("No IPC daemon response for %lus\n", delta / HZ);
 	mutex_unlock(&startup_lock);
 	return -EINVAL;
@@ -1047,7 +1587,7 @@ void ksmbd_ipc_soft_reset(void)
 	mutex_lock(&startup_lock);
 	if (ksmbd_server_configurable())
 		WRITE_ONCE(server_conf.state, SERVER_STATE_RESETTING);
-	ksmbd_tools_pid = 0;
+	ipc_set_daemon(0, 0);
 	mutex_unlock(&startup_lock);
 	cancel_delayed_work_sync(&ipc_timer_work);
 }

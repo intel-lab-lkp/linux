@@ -72,6 +72,7 @@ static void __wbuf(struct ksmbd_work *work, void **req, void **rsp)
 
 /* MAXFILESIZE in [MS-FSA] 2.1.5.3 Server Requests a Write. */
 #define SMB2_MAX_FILE_SIZE		0xfffffff0000ULL
+#define SMB2_QUOTA_FILE_NAME		"$Extend/$Quota:$Q:$INDEX_ALLOCATION"
 
 struct channel *lookup_chann_list(struct ksmbd_session *sess, struct ksmbd_conn *conn)
 {
@@ -1009,6 +1010,13 @@ static size_t smb2_query_info_rsp_bound(u8 info_type, u8 file_info_class)
 {
 	size_t fixed_size;
 
+	/* The largest allowed quota list with maximum-length SIDs. */
+	if (info_type == SMB2_O_INFO_QUOTA)
+		return offsetof(struct smb2_query_info_rsp, Buffer) +
+		       KSMBD_QUOTA_MAX_ENTRIES *
+		       ALIGN(sizeof(struct smb2_file_quota_info) +
+			     CIFS_SID_BASE_SIZE +
+			     SID_MAX_SUB_AUTHORITIES * sizeof(__le32), 8);
 	if (info_type != SMB2_O_INFO_FILE)
 		return 0;
 
@@ -1026,6 +1034,20 @@ static size_t smb2_query_info_rsp_bound(u8 info_type, u8 file_info_class)
 	/* Both pathnames come from the PATH_MAX-byte d_path() buffer. */
 	return offsetof(struct smb2_query_info_rsp, Buffer) +
 	       fixed_size + PATH_MAX * sizeof(__le16);
+}
+
+static size_t smb2_query_info_req_bound(const struct smb2_query_info_req *req)
+{
+	size_t bound = smb2_query_info_rsp_bound(req->InfoType,
+						 req->FileInfoClass);
+	size_t hdr_len = offsetof(struct smb2_query_info_rsp, Buffer);
+
+	if (bound && (req->InfoType == SMB2_O_INFO_QUOTA ||
+		      (req->InfoType == SMB2_O_INFO_FILE &&
+		       req->FileInfoClass == SMB_FIND_FILE_POSIX_INFO)))
+		bound = hdr_len + min_t(size_t, bound - hdr_len,
+					le32_to_cpu(req->OutputBufferLength));
+	return bound;
 }
 
 /*
@@ -1056,16 +1078,9 @@ static size_t smb2_chained_rsp_bound(const struct smb_version_values *vals,
 		*req_size = sizeof(*req);
 		if (len < *req_size)
 			return 0;
-		bound = smb2_query_info_rsp_bound(req->InfoType, req->FileInfoClass);
+		bound = smb2_query_info_req_bound(req);
 		if (!bound)
 			return 0;
-		if (req->FileInfoClass == SMB_FIND_FILE_POSIX_INFO) {
-			size_t hdr_len = offsetof(struct smb2_query_info_rsp, Buffer);
-
-			/* POSIX info checks the output limit before copying the name. */
-			bound = hdr_len + min_t(size_t, bound - hdr_len,
-						le32_to_cpu(req->OutputBufferLength));
-		}
 		return max(min_payload, bound);
 	}
 	default:
@@ -1132,14 +1147,15 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 		struct smb2_query_info_req *req;
 
 		if (get_rfc1002_len(work->request_buf) <
-		    offsetof(struct smb2_query_info_req, OutputBufferLength))
+		    offsetofend(struct smb2_query_info_req, OutputBufferLength))
 			return -EINVAL;
 
 		req = smb_get_msg(work->request_buf);
-		if (req->InfoType == SMB2_O_INFO_FILE &&
-		    req->FileInfoClass == FILE_ALL_INFORMATION)
-			sz = min(large_sz, sizeof(__be32) +
-				 smb2_query_info_rsp_bound(req->InfoType, req->FileInfoClass));
+		if ((req->InfoType == SMB2_O_INFO_FILE &&
+		     req->FileInfoClass == FILE_ALL_INFORMATION) ||
+		    req->InfoType == SMB2_O_INFO_QUOTA)
+			sz = max(sz, min(large_sz, sizeof(__be32) +
+					  smb2_query_info_req_bound(req)));
 		else if ((req->InfoType == SMB2_O_INFO_FILE &&
 			  (req->FileInfoClass == FILE_FULL_EA_INFORMATION ||
 			   req->FileInfoClass == FILE_NORMALIZED_NAME_INFORMATION ||
@@ -3177,6 +3193,7 @@ out_err:
 			}
 			if (try_delay) {
 				ksmbd_conn_set_need_reconnect(conn);
+				ksmbd_conn_wake_ipc(conn);
 				ssleep(5);
 				ksmbd_conn_set_need_setup(conn);
 			}
@@ -4202,6 +4219,7 @@ struct smb2_open_contexts {
 	struct create_context *app_instance_id;
 	struct create_context *app_instance_version;
 	struct create_context *durable[DURABLE_REQ];
+	int quota_err;
 };
 
 static struct create_context **smb2_create_context_slot(struct smb2_open_contexts *ctx,
@@ -4246,6 +4264,26 @@ static struct create_context **smb2_create_context_slot(struct smb2_open_context
 	return NULL;
 }
 
+static int smb2_quota_context_error(struct smb2_open_contexts *ctx,
+				    struct create_context **slot, u32 len)
+{
+	if (!slot)
+		return 0;
+
+	/* Only MxAc accepts an optional timestamp. */
+	if (slot == &ctx->mxac)
+		return ctx->mxac || (len && len != sizeof(__le64)) ? -EINVAL : 0;
+	if (slot == &ctx->qfid)
+		return ctx->qfid || len ? -EINVAL : 0;
+	if (slot == &ctx->lease)
+		return ctx->lease ? -EINVAL : 0;
+
+	/* FILE_OPEN ignores initial attributes on the quota file. */
+	if (slot == &ctx->ea || slot == &ctx->sd || slot == &ctx->alloc)
+		return 0;
+	return -EOPNOTSUPP;
+}
+
 /*
  * Validate the whole chain and keep the first instance of each known tag.
  * The individual handlers check the payload when they use the context.
@@ -4285,6 +4323,9 @@ static int smb2_parse_open_contexts(struct smb2_create_req *req,
 		slot = smb2_create_context_slot(ctx, cc->Buffer, name_len);
 		if (slot == &ctx->posix && ctx->posix)
 			return -EINVAL;
+		/* Defer the first quota error until the file name is known. */
+		if (!ctx->quota_err)
+			ctx->quota_err = smb2_quota_context_error(ctx, slot, value_len);
 		if (slot && !*slot)
 			*slot = cc;
 
@@ -4764,6 +4805,85 @@ static int smb2_handle_app_instance_id(struct ksmbd_work *work,
 	return ksmbd_close_fd_app_instance_id(work, old_fp, closed);
 }
 
+static struct file *smb2_open_quota(struct ksmbd_work *work,
+				    const struct smb2_create_req *req,
+				    const struct smb2_open_contexts *ctx)
+{
+	const struct path *path = &work->tcon->share_conf->vfs_path;
+	u32 off = le32_to_cpu(req->CreateContextsOffset);
+	struct file *filp;
+	int rc;
+
+	if (!ksmbd_user_authenticated(work->sess->user) ||
+	    test_tree_conn_flag(work->tcon, KSMBD_TREE_CONN_FLAG_GUEST_ACCOUNT))
+		return ERR_PTR(-EACCES);
+	if (le32_to_cpu(req->ImpersonationLevel) > le32_to_cpu(IL_DELEGATE) ||
+	    !req->DesiredAccess || (req->DesiredAccess & ~DESIRED_ACCESS_MASK) ||
+	    (req->CreateOptions & ~CREATE_OPTIONS_MASK_LE) ||
+	    (req->FileAttributes & ~FILE_ATTRIBUTE_MASK_LE) ||
+	    (req->ShareAccess & ~(FILE_SHARE_READ_LE | FILE_SHARE_WRITE_LE |
+				 FILE_SHARE_DELETE_LE)))
+		return ERR_PTR(-EINVAL);
+	if (req->CreateDisposition != FILE_OPEN_LE ||
+	    (req->CreateOptions & (FILE_DIRECTORY_FILE_LE | FILE_DELETE_ON_CLOSE_LE |
+				   FILE_OPEN_BY_FILE_ID_LE | CREATE_TREE_CONNECTION |
+				   FILE_RESERVE_OPFILTER_LE)))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	if (req->CreateContextsLength) {
+		if (!IS_ALIGNED(off, 8) ||
+		    off < offsetof(struct smb2_create_req, Buffer) ||
+		    off < le16_to_cpu(req->NameOffset) + le16_to_cpu(req->NameLength))
+			return ERR_PTR(-EINVAL);
+		if (ctx->quota_err)
+			return ERR_PTR(ctx->quota_err);
+		if (ctx->ea && (req->CreateOptions & FILE_NO_EA_KNOWLEDGE_LE))
+			return ERR_PTR(-EACCES);
+	} else if (off) {
+		return ERR_PTR(-EINVAL);
+	}
+
+	/* Validate the request, but grant no oplock on the virtual file. */
+	switch (req->RequestedOplockLevel) {
+	case SMB2_OPLOCK_LEVEL_NONE:
+	case SMB2_OPLOCK_LEVEL_II:
+	case SMB2_OPLOCK_LEVEL_EXCLUSIVE:
+	case SMB2_OPLOCK_LEVEL_BATCH:
+		break;
+	case SMB2_OPLOCK_LEVEL_LEASE:
+		if (work->conn->dialect < SMB21_PROT_ID)
+			return ERR_PTR(-EINVAL);
+		if (ctx->lease) {
+			u32 len = le32_to_cpu(ctx->lease->DataLength);
+
+			if (len != sizeof(struct lease_context) &&
+			    (work->conn->dialect < SMB30_PROT_ID ||
+			     len != sizeof(struct lease_context_v2)))
+				return ERR_PTR(-EINVAL);
+		}
+		break;
+	default:
+		return ERR_PTR(-EOPNOTSUPP);
+	}
+
+	/* Use the directory only to identify the quota filesystem. */
+	rc = ksmbd_override_fsids(work);
+	if (rc)
+		return ERR_PTR(rc);
+	rc = inode_permission(mnt_idmap(path->mnt), d_inode(path->dentry), MAY_EXEC);
+	filp = rc ? ERR_PTR(rc) : dentry_open(path, O_PATH, current_cred());
+	ksmbd_revert_fsids(work);
+	if (IS_ERR(filp))
+		return filp;
+
+	rc = ksmbd_ipc_quota_probe(work);
+	if (rc) {
+		fput(filp);
+		return ERR_PTR(rc);
+	}
+	return filp;
+}
+
 /**
  * smb2_open() - handler for smb file open request
  * @work:	smb work containing request buffer
@@ -4785,13 +4905,13 @@ int smb2_open(struct ksmbd_work *work)
 	struct kstat stat;
 	struct smb2_open_contexts ctx = {};
 	struct lease_ctx_info *lc = NULL;
-	struct oplock_info *opinfo;
+	struct oplock_info *opinfo = NULL;
 	struct durable_info dh_info = {0};
 	__le32 *next_ptr = NULL;
 	int req_op_level = 0, open_flags = 0, may_flags = 0, file_info = 0;
 	int rc = 0;
 	int contxt_cnt = 0;
-	bool posix_ctxt = false;
+	bool quota = false, posix_ctxt = false;
 	bool aapl_ctxt = false;
 	bool durable_enabled;
 	bool durable_rsp = true;
@@ -4872,6 +4992,27 @@ int smb2_open(struct ksmbd_work *work)
 		}
 
 		ksmbd_debug(SMB, "converted name = %s\n", name);
+
+		if (!posix_ctxt && !strcasecmp(name, SMB2_QUOTA_FILE_NAME)) {
+			quota = true;
+			filp = smb2_open_quota(work, req, &ctx);
+			if (IS_ERR(filp)) {
+				rc = PTR_ERR(filp);
+				goto err_out2;
+			}
+
+			maximal_access = cpu_to_le32(GENERIC_READ_FLAGS);
+			if (!user_uid(sess->user) &&
+			    uid_eq(filp->f_cred->fsuid, GLOBAL_ROOT_UID) &&
+			    test_tree_conn_flag(tcon, KSMBD_TREE_CONN_FLAG_WRITABLE))
+				maximal_access |= cpu_to_le32(GENERIC_WRITE_FLAGS);
+			daccess = smb_map_generic_desired_access(req->DesiredAccess);
+			if (daccess & FILE_MAXIMAL_ACCESS_LE) {
+				daccess &= ~FILE_MAXIMAL_ACCESS_LE;
+				daccess |= maximal_access;
+			}
+			goto open_fd;
+		}
 
 		if (posix_ctxt == false) {
 			if (strchr(name, ':')) {
@@ -5467,8 +5608,9 @@ resolve_path:
 
 	ksmbd_vfs_set_fadvise(filp, req->CreateOptions);
 
+open_fd:
 	/* Obtain Volatile-ID */
-	fp = ksmbd_open_fd(work, filp);
+	fp = ksmbd_open_fd(work, filp, quota);
 	if (IS_ERR(fp)) {
 		fput(filp);
 		rc = PTR_ERR(fp);
@@ -5483,6 +5625,24 @@ resolve_path:
 	if (!has_file_id(fp->persistent_id)) {
 		rc = -ENOMEM;
 		goto err_out;
+	}
+
+	fp->cdoption = req->CreateDisposition;
+	fp->daccess = daccess;
+	fp->saccess = req->ShareAccess;
+	fp->coption = req->CreateOptions;
+
+	if (quota) {
+		/* The virtual quota file has no oplock, timestamps or size. */
+		memset_after(rsp, 0, hdr);
+		file_info = FILE_OPENED;
+		fp->f_ci->m_fattr = FILE_ATTRIBUTE_NORMAL_LE;
+		/* MS-FSCC 2.1.9: the virtual quota file has no unique disk ID. */
+		stat.ino = SMB2_NO_FID;
+		read_lock(&sess->file_table.lock);
+		rsp->VolatileFileId = fp->volatile_id;
+		read_unlock(&sess->file_table.lock);
+		goto create_rsp;
 	}
 
 	/*
@@ -5511,11 +5671,7 @@ resolve_path:
 			goto err_out;
 	}
 
-	fp->cdoption = req->CreateDisposition;
 	fp->create_file_attributes = req->FileAttributes;
-	fp->daccess = daccess;
-	fp->saccess = req->ShareAccess;
-	fp->coption = req->CreateOptions;
 
 	/* Set default windows and posix acls if creating new file */
 	if (created) {
@@ -5845,7 +6001,6 @@ resolve_path:
 	reconnected_fp:
 	if (dh_info.replay)
 		file_info = le32_to_cpu(fp->create_action);
-	rsp->StructureSize = cpu_to_le16(89);
 	opinfo = opinfo_get(fp);
 	rsp->OplockLevel = opinfo != NULL ? opinfo->level : 0;
 	/*
@@ -5858,8 +6013,6 @@ resolve_path:
 		rsp->OplockLevel = SMB2_OPLOCK_LEVEL_NONE;
 		durable_rsp = false;
 	}
-	rsp->Flags = 0;
-	rsp->CreateAction = cpu_to_le32(file_info);
 	rsp->CreationTime = cpu_to_le64(fp->create_time);
 	time = ksmbd_UnixTimeToNT(stat.atime);
 	rsp->LastAccessTime = cpu_to_le64(time);
@@ -5888,12 +6041,15 @@ resolve_path:
 		rsp->AllocationSize = cpu_to_le64(fp->allocation_size);
 		rsp->EndofFile = S_ISDIR(stat.mode) ? 0 : cpu_to_le64(stat.size);
 	}
-	rsp->FileAttributes = fp->f_ci->m_fattr;
-
-	rsp->Reserved2 = 0;
-
-	rsp->PersistentFileId = fp->persistent_id;
 	rsp->VolatileFileId = fp->volatile_id;
+
+create_rsp:
+	rsp->StructureSize = cpu_to_le16(89);
+	rsp->Flags = 0;
+	rsp->CreateAction = cpu_to_le32(file_info);
+	rsp->FileAttributes = fp->f_ci->m_fattr;
+	rsp->Reserved2 = 0;
+	rsp->PersistentFileId = fp->persistent_id;
 
 	rsp->CreateContextsOffset = 0;
 	rsp->CreateContextsLength = 0;
@@ -5919,24 +6075,26 @@ resolve_path:
 	opinfo_put(opinfo);
 
 	if (ctx.mxac) {
-		struct create_context *mxac_ccontext;
+		struct create_mxac_rsp *mxac;
 
-		if (maximal_access == 0)
-			ksmbd_vfs_query_maximal_access(idmap,
-						       path.dentry,
+		if (!quota && !maximal_access)
+			ksmbd_vfs_query_maximal_access(idmap, path.dentry,
 						       &maximal_access);
-		mxac_ccontext = (struct create_context *)(rsp->Buffer +
-				le32_to_cpu(rsp->CreateContextsLength));
+		mxac = (void *)(rsp->Buffer + le32_to_cpu(rsp->CreateContextsLength));
 		contxt_cnt++;
-		create_mxac_rsp_buf(rsp->Buffer +
-				le32_to_cpu(rsp->CreateContextsLength),
-				le32_to_cpu(maximal_access));
+		create_mxac_rsp_buf((char *)mxac, le32_to_cpu(maximal_access));
+		if (quota && ctx.mxac->DataLength &&
+		    get_unaligned_le64(smb2_context_data(ctx.mxac)) ==
+		    le64_to_cpu(rsp->ChangeTime)) {
+			mxac->QueryStatus = STATUS_NONE_MAPPED;
+			mxac->MaximalAccess = 0;
+		}
 		le32_add_cpu(&rsp->CreateContextsLength,
 			     conn->vals->create_mxac_size);
 		iov_len += conn->vals->create_mxac_size;
 		if (next_ptr)
 			*next_ptr = cpu_to_le32(next_off);
-		next_ptr = &mxac_ccontext->Next;
+		next_ptr = &mxac->ccontext.Next;
 		next_off = conn->vals->create_mxac_size;
 	}
 
@@ -6048,7 +6206,8 @@ err_out:
 		path_put(&path);
 
 err_out1:
-	ksmbd_revert_fsids(work);
+	if (!quota)
+		ksmbd_revert_fsids(work);
 
 err_out2:
 	if (!rc) {
@@ -6072,7 +6231,25 @@ err_out2:
 	if (rc) {
 		if (rc == -EINVAL)
 			rsp->hdr.Status = STATUS_INVALID_PARAMETER;
-		else if (rc == -EBADMSG)
+		else if (rc == -EMFILE || (quota && rc == -ENOMEM))
+			rsp->hdr.Status = STATUS_INSUFFICIENT_RESOURCES;
+		else if (quota) {
+			if (rc == -ENOTCONN)
+				rsp->hdr.Status = STATUS_NETWORK_NAME_DELETED;
+			else if (!rsp->hdr.Status) {
+				if (rc == -EACCES || rc == -EPERM)
+					rsp->hdr.Status = STATUS_ACCESS_DENIED;
+				else if (rc == -EOPNOTSUPP || rc == -ENOSYS ||
+					 rc == -ESRCH)
+					rsp->hdr.Status = STATUS_NOT_SUPPORTED;
+				else if (rc == -ETIME || rc == -ETIMEDOUT)
+					rsp->hdr.Status = STATUS_IO_TIMEOUT;
+				else if (rc == -ECANCELED)
+					rsp->hdr.Status = STATUS_CANCELLED;
+				else if (rc == -ESHUTDOWN)
+					rsp->hdr.Status = STATUS_CONNECTION_DISCONNECTED;
+			}
+		} else if (rc == -EBADMSG)
 			rsp->hdr.Status = STATUS_EA_LIST_INCONSISTENT;
 		else if (rc == -EOPNOTSUPP)
 			rsp->hdr.Status = STATUS_NOT_SUPPORTED;
@@ -6096,8 +6273,6 @@ err_out2:
 			rsp->hdr.Status = STATUS_NO_SUCH_DEVICE;
 		else if (rc == -EEXIST)
 			rsp->hdr.Status = STATUS_OBJECT_NAME_COLLISION;
-		else if (rc == -EMFILE)
-			rsp->hdr.Status = STATUS_INSUFFICIENT_RESOURCES;
 		else if (rc == -ENOSPC)
 			rsp->hdr.Status = STATUS_DISK_FULL;
 		else if (rc == -EDQUOT)
@@ -6111,7 +6286,7 @@ err_out2:
 
 		if (fp && !dh_info.replay) {
 			if (work->request_open == fp) {
-				ksmbd_close_fd(work, fp->volatile_id);
+				ksmbd_close_fd_by_fp(work, fp);
 				smb2_complete_request_open(work);
 			} else {
 				if (dh_info.reconnected && fp == dh_info.fp)
@@ -8012,10 +8187,15 @@ static int get_file_internal_info(struct smb2_query_info_rsp *rsp,
 	struct kstat stat;
 	int ret;
 
-	ret = vfs_getattr(&fp->filp->f_path, &stat, STATX_BASIC_STATS,
-			  AT_STATX_SYNC_AS_STAT);
-	if (ret)
-		return ret;
+	if (fp->is_quota) {
+		/* Match QFid without exposing the share root's inode number. */
+		stat.ino = SMB2_NO_FID;
+	} else {
+		ret = vfs_getattr(&fp->filp->f_path, &stat, STATX_BASIC_STATS,
+				  AT_STATX_SYNC_AS_STAT);
+		if (ret)
+			return ret;
+	}
 
 	file_info = (struct smb2_file_internal_info *)rsp->Buffer;
 	file_info->IndexNumber = cpu_to_le64(stat.ino);
@@ -8320,11 +8500,15 @@ static int smb2_get_info_file(struct ksmbd_work *work,
 		pid = req->PersistentFileId;
 	}
 
-	fp = ksmbd_lookup_fd_slow(work, id, pid);
+	fp = ksmbd_lookup_handle_slow(work, id, pid);
 	if (!fp)
 		return -ENOENT;
 
 	fileinfoclass = req->FileInfoClass;
+	if (fp->is_quota && fileinfoclass != FILE_INTERNAL_INFORMATION) {
+		ksmbd_fd_put(work, fp);
+		return -ENOENT;
+	}
 
 	switch (fileinfoclass) {
 	case FILE_ACCESS_INFORMATION:
@@ -8448,16 +8632,22 @@ static int smb2_get_info_filesystem(struct ksmbd_work *work,
 	struct ksmbd_conn *conn = work->conn;
 	struct ksmbd_share_config *share = work->tcon->share_conf;
 	struct ksmbd_file *fp;
-	int fsinfoclass = 0;
+	int fsinfoclass = req->FileInfoClass;
+	bool posix = fsinfoclass == FS_POSIX_INFORMATION;
 	struct kstatfs stfs;
 	struct path path;
 	int rc = 0, len;
 	unsigned int fixed_len = 0;
 	u64 id, pid;
 
-	if (req->FileInfoClass == FS_POSIX_INFORMATION) {
-		if (conn->dialect != SMB311_PROT_ID ||
-		    !work->tcon->posix_extensions) {
+	if (fsinfoclass == FS_ATTRIBUTE_INFORMATION) {
+		if (!share->path)
+			return -EIO;
+		path = share->vfs_path;
+		path_get(&path);
+	} else if (posix || fsinfoclass == FS_CONTROL_INFORMATION) {
+		if (posix && (conn->dialect != SMB311_PROT_ID ||
+			      !work->tcon->posix_extensions)) {
 			rsp->hdr.Status = STATUS_INVALID_INFO_CLASS;
 			return -EOPNOTSUPP;
 		}
@@ -8467,10 +8657,12 @@ static int smb2_get_info_filesystem(struct ksmbd_work *work,
 			id = work->compound_fid;
 			pid = work->compound_pfid;
 		}
-		fp = ksmbd_lookup_fd_slow(work, id, pid);
-		if (!fp)
+		fp = ksmbd_lookup_handle_slow(work, id, pid);
+		if (!fp) {
+			rsp->hdr.Status = STATUS_FILE_CLOSED;
 			return -ENOENT;
-		if (!fp->is_posix_ctxt) {
+		}
+		if (posix && !fp->is_posix_ctxt) {
 			ksmbd_fd_put(work, fp);
 			rsp->hdr.Status = STATUS_INVALID_INFO_CLASS;
 			return -EOPNOTSUPP;
@@ -8496,8 +8688,6 @@ static int smb2_get_info_filesystem(struct ksmbd_work *work,
 		path_put(&path);
 		return -EIO;
 	}
-
-	fsinfoclass = req->FileInfoClass;
 
 	switch (fsinfoclass) {
 	case FS_DEVICE_INFORMATION:
@@ -8548,6 +8738,8 @@ static int smb2_get_info_filesystem(struct ksmbd_work *work,
 		if (!(fa.fsx_xflags & FS_XFLAG_CASENONPRESERVING))
 			attrs |= FILE_CASE_PRESERVED_NAMES;
 
+		if (!ksmbd_ipc_quota_probe(work))
+			attrs |= FILE_VOLUME_QUOTAS;
 		info->Attributes = cpu_to_le32(attrs);
 		info->Attributes |= cpu_to_le32(server_conf.share_fake_fscaps);
 
@@ -8676,13 +8868,25 @@ static int smb2_get_info_filesystem(struct ksmbd_work *work,
 	}
 	case FS_CONTROL_INFORMATION:
 	{
-		/*
-		 * TODO : The current implementation is based on
-		 * test result with win7(NTFS) server. It's need to
-		 * modify this to get valid Quota values
-		 * from Linux kernel
-		 */
 		struct smb2_fs_control_info *info;
+		struct ksmbd_quota_request *quota_req;
+		struct ksmbd_quota_response quota_resp;
+
+		quota_req = ksmbd_ipc_quota_alloc(work, &path);
+		if (IS_ERR(quota_req)) {
+			rc = PTR_ERR(quota_req);
+		} else {
+			quota_req->command = KSMBD_QUOTA_GET_STATE;
+			rc = ksmbd_ipc_quota_request(work, quota_req, &quota_resp,
+						     jiffies + KSMBD_QUOTA_PROBE_TIMEOUT);
+			kfree(quota_req);
+			if (rc == -ENOSYS)
+				rsp->hdr.Status = STATUS_VOLUME_NOT_UPGRADED;
+		}
+		if (rc) {
+			path_put(&path);
+			return rc;
+		}
 
 		info = (struct smb2_fs_control_info *)(rsp->Buffer);
 		info->FreeSpaceStartFiltering = 0;
@@ -8690,7 +8894,7 @@ static int smb2_get_info_filesystem(struct ksmbd_work *work,
 		info->FreeSpaceStopFiltering = 0;
 		info->DefaultQuotaThreshold = cpu_to_le64(SMB2_NO_FID);
 		info->DefaultQuotaLimit = cpu_to_le64(SMB2_NO_FID);
-		info->FileSystemControlFlags = 0;
+		info->FileSystemControlFlags = cpu_to_le32(quota_resp.flags);
 		info->Padding = 0;
 		rsp->OutputBufferLength = cpu_to_le32(48);
 		fixed_len = 48;
@@ -8863,6 +9067,399 @@ err_out:
 	return rc;
 }
 
+static int smb2_quota_sid_len(const u8 *buf, u32 len)
+{
+	const struct smb_sid *sid = (const struct smb_sid *)buf;
+	u32 size;
+
+	if (len < CIFS_SID_BASE_SIZE || sid->revision != 1 ||
+	    sid->num_subauth > SID_MAX_SUB_AUTHORITIES)
+		return -EINVAL;
+	size = CIFS_SID_BASE_SIZE + sid->num_subauth * sizeof(__le32);
+	return size <= len ? size : -EINVAL;
+}
+
+/* Linux user quotas can name local users through the server or Unix SID. */
+static int smb2_quota_sid_to_uid(const u8 *buf, u32 len, u32 *uid)
+{
+	const struct smb_sid *sid = (const struct smb_sid *)buf;
+	struct smb_sid expected;
+	u32 id;
+
+	if (smb2_quota_sid_len(buf, len) != len)
+		return -EINVAL;
+	if (!sid->num_subauth)
+		return -ENOENT;
+	id = le32_to_cpu(sid->sub_auth[sid->num_subauth - 1]);
+	if (id == U32_MAX)
+		return -ENOENT;
+	if (server_conf.domain_sid.num_subauth < SID_MAX_SUB_AUTHORITIES) {
+		id_to_sid(id, SIDOWNER, &expected);
+		if (expected.num_subauth == sid->num_subauth &&
+		    !memcmp(&expected, sid, len)) {
+			*uid = id;
+			return 0;
+		}
+	}
+	id_to_sid(id, SIDUNIX_USER, &expected);
+	if (expected.num_subauth == sid->num_subauth &&
+	    !memcmp(&expected, sid, len)) {
+		*uid = id;
+		return 0;
+	}
+	return -ENOENT;
+}
+
+static int smb2_quota_list_count(const u8 *buf, u32 len, bool set)
+{
+	u32 pos = 0, base = set ? sizeof(struct smb2_file_quota_info) :
+				  sizeof(struct smb2_get_quota_info);
+	u32 align = set ? 8 : 4;
+	int count = 0;
+
+	if (!len || (!set && !IS_ALIGNED(len, 4)))
+		return -EINVAL;
+	while (pos < len) {
+		u32 next;
+		u32 sid_len;
+
+		if (++count > KSMBD_QUOTA_MAX_ENTRIES || len - pos < base)
+			return -EINVAL;
+		next = get_unaligned_le32(buf + pos);
+		sid_len = get_unaligned_le32(buf + pos + sizeof(__le32));
+		if (sid_len > len - pos - base ||
+		    smb2_quota_sid_len(buf + pos + base, sid_len) != sid_len)
+			return -EINVAL;
+		if (!next)
+			return len - pos - base - sid_len < align ? count : -EINVAL;
+		if (next < ALIGN(base + sid_len, align) || next > len - pos ||
+		    !IS_ALIGNED(next, align))
+			return -EINVAL;
+		pos += next;
+	}
+	return -EINVAL;
+}
+
+static int smb2_quota_append(struct smb2_query_info_rsp *rsp, u32 max_len,
+			     u32 *used, struct smb2_file_quota_info **last,
+			     const u8 *sid, u32 sid_len)
+{
+	struct smb2_file_quota_info *entry;
+	u32 pos = *used;
+
+	if (*last)
+		pos = ALIGN(pos, 8);
+	if (pos > max_len || sid_len > max_len - pos ||
+	    sizeof(*entry) > max_len - pos - sid_len)
+		return -ENOSPC;
+	if (*last) {
+		(*last)->NextEntryOffset = cpu_to_le32(pos -
+			((u8 *)*last - rsp->Buffer));
+		memset(rsp->Buffer + *used, 0, pos - *used);
+	}
+	entry = (struct smb2_file_quota_info *)(rsp->Buffer + pos);
+	memset(entry, 0, sizeof(*entry));
+	entry->SidLength = cpu_to_le32(sid_len);
+	memcpy(entry->Sid, sid, sid_len);
+	*used = pos + sizeof(*entry) + sid_len;
+	*last = entry;
+	return 0;
+}
+
+static void smb2_quota_fill(struct smb2_file_quota_info *entry,
+			    const struct ksmbd_quota_entry *dq)
+{
+	entry->QuotaUsed = cpu_to_le64(dq->used);
+	entry->QuotaThreshold = cpu_to_le64(dq->threshold);
+	entry->QuotaLimit = cpu_to_le64(dq->limit);
+}
+
+static int smb2_check_quota_access(struct ksmbd_work *work,
+				   struct ksmbd_file *fp, bool write)
+{
+	/* [MS-SMB2] 2.2.37 queries the volume containing the open file. */
+	if (write && !fp->is_quota)
+		return -EBADF;
+	if (!ksmbd_user_authenticated(work->sess->user) ||
+	    test_tree_conn_flag(work->tcon, KSMBD_TREE_CONN_FLAG_GUEST_ACCOUNT) ||
+	    !(fp->daccess & (write ? FILE_WRITE_DATA_LE : FILE_READ_DATA_LE)))
+		return -EACCES;
+	/*
+	 * The daemon verifies the session and UID on each request. Non-root
+	 * sessions can GET only their own quota and cannot GET_NEXT or SET.
+	 */
+	if (write && (user_uid(work->sess->user) ||
+		      !uid_eq(fp->filp->f_cred->fsuid, GLOBAL_ROOT_UID)))
+		return -EACCES;
+	return 0;
+}
+
+static int smb2_quota_query_list(struct ksmbd_work *work, struct ksmbd_quota_request *req,
+				 const struct smb2_query_quota_info *query, int count,
+				 struct smb2_query_info_rsp *rsp, u32 max_len,
+				 u32 *used, unsigned long deadline)
+{
+	struct smb2_file_quota_info *last = NULL;
+	u32 offsets[KSMBD_QUOTA_MAX_ENTRIES];
+	u32 pos = 0;
+	int i, nr = 0, rc;
+
+	if (query->ReturnSingle)
+		count = 1;
+
+	struct ksmbd_quota_entry *entries __free(kfree) =
+		kzalloc_objs(*entries, count, KSMBD_DEFAULT_GFP);
+
+	if (!entries)
+		return -ENOMEM;
+
+	/* Unmapped SIDs keep their zeroed result and need no IPC slot. */
+	for (i = 0; i < count; i++) {
+		const struct smb2_get_quota_info *item = (const void *)(query->SidBuffer + pos);
+		u32 sid_len = le32_to_cpu(item->SidLength);
+
+		rc = smb2_quota_append(rsp, max_len, used, &last, item->Sid, sid_len);
+		if (rc == -ENOSPC && *used)
+			break;
+		if (rc)
+			return rc;
+		rc = smb2_quota_sid_to_uid(item->Sid, sid_len, &entries[nr].uid);
+		if (!rc)
+			offsets[nr++] = (u8 *)last - rsp->Buffer;
+		else if (rc != -ENOENT)
+			return rc;
+		pos += le32_to_cpu(item->NextEntryOffset);
+	}
+	if (!nr) {
+		struct ksmbd_quota_response resp;
+
+		/* An unmapped SID list still requires a volume with quotas. */
+		req->command = KSMBD_QUOTA_PROBE;
+		return ksmbd_ipc_quota_request(work, req, &resp, deadline);
+	}
+	req->command = KSMBD_QUOTA_GET;
+	rc = ksmbd_ipc_quota_batch(work, req, entries, nr, deadline);
+	if (rc < 0)
+		return rc;
+	for (i = 0; i < nr; i++) {
+		if (!entries[i].status)
+			smb2_quota_fill((void *)(rsp->Buffer + offsets[i]), &entries[i]);
+	}
+	return 0;
+}
+
+static int smb2_quota_begin_scan(struct ksmbd_work *work, struct ksmbd_file *fp,
+				 unsigned long deadline)
+{
+	DECLARE_WAITQUEUE(wait, current);
+	unsigned long now;
+	long ret;
+	int status;
+
+	/*
+	 * Only one scan can advance the cursor. Wait on the connection for
+	 * CANCEL and disconnect even if another channel owns the cursor.
+	 */
+	add_wait_queue_exclusive(&fp->quota_wait, &wait);
+	ksmbd_work_start_ipc_wait(work);
+	now = jiffies;
+	ret = wait_event_interruptible_timeout(work->conn->ipc_wait_q,
+			(status = ksmbd_work_status(work)) ||
+			(time_before(jiffies, deadline) &&
+			 !atomic_cmpxchg_acquire(&fp->quota_busy, 0, 1)),
+			time_before(now, deadline) ? deadline - now : 0);
+	WRITE_ONCE(work->ipc_waiting, false);
+	remove_wait_queue(&fp->quota_wait, &wait);
+	if (!status && ret > 0)
+		return 0;
+
+	/* Pass on a wakeup that raced with cancellation. */
+	wake_up_interruptible(&fp->quota_wait);
+	return status ?: (ret < 0 ? ret : -ETIMEDOUT);
+}
+
+static int smb2_get_info_quota(struct ksmbd_work *work,
+			       struct smb2_query_info_req *req,
+			       struct smb2_query_info_rsp *rsp)
+{
+	struct ksmbd_file *fp;
+	struct smb2_query_quota_info *query;
+	struct ksmbd_quota_request *ipc_req = NULL;
+	struct ksmbd_quota_entry *entries = NULL;
+	unsigned long deadline = jiffies + KSMBD_QUOTA_TIMEOUT;
+	u32 in_len = le32_to_cpu(req->InputBufferLength);
+	u32 list_len, start_len, start_off, used = 0, next_id = 0;
+	int count = 0, max_len, rc;
+
+	fp = ksmbd_lookup_handle_slow(work, req->VolatileFileId,
+				      req->PersistentFileId);
+	if (!fp) {
+		rsp->hdr.Status = STATUS_FILE_CLOSED;
+		return -ENOENT;
+	}
+
+	if (in_len < sizeof(*query) ||
+	    le16_to_cpu(req->InputBufferOffset) < offsetof(typeof(*req), Buffer) ||
+	    le16_to_cpu(req->InputBufferOffset) >
+			smb2_current_req_len(work, &req->hdr) ||
+	    in_len > smb2_current_req_len(work, &req->hdr) -
+			le16_to_cpu(req->InputBufferOffset)) {
+		rc = -EINVAL;
+		goto out_fd;
+	}
+	query = (void *)req + le16_to_cpu(req->InputBufferOffset);
+	list_len = le32_to_cpu(query->SidListLength);
+	start_len = le32_to_cpu(query->StartSidLength);
+	start_off = le32_to_cpu(query->StartSidOffset);
+	if (list_len) {
+		/*
+		 * A nonzero SidListLength covers the entire SidBuffer
+		 * ([MS-SMB2] 2.2.37.1). Ignore StartSidOffset and
+		 * StartSidLength (3.3.5.20.4). Extra bytes after the
+		 * list make InputBufferLength invalid (3.3.5.20).
+		 */
+		if (list_len != in_len - sizeof(*query)) {
+			rc = -EINVAL;
+			goto out_fd;
+		}
+		count = smb2_quota_list_count(query->SidBuffer, list_len, false);
+		if (count < 0) {
+			rc = count;
+			goto out_fd;
+		}
+	} else if (start_len || start_off) {
+		if (!start_len || start_off > in_len - sizeof(*query) ||
+		    start_len != in_len - sizeof(*query) - start_off ||
+		    smb2_quota_sid_len(query->SidBuffer + start_off,
+				   start_len) != start_len) {
+			rc = -EINVAL;
+			goto out_fd;
+		}
+	} else if (in_len != sizeof(*query)) {
+		rc = -EINVAL;
+		goto out_fd;
+	}
+
+	max_len = smb2_calc_max_out_buf_len(work,
+			offsetof(struct smb2_query_info_rsp, Buffer),
+			le32_to_cpu(req->OutputBufferLength));
+	if (max_len < 0) {
+		rc = -EINVAL;
+		goto out_fd;
+	}
+	if (!max_len) {
+		rc = -ENOSPC;
+		goto out_fd;
+	}
+	rc = smb2_check_quota_access(work, fp, false);
+	if (rc)
+		goto out_fd;
+	ipc_req = ksmbd_ipc_quota_alloc(work, &fp->filp->f_path);
+	if (IS_ERR(ipc_req)) {
+		rc = PTR_ERR(ipc_req);
+		ipc_req = NULL;
+		goto out_fd;
+	}
+	if (list_len) {
+		rc = smb2_quota_query_list(work, ipc_req, query, count, rsp,
+					   max_len, &used, deadline);
+		if (rc)
+			goto out_fd;
+	} else {
+		struct smb2_file_quota_info *last = NULL;
+		struct smb_sid sid;
+		u32 sid_type, sid_len, entry_len;
+		int i, nr;
+
+		sid_type = server_conf.domain_sid.num_subauth <
+			SID_MAX_SUB_AUTHORITIES ? SIDOWNER : SIDUNIX_USER;
+		id_to_sid(0, sid_type, &sid);
+		sid_len = CIFS_SID_BASE_SIZE + sid.num_subauth * sizeof(__le32);
+		entry_len = sizeof(*last) + sid_len;
+		if (max_len < entry_len) {
+			rc = -ENOSPC;
+			goto out_fd;
+		}
+		/* Only the last result can omit its alignment padding. */
+		count = query->ReturnSingle ? 1 :
+			min_t(u32, KSMBD_QUOTA_MAX_ENTRIES,
+			      1 + (max_len - entry_len) / ALIGN(entry_len, 8));
+		entries = kzalloc_objs(*entries, count, KSMBD_DEFAULT_GFP);
+		if (!entries) {
+			rc = -ENOMEM;
+			goto out_fd;
+		}
+		rc = smb2_quota_begin_scan(work, fp, deadline);
+		if (rc)
+			goto out_fd;
+		if (start_len) {
+			struct ksmbd_quota_response dq;
+			u32 uid;
+
+			rc = smb2_quota_sid_to_uid(query->SidBuffer + start_off,
+						 start_len, &uid);
+			if (rc) {
+				rc = -EINVAL;
+				goto out_scan_done;
+			}
+			/* StartSid must identify an existing quota entry. */
+			ipc_req->command = KSMBD_QUOTA_GET;
+			ipc_req->uid = uid;
+			rc = ksmbd_ipc_quota_request(work, ipc_req, &dq, deadline);
+			if (rc == -ENOENT)
+				rc = -EINVAL;
+			if (rc)
+				goto out_scan_done;
+			next_id = uid + 1;
+		} else {
+			next_id = query->RestartScan ? 0 : fp->current_quota_id;
+		}
+
+		nr = 0;
+		if (next_id != U32_MAX) {
+			ipc_req->command = KSMBD_QUOTA_GET_NEXT;
+			ipc_req->uid = next_id;
+			nr = ksmbd_ipc_quota_batch(work, ipc_req, entries, count, deadline);
+			if (nr < 0) {
+				rc = nr;
+				goto out_scan_done;
+			}
+		}
+		for (i = 0; i < nr; i++) {
+			id_to_sid(entries[i].uid, sid_type, &sid);
+			rc = smb2_quota_append(rsp, max_len, &used, &last,
+					       (const u8 *)&sid, sid_len);
+			if (rc)
+				goto out_scan_done;
+			smb2_quota_fill(last, &entries[i]);
+			next_id = entries[i].uid + 1;
+		}
+	}
+	if (!used) {
+		rsp->hdr.Status = STATUS_NO_MORE_ENTRIES;
+		rsp->OutputBufferOffset = 0;
+		rsp->OutputBufferLength = 0;
+		rsp->Buffer[0] = 0;
+	} else {
+		rsp->OutputBufferLength = cpu_to_le32(used);
+	}
+	rc = ksmbd_iov_pin_rsp(work, rsp,
+			   offsetof(struct smb2_query_info_rsp, Buffer) +
+			   max_t(u32, used, 1));
+out_scan_done:
+	if (!list_len) {
+		if (!rc)
+			fp->current_quota_id = next_id;
+		atomic_set_release(&fp->quota_busy, 0);
+		wake_up_interruptible(&fp->quota_wait);
+	}
+out_fd:
+	kfree(entries);
+	kfree(ipc_req);
+	ksmbd_fd_put(work, fp);
+	return rc;
+}
+
 /**
  * smb2_query_info() - handler for smb2 query info command
  * @work:	smb work containing query info request buffer
@@ -8903,6 +9500,9 @@ int smb2_query_info(struct ksmbd_work *work)
 		ksmbd_debug(SMB, "GOT SMB2_O_INFO_SECURITY\n");
 		rc = smb2_get_info_sec(work, req, rsp);
 		break;
+	case SMB2_O_INFO_QUOTA:
+		rc = smb2_get_info_quota(work, req, rsp);
+		break;
 	default:
 		ksmbd_debug(SMB, "InfoType %d not supported yet\n",
 			    req->InfoType);
@@ -8914,15 +9514,41 @@ err_out:
 	if (rc < 0) {
 		if (rc == -EACCES)
 			rsp->hdr.Status = STATUS_ACCESS_DENIED;
-		else if (rc == -ENOENT)
-			rsp->hdr.Status = STATUS_FILE_CLOSED;
+		else if (rc == -ENOENT && !rsp->hdr.Status) {
+			if (req->InfoType == SMB2_O_INFO_QUOTA ||
+			    (req->InfoType == SMB2_O_INFO_FILESYSTEM &&
+			     req->FileInfoClass == FS_CONTROL_INFORMATION))
+				rsp->hdr.Status = STATUS_UNEXPECTED_IO_ERROR;
+			else
+				rsp->hdr.Status = STATUS_FILE_CLOSED;
+		} else if (rc == -EBADF)
+			rsp->hdr.Status = STATUS_INVALID_HANDLE;
 		else if (rc == -EIO)
 			rsp->hdr.Status = STATUS_UNEXPECTED_IO_ERROR;
 		else if (rc == -ENOMEM)
 			rsp->hdr.Status = STATUS_INSUFFICIENT_RESOURCES;
 		else if (rc == -EINVAL && rsp->hdr.Status == 0)
 			rsp->hdr.Status = STATUS_INVALID_PARAMETER;
-		else if (rsp->hdr.Status == 0)
+		else if (rsp->hdr.Status == 0 &&
+			 (req->InfoType == SMB2_O_INFO_QUOTA ||
+			  (req->InfoType == SMB2_O_INFO_FILESYSTEM &&
+			   req->FileInfoClass == FS_CONTROL_INFORMATION))) {
+			if (rc == -EPERM)
+				rsp->hdr.Status = STATUS_ACCESS_DENIED;
+			else if (rc == -EOPNOTSUPP || rc == -ENOSYS ||
+				 rc == -ESRCH)
+				rsp->hdr.Status = STATUS_NOT_SUPPORTED;
+			else if (req->InfoType == SMB2_O_INFO_QUOTA && rc == -ENOSPC)
+				rsp->hdr.Status = STATUS_BUFFER_TOO_SMALL;
+			else if (rc == -ETIME || rc == -ETIMEDOUT)
+				rsp->hdr.Status = STATUS_IO_TIMEOUT;
+			else if (rc == -ECANCELED)
+				rsp->hdr.Status = STATUS_CANCELLED;
+			else if (rc == -ESHUTDOWN)
+				rsp->hdr.Status = STATUS_CONNECTION_DISCONNECTED;
+			else
+				rsp->hdr.Status = STATUS_UNEXPECTED_IO_ERROR;
+		} else if (rsp->hdr.Status == 0)
 			rsp->hdr.Status = STATUS_INVALID_INFO_CLASS;
 		smb2_set_err_rsp(work);
 
@@ -9035,15 +9661,29 @@ int smb2_close(struct ksmbd_work *work)
 
 	rsp->StructureSize = cpu_to_le16(60);
 	rsp->Reserved = 0;
+	rsp->Flags = 0;
+	rsp->AllocationSize = 0;
+	rsp->EndOfFile = 0;
+	rsp->Attributes = 0;
+	rsp->CreationTime = 0;
+	rsp->LastAccessTime = 0;
+	rsp->LastWriteTime = 0;
+	rsp->ChangeTime = 0;
 
 	if (req->Flags == SMB2_CLOSE_FLAG_POSTQUERY_ATTRIB) {
 		struct kstat stat;
 		int ret;
 
-		fp = ksmbd_lookup_fd_fast(work, volatile_id);
+		fp = ksmbd_lookup_handle_fast(work, volatile_id);
 		if (!fp) {
 			err = -ENOENT;
 			goto out;
+		}
+		if (fp->is_quota) {
+			rsp->Flags = SMB2_CLOSE_FLAG_POSTQUERY_ATTRIB;
+			rsp->Attributes = fp->f_ci->m_fattr;
+			ksmbd_fd_put(work, fp);
+			goto close_fd;
 		}
 
 		ret = vfs_getattr(&fp->filp->f_path, &stat, STATX_BASIC_STATS,
@@ -9067,17 +9707,9 @@ int smb2_close(struct ksmbd_work *work)
 		rsp->LastWriteTime = cpu_to_le64(time);
 		rsp->ChangeTime = cpu_to_le64(fp->change_time);
 		ksmbd_fd_put(work, fp);
-	} else {
-		rsp->Flags = 0;
-		rsp->AllocationSize = 0;
-		rsp->EndOfFile = 0;
-		rsp->Attributes = 0;
-		rsp->CreationTime = 0;
-		rsp->LastAccessTime = 0;
-		rsp->LastWriteTime = 0;
-		rsp->ChangeTime = 0;
 	}
 
+close_fd:
 	err = ksmbd_close_fd(work, volatile_id);
 out:
 	if (!err)
@@ -9740,6 +10372,63 @@ static int smb2_set_info_sec(struct ksmbd_file *fp, int addition_info,
 			addition_info & DACL_SECINFO);
 }
 
+static int smb2_set_info_quota(struct ksmbd_work *work, struct ksmbd_file *fp,
+			       struct smb2_set_info_req *req)
+{
+	const u8 *buf;
+	unsigned long deadline = jiffies + KSMBD_QUOTA_TIMEOUT;
+	u32 len = le32_to_cpu(req->BufferLength);
+	u32 pos = 0;
+	int count, i, rc;
+
+	rc = smb2_check_quota_access(work, fp, true);
+	if (rc)
+		return rc;
+	if (le16_to_cpu(req->BufferOffset) < offsetof(typeof(*req), Buffer) ||
+	    le16_to_cpu(req->BufferOffset) >
+			smb2_current_req_len(work, &req->hdr) ||
+	    len > smb2_current_req_len(work, &req->hdr) -
+			le16_to_cpu(req->BufferOffset))
+		return -EINVAL;
+	buf = (const u8 *)req + le16_to_cpu(req->BufferOffset);
+	count = smb2_quota_list_count(buf, len, true);
+	if (count < 0)
+		return count;
+
+	struct ksmbd_quota_entry *entries __free(kfree) =
+		kzalloc_objs(*entries, count, KSMBD_DEFAULT_GFP);
+
+	if (!entries)
+		return -ENOMEM;
+
+	/* Validate the whole list before applying any of its entries. */
+	for (i = 0; i < count; i++) {
+		const struct smb2_file_quota_info *item = (const void *)(buf + pos);
+		struct ksmbd_quota_entry *entry = &entries[i];
+
+		rc = smb2_quota_sid_to_uid(item->Sid, le32_to_cpu(item->SidLength),
+					   &entry->uid);
+		if (rc)
+			return rc == -ENOENT ? -EOPNOTSUPP : rc;
+		entry->threshold = le64_to_cpu(item->QuotaThreshold);
+		entry->limit = le64_to_cpu(item->QuotaLimit);
+		if (entry->threshold < -1 || entry->limit < -2)
+			return -EINVAL;
+		/* Deleting a quota entry is not supported by these backends. */
+		if (entry->limit == -2)
+			return -EOPNOTSUPP;
+		pos += le32_to_cpu(item->NextEntryOffset);
+	}
+
+	struct ksmbd_quota_request *ipc_req __free(kfree) =
+		ksmbd_ipc_quota_alloc(work, &fp->filp->f_path);
+
+	if (IS_ERR(ipc_req))
+		return PTR_ERR(ipc_req);
+	ipc_req->command = KSMBD_QUOTA_SET;
+	return ksmbd_ipc_quota_batch(work, ipc_req, entries, count, deadline);
+}
+
 /**
  * smb2_set_info() - handler for smb2 set info command handler
  * @work:	smb work containing set info request buffer
@@ -9786,9 +10475,9 @@ int smb2_set_info(struct ksmbd_work *work)
 		pid = req->PersistentFileId;
 	}
 
-	fp = ksmbd_lookup_fd_slow(work, id, pid);
-	if (!fp) {
-		ksmbd_debug(SMB, "Invalid id for close: %u\n", id);
+	fp = ksmbd_lookup_handle_slow(work, id, pid);
+	if (!fp || (fp->is_quota && req->InfoType != SMB2_O_INFO_QUOTA)) {
+		ksmbd_debug(SMB, "Invalid SET_INFO handle %u\n", id);
 		rc = -ENOENT;
 		goto err_out;
 	}
@@ -9813,6 +10502,9 @@ int smb2_set_info(struct ksmbd_work *work)
 				       (char *)req + le16_to_cpu(req->BufferOffset),
 				       le32_to_cpu(req->BufferLength));
 		break;
+	case SMB2_O_INFO_QUOTA:
+		rc = smb2_set_info_quota(work, fp, req);
+		break;
 	default:
 		rc = -EOPNOTSUPP;
 	}
@@ -9836,26 +10528,41 @@ err_out:
 	}
 	else if (rc == -EINVAL)
 		rsp->hdr.Status = STATUS_INVALID_PARAMETER;
-	else if (rc == -EBADMSG)
-		rsp->hdr.Status = STATUS_EA_LIST_INCONSISTENT;
-	else if (rc == -EMSGSIZE)
-		rsp->hdr.Status = STATUS_INFO_LENGTH_MISMATCH;
 	else if (rc == -ENOSPC || rc == -EFBIG || rc == -E2BIG)
 		rsp->hdr.Status = STATUS_DISK_FULL;
 	else if (rc == -EDQUOT)
 		rsp->hdr.Status = STATUS_QUOTA_EXCEEDED;
 	else if (rc == -ENOMEM)
 		rsp->hdr.Status = STATUS_INSUFFICIENT_RESOURCES;
-	else if (rc == -ESHARE)
-		rsp->hdr.Status = STATUS_SHARING_VIOLATION;
+	else if (rc == -ENOENT && req->InfoType == SMB2_O_INFO_QUOTA)
+		rsp->hdr.Status = fp ? STATUS_NOT_FOUND : STATUS_FILE_CLOSED;
 	else if (rc == -ENOENT)
 		rsp->hdr.Status = STATUS_OBJECT_NAME_INVALID;
+	else if (rc == -EBADF || rc == -ESTALE)
+		rsp->hdr.Status = STATUS_INVALID_HANDLE;
+	else if (req->InfoType == SMB2_O_INFO_QUOTA && !rsp->hdr.Status) {
+		if (rc == -EOPNOTSUPP || rc == -ENOSYS || rc == -ESRCH)
+			rsp->hdr.Status = STATUS_NOT_SUPPORTED;
+		else if (rc == -EROFS)
+			rsp->hdr.Status = STATUS_MEDIA_WRITE_PROTECTED;
+		else if (rc == -ETIME || rc == -ETIMEDOUT)
+			rsp->hdr.Status = STATUS_IO_TIMEOUT;
+		else if (rc == -ECANCELED)
+			rsp->hdr.Status = STATUS_CANCELLED;
+		else if (rc == -ESHUTDOWN)
+			rsp->hdr.Status = STATUS_CONNECTION_DISCONNECTED;
+		else
+			rsp->hdr.Status = STATUS_UNEXPECTED_IO_ERROR;
+	} else if (rc == -EBADMSG)
+		rsp->hdr.Status = STATUS_EA_LIST_INCONSISTENT;
+	else if (rc == -EMSGSIZE)
+		rsp->hdr.Status = STATUS_INFO_LENGTH_MISMATCH;
+	else if (rc == -ESHARE)
+		rsp->hdr.Status = STATUS_SHARING_VIOLATION;
 	else if (rc == -EBUSY || rc == -ENOTEMPTY)
 		rsp->hdr.Status = STATUS_DIRECTORY_NOT_EMPTY;
 	else if (rc == -EAGAIN && !chseq_err)
 		rsp->hdr.Status = STATUS_FILE_LOCK_CONFLICT;
-	else if (rc == -EBADF || rc == -ESTALE)
-		rsp->hdr.Status = STATUS_INVALID_HANDLE;
 	else if (rc == -EEXIST)
 		rsp->hdr.Status = STATUS_OBJECT_NAME_COLLISION;
 	else if (rsp->hdr.Status == 0 || rc == -EOPNOTSUPP)
@@ -11066,6 +11773,7 @@ int smb2_cancel(struct ksmbd_work *work)
 	struct smb2_hdr *hdr = smb_get_msg(work->request_buf);
 	struct ksmbd_work *iter;
 	struct list_head *command_list;
+	bool wake_ipc = false;
 
 	if (work->next_smb2_rcv_hdr_off)
 		hdr = ksmbd_resp_buf_next(work);
@@ -11129,9 +11837,12 @@ int smb2_cancel(struct ksmbd_work *work)
 				    le16_to_cpu(iter->req_cmd));
 			if (iter->cancel_fn)
 				iter->cancel_fn(iter->cancel_argv);
+			wake_ipc = READ_ONCE(iter->ipc_waiting);
 			break;
 		}
 		spin_unlock(&conn->request_lock);
+		if (wake_ipc)
+			ksmbd_conn_wake_ipc(conn);
 	}
 
 	/* For SMB2_CANCEL command itself send no response*/

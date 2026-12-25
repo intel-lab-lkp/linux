@@ -821,10 +821,15 @@ static int __init ksmbd_server_init(void)
 {
 	int ret;
 
+	/* The kill_server attribute can reset the daemon as soon as it appears. */
+	ret = percpu_init_rwsem(&ksmbd_ipc_daemon_lock);
+	if (ret)
+		return ret;
+
 	ret = class_register(&ksmbd_control_class);
 	if (ret) {
 		pr_err("Unable to register ksmbd-control class\n");
-		return ret;
+		goto err_daemon_lock;
 	}
 
 	ret = ksmbd_proc_init();
@@ -898,6 +903,8 @@ err_proc_cleanup:
 	ksmbd_proc_cleanup();
 err_unregister:
 	class_unregister(&ksmbd_control_class);
+err_daemon_lock:
+	percpu_free_rwsem(&ksmbd_ipc_daemon_lock);
 
 	return ret;
 }
@@ -916,6 +923,7 @@ static void __exit ksmbd_server_exit(void)
 	 */
 	ksmbd_conn_wq_destroy();
 	ksmbd_release_inode_hash();
+	percpu_free_rwsem(&ksmbd_ipc_daemon_lock);
 }
 
 MODULE_AUTHOR("Namjae Jeon <linkinjeon@kernel.org>");
