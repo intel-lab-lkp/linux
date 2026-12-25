@@ -1415,10 +1415,14 @@ static int ucsi_check_connection(struct ucsi_connector *con)
 	if (UCSI_CONSTAT(con, CONNECTED)) {
 		if (prev_state)
 			return 0;
+		if (con->ucsi->ops->connector_status)
+			con->ucsi->ops->connector_status(con);
 		ucsi_register_partner(con);
 		ucsi_pwr_opmode_change(con);
 		ucsi_partner_change(con);
 	} else {
+		if (con->ucsi->ops->connector_status)
+			con->ucsi->ops->connector_status(con);
 		ucsi_partner_change(con);
 		ucsi_port_psy_changed(con);
 		ucsi_unregister_partner(con);
@@ -2031,7 +2035,9 @@ static void ucsi_unregister_port(struct ucsi_connector *con)
 
 	if (con->wq) {
 		mutex_lock(&con->lock);
-		clear_bit(UCSI_CONSTAT_CONNECTED.offset, con->status);
+		if (test_and_clear_bit(UCSI_CONSTAT_CONNECTED.offset, con->status) &&
+		    con->ucsi->ops->connector_status)
+			con->ucsi->ops->connector_status(con);
 		ucsi_unregister_partner(con);
 		/*
 		 * queue delayed items immediately so they can execute

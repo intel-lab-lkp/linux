@@ -200,6 +200,11 @@ static void gaokun_ucsi_connector_status(struct ucsi_connector *con)
 	struct gaokun_ucsi *uec = ucsi_get_drvdata(con->ucsi);
 	int idx;
 
+	if (!UCSI_CONSTAT(con, CONNECTED)) {
+		typec_set_orientation(con->port, TYPEC_ORIENTATION_NONE);
+		return;
+	}
+
 	idx = con->num - 1;
 	if (con->num > uec->num_ports) {
 		dev_warn(uec->dev, "set orientation out of range: con%d\n", idx);
