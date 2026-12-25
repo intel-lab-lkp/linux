@@ -161,6 +161,11 @@ static unsigned long rxe_odp_iova_to_page_offset(struct ib_umem_odp *umem_odp, u
 	return iova & (BIT(umem_odp->page_shift) - 1);
 }
 
+static u64 rxe_odp_iova_to_va(struct rxe_mr *mr, u64 iova)
+{
+	return mr->umem->address + (iova - mr->ibmr.iova);
+}
+
 static int rxe_odp_map_range_and_lock(struct rxe_mr *mr, u64 iova,
 				      unsigned int length, u32 flags)
 {
@@ -257,6 +262,7 @@ int rxe_odp_mr_copy(struct rxe_mr *mr, u64 iova, void *addr,
 		return -EINVAL;
 	}
 
+	iova = rxe_odp_iova_to_va(mr, iova);
 	err = rxe_odp_map_range_and_lock(mr, iova, length, flags);
 	if (err)
 		return err;
@@ -291,6 +297,7 @@ static enum resp_states rxe_odp_do_atomic_op(struct rxe_mr *mr, u64 iova,
 		return RESPST_ERR_RKEY_VIOLATION;
 	}
 
+	iova = rxe_odp_iova_to_va(mr, iova);
 	page_offset = rxe_odp_iova_to_page_offset(umem_odp, iova);
 	if (unlikely(page_offset & 0x7)) {
 		rxe_dbg_mr(mr, "iova not aligned\n");
@@ -325,8 +332,8 @@ enum resp_states rxe_odp_atomic_op(struct rxe_mr *mr, u64 iova, int opcode,
 	struct ib_umem_odp *umem_odp = to_ib_umem_odp(mr->umem);
 	int err;
 
-	err = rxe_odp_map_range_and_lock(mr, iova, sizeof(char),
-					 RXE_PAGEFAULT_DEFAULT);
+	err = rxe_odp_map_range_and_lock(mr, rxe_odp_iova_to_va(mr, iova),
+					 sizeof(char), RXE_PAGEFAULT_DEFAULT);
 	if (err < 0)
 		return RESPST_ERR_RKEY_VIOLATION;
 
@@ -347,6 +354,8 @@ int rxe_odp_flush_pmem_iova(struct rxe_mr *mr, u64 iova,
 	unsigned int bytes;
 	int err;
 	u8 *va;
+
+	iova = rxe_odp_iova_to_va(mr, iova);
 
 	/* A flush never modifies memory; read-only access suffices. */
 	err = rxe_odp_map_range_and_lock(mr, iova, length,
@@ -392,6 +401,7 @@ enum resp_states rxe_odp_do_atomic_write(struct rxe_mr *mr, u64 iova, u64 value)
 		return RESPST_ERR_RKEY_VIOLATION;
 	}
 
+	iova = rxe_odp_iova_to_va(mr, iova);
 	err = rxe_odp_map_range_and_lock(mr, iova, sizeof(value),
 					 RXE_PAGEFAULT_DEFAULT);
 	if (err)
@@ -443,9 +453,16 @@ static void rxe_ib_prefetch_mr_work(struct work_struct *w)
 	WARN_ON(!work->num_sge);
 	for (i = 0; i < work->num_sge; ++i) {
 		struct ib_umem_odp *umem_odp;
+		u64 user_va;
 
+		if (mr_check_range(work->frags[i].mr, work->frags[i].io_virt,
+				   work->frags[i].length))
+			goto deref;
+
+		user_va = rxe_odp_iova_to_va(work->frags[i].mr,
+					     work->frags[i].io_virt);
 		ret = rxe_odp_do_pagefault_and_lock(work->frags[i].mr,
-						    work->frags[i].io_virt,
+						    user_va,
 						    work->frags[i].length,
 						    work->pf_flags);
 		if (ret < 0) {
@@ -493,8 +510,14 @@ static int rxe_ib_prefetch_sg_list(struct ib_pd *ibpd,
 			return -EPERM;
 		}
 
+		if (mr_check_range(mr, sg_list[i].addr, sg_list[i].length)) {
+			rxe_put(mr);
+			return -EFAULT;
+		}
+
 		ret = rxe_odp_do_pagefault_and_lock(
-			mr, sg_list[i].addr, sg_list[i].length, pf_flags);
+			mr, rxe_odp_iova_to_va(mr, sg_list[i].addr),
+			sg_list[i].length, pf_flags);
 		if (ret < 0) {
 			rxe_dbg_mr(mr, "failed to prefetch the mr\n");
 			rxe_put(mr);
