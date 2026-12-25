@@ -1009,8 +1009,11 @@ void sta_set_rate_info_tx(const struct ieee80211_tx_rate *rate,
 		rinfo->nss = ieee80211_rate_get_vht_nss(rate);
 	} else {
 		WARN_ON_ONCE(sband && !sband->bitrates);
-		if (sband && sband->bitrates)
+		if (sband && sband->bitrates &&
+		    rate->idx >= 0 && rate->idx < sband->n_bitrates)
 			rinfo->legacy = sband->bitrates[rate->idx].bitrate;
+		else
+			rinfo->legacy = 0;
 	}
 	if (rate->flags & IEEE80211_TX_RC_40_MHZ_WIDTH)
 		rinfo->bw = RATE_INFO_BW_40;

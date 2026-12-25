@@ -302,8 +302,9 @@ ieee80211_add_tx_radiotap_header(struct ieee80211_local *local,
 		struct ieee80211_supported_band *sband;
 
 		sband = local->hw.wiphy->bands[info->band];
-		legacy_rate =
-			sband->bitrates[info->status.rates[0].idx].bitrate;
+		if (sband && info->status.rates[0].idx < sband->n_bitrates)
+			legacy_rate =
+				sband->bitrates[info->status.rates[0].idx].bitrate;
 	}
 
 	if (legacy_rate) {
@@ -1180,8 +1181,31 @@ static bool ieee80211_tx_status_rate_info_valid(const struct rate_info *rate)
 	return true;
 }
 
+static int
+ieee80211_tx_status_max_bitrates(struct ieee80211_local *local,
+				 const struct ieee80211_tx_status *status)
+{
+	const struct ieee80211_tx_info *info = status->info;
+	struct wiphy *wiphy = local->hw.wiphy;
+	enum nl80211_band band;
+	int max_bitrates = 0;
+
+	if (!(status->sta && status->sta->valid_links) &&
+	    info->band < NUM_NL80211_BANDS && wiphy->bands[info->band])
+		return wiphy->bands[info->band]->n_bitrates;
+
+	for (band = 0; band < NUM_NL80211_BANDS; band++) {
+		if (wiphy->bands[band])
+			max_bitrates = max(max_bitrates,
+					   wiphy->bands[band]->n_bitrates);
+	}
+
+	return max_bitrates;
+}
+
 static bool
-ieee80211_tx_status_tx_rate_valid(const struct ieee80211_tx_rate *rate)
+ieee80211_tx_status_tx_rate_valid(const struct ieee80211_tx_rate *rate,
+				  int max_bitrates)
 {
 	if (rate->flags & IEEE80211_TX_RC_MCS)
 		return rate->idx < 32;
@@ -1189,7 +1213,7 @@ ieee80211_tx_status_tx_rate_valid(const struct ieee80211_tx_rate *rate)
 	if (rate->flags & IEEE80211_TX_RC_VHT_MCS)
 		return ieee80211_rate_get_vht_mcs(rate) <= 11;
 
-	return true;
+	return rate->idx < max_bitrates;
 }
 
 /*
@@ -1199,8 +1223,10 @@ ieee80211_tx_status_tx_rate_valid(const struct ieee80211_tx_rate *rate)
  * the driver that reported it.
  */
 static void
-ieee80211_tx_status_drop_invalid_rates(struct ieee80211_tx_status *status)
+ieee80211_tx_status_drop_invalid_rates(struct ieee80211_local *local,
+				       struct ieee80211_tx_status *status)
 {
+	int max_bitrates;
 	int i;
 
 	for (i = 0; i < status->n_rates; i++) {
@@ -1216,6 +1242,7 @@ ieee80211_tx_status_drop_invalid_rates(struct ieee80211_tx_status *status)
 	if (!status->info)
 		return;
 
+	max_bitrates = ieee80211_tx_status_max_bitrates(local, status);
 	for (i = 0; i < IEEE80211_TX_MAX_RATES; i++) {
 		struct ieee80211_tx_rate *rate;
 
@@ -1223,7 +1250,7 @@ ieee80211_tx_status_drop_invalid_rates(struct ieee80211_tx_status *status)
 		if (rate->idx < 0)
 			break;
 
-		if (ieee80211_tx_status_tx_rate_valid(rate))
+		if (ieee80211_tx_status_tx_rate_valid(rate, max_bitrates))
 			continue;
 
 		rate->idx = -1;
@@ -1243,7 +1270,7 @@ void ieee80211_tx_status_ext(struct ieee80211_hw *hw,
 	bool acked, noack_success, ack_signal_valid;
 	u16 tx_time_est;
 
-	ieee80211_tx_status_drop_invalid_rates(status);
+	ieee80211_tx_status_drop_invalid_rates(local, status);
 
 	if (pubsta) {
 		sta = container_of(pubsta, struct sta_info, sta);
@@ -1369,7 +1396,7 @@ void ieee80211_tx_rate_update(struct ieee80211_hw *hw,
 		.sta = pubsta,
 	};
 
-	ieee80211_tx_status_drop_invalid_rates(&status);
+	ieee80211_tx_status_drop_invalid_rates(local, &status);
 	rate_control_tx_status(local, &status);
 
 	if (ieee80211_hw_check(&local->hw, HAS_RATE_CONTROL))
