@@ -593,7 +593,7 @@ enum hp_wireless2_bits {
  * GBCO returns literal status values in bits 7:0.
  */
 #define HPWMI_CHARGE_MODE_MASK			GENMASK(15, 8)
-#define HPWMI_CHARGE_MODE_AUTO			0x00
+#define HPWMI_CHARGE_MODE_AUTO			0x04
 #define HPWMI_CHARGE_MODE_FORCE_DISCHARGE	0x02
 #define HPWMI_CHARGE_MODE_INHIBIT		0x05
 
@@ -713,6 +713,13 @@ static const struct dmi_system_id hp_wmi_charge_control_quirks[] __initconst = {
 		.matches = {
 			DMI_MATCH(DMI_BOARD_VENDOR, "HP"),
 			DMI_MATCH(DMI_BOARD_NAME, "8E3B"),
+		},
+	},
+	{
+		/* HP OmniBook X Flip 14-fm0xxx */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "HP"),
+			DMI_MATCH(DMI_BOARD_NAME, "8D9F"),
 		},
 	},
 	{}
