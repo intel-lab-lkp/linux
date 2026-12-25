@@ -11,29 +11,26 @@
 
 #include <linux/export.h>
 #include <linux/of_graph.h>
+#include <linux/phy/phy.h>
+#include <linux/platform_device.h>
 
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_bridge_connector.h>
 #include <drm/drm_device.h>
 #include <drm/drm_edid.h>
-#include <drm/drm_encoder.h>
 #include <drm/drm_probe_helper.h>
+#include <drm/drm_encoder.h>
 
 #include "meson_registers.h"
 #include "meson_vclk.h"
 #include "meson_encoder_cvbs.h"
 
-/* HHI VDAC Registers */
-#define HHI_VDAC_CNTL0		0x2F4 /* 0xbd offset in data sheet */
-#define HHI_VDAC_CNTL0_G12A	0x2EC /* 0xbd offset in data sheet */
-#define HHI_VDAC_CNTL1		0x2F8 /* 0xbe offset in data sheet */
-#define HHI_VDAC_CNTL1_G12A	0x2F0 /* 0xbe offset in data sheet */
-
 struct meson_encoder_cvbs {
 	struct drm_encoder	encoder;
 	struct drm_bridge	bridge;
 	struct meson_drm	*priv;
+	struct phy		*phy;
 };
 
 #define bridge_to_meson_encoder_cvbs(x) \
@@ -87,9 +84,40 @@ static int meson_encoder_cvbs_attach(struct drm_bridge *bridge,
 {
 	struct meson_encoder_cvbs *meson_encoder_cvbs =
 					bridge_to_meson_encoder_cvbs(bridge);
+	int ret;
 
-	return drm_bridge_attach(encoder, meson_encoder_cvbs->bridge.next_bridge,
+	if (meson_encoder_cvbs->phy) {
+		ret = phy_init(meson_encoder_cvbs->phy);
+		if (ret) {
+			dev_err(meson_encoder_cvbs->priv->dev,
+				"Failed to init CVBS PHY: %d\n", ret);
+			return ret;
+		}
+	} else {
+		dev_dbg(meson_encoder_cvbs->priv->dev, "No CVBS PHY available\n");
+	}
+
+	ret = drm_bridge_attach(encoder, meson_encoder_cvbs->bridge.next_bridge,
 				 &meson_encoder_cvbs->bridge, flags);
+	if (ret && meson_encoder_cvbs->phy)
+		phy_exit(meson_encoder_cvbs->phy);
+
+	return ret;
+}
+
+static void meson_encoder_cvbs_detach(struct drm_bridge *bridge)
+{
+	struct meson_encoder_cvbs *meson_encoder_cvbs =
+					bridge_to_meson_encoder_cvbs(bridge);
+	int ret;
+
+	if (!meson_encoder_cvbs->phy)
+		return;
+
+	ret = phy_exit(meson_encoder_cvbs->phy);
+	if (ret)
+		dev_warn(meson_encoder_cvbs->priv->dev,
+			"Failed to exit the CVBS DAC\n");
 }
 
 static int meson_encoder_cvbs_get_modes(struct drm_bridge *bridge,
@@ -141,6 +169,7 @@ static int meson_encoder_cvbs_atomic_check(struct drm_bridge *bridge,
 static void meson_encoder_cvbs_atomic_enable(struct drm_bridge *bridge,
 					     struct drm_atomic_commit *state)
 {
+	int ret;
 	struct meson_encoder_cvbs *encoder_cvbs = bridge_to_meson_encoder_cvbs(bridge);
 	struct meson_drm *priv = encoder_cvbs->priv;
 	const struct meson_cvbs_mode *meson_mode;
@@ -176,34 +205,22 @@ static void meson_encoder_cvbs_atomic_enable(struct drm_bridge *bridge,
 	writel_bits_relaxed(VENC_VDAC_SEL_ATV_DMD, 0,
 			    priv->io_base + _REG(VENC_VDAC_DACSEL0));
 
-	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXBB)) {
-		regmap_write(priv->hhi, HHI_VDAC_CNTL0, 1);
-		regmap_write(priv->hhi, HHI_VDAC_CNTL1, 0);
-	} else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
-		 meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL)) {
-		regmap_write(priv->hhi, HHI_VDAC_CNTL0, 0xf0001);
-		regmap_write(priv->hhi, HHI_VDAC_CNTL1, 0);
-	} else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
-		regmap_write(priv->hhi, HHI_VDAC_CNTL0_G12A, 0x906001);
-		regmap_write(priv->hhi, HHI_VDAC_CNTL1_G12A, 0);
+	if (encoder_cvbs->phy) {
+		ret = phy_power_on(encoder_cvbs->phy);
+		if (ret)
+			dev_err(encoder_cvbs->priv->dev,
+				"Failed to power on CVBS PHY: %d\n", ret);
 	}
 }
 
 static void meson_encoder_cvbs_atomic_disable(struct drm_bridge *bridge,
 					      struct drm_atomic_commit *state)
 {
-	struct meson_encoder_cvbs *meson_encoder_cvbs =
-					bridge_to_meson_encoder_cvbs(bridge);
-	struct meson_drm *priv = meson_encoder_cvbs->priv;
+	struct meson_encoder_cvbs *encoder_cvbs = bridge_to_meson_encoder_cvbs(bridge);
 
 	/* Disable CVBS VDAC */
-	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
-		regmap_write(priv->hhi, HHI_VDAC_CNTL0_G12A, 0);
-		regmap_write(priv->hhi, HHI_VDAC_CNTL1_G12A, 0);
-	} else {
-		regmap_write(priv->hhi, HHI_VDAC_CNTL0, 0);
-		regmap_write(priv->hhi, HHI_VDAC_CNTL1, 8);
-	}
+	if (encoder_cvbs->phy)
+		phy_power_off(encoder_cvbs->phy);
 
 	writel_relaxed(0, priv->io_base + _REG(ENCI_VIDEO_EN));
 	priv->venc.current_mode = MESON_VENC_MODE_NONE;
@@ -211,6 +228,7 @@ static void meson_encoder_cvbs_atomic_disable(struct drm_bridge *bridge,
 
 static const struct drm_bridge_funcs meson_encoder_cvbs_bridge_funcs = {
 	.attach = meson_encoder_cvbs_attach,
+	.detach = meson_encoder_cvbs_detach,
 	.mode_valid = meson_encoder_cvbs_mode_valid,
 	.get_modes = meson_encoder_cvbs_get_modes,
 	.atomic_enable = meson_encoder_cvbs_atomic_enable,
@@ -220,6 +238,104 @@ static const struct drm_bridge_funcs meson_encoder_cvbs_bridge_funcs = {
 	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
 	.atomic_create_state = drm_atomic_helper_bridge_create_state,
 };
+
+struct meson_encoder_cvbs_pdev_ctx {
+	struct platform_device *pdev;
+	struct phy *phy;
+};
+
+static void meson_encoder_cvbs_phy_release(void *data)
+{
+	struct meson_encoder_cvbs_pdev_ctx *ctx = data;
+
+	if (ctx->pdev)
+		platform_device_unregister(ctx->pdev);
+
+	if (ctx->phy)
+		module_put(ctx->phy->ops->owner);
+
+	kfree(ctx);
+}
+
+static struct phy *meson_encoder_cvbs_get_pdev_phy(struct device *dev,
+						   const char *phy_name)
+{
+	int ret;
+	struct phy *phy;
+	struct platform_device *pdev;
+	struct meson_encoder_cvbs_pdev_ctx *ctx;
+
+	ctx = kzalloc_obj(*ctx, GFP_KERNEL);
+	if (!ctx)
+		return ERR_PTR(-ENOMEM);
+
+	ret = devm_add_action_or_reset(dev, meson_encoder_cvbs_phy_release, ctx);
+	if (ret)
+		return ERR_PTR(ret);
+
+	pdev = platform_device_register_simple(phy_name, PLATFORM_DEVID_NONE, NULL, 0);
+	if (IS_ERR(pdev))
+		return ERR_CAST(pdev);
+	ctx->pdev = pdev;
+
+	phy = platform_get_drvdata(pdev);
+	if (!phy)
+		return ERR_PTR(-EPROBE_DEFER);
+
+	/*
+	 * platform_get_drvdata() does not bump the module reference
+	 * count like devm_phy_get() does, so do it manually here.
+	 */
+	if (!try_module_get(phy->ops->owner))
+		return ERR_PTR(-ENODEV);
+	ctx->phy = phy;
+
+	return phy;
+}
+
+static const char *meson_encoder_cvbs_get_pdev_phy_name(enum vpu_compatible compat)
+{
+	switch (compat) {
+	case VPU_COMPATIBLE_GXBB:
+		return "meson-gxbb-cvbs-dac";
+	case VPU_COMPATIBLE_GXL:
+	case VPU_COMPATIBLE_GXM:
+		return "meson-gxl-cvbs-dac";
+	case VPU_COMPATIBLE_G12A:
+		return "meson-g12a-cvbs-dac";
+	default:
+		return NULL;
+	}
+}
+
+static int meson_encoder_cvbs_get_phy(struct meson_encoder_cvbs *encoder_cvbs)
+{
+	const char *phy_name;
+	struct meson_drm *priv = encoder_cvbs->priv;
+
+	encoder_cvbs->phy = devm_phy_optional_get(priv->dev, "cvbs-dac");
+	if (IS_ERR(encoder_cvbs->phy))
+		return PTR_ERR(encoder_cvbs->phy);
+	if (encoder_cvbs->phy)
+		return 0;
+
+	phy_name = meson_encoder_cvbs_get_pdev_phy_name(priv->compat);
+	if (!phy_name) {
+		dev_info(priv->dev, "CVBS DAC PHY not supported, CVBS disabled\n");
+		return 0;
+	}
+
+	encoder_cvbs->phy = meson_encoder_cvbs_get_pdev_phy(priv->dev, phy_name);
+	if (IS_ERR(encoder_cvbs->phy)) {
+		if (PTR_ERR(encoder_cvbs->phy) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+
+		dev_warn(priv->dev, "CVBS DAC PHY unavailable, CVBS disabled\n");
+		encoder_cvbs->phy = NULL;
+	}
+
+	return 0;
+}
 
 static const struct drm_encoder_funcs meson_encoder_cvbs_funcs = {
 	.destroy = drm_encoder_cleanup,
@@ -263,6 +379,11 @@ int meson_encoder_cvbs_probe(struct meson_drm *priv)
 
 	meson_encoder_cvbs->priv = priv;
 
+	/* CVBS Connector DAC PHY */
+	ret = meson_encoder_cvbs_get_phy(meson_encoder_cvbs);
+	if (ret)
+		return dev_err_probe(priv->dev, ret, "Failed to get CVBS DAC PHY\n");
+
 	/* Encoder */
 	ret = drm_encoder_init(priv->drm, &meson_encoder_cvbs->encoder,
 			       &meson_encoder_cvbs_funcs,
@@ -301,3 +422,5 @@ void meson_encoder_cvbs_remove(struct meson_drm *priv)
 		drm_bridge_remove(&meson_encoder_cvbs->bridge);
 	}
 }
+
+MODULE_SOFTDEP("pre: phy-meson-cvbs-dac");
