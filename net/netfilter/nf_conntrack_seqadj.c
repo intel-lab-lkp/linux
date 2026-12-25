@@ -187,14 +187,22 @@ int nf_ct_seq_adjust(struct sk_buff *skb,
 		     struct nf_conn *ct, enum ip_conntrack_info ctinfo,
 		     unsigned int protoff)
 {
+	struct nf_conn_seqadj *seqadj;
+	struct nf_conntrack_tuple tuple;
 	enum ip_conntrack_dir dir = CTINFO2DIR(ctinfo);
-	struct tcphdr *tcph;
-	__be32 newseq, newack;
-	s32 seqoff, ackoff;
-	struct nf_conn_seqadj *seqadj = nfct_seqadj(ct);
 	struct nf_ct_seqadj *this_way, *other_way;
+	__be32 newseq, newack;
+	struct tcphdr *tcph;
+	s32 seqoff, ackoff;
 	int res = 1;
 
+	if (nf_ct_protonum(ct) != IPPROTO_TCP ||
+	    !nf_ct_get_tuplepr(skb, skb_network_offset(skb),
+			       nf_ct_l3num(ct), nf_ct_net(ct), &tuple) ||
+	    tuple.dst.protonum != IPPROTO_TCP)
+		return 1;
+
+	seqadj = nfct_seqadj(ct);
 	if (!seqadj)
 		return 0;
 

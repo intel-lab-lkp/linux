@@ -2081,9 +2081,13 @@ static int
 ctnetlink_change_seq_adj(struct nf_conn *ct,
 			 const struct nlattr * const cda[])
 {
-	struct nf_conn_seqadj *seqadj = nfct_seqadj(ct);
+	struct nf_conn_seqadj *seqadj;
 	int ret = 0;
 
+	if (nf_ct_protonum(ct) != IPPROTO_TCP)
+		return -EOPNOTSUPP;
+
+	seqadj = nfct_seqadj(ct);
 	if (!seqadj)
 		return 0;
 
