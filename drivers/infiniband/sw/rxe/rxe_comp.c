@@ -293,7 +293,7 @@ static inline enum comp_state check_ack(struct rxe_qp *qp,
 	case -1:
 		/* Will catch all *_ONLY cases. */
 		if (!(mask & RXE_START_MASK))
-			return COMPST_ERROR;
+			return COMPST_ERROR_RETRY;
 
 		break;
 
