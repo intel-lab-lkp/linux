@@ -1860,6 +1860,13 @@ static int tc_edp_bridge_attach(struct drm_bridge *bridge,
 		DRM_BUS_FLAG_DE_HIGH |
 		DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE |
 		DRM_BUS_FLAG_SYNC_DRIVE_NEGEDGE;
+
+	ret = drm_bridge_chain_connector_init(tc->bridge.encoder, &tc->connector);
+	if (ret) {
+		drm_connector_cleanup(&tc->connector);
+		goto aux_unregister;
+	}
+
 	drm_connector_attach_encoder(&tc->connector, tc->bridge.encoder);
 
 	return 0;
