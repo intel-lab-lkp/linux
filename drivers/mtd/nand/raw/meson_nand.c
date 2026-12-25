@@ -1412,6 +1412,11 @@ meson_nfc_nand_chip_init(struct device *dev,
 			return ret;
 		}
 
+		if (tmp >= MAX_CE_NUM) {
+			dev_err(dev, "invalid CS %u\n", tmp);
+			return -EINVAL;
+		}
+
 		if (test_and_set_bit(tmp, &nfc->assigned_cs)) {
 			dev_err(dev, "CS %d already assigned\n", tmp);
 			return -EINVAL;
