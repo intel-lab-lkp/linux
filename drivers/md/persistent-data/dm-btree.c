@@ -498,6 +498,76 @@ out:
 }
 EXPORT_SYMBOL_GPL(dm_btree_lookup_next);
 
+static int find_next_absent_single(struct dm_btree_info *info, dm_block_t root,
+				   uint64_t key, uint64_t end, uint64_t *rkey)
+{
+	struct dm_block *node;
+	struct btree_node *n;
+	uint32_t nr_entries;
+	int r, i;
+
+	r = bn_read_lock(info, root, &node);
+	if (r)
+		return r;
+
+	n = dm_block_data(node);
+	nr_entries = le32_to_cpu(n->header.nr_entries);
+	i = lower_bound(n, key);
+
+	if (le32_to_cpu(n->header.flags) & INTERNAL_NODE) {
+		/* keys[i] is at most the lowest key in child i */
+		for (i = max(i, 0); i < nr_entries; i++) {
+			r = find_next_absent_single(info, value64(n, i), key,
+						    end, &key);
+			if (r || key >= end || i + 1 == nr_entries ||
+			    key < le64_to_cpu(n->keys[i + 1]))
+				break;
+		}
+	} else if (i >= 0 && le64_to_cpu(n->keys[i]) == key) {
+		while (i + 1 < nr_entries &&
+		       le64_to_cpu(n->keys[i + 1]) == key + 1) {
+			i++;
+			key++;
+		}
+		key++;
+	}
+
+	*rkey = key;
+	dm_tm_unlock(info->tm, node);
+	return r;
+}
+
+int dm_btree_find_next_absent(struct dm_btree_info *info, dm_block_t root,
+			      uint64_t *keys, uint64_t end, uint64_t *rkey)
+{
+	unsigned int level;
+	int r = 0;
+	__le64 internal_value_le;
+	struct ro_spine spine;
+
+	init_ro_spine(&spine, info);
+	for (level = 0; level < info->levels - 1u; level++) {
+		r = btree_lookup_raw(&spine, root, keys[level],
+				     lower_bound, rkey,
+				     &internal_value_le, sizeof(uint64_t));
+		if (r == -ENODATA || (!r && *rkey != keys[level])) {
+			*rkey = keys[info->levels - 1];
+			r = 0;
+			goto out;
+		}
+		if (r)
+			goto out;
+
+		root = le64_to_cpu(internal_value_le);
+	}
+
+	r = find_next_absent_single(info, root, keys[level], end, rkey);
+out:
+	exit_ro_spine(&spine);
+	return r;
+}
+EXPORT_SYMBOL_GPL(dm_btree_find_next_absent);
+
 /*----------------------------------------------------------------*/
 
 /*
