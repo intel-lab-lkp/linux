@@ -3572,17 +3572,19 @@ fail_ctrl:
 	nvme_uninit_ctrl(&ctrl->ctrl);
 
 out_put_ctrl:
-	/* Remove core ctrl ref. */
-	nvme_put_ctrl(&ctrl->ctrl);
-
 	/* as we're past the point where we transition to the ref
 	 * counting teardown path, if we return a bad pointer here,
 	 * the calling routine, thinking it's prior to the
 	 * transition, will do an rport put. Since the teardown
 	 * path also does a rport put, we do an extra get here to
-	 * so proper order/teardown happens.
+	 * so proper order/teardown happens. Take it before the
+	 * nvme_put_ctrl() below, which can drop the rport's last
+	 * reference.
 	 */
 	nvme_fc_rport_get(rport);
+
+	/* Remove core ctrl ref. */
+	nvme_put_ctrl(&ctrl->ctrl);
 
 	return ERR_PTR(-EIO);
 }
