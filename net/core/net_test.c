@@ -4,8 +4,136 @@
 
 /* GSO */
 
+#include <linux/highmem.h>
+#include <linux/if_ether.h>
+#include <linux/ipv6.h>
 #include <linux/skbuff.h>
+#include <linux/slab.h>
+#include <linux/udp.h>
 #include <net/gso.h>
+#include <net/ipv6.h>
+
+#define NET_TEST_IPV6_EXT_HDR_LEN 8
+
+static struct sk_buff *net_test_ipv6_checksum_skb(unsigned int nr_ext,
+						  unsigned int linear_len)
+{
+	struct ipv6_opt_hdr *exthdr;
+	struct ipv6hdr *ip6h;
+	struct ethhdr *eth;
+	struct sk_buff *skb;
+	struct udphdr *uh;
+	unsigned int net_len, frame_len, off, frag_nr = 0;
+	u8 *packet;
+
+	net_len = sizeof(*ip6h) + nr_ext * NET_TEST_IPV6_EXT_HDR_LEN +
+		  sizeof(*uh);
+	frame_len = ETH_HLEN + net_len;
+	if (linear_len > frame_len || linear_len < ETH_HLEN + sizeof(*ip6h))
+		return NULL;
+
+	packet = kvzalloc(frame_len, GFP_KERNEL);
+	if (!packet)
+		return NULL;
+
+	eth = (struct ethhdr *)packet;
+	eth->h_proto = htons(ETH_P_IPV6);
+	ip6h = (struct ipv6hdr *)(packet + ETH_HLEN);
+	ip6h->version = 6;
+	ip6h->payload_len = htons(net_len - sizeof(*ip6h));
+	ip6h->nexthdr = nr_ext ? NEXTHDR_DEST : IPPROTO_UDP;
+	for (off = 0; off < nr_ext; off++) {
+		exthdr = (struct ipv6_opt_hdr *)(packet + ETH_HLEN +
+						 sizeof(*ip6h) +
+						 off * NET_TEST_IPV6_EXT_HDR_LEN);
+		exthdr->nexthdr = off + 1 == nr_ext ? IPPROTO_UDP : NEXTHDR_DEST;
+	}
+
+	uh = (struct udphdr *)(packet + frame_len - sizeof(*uh));
+	uh->len = htons(sizeof(*uh));
+
+	skb = alloc_skb(linear_len, GFP_KERNEL);
+	if (!skb)
+		goto out_free_packet;
+
+	skb_put_data(skb, packet, linear_len);
+	for (off = linear_len; off < frame_len; ) {
+		unsigned int frag_len = min_t(unsigned int, PAGE_SIZE,
+					      frame_len - off);
+		struct page *page = alloc_page(GFP_KERNEL);
+		void *addr;
+
+		if (!page)
+			goto out_free_skb;
+		addr = kmap_local_page(page);
+		memcpy(addr, packet + off, frag_len);
+		kunmap_local(addr);
+		skb_add_rx_frag(skb, frag_nr++, page, 0, frag_len, PAGE_SIZE);
+		off += frag_len;
+	}
+
+	skb_pull(skb, ETH_HLEN);
+	skb_reset_network_header(skb);
+	skb->protocol = htons(ETH_P_IPV6);
+	kvfree(packet);
+	return skb;
+
+out_free_skb:
+	kfree_skb(skb);
+out_free_packet:
+	kvfree(packet);
+	return NULL;
+}
+
+static void skb_checksum_setup_ipv6_ext_hdr_limit_test(struct kunit *test)
+{
+	struct sk_buff *skb;
+	unsigned int len;
+	int err;
+
+	len = sizeof(struct ipv6hdr) +
+	      IP6_MAX_EXT_HDRS_CNT * NET_TEST_IPV6_EXT_HDR_LEN +
+	      sizeof(struct udphdr);
+	skb = net_test_ipv6_checksum_skb(IP6_MAX_EXT_HDRS_CNT,
+					 ETH_HLEN + len);
+	KUNIT_ASSERT_NOT_NULL(test, skb);
+	err = skb_checksum_setup(skb, false);
+	KUNIT_EXPECT_EQ(test, err, 0);
+	KUNIT_EXPECT_EQ(test, skb_transport_offset(skb),
+			len - sizeof(struct udphdr));
+	kfree_skb(skb);
+
+	skb = net_test_ipv6_checksum_skb(IP6_MAX_EXT_HDRS_CNT + 1,
+					 ETH_HLEN + len +
+					 NET_TEST_IPV6_EXT_HDR_LEN);
+	KUNIT_ASSERT_NOT_NULL(test, skb);
+	err = skb_checksum_setup(skb, false);
+	KUNIT_EXPECT_EQ(test, err, -EPROTO);
+	kfree_skb(skb);
+}
+
+static void skb_checksum_setup_ipv6_long_nonlinear_test(struct kunit *test)
+{
+	const unsigned int nr_ext = 8184;
+	const unsigned int frame_len = ETH_HLEN + sizeof(struct ipv6hdr) +
+			nr_ext * NET_TEST_IPV6_EXT_HDR_LEN + sizeof(struct udphdr);
+	const unsigned int linear_len = ETH_HLEN + sizeof(struct ipv6hdr);
+	struct sk_buff *skb;
+	unsigned int linear_limit;
+
+	KUNIT_ASSERT_EQ(test, frame_len, 65534U);
+	skb = net_test_ipv6_checksum_skb(nr_ext, linear_len);
+	KUNIT_ASSERT_NOT_NULL(test, skb);
+	KUNIT_EXPECT_EQ(test, skb->len, frame_len - ETH_HLEN);
+	KUNIT_EXPECT_TRUE(test, skb_is_nonlinear(skb));
+	KUNIT_EXPECT_EQ(test, skb_checksum_setup(skb, false), -EPROTO);
+	linear_limit = sizeof(struct ipv6hdr) +
+		       (IP6_MAX_EXT_HDRS_CNT + 1) *
+		       NET_TEST_IPV6_EXT_HDR_LEN +
+		       sizeof(struct ipv6_opt_hdr);
+	KUNIT_EXPECT_LE(test, skb_headlen(skb), linear_limit);
+	kfree_skb(skb);
+}
 
 static const char hdr[] = "abcdefgh";
 #define GSO_TEST_SIZE 1000
@@ -1930,6 +2058,8 @@ static void alloc_skb_with_frags_test_tail(struct kunit *test)
 
 static struct kunit_case net_test_cases[] = {
 	KUNIT_CASE(alloc_skb_with_frags_test_tail),
+	KUNIT_CASE(skb_checksum_setup_ipv6_ext_hdr_limit_test),
+	KUNIT_CASE(skb_checksum_setup_ipv6_long_nonlinear_test),
 	KUNIT_CASE_PARAM(gso_test_func, gso_test_gen_params),
 	KUNIT_CASE_PARAM(ip_tunnel_flags_test_run,
 			 ip_tunnel_flags_test_gen_params),
