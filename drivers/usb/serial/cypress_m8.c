@@ -690,6 +690,7 @@ static void cypress_send(struct usb_serial_port *port)
 	struct cypress_private *priv = usb_get_serial_port_data(port);
 	struct device *dev = &port->dev;
 	unsigned long flags;
+	int cmd_ctrl;
 
 	if (!priv->comm_is_ok)
 		return;
@@ -703,6 +704,7 @@ static void cypress_send(struct usb_serial_port *port)
 		spin_unlock_irqrestore(&priv->lock, flags);
 		return;
 	}
+	priv->write_urb_in_use = 1;
 	spin_unlock_irqrestore(&priv->lock, flags);
 
 	/* clear buffer */
@@ -727,7 +729,8 @@ static void cypress_send(struct usb_serial_port *port)
 	if (priv->line_control & CONTROL_RESET)
 		priv->line_control &= ~CONTROL_RESET;
 
-	if (priv->cmd_ctrl) {
+	cmd_ctrl = priv->cmd_ctrl;
+	if (cmd_ctrl) {
 		priv->cmd_count++;
 		dev_dbg(dev, "%s - line control command being issued\n", __func__);
 		spin_unlock_irqrestore(&priv->lock, flags);
@@ -739,8 +742,12 @@ static void cypress_send(struct usb_serial_port *port)
 					&port->interrupt_out_buffer[offset],
 					port->interrupt_out_size - offset,
 					&priv->lock);
-	if (count == 0)
+	if (count == 0) {
+		spin_lock_irqsave(&priv->lock, flags);
+		priv->write_urb_in_use = 0;
+		spin_unlock_irqrestore(&priv->lock, flags);
 		return;
+	}
 
 	switch (priv->pkt_fmt) {
 	default:
@@ -754,11 +761,7 @@ static void cypress_send(struct usb_serial_port *port)
 	dev_dbg(dev, "%s - count is %d\n", __func__, count);
 
 send:
-	spin_lock_irqsave(&priv->lock, flags);
-	priv->write_urb_in_use = 1;
-	spin_unlock_irqrestore(&priv->lock, flags);
-
-	if (priv->cmd_ctrl)
+	if (cmd_ctrl)
 		actual_size = 1;
 	else
 		actual_size = count +
@@ -781,7 +784,7 @@ send:
 	}
 
 	spin_lock_irqsave(&priv->lock, flags);
-	if (priv->cmd_ctrl)
+	if (cmd_ctrl)
 		priv->cmd_ctrl = 0;
 
 	/* do not count the line control and size bytes */
@@ -949,13 +952,13 @@ static void cypress_set_termios(struct tty_struct *tty,
 	} /* CT_CYPHIDCOM: Application should handle this for device */
 
 	linechange = (priv->line_control != oldlines);
+	if (linechange)
+		priv->cmd_ctrl = 1;
 	spin_unlock_irqrestore(&priv->lock, flags);
 
 	/* if necessary, set lines */
-	if (linechange) {
-		priv->cmd_ctrl = 1;
+	if (linechange)
 		cypress_write(tty, port, NULL, 0);
-	}
 } /* cypress_set_termios */
 
 
