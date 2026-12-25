@@ -99,17 +99,23 @@ void ubh_mark_buffer_dirty (struct ufs_buffer_head * ubh)
 		mark_buffer_dirty (ubh->bh[i]);
 }
 
-void ubh_sync_block(struct ufs_buffer_head *ubh)
+int ubh_sync_block(struct ufs_buffer_head *ubh)
 {
+	int err = 0;
+
 	if (ubh) {
 		unsigned i;
 
 		for (i = 0; i < ubh->count; i++)
 			write_dirty_buffer(ubh->bh[i], 0);
 
-		for (i = 0; i < ubh->count; i++)
+		for (i = 0; i < ubh->count; i++) {
 			wait_on_buffer(ubh->bh[i]);
+			if (buffer_write_io_error(ubh->bh[i]))
+				err = -EIO;
+		}
 	}
+	return err;
 }
 
 void ubh_bforget (struct ufs_buffer_head * ubh)

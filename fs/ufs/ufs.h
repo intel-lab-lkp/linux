@@ -26,6 +26,9 @@ struct ufs_sb_info {
 	unsigned short s_cg_loaded;
 	unsigned s_flavour;
 	unsigned s_on_err;
+	bool s_was_clean;	/* 44bsd: mark it clean when it gets read-only */
+	errseq_t s_bdev_wb_err;	/* 44bsd: wb_err of s_bdev at that time */
+	spinlock_t s_clean_lock; /* fs_clean, ufs_error() against a remount */
 	struct super_block *sb;
 	int work_queued; /* non-zero if the delayed work is queued */
 	struct delayed_work sync_work; /* FS sync delayed work */

@@ -62,6 +62,9 @@ static int ufs_handle_dirsync(struct inode *dir)
 	int err;
 
 	err = filemap_write_and_wait(dir->i_mapping);
+	/* A block is lost.  An fsync() can have taken the error, not wb_err. */
+	if (errseq_check(&dir->i_mapping->wb_err, 0))
+		UFS_SB(dir->i_sb)->s_was_clean = false;
 	if (!err)
 		err = sync_inode_metadata(dir, 1);
 	return err;

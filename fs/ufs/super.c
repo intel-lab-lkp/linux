@@ -269,25 +269,30 @@ static void ufs_print_cylinder_stuff(struct super_block *sb,
 
 static const struct super_operations ufs_super_ops;
 
+/*
+ * SB_RDONLY needs s_umount, see sb_set_emergency_ro(). The superblock
+ * marked bad goes out with the block device.
+ */
+static void ufs_set_bad(struct super_block *sb)
+{
+	struct ufs_sb_info *sbi = UFS_SB(sb);
+	struct ufs_super_block_first *usb1 = ubh_get_usb_first(sbi->s_uspi);
+
+	if (sb_rdonly(sb) || !sb_set_emergency_ro(sb))
+		return;
+	spin_lock(&sbi->s_clean_lock);
+	usb1->fs_clean = UFS_FSBAD;
+	spin_unlock(&sbi->s_clean_lock);
+	ubh_mark_buffer_dirty(USPI_UBH(sbi->s_uspi));
+}
+
 void ufs_error (struct super_block * sb, const char * function,
 	const char * fmt, ...)
 {
-	struct ufs_sb_private_info * uspi;
-	struct ufs_super_block_first * usb1;
 	struct va_format vaf;
 	va_list args;
 
-	uspi = UFS_SB(sb)->s_uspi;
-	usb1 = ubh_get_usb_first(uspi);
-	
-	/*
-	 * SB_RDONLY needs s_umount, see sb_set_emergency_ro(). The superblock
-	 * marked bad goes out with the block device.
-	 */
-	if (!sb_rdonly(sb) && sb_set_emergency_ro(sb)) {
-		usb1->fs_clean = UFS_FSBAD;
-		ubh_mark_buffer_dirty(USPI_UBH(uspi));
-	}
+	ufs_set_bad(sb);
 	va_start(args, fmt);
 	vaf.fmt = fmt;
 	vaf.va = &args;
@@ -308,19 +313,10 @@ void ufs_error (struct super_block * sb, const char * function,
 void ufs_panic (struct super_block * sb, const char * function,
 	const char * fmt, ...)
 {
-	struct ufs_sb_private_info * uspi;
-	struct ufs_super_block_first * usb1;
 	struct va_format vaf;
 	va_list args;
-	
-	uspi = UFS_SB(sb)->s_uspi;
-	usb1 = ubh_get_usb_first(uspi);
-	
-	/* See ufs_error(). */
-	if (!sb_rdonly(sb) && sb_set_emergency_ro(sb)) {
-		usb1->fs_clean = UFS_FSBAD;
-		ubh_mark_buffer_dirty(USPI_UBH(uspi));
-	}
+
+	ufs_set_bad(sb);
 	va_start(args, fmt);
 	vaf.fmt = fmt;
 	vaf.va = &args;
@@ -599,6 +595,75 @@ out:
 	UFSD("EXIT\n");
 }
 
+/*
+ * FreeBSD keeps fs_clean at 0 and NetBSD at 2 or 0 while a filesystem is
+ * mounted read-write, and at 1 otherwise, so that their fsck checks it after
+ * a crash.  Use 0 here.
+ */
+static int ufs_44bsd_set_active(struct super_block *sb)
+{
+	struct ufs_sb_info *sbi = UFS_SB(sb);
+	struct ufs_super_block_first *usb1 = ubh_get_usb_first(sbi->s_uspi);
+	__s8 clean = usb1->fs_clean;
+	int err;
+
+	if ((sbi->s_flags & UFS_ST_MASK) != UFS_ST_44BSD)
+		return 0;
+	/* Only errors from here on matter to ufs_44bsd_set_clean(). */
+	errseq_check_and_advance(&sb->s_bdev->bd_mapping->wb_err,
+				 &sbi->s_bdev_wb_err);
+	sbi->s_was_clean = clean == UFS_FSCLEAN;
+	usb1->fs_clean = UFS_FSACTIVE;
+	ubh_mark_buffer_dirty(USPI_UBH(sbi->s_uspi));
+	err = ubh_sync_block(USPI_UBH(sbi->s_uspi));
+	/* This has to be on the disk before anything else changes there. */
+	if (!err)
+		err = blkdev_issue_flush(sb->s_bdev);
+	if (err) {
+		pr_err("(device %s): cannot mark the filesystem active, error %d\n",
+		       sb->s_id, err);
+		usb1->fs_clean = clean;
+	}
+	return err;
+}
+
+/*
+ * Nothing here has repaired a filesystem that was not clean to begin with,
+ * so leave it to fsck.
+ */
+static void ufs_44bsd_set_clean(struct super_block *sb)
+{
+	struct ufs_sb_info *sbi = UFS_SB(sb);
+	struct ufs_super_block_first *usb1 = ubh_get_usb_first(sbi->s_uspi);
+	int err;
+
+	if ((sbi->s_flags & UFS_ST_MASK) != UFS_ST_44BSD || !sbi->s_was_clean)
+		return;
+	/*
+	 * Everything else has to be on the disk before it is called clean.
+	 * sync_blockdev() does not return an error that a sync before it has
+	 * seen.
+	 */
+	err = sync_blockdev(sb->s_bdev);
+	if (!err)
+		err = errseq_check(&sb->s_bdev->bd_mapping->wb_err,
+				   sbi->s_bdev_wb_err);
+	if (!err)
+		err = blkdev_issue_flush(sb->s_bdev);
+	if (err) {
+		pr_err("(device %s): not marking the filesystem clean, error %d\n",
+		       sb->s_id, err);
+		return;
+	}
+	/* A reader can still run into ufs_set_bad() during a remount. */
+	spin_lock(&sbi->s_clean_lock);
+	if (!sb_emergency_ro(sb))
+		usb1->fs_clean = UFS_FSCLEAN;
+	spin_unlock(&sbi->s_clean_lock);
+	ubh_mark_buffer_dirty(USPI_UBH(sbi->s_uspi));
+	ubh_sync_block(USPI_UBH(sbi->s_uspi));
+}
+
 /**
  * ufs_put_super_internal() - put on-disk intrenal structures
  * @sb: pointer to super_block structure
@@ -727,8 +792,10 @@ static void ufs_put_super(struct super_block *sb)
 	 */
 	cancel_delayed_work_sync(&sbi->sync_work);
 	/* NULL if a remount to read-only freed the cylinder groups */
-	if (sbi->s_ucg)
+	if (sbi->s_ucg) {
 		ufs_put_super_internal(sb);
+		ufs_44bsd_set_clean(sb);
+	}
 
 	ubh_brelse_uspi (sbi->s_uspi);
 	kfree (sbi->s_uspi);
@@ -795,6 +862,7 @@ static int ufs_fill_super(struct super_block *sb, struct fs_context *fc)
 	
 	mutex_init(&sbi->s_lock);
 	spin_lock_init(&sbi->work_lock);
+	spin_lock_init(&sbi->s_clean_lock);
 	INIT_DELAYED_WORK(&sbi->sync_work, delayed_sync_fs);
 
 	sbi->s_flavour = ctx->flavour;
@@ -1260,6 +1328,14 @@ magic_found:
 		ret = -ENOMEM;
 		goto failed_cg;
 	}
+	if (!sb_rdonly(sb)) {
+		ret = ufs_44bsd_set_active(sb);
+		if (ret) {
+			dput(sb->s_root);
+			sb->s_root = NULL;
+			goto failed_cg;
+		}
+	}
 
 	UFSD("EXIT\n");
 	return 0;
@@ -1322,6 +1398,9 @@ static int ufs_reconfigure(struct fs_context *fc)
 				ufs_set_fs_state(sb, usb1, usb3,
 					UFS_FSOK - fs32_to_cpu(sb, usb1->fs_time));
 			ubh_mark_buffer_dirty (USPI_UBH(uspi));
+			/* A forced remount does not wait for writers. */
+			if (!(fc->sb_flags & SB_FORCE))
+				ufs_44bsd_set_clean(sb);
 		}
 		sb->s_flags |= SB_RDONLY;
 	} else {
@@ -1333,6 +1412,8 @@ static int ufs_reconfigure(struct fs_context *fc)
 		mutex_unlock(&UFS_SB(sb)->s_lock);
 		return -EINVAL;
 #else
+		int err;
+
 		if (ufstype != UFS_MOUNT_UFSTYPE_SUN && 
 		    ufstype != UFS_MOUNT_UFSTYPE_SUNOS &&
 		    ufstype != UFS_MOUNT_UFSTYPE_44BSD &&
@@ -1346,6 +1427,12 @@ static int ufs_reconfigure(struct fs_context *fc)
 			pr_err("failed during remounting\n");
 			mutex_unlock(&UFS_SB(sb)->s_lock);
 			return -EPERM;
+		}
+		err = ufs_44bsd_set_active(sb);
+		if (err) {
+			ufs_free_cylinder_structures(sb);
+			mutex_unlock(&UFS_SB(sb)->s_lock);
+			return err;
 		}
 		sb->s_flags &= ~SB_RDONLY;
 #endif
