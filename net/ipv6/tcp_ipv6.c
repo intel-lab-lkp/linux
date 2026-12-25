@@ -1863,6 +1863,7 @@ lookup:
 		if (!drop_reason) {
 			th = (const struct tcphdr *)skb->data;
 			hdr = ipv6_hdr(skb);
+			swtstamp_resolve(skb, sk);
 			tcp_v6_fill_cb(skb, hdr, th);
 			nsk = tcp_check_req(sk, skb, req, false, &req_stolen,
 					    &drop_reason);
@@ -1930,6 +1931,7 @@ process:
 
 	th = (const struct tcphdr *)skb->data;
 	hdr = ipv6_hdr(skb);
+	swtstamp_resolve(skb, sk);
 	tcp_v6_fill_cb(skb, hdr, th);
 	TCP_SKB_CB(skb)->tcp_tw_isn = isn;
 
