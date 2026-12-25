@@ -325,6 +325,8 @@ static void ceph_invalidate_folio(struct folio *folio, size_t offset,
 			    folio_clear_dirty_for_io(folio))
 				ceph_folio_drop_dirty(inode, folio);
 		}
+		/* the cache may still be getting the bytes that are cut off */
+		folio_wait_private_2(folio); /* [DEPRECATED] */
 		return;
 	}
 

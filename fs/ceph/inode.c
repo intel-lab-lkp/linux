@@ -2459,8 +2459,12 @@ retry:
 	      ci->i_truncate_pending, to);
 	spin_unlock(&ci->i_ceph_lock);
 
-	ceph_fscache_resize(inode, to, shrank);
+	/*
+	 * This waits for folios being copied to the cache, so that they don't
+	 * get there after it was resized.
+	 */
 	truncate_pagecache(inode, to);
+	ceph_fscache_resize(inode, to, shrank);
 
 	spin_lock(&ci->i_ceph_lock);
 	if (to == ceph_get_truncate_pagecache_size(ci)) {
