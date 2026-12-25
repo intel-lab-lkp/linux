@@ -316,6 +316,7 @@ static inline enum comp_state check_ack(struct rxe_qp *qp,
 			     IB_OPCODE_RC_RDMA_READ_RESPONSE_ONLY))
 				break;
 
+			wqe->status = IB_WC_FATAL_ERR;
 			return COMPST_ERROR;
 		}
 		break;
@@ -330,8 +331,10 @@ static inline enum comp_state check_ack(struct rxe_qp *qp,
 	case IB_OPCODE_RC_RDMA_READ_RESPONSE_ONLY:
 		syn = aeth_syn(pkt);
 
-		if ((syn & AETH_TYPE_MASK) != AETH_ACK)
+		if ((syn & AETH_TYPE_MASK) != AETH_ACK) {
+			wqe->status = IB_WC_FATAL_ERR;
 			return COMPST_ERROR;
+		}
 
 		if (wqe->wr.opcode == IB_WR_ATOMIC_WRITE)
 			return COMPST_WRITE_SEND;
@@ -352,12 +355,16 @@ static inline enum comp_state check_ack(struct rxe_qp *qp,
 	case IB_OPCODE_RC_ATOMIC_ACKNOWLEDGE:
 		syn = aeth_syn(pkt);
 
-		if ((syn & AETH_TYPE_MASK) != AETH_ACK)
+		if ((syn & AETH_TYPE_MASK) != AETH_ACK) {
+			wqe->status = IB_WC_FATAL_ERR;
 			return COMPST_ERROR;
+		}
 
 		if (wqe->wr.opcode != IB_WR_ATOMIC_CMP_AND_SWP &&
-		    wqe->wr.opcode != IB_WR_ATOMIC_FETCH_AND_ADD)
+		    wqe->wr.opcode != IB_WR_ATOMIC_FETCH_AND_ADD) {
+			wqe->status = IB_WC_FATAL_ERR;
 			return COMPST_ERROR;
+		}
 		reset_retry_counters(qp);
 		return COMPST_ATOMIC;
 
@@ -408,6 +415,7 @@ static inline enum comp_state check_ack(struct rxe_qp *qp,
 			}
 
 		default:
+			wqe->status = IB_WC_FATAL_ERR;
 			return COMPST_ERROR;
 		}
 		break;
@@ -416,6 +424,7 @@ static inline enum comp_state check_ack(struct rxe_qp *qp,
 		rxe_dbg_qp(qp, "unexpected opcode\n");
 	}
 
+	wqe->status = IB_WC_FATAL_ERR;
 	return COMPST_ERROR;
 }
 
