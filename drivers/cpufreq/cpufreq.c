@@ -581,6 +581,7 @@ static ssize_t show_local_boost(struct cpufreq_policy *policy, char *buf)
 
 static int policy_set_boost(struct cpufreq_policy *policy, bool enable)
 {
+	unsigned int max_freq;
 	int ret;
 
 	lockdep_assert_held_write(&policy->rwsem);
@@ -596,7 +597,42 @@ static int policy_set_boost(struct cpufreq_policy *policy, bool enable)
 		return ret;
 	}
 
-	ret = freq_qos_update_request(&policy->boost_freq_req, policy->cpuinfo.max_freq);
+	if (cpufreq_driver->set_boost == cpufreq_boost_set_sw &&
+	    policy->freq_table) {
+		struct cpufreq_frequency_table *pos;
+		unsigned int max_base = 0, max_all = 0;
+		bool has_boost = false;
+
+		/*
+		 * cpufreq_boost_set_sw() updates cpuinfo.max_freq via
+		 * cpufreq_frequency_table_cpuinfo(), which only raises
+		 * the field to preserve driver-set values above the
+		 * table maximum.  After boost disable the field may
+		 * therefore still hold the previous boost ceiling.
+		 * Compute the correct ceiling from the table instead.
+		 */
+		cpufreq_for_each_valid_entry(pos, policy->freq_table) {
+			if (pos->flags & CPUFREQ_BOOST_FREQ)
+				has_boost = true;
+			if (pos->frequency > max_all)
+				max_all = pos->frequency;
+			if (!(pos->flags & CPUFREQ_BOOST_FREQ) &&
+			    pos->frequency > max_base)
+				max_base = pos->frequency;
+		}
+
+		if (has_boost) {
+			max_freq = enable ? max_all : max_base;
+			if (!max_freq)
+				max_freq = max_all;
+		} else {
+			max_freq = policy->cpuinfo.max_freq;
+		}
+	} else {
+		max_freq = policy->cpuinfo.max_freq;
+	}
+
+	ret = freq_qos_update_request(&policy->boost_freq_req, max_freq);
 	if (ret < 0) {
 		policy->boost_enabled = !policy->boost_enabled;
 		cpufreq_driver->set_boost(policy, policy->boost_enabled);
