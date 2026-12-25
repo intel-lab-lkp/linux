@@ -325,6 +325,9 @@ menu. The option is only shown if a suitable Rust toolchain is found (see
 above), as long as the other requirements are met. In turn, this will make
 visible the rest of options that depend on Rust.
 
+If an existing ``.config`` has ``CONFIG_MODVERSIONS=y``, ``CONFIG_RUST`` is
+hidden unless ``CONFIG_GENDWARFKSYMS=y`` is also enabled.
+
 Afterwards, go to::
 
 	Kernel hacking
