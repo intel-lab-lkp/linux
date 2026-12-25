@@ -975,8 +975,14 @@ static int tegra_i2c_init(struct tegra_i2c_dev *i2c_dev)
 	if (i2c_dev->hw->has_interface_timing_reg && tsu_thd)
 		i2c_writel(i2c_dev, tsu_thd, i2c_dev->hw->regs->interface_timing_1);
 
-	/* Write HS mode registers. These will get used only for HS mode*/
-	if (i2c_dev->hw->enable_hs_mode_support) {
+	clk_multiplier = (tlow + thigh + 2) * (non_hs_mode + 1);
+
+	/*
+	 * Write HS mode registers. These will get used only for HS mode.
+	 * On non-HS controllers bus_freq_hz is clamped to
+	 * I2C_MAX_FAST_MODE_PLUS_FREQ above.
+	 */
+	if (t->bus_freq_hz > I2C_MAX_FAST_MODE_PLUS_FREQ) {
 		tlow = i2c_dev->hw->tlow_hs_mode;
 		thigh = i2c_dev->hw->thigh_hs_mode;
 		tsu_thd = i2c_dev->hw->setup_hold_time_hs_mode;
@@ -985,9 +991,10 @@ static int tegra_i2c_init(struct tegra_i2c_dev *i2c_dev)
 			FIELD_PREP(I2C_HS_INTERFACE_TIMING_TLOW, tlow);
 		i2c_writel(i2c_dev, val, i2c_dev->hw->regs->hs_interface_timing_0);
 		i2c_writel(i2c_dev, tsu_thd, i2c_dev->hw->regs->hs_interface_timing_1);
-	}
 
-	clk_multiplier = (tlow + thigh + 2) * (non_hs_mode + 1);
+		clk_multiplier = (tlow + thigh + 2) *
+				 (i2c_dev->hw->clk_divisor_hs_mode + 1);
+	}
 
 	err = clk_set_rate(i2c_dev->div_clk,
 			   t->bus_freq_hz * clk_multiplier);
