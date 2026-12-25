@@ -933,6 +933,42 @@ static struct covered_section *section_by_index(struct covered_section *sections
 #ifndef R_LARCH_SUB64
 #define R_LARCH_SUB64		56
 #endif
+#ifndef EM_ALTERA_NIOS2
+#define EM_ALTERA_NIOS2		113
+#endif
+#ifndef R_NIOS2_BFD_RELOC_32
+#define R_NIOS2_BFD_RELOC_32	12
+#endif
+#ifndef EM_ARC_COMPACT
+#define EM_ARC_COMPACT		93
+#endif
+#ifndef EM_ARC_COMPACT2
+#define EM_ARC_COMPACT2		195
+#endif
+#ifndef R_ARC_32
+#define R_ARC_32		4
+#endif
+#ifndef EM_CSKY
+#define EM_CSKY			252
+#endif
+#ifndef R_CKCORE_ADDR32
+#define R_CKCORE_ADDR32		1
+#endif
+#ifndef EM_MICROBLAZE
+#define EM_MICROBLAZE		189
+#endif
+#ifndef R_MICROBLAZE_32
+#define R_MICROBLAZE_32		1
+#endif
+#ifndef EM_QDSP6
+#define EM_QDSP6		164
+#endif
+#ifndef R_HEX_32
+#define R_HEX_32		6
+#endif
+#ifndef R_OR1K_32
+#define R_OR1K_32		1
+#endif
 
 /*
  * MIPS n64 stores r_info as a symbol index followed by three extra
@@ -1023,6 +1059,22 @@ static size_t arith_reloc_width(unsigned int e_machine, unsigned int r_type,
 	return 0;
 }
 
+/*
+ * SPARC has separate types for aligned and unaligned fields.  GCC only uses
+ * the unaligned ones in debug sections, clang uses both.
+ */
+static unsigned int canonical_r_type(unsigned int e_machine,
+				     unsigned int r_type)
+{
+	if (e_machine == EM_SPARC || e_machine == EM_SPARCV9) {
+		if (r_type == R_SPARC_32)
+			return R_SPARC_UA32;
+		if (r_type == R_SPARC_64)
+			return R_SPARC_UA64;
+	}
+	return r_type;
+}
+
 /* Relocations we could not apply; the caller refuses to emit a table. */
 static unsigned int unhandled_relocs;
 
@@ -1040,6 +1092,18 @@ static unsigned int r_type_abs32(unsigned int e_machine)
 	case EM_PPC:		return R_PPC_ADDR32;
 	case EM_LOONGARCH:	return R_LARCH_32;
 	case EM_PARISC:		return R_PARISC_DIR32;
+	case EM_68K:		return R_68K_32;
+	case EM_ALPHA:		return R_ALPHA_REFLONG;
+	case EM_ALTERA_NIOS2:	return R_NIOS2_BFD_RELOC_32;
+	case EM_ARC_COMPACT:
+	case EM_ARC_COMPACT2:	return R_ARC_32;
+	case EM_CSKY:		return R_CKCORE_ADDR32;
+	case EM_MICROBLAZE:	return R_MICROBLAZE_32;
+	case EM_OPENRISC:	return R_OR1K_32;
+	case EM_QDSP6:		return R_HEX_32;
+	case EM_SH:		return R_SH_DIR32;
+	case EM_SPARC:
+	case EM_SPARCV9:	return R_SPARC_UA32;
 	default:		return 0;
 	}
 }
@@ -1060,6 +1124,8 @@ static unsigned int r_type_abs64(unsigned int e_machine)
 	case EM_PPC64:		return R_PPC64_ADDR64;
 	case EM_LOONGARCH:	return R_LARCH_64;
 	case EM_PARISC:		return R_PARISC_DIR64;
+	case EM_ALPHA:		return R_ALPHA_REFQUAD;
+	case EM_SPARCV9:	return R_SPARC_UA64;
 	default:		return 0;
 	}
 }
@@ -1131,6 +1197,7 @@ static void apply_one_debug_reloc(Elf_Data *dl_data, Elf_Data *sym_data,
 	uint64_t value;
 
 	decode_r_info(ehdr, r_info, &r_type, &r_sym);
+	r_type = canonical_r_type(ehdr->e_machine, r_type);
 	arith_width = arith_reloc_width(ehdr->e_machine, r_type, &is_sub);
 
 	if (abs32_type && r_type == abs32_type)
@@ -1174,8 +1241,12 @@ static void apply_one_debug_reloc(Elf_Data *dl_data, Elf_Data *sym_data,
 	if (r_offset > dl_data->d_size || dl_data->d_size - r_offset < width)
 		return;
 
-	if (!has_addend)
-		addend = (GElf_Sxword)elf_read_uint(
+	/*
+	 * On SH, ld -r leaves part of the addend in the relocated field even
+	 * though the records are RELA, so the two have to be added up.
+	 */
+	if (!has_addend || ehdr->e_machine == EM_SH)
+		addend += (GElf_Sxword)elf_read_uint(
 				(unsigned char *)dl_data->d_buf + r_offset,
 				width, target_le);
 

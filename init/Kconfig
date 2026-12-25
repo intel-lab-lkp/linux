@@ -1982,6 +1982,8 @@ config KALLSYMS_LINEINFO
 config KALLSYMS_LINEINFO_MODULES
 	bool "Embed source file:line information in module stack traces"
 	depends on KALLSYMS_LINEINFO && MODULES
+	# The xtensa linker moves the .text the table is anchored to
+	depends on !XTENSA
 	help
 	  Extends KALLSYMS_LINEINFO to loadable kernel modules.  Each .ko
 	  gets a lineinfo table generated from its DWARF data at build time,
