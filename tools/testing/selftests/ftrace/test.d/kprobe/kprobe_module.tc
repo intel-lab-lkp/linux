@@ -9,6 +9,7 @@ if ! modprobe trace-printk ; then
 m"
   exit_unresolved;
 fi
+trap 'rmmod trace-printk >/dev/null 2>&1 ||:' EXIT
 
 MOD=trace_printk
 FUNC=trace_printk_irq_work
@@ -45,14 +46,22 @@ test -d events/kprobes1/event1
 :;: "Check posibility to defining events on unloaded module";:
 echo "p:event2 $MOD:$FUNC" >> kprobe_events
 
+:;: "Add an event on a module init function while the module is not loaded" ;:
+echo "p:event3 $MOD:trace_printk_init" >> kprobe_events
+test -d events/kprobes/event3 || exit_fail
+
 :;: "Target is gone, but we can prepare for next time";:
 echo 1 > events/kprobes1/event1/enable
+echo 1 > events/kprobes/event3/enable
 
-:;: "Load module again, which means the event1 should be recorded";:
+:;: "Load module again, which means the event1 and event3 should be recorded";:
 modprobe trace-printk
 grep "event1:" trace
+grep "event3:" trace || exit_fail
 
 :;: "Remove the module again and check the event is not locked"
 rmmod trace-printk
 echo 0 > events/kprobes1/event1/enable
 echo "-:kprobes1/event1" >> kprobe_events
+echo 0 > events/kprobes/event3/enable
+echo "-:kprobes/event3" >> kprobe_events
