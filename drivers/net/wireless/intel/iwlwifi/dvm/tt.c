@@ -636,13 +636,13 @@ void iwl_tt_exit(struct iwl_priv *priv)
 {
 	struct iwl_tt_mgmt *tt = &priv->thermal_throttle;
 
-	/* stop ct_kill_exit_tm timer if activated */
-	timer_delete_sync(&priv->thermal_throttle.ct_kill_exit_tm);
-	/* stop ct_kill_waiting_tm timer if activated */
-	timer_delete_sync(&priv->thermal_throttle.ct_kill_waiting_tm);
+	/* the work items can start both timers */
 	cancel_work_sync(&priv->tt_work);
 	cancel_work_sync(&priv->ct_enter);
 	cancel_work_sync(&priv->ct_exit);
+	/* ct_kill_waiting_tm can start ct_kill_exit_tm, so stop it first */
+	timer_delete_sync(&priv->thermal_throttle.ct_kill_waiting_tm);
+	timer_delete_sync(&priv->thermal_throttle.ct_kill_exit_tm);
 
 	if (priv->thermal_throttle.advanced_tt) {
 		/* free advance thermal throttling memory */
