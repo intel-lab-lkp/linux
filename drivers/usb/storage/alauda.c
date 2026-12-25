@@ -377,16 +377,31 @@ static int alauda_reset_media(struct us_data *us)
 }
 
 /*
+ * Wall-clock budget for waiting on the media-ready bit. Reporting ready is
+ * a short hardware operation, so this is generous for a working reader and
+ * stops one that never reports ready from polling for the lifetime of the
+ * command.
+ */
+#define ALAUDA_READY_TIMEOUT_MS		5000
+
+/*
  * Examines the media and deduces capacity, etc.
  */
 static int alauda_init_media(struct us_data *us)
 {
+	unsigned long deadline = jiffies +
+			msecs_to_jiffies(ALAUDA_READY_TIMEOUT_MS);
 	unsigned char *data = us->iobuf;
 	int ready = 0;
 	const struct alauda_card_info *media_info;
 	unsigned int num_zones;
 
 	while (ready == 0) {
+		if (time_after(jiffies, deadline)) {
+			usb_stor_dbg(us, "Media never became ready\n");
+			return USB_STOR_TRANSPORT_ERROR;
+		}
+
 		msleep(20);
 
 		if (alauda_get_media_status(us, data) != USB_STOR_XFER_GOOD)
