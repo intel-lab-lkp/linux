@@ -5326,6 +5326,7 @@ try_onemore:
 	init_f2fs_rwsem(&sbi->quota_sem);
 	init_waitqueue_head(&sbi->cp_wait);
 	spin_lock_init(&sbi->error_lock);
+	INIT_WORK(&sbi->s_error_work, f2fs_record_error_work);
 
 	for (i = 0; i < NR_INODE_TYPE; i++) {
 		INIT_LIST_HEAD(&sbi->inode_list[i]);
@@ -5356,7 +5357,6 @@ try_onemore:
 		goto free_sb_buf;
 	}
 
-	INIT_WORK(&sbi->s_error_work, f2fs_record_error_work);
 	memcpy(sbi->errors, raw_super->s_errors, MAX_F2FS_ERRORS);
 	memcpy(sbi->stop_reason, raw_super->s_stop_reason, MAX_STOP_REASON);
 
@@ -5758,10 +5758,14 @@ free_sm:
 	f2fs_destroy_segment_manager(sbi);
 stop_ckpt_thread:
 	f2fs_stop_ckpt_thread(sbi);
-	/* flush s_error_work before sbi destroy */
-	flush_work(&sbi->s_error_work);
 	f2fs_destroy_wq(sbi);
 free_devices:
+	/*
+	 * f2fs_record_error_work() may access sbi->devs via
+	 * f2fs_hw_is_readonly(), so flush s_error_work before
+	 * destroying the device list.
+	 */
+	flush_work(&sbi->s_error_work);
 	destroy_device_list(sbi);
 	kvfree(sbi->ckpt);
 free_compress_cache:
@@ -5789,6 +5793,12 @@ free_options:
 	/* no need to free dummy_enc_policy, we just keep it in ctx when failed */
 	swap(F2FS_CTX_INFO(ctx).dummy_enc_policy, F2FS_OPTION(sbi).dummy_enc_policy);
 free_sb_buf:
+	/*
+	 * s_error_work may be scheduled on early error paths that bypass
+	 * the flush at free_devices, flush it before freeing raw_super
+	 * and sbi.
+	 */
+	flush_work(&sbi->s_error_work);
 	kfree(raw_super);
 free_sbi:
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
