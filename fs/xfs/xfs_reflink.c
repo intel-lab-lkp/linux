@@ -33,6 +33,7 @@
 #include "xfs_rtrefcount_btree.h"
 #include "xfs_rtalloc.h"
 #include "xfs_rtgroup.h"
+#include "xfs_rtbitmap.h"
 #include "xfs_metafile.h"
 #include "xfs_errortag.h"
 #include "xfs_error.h"
@@ -995,7 +996,8 @@ xfs_reflink_end_cow(
 	 * remapping and truncate.  Reflink remapping prevents races with
 	 * writeback by taking the iolock and mmaplock before flushing
 	 * the folios and remapping, which means there won't be any further
-	 * writeback or page cache dirtying until the reflink completes.
+	 * page cache dirtying until the reflink completes, except through GUP
+	 * pins.  So it checks the source mapping again under the ILOCK.
 	 *
 	 * We should never have two threads issuing writeback for the same file
 	 * region.  There are also have post-eof checks in the writeback
@@ -1347,11 +1349,98 @@ xfs_reflink_ag_has_free_space(
 }
 
 /*
+ * Is this still the mapping of the source file?  The caller must hold its
+ * ILOCK.
+ */
+static int
+xfs_reflink_check_src(
+	struct xfs_inode		*src,
+	xfs_fileoff_t			srcoff,
+	const struct xfs_bmbt_irec	*dmap)
+{
+	struct xfs_bmbt_irec		imap;
+	int				nimaps = 1;
+	int				error;
+
+	error = xfs_bmapi_read(src, srcoff, dmap->br_blockcount, &imap, &nimaps,
+			0);
+	if (error)
+		return error;
+	if (imap.br_startblock != dmap->br_startblock ||
+	    imap.br_blockcount != dmap->br_blockcount ||
+	    imap.br_state != dmap->br_state)
+		return -EAGAIN;
+	return 0;
+}
+
+/*
+ * Like xfs_trans_alloc_inode() for the destination of a reflink, but also lock
+ * the source.  Both are joined to the transaction, because it will be rolled.
+ */
+static int
+xfs_reflink_remap_trans_alloc(
+	struct xfs_inode	*src,
+	struct xfs_inode	*ip,
+	unsigned int		dblocks,
+	unsigned int		rblocks,
+	struct xfs_trans	**tpp)
+{
+	struct xfs_mount	*mp = ip->i_mount;
+	struct xfs_trans	*tp;
+	bool			retried = false;
+	int			error;
+
+	if (src == ip)
+		return xfs_trans_alloc_inode(ip, &M_RES(mp)->tr_write, dblocks,
+				rblocks, false, tpp);
+
+retry:
+	error = xfs_trans_alloc(mp, &M_RES(mp)->tr_write, dblocks,
+			xfs_extlen_to_rtxlen(mp, rblocks), 0, &tp);
+	if (error)
+		return error;
+
+	xfs_lock_two_inodes(src, XFS_ILOCK_EXCL, ip, XFS_ILOCK_EXCL);
+	xfs_trans_ijoin(tp, src, 0);
+	xfs_trans_ijoin(tp, ip, 0);
+
+	error = xfs_qm_dqattach_locked(ip, false);
+	if (error) {
+		/* Caller should have allocated the dquots! */
+		ASSERT(error != -ENOENT);
+		goto out_cancel;
+	}
+
+	error = xfs_trans_reserve_quota_nblks(tp, ip, dblocks, rblocks, false);
+	if ((error == -EDQUOT || error == -ENOSPC) && !retried) {
+		xfs_trans_cancel(tp);
+		xfs_iunlock(ip, XFS_ILOCK_EXCL);
+		xfs_iunlock(src, XFS_ILOCK_EXCL);
+		xfs_blockgc_free_quota(ip, 0);
+		retried = true;
+		goto retry;
+	}
+	if (error)
+		goto out_cancel;
+
+	*tpp = tp;
+	return 0;
+
+out_cancel:
+	xfs_trans_cancel(tp);
+	xfs_iunlock(ip, XFS_ILOCK_EXCL);
+	xfs_iunlock(src, XFS_ILOCK_EXCL);
+	return error;
+}
+
+/*
  * Remap the given extent into the file.  The dmap blockcount will be set to
  * the number of blocks that were actually remapped.
  */
 STATIC int
 xfs_reflink_remap_extent(
+	struct xfs_inode	*src,
+	xfs_fileoff_t		srcoff,
 	struct xfs_inode	*ip,
 	struct xfs_bmbt_irec	*dmap,
 	xfs_off_t		new_isize)
@@ -1399,12 +1488,10 @@ xfs_reflink_remap_extent(
 		dblocks = resblks + dmap->br_blockcount;
 		rblocks = 0;
 	}
-	error = xfs_trans_alloc_inode(ip, &M_RES(mp)->tr_write,
-			dblocks, rblocks, false, &tp);
+	error = xfs_reflink_remap_trans_alloc(src, ip, dblocks, rblocks, &tp);
 	if (error == -EDQUOT || error == -ENOSPC) {
 		quota_reserved = false;
-		error = xfs_trans_alloc_inode(ip, &M_RES(mp)->tr_write,
-				resblks, 0, false, &tp);
+		error = xfs_reflink_remap_trans_alloc(src, ip, resblks, 0, &tp);
 	}
 	if (error)
 		goto out;
@@ -1430,6 +1517,17 @@ xfs_reflink_remap_extent(
 	ASSERT(dmap->br_blockcount == smap.br_blockcount);
 
 	trace_xfs_reflink_remap_extent_dest(ip, &smap);
+
+	/*
+	 * The source mapping can have changed since the caller has read it.
+	 * The IOLOCK and MMAPLOCK don't keep out writeback of folios that were
+	 * dirtied through a GUP pin, and if that is a copy-on-write, the old
+	 * blocks are free now.  Check it again.  The ILOCK is held until the new
+	 * reference is committed.
+	 */
+	error = xfs_reflink_check_src(src, srcoff, dmap);
+	if (error)
+		goto out_cancel;
 
 	/*
 	 * Two extents mapped to the same physical block must not have
@@ -1474,8 +1572,8 @@ xfs_reflink_remap_extent(
 	 * before we started.  That should have removed all the delalloc
 	 * reservations, but we code defensively.
 	 *
-	 * xfs_trans_alloc_inode above already tried to grab an even larger
-	 * quota reservation, and kicked off a blockgc scan if it couldn't.
+	 * xfs_reflink_remap_trans_alloc above already tried to grab an even
+	 * larger quota reservation, and kicked off a blockgc scan if it couldn't.
 	 * If we can't get a potentially smaller quota reservation now, we're
 	 * done.
 	 */
@@ -1557,8 +1655,10 @@ out_cancel:
 	xfs_trans_cancel(tp);
 out_unlock:
 	xfs_iunlock(ip, XFS_ILOCK_EXCL);
+	if (src != ip)
+		xfs_iunlock(src, XFS_ILOCK_EXCL);
 out:
-	if (error)
+	if (error && error != -EAGAIN)
 		trace_xfs_reflink_remap_extent_error(ip, error, _RET_IP_);
 	return error;
 }
@@ -1617,13 +1717,21 @@ xfs_reflink_remap_blocks(
 
 		/* Remap into the destination file at the given offset. */
 		imap.br_startoff = destoff;
-		error = xfs_reflink_remap_extent(dest, &imap, new_isize);
-		if (error)
+		error = xfs_reflink_remap_extent(src, srcoff, dest, &imap,
+				new_isize);
+		if (error && error != -EAGAIN)
 			break;
 
 		if (fatal_signal_pending(current)) {
 			error = -EINTR;
 			break;
+		}
+
+		/* The source mapping has changed, look at it again. */
+		if (error == -EAGAIN) {
+			error = 0;
+			cond_resched();
+			continue;
 		}
 
 		/* Advance drange/srange */
