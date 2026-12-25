@@ -275,23 +275,41 @@ static int snd_soc_jack_pm_notifier(struct notifier_block *nb,
 	return NOTIFY_DONE;
 }
 
+/**
+ * snd_soc_jack_detach_gpio - Stop detection without releasing a borrowed GPIO
+ * @gpio: GPIO used for jack detection
+ *
+ * This function may sleep and must not run concurrently with attach
+ * or detach for the same @gpio.
+ */
+void snd_soc_jack_detach_gpio(struct snd_soc_jack_gpio *gpio)
+{
+	int irq;
+
+	if (!gpio->jack)
+		return;
+
+	gpiod_unexport(gpio->desc);
+	unregister_pm_notifier(&gpio->pm_notifier);
+	irq = gpiod_to_irq(gpio->desc);
+	if (gpio->wake_enabled) {
+		irq_set_irq_wake(irq, 0);
+		gpio->wake_enabled = false;
+	}
+	free_irq(irq, gpio);
+	cancel_delayed_work_sync(&gpio->work);
+	gpio->jack = NULL;
+}
+EXPORT_SYMBOL_GPL(snd_soc_jack_detach_gpio);
+
 static void jack_free_gpios(struct snd_soc_jack *jack, int count,
 			    struct snd_soc_jack_gpio *gpios)
 {
-	int i, irq;
+	int i;
 
 	for (i = 0; i < count; i++) {
-		gpiod_unexport(gpios[i].desc);
-		unregister_pm_notifier(&gpios[i].pm_notifier);
-		irq = gpiod_to_irq(gpios[i].desc);
-		if (gpios[i].wake_enabled) {
-			irq_set_irq_wake(irq, 0);
-			gpios[i].wake_enabled = false;
-		}
-		free_irq(irq, &gpios[i]);
-		cancel_delayed_work_sync(&gpios[i].work);
+		snd_soc_jack_detach_gpio(&gpios[i]);
 		gpiod_put(gpios[i].desc);
-		gpios[i].jack = NULL;
 	}
 }
 
@@ -301,6 +319,70 @@ static void jack_devres_free_gpios(struct device *dev, void *res)
 
 	jack_free_gpios(tbl->jack, tbl->count, tbl->gpios);
 }
+
+/**
+ * snd_soc_jack_attach_gpio - Start detection on a borrowed GPIO
+ * @jack: ASoC jack
+ * @gpio: GPIO with a descriptor already acquired by the caller
+ *
+ * The caller must zero-initialize @gpio before configuring it for the
+ * first attachment and set gpio->desc to an already acquired descriptor.
+ * The caller must serialize attach and detach calls for the same @gpio
+ * and call both from sleepable context.
+ *
+ * After a successful attach, the caller must detach the GPIO before
+ * tearing down the card's DAPM resources, including on bind failure.
+ * The descriptor remains owned by the caller. The descriptor, @gpio
+ * and @jack must remain valid until detach returns.
+ */
+int snd_soc_jack_attach_gpio(struct snd_soc_jack *jack, struct snd_soc_jack_gpio *gpio)
+{
+	int irq, ret;
+
+	if (gpio->jack)
+		return -EBUSY;
+
+	irq = gpiod_to_irq(gpio->desc);
+	if (irq < 0)
+		return irq;
+
+	INIT_DELAYED_WORK(&gpio->work, gpio_work);
+	gpio->jack = jack;
+
+	ret = request_any_context_irq(irq, gpio_handler,
+				      IRQF_SHARED | IRQF_TRIGGER_RISING |
+				      IRQF_TRIGGER_FALLING, gpio->name, gpio);
+	if (ret < 0) {
+		gpio->jack = NULL;
+		return ret;
+	}
+
+	if (gpio->wake) {
+		ret = irq_set_irq_wake(irq, 1);
+		gpio->wake_enabled = !ret;
+		if (ret)
+			dev_err(jack->card->dev,
+				"ASoC: Failed to mark %s as wake source: %d\n",
+				gpio->name, ret);
+	}
+
+	/*
+	 * Register PM notifier so we do not miss state transitions
+	 * happening while system is asleep.
+	 */
+	gpio->pm_notifier.notifier_call = snd_soc_jack_pm_notifier;
+	register_pm_notifier(&gpio->pm_notifier);
+
+	/* Expose GPIO value over sysfs for diagnostic purposes */
+	gpiod_export(gpio->desc, false);
+
+	/* Update initial jack status */
+	schedule_delayed_work(&gpio->work,
+			      msecs_to_jiffies(gpio->debounce_time));
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(snd_soc_jack_attach_gpio);
 
 /**
  * snd_soc_jack_add_gpios - Associate GPIO pins with an ASoC jack
@@ -354,41 +436,9 @@ int snd_soc_jack_add_gpios(struct snd_soc_jack *jack, int count,
 		        goto undo;
 		}
 got_gpio:
-		INIT_DELAYED_WORK(&gpios[i].work, gpio_work);
-		gpios[i].jack = jack;
-
-		ret = request_any_context_irq(gpiod_to_irq(gpios[i].desc),
-					      gpio_handler,
-					      IRQF_SHARED |
-					      IRQF_TRIGGER_RISING |
-					      IRQF_TRIGGER_FALLING,
-					      gpios[i].name,
-					      &gpios[i]);
-		if (ret < 0)
+		ret = snd_soc_jack_attach_gpio(jack, &gpios[i]);
+		if (ret)
 			goto undo;
-
-		if (gpios[i].wake) {
-			ret = irq_set_irq_wake(gpiod_to_irq(gpios[i].desc), 1);
-			gpios[i].wake_enabled = !ret;
-			if (ret)
-				dev_err(jack->card->dev,
-					"ASoC: Failed to mark GPIO at index %d as wake source: %d\n",
-					i, ret);
-		}
-
-		/*
-		 * Register PM notifier so we do not miss state transitions
-		 * happening while system is asleep.
-		 */
-		gpios[i].pm_notifier.notifier_call = snd_soc_jack_pm_notifier;
-		register_pm_notifier(&gpios[i].pm_notifier);
-
-		/* Expose GPIO value over sysfs for diagnostic purposes */
-		gpiod_export(gpios[i].desc, false);
-
-		/* Update initial jack status */
-		schedule_delayed_work(&gpios[i].work,
-				      msecs_to_jiffies(gpios[i].debounce_time));
 	}
 
 	devres_add(jack->card->dev, tbl);

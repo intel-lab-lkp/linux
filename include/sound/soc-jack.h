@@ -100,6 +100,8 @@ int snd_soc_jack_add_zones(struct snd_soc_jack *jack, int count,
 			   struct snd_soc_jack_zone *zones);
 int snd_soc_jack_get_type(struct snd_soc_jack *jack, int micbias_voltage);
 #ifdef CONFIG_GPIOLIB
+int snd_soc_jack_attach_gpio(struct snd_soc_jack *jack, struct snd_soc_jack_gpio *gpio);
+void snd_soc_jack_detach_gpio(struct snd_soc_jack_gpio *gpio);
 int snd_soc_jack_add_gpios(struct snd_soc_jack *jack, int count,
 			   struct snd_soc_jack_gpio *gpios);
 int snd_soc_jack_add_gpiods(struct device *gpiod_dev,
@@ -108,6 +110,16 @@ int snd_soc_jack_add_gpiods(struct device *gpiod_dev,
 void snd_soc_jack_free_gpios(struct snd_soc_jack *jack, int count,
 			     struct snd_soc_jack_gpio *gpios);
 #else
+static inline int snd_soc_jack_attach_gpio(struct snd_soc_jack *jack,
+					   struct snd_soc_jack_gpio *gpio)
+{
+	return 0;
+}
+
+static inline void snd_soc_jack_detach_gpio(struct snd_soc_jack_gpio *gpio)
+{
+}
+
 static inline int snd_soc_jack_add_gpios(struct snd_soc_jack *jack, int count,
 					 struct snd_soc_jack_gpio *gpios)
 {
