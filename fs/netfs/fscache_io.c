@@ -224,8 +224,11 @@ void __fscache_write_to_cache(struct fscache_cookie *cookie,
 	_enter("%llx,%zx", start, len);
 
 	wreq = kzalloc_obj(struct fscache_write_request, GFP_NOFS);
-	if (!wreq)
+	if (!wreq) {
+		/* Not -ENOBUFS: the cache may have older data there. */
+		ret = -ENOMEM;
 		goto abandon;
+	}
 	wreq->mapping		= mapping;
 	wreq->start		= start;
 	wreq->len		= len;
