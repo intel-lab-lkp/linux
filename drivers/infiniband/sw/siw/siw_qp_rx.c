@@ -1072,6 +1072,20 @@ static int siw_get_hdr(struct siw_rx_stream *srx)
 					   RDMAP_ECODE_OPCODE, 0);
 			return -EINVAL;
 		}
+		/*
+		 * Peer-controlled mpa_len must not underflow srx->fpdu_part_rem
+		 * in siw_tcp_rx_data(); a negative value flows as a signed copy
+		 * length into siw_check_mem() and skb_copy_bits().
+		 */
+		if (unlikely(be16_to_cpu(c_hdr->mpa_len) + MPA_HDR_SIZE <
+			     iwarp_pktinfo[opcode].hdr_len)) {
+			pr_warn_ratelimited("siw: short mpa_len %u for opcode %u (hdr_len %u)\n",
+					    be16_to_cpu(c_hdr->mpa_len), opcode,
+					    iwarp_pktinfo[opcode].hdr_len);
+			siw_init_terminate(rx_qp(srx), TERM_ERROR_LAYER_LLP,
+					   LLP_ETYPE_MPA, LLP_ECODE_FPDU_START, 0);
+			return -EINVAL;
+		}
 		siw_dbg_qp(rx_qp(srx), "new header, opcode %u\n", opcode);
 	} else {
 		opcode = __rdmap_get_opcode(c_hdr);
@@ -1097,21 +1111,6 @@ static int siw_get_hdr(struct siw_rx_stream *srx)
 		srx->fpdu_part_rcvd += bytes;
 		if (srx->fpdu_part_rcvd < hdrlen)
 			return -EAGAIN;
-	}
-
-	/*
-	 * Peer-controlled mpa_len must not underflow srx->fpdu_part_rem
-	 * in siw_tcp_rx_data(); a negative value flows as a signed copy
-	 * length into siw_check_mem() and skb_copy_bits().
-	 */
-	if (unlikely(be16_to_cpu(c_hdr->mpa_len) + MPA_HDR_SIZE <
-		     iwarp_pktinfo[opcode].hdr_len)) {
-		pr_warn_ratelimited("siw: short mpa_len %u for opcode %u (hdr_len %u)\n",
-				    be16_to_cpu(c_hdr->mpa_len), opcode,
-				    iwarp_pktinfo[opcode].hdr_len);
-		siw_init_terminate(rx_qp(srx), TERM_ERROR_LAYER_LLP,
-				   LLP_ETYPE_MPA, LLP_ECODE_FPDU_START, 0);
-		return -EINVAL;
 	}
 
 	/*
