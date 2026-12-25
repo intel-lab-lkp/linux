@@ -3,5 +3,6 @@
 virtio_test
 vhost_net_test
 vhost_log_test
+vhost_iotlb_log_test
 vringh_test
 virtio-trace/trace-agent
