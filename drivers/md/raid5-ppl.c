@@ -1082,7 +1082,7 @@ static int ppl_load_distributed(struct ppl_log *log)
 	}
 
 	/* searching ppl area for latest ppl */
-	while (pplhdr_offset < rdev->ppl.size - (PPL_HEADER_SIZE >> 9)) {
+	while (pplhdr_offset <= rdev->ppl.size - (PPL_HEADER_SIZE >> 9)) {
 		if (!sync_page_io(rdev,
 				  rdev->ppl.sector - rdev->data_offset +
 				  pplhdr_offset, PAGE_SIZE, page, REQ_OP_READ,
@@ -1145,6 +1145,9 @@ static int ppl_load_distributed(struct ppl_log *log)
 			    le32_to_cpu(pplhdr->entries[i].pp_size) >> 9;
 		pplhdr_offset += PPL_HEADER_SIZE >> 9;
 	}
+
+	if (pplhdr && pplhdr == prev_pplhdr)
+		pplhdr_offset = prev_pplhdr_offset;
 
 	/* no valid ppl found */
 	if (!pplhdr)
