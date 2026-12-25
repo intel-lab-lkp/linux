@@ -23,6 +23,7 @@ struct modsig {
 	/* This digest will go in the 'd-modsig' field of the IMA template. */
 	const u8 *digest;
 	u32 digest_size;
+	u8 payload_digest[IMA_MAX_DIGEST_SIZE];
 
 	/*
 	 * This is what will go to the measurement list if the template requires
@@ -118,6 +119,26 @@ bool ima_collect_modsig(struct modsig *modsig, const void *buf, loff_t size)
 	/* Ask the PKCS7 code to calculate the file hash. */
 	rc = pkcs7_get_digest(modsig->pkcs7_msg, &modsig->digest,
 			      &modsig->digest_size, &modsig->hash_algo);
+	if (!rc)
+		return true;
+
+	/*
+	 * No content digest was exported.  Hash the detached payload with
+	 * ima_hash_algo so the blacklist check still has a digest to
+	 * compare; fail closed if hashing itself fails.
+	 */
+	struct ima_max_digest_data hash;
+	struct ima_digest_data *hash_hdr = container_of(&hash.hdr,
+					struct ima_digest_data, hdr);
+
+	hash.hdr.algo = ima_hash_algo;
+	hash.hdr.length = hash_digest_size[ima_hash_algo];
+	if (ima_calc_buffer_hash(buf, size, hash_hdr))
+		return false;
+	modsig->hash_algo = hash_hdr->algo;
+	modsig->digest_size = hash_hdr->length;
+	memcpy(modsig->payload_digest, hash_hdr->digest, hash_hdr->length);
+	modsig->digest = modsig->payload_digest;
 
 	return true;
 }
