@@ -1651,6 +1651,15 @@ void pm_runtime_enable(struct device *dev)
 		dev_warn(dev, "Attempt to enable runtime PM when it is blocked\n");
 		dump_stack();
 	}
+
+	/*
+	 * A status change while runtime PM was disabled may have bypassed
+	 * the wake IRQ disable in rpm_resume().
+	 */
+	if (dev->power.last_status == RPM_SUSPENDED &&
+	    dev->power.runtime_status == RPM_ACTIVE)
+		dev_pm_disable_wake_irq_check(dev, false);
+
 	dev->power.last_status = RPM_INVALID;
 	dev->power.accounting_timestamp = ktime_get_mono_fast_ns();
 

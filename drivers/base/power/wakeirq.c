@@ -327,8 +327,8 @@ enable:
  * @dev: Device
  * @cond_disable: if set, also check WAKE_IRQ_DEDICATED_REVERSE
  *
- * Disables wake-up interrupt conditionally based on status.
- * Should be called from rpm_suspend(), rpm_resume(),
+ * Disables the wake-up interrupt if runtime PM enabled it.
+ * Should be called from rpm_suspend(), rpm_resume(), pm_runtime_enable(),
  * pm_runtime_force_suspend() or pm_runtime_force_resume().
  */
 void dev_pm_disable_wake_irq_check(struct device *dev, bool cond_disable)
@@ -341,7 +341,7 @@ void dev_pm_disable_wake_irq_check(struct device *dev, bool cond_disable)
 	if (cond_disable && (wirq->status & WAKE_IRQ_DEDICATED_REVERSE))
 		return;
 
-	if (wirq->status & WAKE_IRQ_DEDICATED_MANAGED) {
+	if (wirq->status & WAKE_IRQ_DEDICATED_ENABLED) {
 		wirq->status &= ~WAKE_IRQ_DEDICATED_ENABLED;
 		disable_irq_nosync(wirq->irq);
 	}
