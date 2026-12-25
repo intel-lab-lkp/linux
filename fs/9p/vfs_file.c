@@ -61,10 +61,11 @@ int v9fs_file_open(struct inode *inode, struct file *file)
 		if (IS_ERR(fid))
 			return PTR_ERR(fid);
 
-		if ((v9ses->cache & CACHE_WRITEBACK) && (omode & P9_OWRITE)) {
+		if ((v9ses->cache & CACHE_WRITEBACK) &&
+		    (omode & (P9_OWRITE | P9_ORDWR))) {
 			int writeback_omode = (omode & ~(P9_OWRITE | o_append)) | P9_ORDWR;
 
-			p9_debug(P9_DEBUG_CACHE, "write-only file with writeback enabled, try opening O_RDWR\n");
+			p9_debug(P9_DEBUG_CACHE, "writeback enabled, try opening O_RDWR without append\n");
 
 			err = p9_client_open(fid, writeback_omode);
 			if (err < 0) {
