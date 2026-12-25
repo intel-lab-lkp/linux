@@ -116,6 +116,17 @@ typedef int (*dm_report_zones_fn) (struct dm_target *dummy);
 #endif
 
 /*
+ * Find the next data (SEEK_DATA) or hole (SEEK_HOLE) at or after the byte
+ * offset @offset, relative to the start of @ti and below the target length.
+ * Returns a target-relative offset; a value at or past the target length
+ * means "none in this target". -EOPNOTSUPP means the target is all data.
+ * Holes must read as zeroes and have no storage allocated, as for
+ * bdev_seek_hole_data(). Without this callback, the target is all data.
+ */
+typedef loff_t (*dm_seek_hole_data_fn) (struct dm_target *ti, loff_t offset,
+					int whence);
+
+/*
  * These iteration functions are typically used to check (and combine)
  * properties of underlying devices.
  * E.g. Does at least one underlying device support flush?
@@ -216,6 +227,7 @@ struct target_type {
 	dm_message_fn message;
 	dm_prepare_ioctl_fn prepare_ioctl;
 	dm_report_zones_fn report_zones;
+	dm_seek_hole_data_fn seek_hole_data;
 	dm_busy_fn busy;
 	dm_iterate_devices_fn iterate_devices;
 	dm_io_hints_fn io_hints;
@@ -623,6 +635,8 @@ void dm_sync_table(struct mapped_device *md);
  * Queries
  */
 sector_t dm_table_get_size(struct dm_table *t);
+loff_t dm_bdev_seek_hole_data(struct block_device *bdev, loff_t pos,
+			      int whence);
 blk_mode_t dm_table_get_mode(struct dm_table *t);
 struct mapped_device *dm_table_get_md(struct dm_table *t);
 const char *dm_table_device_name(struct dm_table *t);

@@ -410,6 +410,95 @@ static int dm_blk_getgeo(struct gendisk *disk, struct hd_geometry *geo)
 	return dm_get_geometry(md, geo);
 }
 
+/**
+ * dm_bdev_seek_hole_data - bdev_seek_hole_data() for a target's device
+ * @bdev:	device that a target maps to
+ * @pos:	byte offset into @bdev
+ * @whence:	%SEEK_DATA or %SEEK_HOLE
+ *
+ * I/O past the end of @bdev fails, for example after @bdev shrank, so that
+ * range is data. A device without hole support is all data.
+ *
+ * Return: the offset into @bdev of the first data or hole at or after @pos,
+ * %LLONG_MAX if there is none, or a negative error.
+ */
+loff_t dm_bdev_seek_hole_data(struct block_device *bdev, loff_t pos,
+			      int whence)
+{
+	loff_t size = bdev_nr_bytes(bdev);
+	loff_t ret;
+
+	ret = bdev_seek_hole_data(bdev, pos, whence);
+	if (ret == -EOPNOTSUPP)
+		return whence == SEEK_DATA ? pos : LLONG_MAX;
+	if (ret < 0 && ret != -ENXIO)
+		return ret;
+
+	/* before and after the query: a concurrent resize never adds a hole */
+	size = min(size, bdev_nr_bytes(bdev));
+	if (whence == SEEK_HOLE)
+		return ret == -ENXIO || ret >= size ? LLONG_MAX : ret;
+	if (ret == -ENXIO || ret > size)
+		ret = size;
+	return max(ret, pos);
+}
+EXPORT_SYMBOL_GPL(dm_bdev_seek_hole_data);
+
+static bool dm_table_reports_holes(struct dm_table *t)
+{
+	for (unsigned int i = 0; i < t->num_targets; i++)
+		if (dm_table_get_target(t, i)->type->seek_hole_data)
+			return true;
+	return false;
+}
+
+static loff_t dm_blk_seek_hole_data(struct gendisk *disk, loff_t pos,
+				    int whence)
+{
+	struct mapped_device *md = disk->private_data;
+	struct dm_target *ti;
+	struct dm_table *map;
+	loff_t begin, len, ret = -ENXIO;
+	int srcu_idx;
+
+	map = dm_get_live_table(md, &srcu_idx);
+	if (!map)
+		goto out;
+
+	ret = -EOPNOTSUPP;
+	if (!dm_table_reports_holes(map))
+		goto out;
+
+	ret = LLONG_MAX;
+	while ((ti = dm_table_find_target(map, pos >> SECTOR_SHIFT))) {
+		begin = (loff_t)ti->begin << SECTOR_SHIFT;
+		len = (loff_t)ti->len << SECTOR_SHIFT;
+
+		ret = -EOPNOTSUPP;
+		if (ti->type->seek_hole_data)
+			ret = ti->type->seek_hole_data(ti, pos - begin, whence);
+		if (ret == -EOPNOTSUPP)
+			ret = whence == SEEK_DATA ? pos - begin : len;
+		if (ret < 0)
+			goto out;
+		if (ret < len) {
+			ret = begin + max(ret, pos - begin);
+			goto out;
+		}
+
+		/* nothing found in this target, continue with the next one */
+		pos = begin + len;
+		ret = LLONG_MAX;
+		if (fatal_signal_pending(current)) {
+			ret = -EINTR;
+			goto out;
+		}
+	}
+out:
+	dm_put_live_table(md, srcu_idx);
+	return ret;
+}
+
 static int dm_prepare_ioctl(struct mapped_device *md, int *srcu_idx,
 			    struct block_device **bdev, unsigned int cmd,
 			    unsigned long arg, bool *forward)
@@ -3813,6 +3902,7 @@ static const struct block_device_operations dm_blk_dops = {
 	.ioctl = dm_blk_ioctl,
 	.getgeo = dm_blk_getgeo,
 	.report_zones = dm_blk_report_zones,
+	.seek_hole_data = dm_blk_seek_hole_data,
 	.get_unique_id = dm_blk_get_unique_id,
 	.pr_ops = &dm_pr_ops,
 	.owner = THIS_MODULE
