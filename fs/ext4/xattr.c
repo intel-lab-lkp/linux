@@ -1647,6 +1647,14 @@ out_err:
  */
 #define EXT4_XATTR_BLOCK_RESERVE(inode)	min(i_blocksize(inode)/8, 1024U)
 
+struct ext4_xattr_ibody_undo {
+	void			*data;
+	size_t			size;
+	struct inode		*new_ea_inode;
+	u16			inline_off;
+	bool			had_xattr;
+};
+
 static int ext4_xattr_set_entry(struct ext4_xattr_info *i,
 				struct ext4_xattr_search *s,
 				handle_t *handle, struct inode *inode,
@@ -1931,7 +1939,8 @@ ext4_xattr_block_find(struct inode *inode, struct ext4_xattr_info *i,
 static int
 ext4_xattr_block_set(handle_t *handle, struct inode *inode,
 		     struct ext4_xattr_info *i,
-		     struct ext4_xattr_block_find *bs)
+		     struct ext4_xattr_block_find *bs,
+		     bool force_clone)
 {
 	struct super_block *sb = inode->i_sb;
 	struct buffer_head *new_bh = NULL;
@@ -1970,7 +1979,8 @@ ext4_xattr_block_set(handle_t *handle, struct inode *inode,
 
 		lock_buffer(bs->bh);
 
-		if (header(s->base)->h_refcount == cpu_to_le32(1)) {
+		if (!force_clone &&
+		    header(s->base)->h_refcount == cpu_to_le32(1)) {
 			__u32 hash = le32_to_cpu(BHDR(bs->bh)->h_hash);
 
 			/*
@@ -1994,7 +2004,8 @@ ext4_xattr_block_set(handle_t *handle, struct inode *inode,
 			}
 			ea_bdebug(bs->bh, "modifying in-place");
 			error = ext4_xattr_set_entry(i, s, handle, inode,
-					     ea_inode, true /* is_block */);
+						     ea_inode,
+						     true /* is_block */);
 			ext4_xattr_block_csum_set(inode, bs->bh);
 			unlock_buffer(bs->bh);
 			if (error == -EFSCORRUPTED)
@@ -2301,9 +2312,83 @@ int ext4_xattr_ibody_find(struct inode *inode, struct ext4_xattr_info *i,
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_xattr_ibody_find);
 
-int ext4_xattr_ibody_set(handle_t *handle, struct inode *inode,
-				struct ext4_xattr_info *i,
-				struct ext4_xattr_ibody_find *is)
+static int ext4_xattr_ibody_undo_start(struct inode *inode,
+				       struct ext4_iloc *iloc,
+				       struct ext4_xattr_ibody_undo *undo)
+{
+	struct ext4_inode *raw_inode;
+	struct ext4_xattr_ibody_header *header;
+	void *end;
+
+	if (!EXT4_INODE_HAS_XATTR_SPACE(inode))
+		return 0;
+
+	raw_inode = ext4_raw_inode(iloc);
+	header = IHDR(inode, raw_inode);
+	end = ITAIL(inode, raw_inode);
+	undo->size = end - (void *)header;
+	undo->data = kmemdup(header, undo->size, GFP_NOFS);
+	if (!undo->data)
+		return -ENOMEM;
+
+	undo->had_xattr = ext4_test_inode_state(inode, EXT4_STATE_XATTR);
+	undo->inline_off = EXT4_I(inode)->i_inline_off;
+	return 0;
+}
+
+static void
+ext4_xattr_ibody_undo_restore(struct inode *inode,
+			      struct ext4_iloc *iloc,
+			      struct ext4_xattr_ibody_undo *undo)
+{
+	struct ext4_inode *raw_inode;
+	struct ext4_inode_info *ei = EXT4_I(inode);
+
+	if (!undo->data)
+		return;
+
+	raw_inode = ext4_raw_inode(iloc);
+	spin_lock(&ei->i_raw_lock);
+	memcpy(IHDR(inode, raw_inode), undo->data, undo->size);
+	ext4_inode_csum_set(inode, raw_inode, ei);
+	spin_unlock(&ei->i_raw_lock);
+	if (undo->had_xattr)
+		ext4_set_inode_state(inode, EXT4_STATE_XATTR);
+	else
+		ext4_clear_inode_state(inode, EXT4_STATE_XATTR);
+	ei->i_inline_off = undo->inline_off;
+}
+
+static void ext4_xattr_ibody_undo_abort(handle_t *handle,
+					struct inode *inode,
+					struct ext4_xattr_ibody_undo *undo)
+{
+	if (undo->new_ea_inode) {
+		int error;
+
+		error = ext4_xattr_inode_dec_ref(handle, undo->new_ea_inode);
+		if (error)
+			ext4_warning_inode(undo->new_ea_inode,
+					   "dec ref error=%d", error);
+		ext4_xattr_inode_free_quota(inode, undo->new_ea_inode,
+					    i_size_read(undo->new_ea_inode));
+		ext4_put_ea_inode(undo->new_ea_inode);
+		undo->new_ea_inode = NULL;
+	}
+}
+
+static void ext4_xattr_ibody_undo_commit(struct ext4_xattr_ibody_undo *undo)
+{
+	if (undo->new_ea_inode) {
+		ext4_put_ea_inode(undo->new_ea_inode);
+		undo->new_ea_inode = NULL;
+	}
+}
+
+static int __ext4_xattr_ibody_set(handle_t *handle, struct inode *inode,
+				  struct ext4_xattr_info *i,
+				  struct ext4_xattr_ibody_find *is,
+				  struct ext4_xattr_ibody_undo *undo)
 {
 	struct ext4_xattr_ibody_header *header;
 	struct ext4_xattr_search *s = &is->s;
@@ -2355,8 +2440,19 @@ int ext4_xattr_ibody_set(handle_t *handle, struct inode *inode,
 		header->h_magic = cpu_to_le32(0);
 		ext4_clear_inode_state(inode, EXT4_STATE_XATTR);
 	}
-	ext4_put_ea_inode(ea_inode);
+	if (undo && undo->data && ea_inode)
+		undo->new_ea_inode = ea_inode;
+	else
+		ext4_put_ea_inode(ea_inode);
 	return 0;
+}
+
+int
+ext4_xattr_ibody_set(handle_t *handle, struct inode *inode,
+		     struct ext4_xattr_info *i,
+		     struct ext4_xattr_ibody_find *is)
+{
+	return __ext4_xattr_ibody_set(handle, inode, i, is, NULL);
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_xattr_ibody_set);
 
@@ -2422,6 +2518,7 @@ ext4_xattr_set_handle(handle_t *handle, struct inode *inode, int name_index,
 	struct ext4_xattr_block_find bs = {
 		.s = { .not_found = -ENODATA, },
 	};
+	struct ext4_xattr_ibody_undo undo = { };
 	int no_expand;
 	int error;
 
@@ -2489,7 +2586,8 @@ ext4_xattr_set_handle(handle_t *handle, struct inode *inode, int name_index,
 		if (!is.s.not_found)
 			error = ext4_xattr_ibody_set(handle, inode, &i, &is);
 		else if (!bs.s.not_found)
-			error = ext4_xattr_block_set(handle, inode, &i, &bs);
+			error = ext4_xattr_block_set(handle, inode, &i, &bs,
+						     false);
 	} else {
 		error = 0;
 		/* Xattr value did not change? Save us some work and bail out */
@@ -2498,15 +2596,23 @@ ext4_xattr_set_handle(handle_t *handle, struct inode *inode, int name_index,
 		if (!bs.s.not_found && ext4_xattr_value_same(&bs.s, &i))
 			goto cleanup;
 
+		if (is.s.not_found && !bs.s.not_found) {
+			error = ext4_xattr_ibody_undo_start(inode, &is.iloc, &undo);
+			if (error)
+				goto cleanup;
+		}
+
 		if (ext4_has_feature_ea_inode(inode->i_sb) &&
 		    (EXT4_XATTR_SIZE(i.value_len) >
 			EXT4_XATTR_MIN_LARGE_EA_SIZE(inode->i_sb->s_blocksize)))
 			i.in_inode = 1;
 retry_inode:
-		error = ext4_xattr_ibody_set(handle, inode, &i, &is);
+		error = __ext4_xattr_ibody_set(handle, inode, &i, &is,
+					       &undo);
 		if (!error && !bs.s.not_found) {
 			i.value = NULL;
-			error = ext4_xattr_block_set(handle, inode, &i, &bs);
+			error = ext4_xattr_block_set(handle, inode, &i, &bs,
+						     !!undo.data);
 		} else if (error == -ENOSPC) {
 			if (EXT4_I(inode)->i_file_acl && !bs.s.base) {
 				brelse(bs.bh);
@@ -2515,11 +2621,12 @@ retry_inode:
 				if (error)
 					goto cleanup;
 			}
-			error = ext4_xattr_block_set(handle, inode, &i, &bs);
+			error = ext4_xattr_block_set(handle, inode, &i, &bs,
+						     !!undo.data);
 			if (!error && !is.s.not_found) {
 				i.value = NULL;
-				error = ext4_xattr_ibody_set(handle, inode, &i,
-							     &is);
+				error = __ext4_xattr_ibody_set(handle, inode, &i,
+							       &is, &undo);
 			} else if (error == -ENOSPC) {
 				/*
 				 * Xattr does not fit in the block, store at
@@ -2534,6 +2641,9 @@ retry_inode:
 		}
 	}
 	if (!error) {
+		ext4_xattr_ibody_undo_commit(&undo);
+		kfree(undo.data);
+		undo.data = NULL;
 		ext4_xattr_update_super_block(handle, inode->i_sb);
 		inode_set_ctime_current(inode);
 		inode_inc_iversion(inode);
@@ -2551,6 +2661,11 @@ retry_inode:
 	ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_XATTR, handle);
 
 cleanup:
+	if (error) {
+		ext4_xattr_ibody_undo_restore(inode, &is.iloc, &undo);
+		ext4_xattr_ibody_undo_abort(handle, inode, &undo);
+	}
+	kfree(undo.data);
 	brelse(is.iloc.bh);
 	brelse(bs.bh);
 	ext4_write_unlock_xattr(inode, &no_expand);
@@ -2730,7 +2845,7 @@ static int ext4_xattr_move_to_block(handle_t *handle, struct inode *inode,
 		goto out;
 
 	/* Move ea entry from the inode into the block */
-	error = ext4_xattr_block_set(handle, inode, &i, bs);
+	error = ext4_xattr_block_set(handle, inode, &i, bs, false);
 	if (error)
 		goto out;
 
