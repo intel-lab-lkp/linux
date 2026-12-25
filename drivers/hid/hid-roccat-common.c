@@ -69,8 +69,18 @@ enum roccat_common2_control_states {
 	ROCCAT_COMMON_CONTROL_STATUS_CRITICAL_NEW = 4,
 };
 
+/*
+ * Wall-clock budget for the status poll below. A device answers BUSY while
+ * it commits the data it was sent and the loop backs off 500 msecs between
+ * polls, so this allows roughly 50 polls before a device that never answers
+ * OK is given up on.
+ */
+#define ROCCAT_COMMON_CONTROL_TIMEOUT_MS	30000
+
 static int roccat_common2_receive_control_status(struct usb_device *usb_dev)
 {
+	unsigned long deadline = jiffies +
+			msecs_to_jiffies(ROCCAT_COMMON_CONTROL_TIMEOUT_MS);
 	int retval;
 	struct roccat_common2_control control;
 
@@ -101,7 +111,10 @@ static int roccat_common2_receive_control_status(struct usb_device *usb_dev)
 			return -EINVAL;
 		}
 
-	} while (1);
+	} while (!time_after(jiffies, deadline));
+
+	dev_err(&usb_dev->dev, "device is still busy, giving up\n");
+	return -ETIMEDOUT;
 }
 
 int roccat_common2_send_with_status(struct usb_device *usb_dev,

@@ -103,12 +103,21 @@ static void kone_set_settings_checksum(struct kone_settings *settings)
 }
 
 /*
+ * Wall-clock budget for the write check below. The mouse answers within
+ * 50 msecs (see below), so this is far more than a working device needs
+ * and only stops one that keeps answering "not finished yet" forever.
+ */
+#define KONE_CHECK_WRITE_TIMEOUT_MS	10000
+
+/*
  * Checks success after writing data to mouse
  * On success returns 0
  * On failure returns errno
  */
 static int kone_check_write(struct usb_device *usb_dev)
 {
+	unsigned long deadline = jiffies +
+			msecs_to_jiffies(KONE_CHECK_WRITE_TIMEOUT_MS);
 	int retval;
 	uint8_t data;
 
@@ -129,7 +138,12 @@ static int kone_check_write(struct usb_device *usb_dev)
 		 * "not finished yet, but it looks good"
 		 * So check again after a moment.
 		 */
-	} while (data == 3);
+	} while (data == 3 && !time_after(jiffies, deadline));
+
+	if (data == 3) {
+		dev_err(&usb_dev->dev, "still busy when checking write\n");
+		return -ETIMEDOUT;
+	}
 
 	if (data == 1) /* everything alright */
 		return 0;
