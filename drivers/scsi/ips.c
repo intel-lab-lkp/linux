@@ -779,6 +779,7 @@ int ips_eh_abort(struct scsi_cmnd *SC)
 	ips_copp_wait_item_t *item;
 	int ret;
 	struct Scsi_Host *host;
+	unsigned long flags;
 
 	METHOD_TRACE("ips_eh_abort", 1);
 
@@ -794,7 +795,7 @@ int ips_eh_abort(struct scsi_cmnd *SC)
 	if (!ha->active)
 		return (FAILED);
 
-	spin_lock(&host->host_lock);
+	spin_lock_irqsave(&host->host_lock, flags);
 
 	/* See if the command is on the copp queue */
 	item = ha->copp_waitlist.head;
@@ -815,7 +816,7 @@ int ips_eh_abort(struct scsi_cmnd *SC)
 		ret = (FAILED);
 	}
 
-	spin_unlock(&host->host_lock);
+	spin_unlock_irqrestore(&host->host_lock, flags);
 	return ret;
 }
 
