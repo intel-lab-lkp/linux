@@ -616,6 +616,20 @@ static int nvme_auth_dhchap_exponential(struct nvme_ctrl *ctrl,
 	}
 
 gen_sesskey:
+	/*
+	 * The controller's public value has to be exactly as wide as the
+	 * negotiated DH group.  This cannot be validated while parsing the
+	 * challenge itself, as crypto_kpp_maxsize() only returns the group
+	 * size once the private key has been set above.
+	 */
+	if (chap->ctrl_key_len != chap->host_key_len) {
+		dev_warn(ctrl->device,
+			 "qid %d: invalid DH value length %d, expected %d\n",
+			 chap->qid, chap->ctrl_key_len, chap->host_key_len);
+		chap->status = NVME_AUTH_DHCHAP_FAILURE_INCORRECT_PAYLOAD;
+		return -EPROTO;
+	}
+
 	chap->sess_key_len = chap->hash_len;
 	chap->sess_key = kmalloc(chap->sess_key_len, GFP_KERNEL);
 	if (!chap->sess_key) {

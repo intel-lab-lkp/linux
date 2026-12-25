@@ -11,6 +11,7 @@
 #include <linux/unaligned.h>
 #include <crypto/dh.h>
 #include <crypto/sha2.h>
+#include <crypto/utils.h>
 #include <linux/nvme.h>
 #include <linux/nvme-auth.h>
 
@@ -414,6 +415,21 @@ int nvme_auth_gen_pubkey(struct crypto_kpp *dh_tfm,
 }
 EXPORT_SYMBOL_GPL(nvme_auth_gen_pubkey);
 
+/*
+ * Return true if the big-endian value @val is 0 or 1, the two Diffie-Hellman
+ * values whose powers do not depend on the exponent at all.
+ */
+static bool nvme_auth_dh_degenerate(const u8 *val, size_t val_len)
+{
+	size_t i;
+
+	for (i = 0; i + 1 < val_len; i++)
+		if (val[i])
+			return false;
+
+	return val_len != 0 && val[val_len - 1] <= 1;
+}
+
 /**
  * nvme_auth_gen_session_key() - Generate an ephemeral session key
  * @dh_tfm: Diffie-Hellman transform with local private key already set
@@ -453,6 +469,29 @@ int nvme_auth_gen_session_key(struct crypto_kpp *dh_tfm,
 	}
 
 	dh_secret_len = crypto_kpp_maxsize(dh_tfm);
+
+	/*
+	 * NIST SP 800-56A rev3, sec. 5.6.2.3.2 requires the peer's public value
+	 * to be validated to lie in the range 2 <= y <= p - 2, but the generic
+	 * Diffie-Hellman implementation only does so when fips_enabled is set.
+	 * Without it a peer can pick a degenerate public value and force the
+	 * session key, and with it the channel binding of the DH-HMAC-CHAP
+	 * exchange, to a value it can predict without knowing the local private
+	 * key.  The group prime is not reachable through the kpp API, so
+	 * enforce what can be enforced without it: the public value has to be
+	 * exactly as wide as the negotiated group and must not be 0 or 1.
+	 */
+	if (public_key_len != dh_secret_len) {
+		pr_warn("%s: public key missized (%zu != %zu)\n",
+			__func__, public_key_len, dh_secret_len);
+		return -EINVAL;
+	}
+
+	if (nvme_auth_dh_degenerate(public_key, public_key_len)) {
+		pr_warn("%s: degenerate public key\n", __func__);
+		return -EINVAL;
+	}
+
 	dh_secret = kzalloc(dh_secret_len, GFP_KERNEL);
 	if (!dh_secret)
 		return -ENOMEM;
@@ -476,6 +515,19 @@ int nvme_auth_gen_session_key(struct crypto_kpp *dh_tfm,
 
 	if (ret)
 		goto out_free_secret;
+
+	/*
+	 * Sec. 5.7.1.1 likewise requires the computed secret to be rejected
+	 * if it is 0, 1 or p - 1.  A secret identical to the peer's public
+	 * value is what the latter, the non-trivial element of the subgroup
+	 * of order two, yields for an odd private key.
+	 */
+	if (nvme_auth_dh_degenerate(dh_secret, dh_secret_len) ||
+	    !crypto_memneq(dh_secret, public_key, dh_secret_len)) {
+		pr_warn("%s: degenerate shared secret\n", __func__);
+		ret = -EINVAL;
+		goto out_free_secret;
+	}
 
 	ret = nvme_auth_hash(hash_id, dh_secret, dh_secret_len, sess_key);
 
