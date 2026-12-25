@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
 
-ALL_TESTS="ping_ipv4 ping_ipv6 learning flooding pvid_change"
+ALL_TESTS="ping_ipv4 ping_ipv6 learning port_fdb_flush flooding pvid_change"
 NUM_NETIFS=4
 source lib.sh
 
@@ -92,6 +92,41 @@ ping_ipv6()
 learning()
 {
 	learning_test "br0" $swp1 $h1 $h2
+}
+
+port_fdb_flush()
+{
+	local mac=02:00:00:00:13:37
+	local method
+
+	# Keep the port forwarding. With flooding disabled, a frame can
+	# reach h1 only while the switch still knows the destination.
+	bridge link set dev "$swp1" flood off
+
+	for method in netlink sysfs; do
+		RET=0
+
+		$MZ "$h1" -c 1 -p 64 -a "$mac" -t ip -q
+		check_err $? "Could not send learning frame"
+		sleep 1
+
+		flood_test_do true "$mac" 192.0.2.100 "$h2" "$h1"
+		check_err $? "Learned unicast was not forwarded"
+
+		if [[ $method == netlink ]]; then
+			ip link set dev "$swp1" type bridge_slave fdb_flush
+		else
+			echo 1 > "/sys/class/net/$swp1/brport/flush"
+		fi
+		check_err $? "Port flush failed"
+
+		flood_test_do false "$mac" 192.0.2.100 "$h2" "$h1"
+		check_err $? "Unicast was still forwarded after flush"
+
+		log_test "Port FDB flush via $method"
+	done
+
+	bridge link set dev "$swp1" flood on
 }
 
 flooding()
