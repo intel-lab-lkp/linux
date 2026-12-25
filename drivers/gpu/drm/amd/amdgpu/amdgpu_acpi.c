@@ -1425,33 +1425,6 @@ static bool amdgpu_atcs_pci_probe_handle(struct pci_dev *pdev)
 }
 
 
-/**
- * amdgpu_acpi_should_gpu_reset
- *
- * @adev: amdgpu_device_pointer
- *
- * returns true if should reset GPU, false if not
- */
-bool amdgpu_acpi_should_gpu_reset(struct amdgpu_device *adev)
-{
-	if ((adev->flags & AMD_IS_APU) &&
-	    adev->gfx.imu.funcs) /* Not need to do mode2 reset for IMU enabled APUs */
-		return false;
-
-	if ((adev->flags & AMD_IS_APU) &&
-	    amdgpu_acpi_is_s3_active(adev))
-		return false;
-
-	if (amdgpu_sriov_vf(adev))
-		return false;
-
-#if IS_ENABLED(CONFIG_SUSPEND)
-	return pm_suspend_target_state != PM_SUSPEND_TO_IDLE;
-#else
-	return true;
-#endif
-}
-
 #ifdef HAVE_ACPI_SRAT_GENERIC_AFFINITY
 static bool amdgpu_acpi_srat_pci_handle_match(struct pci_dev *pdev,
 					      struct acpi_srat_generic_affinity *gi)
