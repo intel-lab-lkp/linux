@@ -594,6 +594,14 @@ static int dsa_user_port_attr_set(struct net_device *dev, const void *ctx,
 		return 0;
 
 	switch (attr->id) {
+	case SWITCHDEV_ATTR_ID_PORT_FDB_FLUSH:
+		if (!dsa_port_offloads_bridge_port(dp, attr->orig_dev) ||
+		    !dp->ds->ops->port_fast_age)
+			return -EOPNOTSUPP;
+
+		/* The bridge already takes care of its own FDB. */
+		dp->ds->ops->port_fast_age(dp->ds, dp->index);
+		return 0;
 	case SWITCHDEV_ATTR_ID_PORT_STP_STATE:
 		if (!dsa_port_offloads_bridge_port(dp, attr->orig_dev))
 			return -EOPNOTSUPP;
