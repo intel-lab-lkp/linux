@@ -1477,6 +1477,12 @@ xfs_growfs_rt(
 	    mp->m_sb.sb_rgextents > XFS_MAX_RGBLOCKS / in->extsize)
 		goto out_unlock;
 
+	/* Only grow by whole rt extents. There may be nothing left to do. */
+	error = 0;
+	in->newblocks = rounddown_64(in->newblocks, in->extsize);
+	if (in->newblocks <= mp->m_sb.sb_rblocks)
+		goto out_unlock;
+
 	/* Make sure the new fs size won't cause problems with the log. */
 	error = xfs_growfs_check_rtgeom(mp, mp->m_sb.sb_dblocks, in->newblocks,
 			in->extsize);
