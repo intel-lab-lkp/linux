@@ -1459,6 +1459,7 @@ config I2C_ROBOTFUZZ_OSIF
 config I2C_SC18IM704
 	tristate "NXP SC18IM704 UART to I2C bridge"
 	depends on SERIAL_DEV_BUS
+	depends on GPIOLIB
 	help
 	  If you say yes to this option, support will be included for the
 	  NXP SC18IM704 UART to I2C bus bridge, described in the device tree

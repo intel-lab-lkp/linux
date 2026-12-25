@@ -5,15 +5,19 @@
  * Datasheet: https://www.nxp.com/docs/en/data-sheet/SC18IM704.pdf
  */
 
+#include <linux/bits.h>
+#include <linux/cleanup.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/gpio/consumer.h>
+#include <linux/gpio/driver.h>
 #include <linux/i2c.h>
 #include <linux/jiffies.h>
 #include <linux/math64.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/serdev.h>
@@ -25,9 +29,14 @@
 #define SC18IM704_CMD_STOP		'P'
 #define SC18IM704_CMD_READ_REG		'R'
 #define SC18IM704_CMD_WRITE_REG		'W'
+#define SC18IM704_CMD_READ_GPIO		'I'
+#define SC18IM704_CMD_WRITE_GPIO	'O'
 
 #define SC18IM704_REG_BRG0		0x00
 #define SC18IM704_REG_BRG1		0x01
+#define SC18IM704_REG_PORT_CONF1	0x02
+#define SC18IM704_REG_PORT_CONF2	0x03
+#define SC18IM704_REG_IO_STATE		0x04
 #define SC18IM704_REG_I2C_CLK_L		0x07
 #define SC18IM704_REG_I2C_CLK_H		0x08
 #define SC18IM704_REG_I2C_STAT		0x0a
@@ -49,6 +58,13 @@
 #define SC18IM704_I2C_HZ_MIN		DIV_ROUND_UP(SC18IM704_I2C_CLK, \
 						     8 * SC18IM704_I2C_CLK_MAX)
 
+/* two PortConf bits per GPIO: 0x input, 10 push-pull, 11 open-drain */
+#define SC18IM704_NGPIO			8
+#define SC18IM704_GPIO_CONF_MASK	0x3
+#define SC18IM704_GPIO_CONF_IN		0x1
+#define SC18IM704_GPIO_CONF_OUT		0x2
+#define SC18IM704_GPIO_SHIFT(off)	(2 * (off))
+
 #define SC18IM704_FIFO_SIZE		256
 #define SC18IM704_STARTUP_MS		100
 #define SC18IM704_CMD_TIMEOUT_MS	700
@@ -69,8 +85,14 @@ static const u8 sc18im704_stat_cmd[] = {
 struct sc18im704 {
 	struct serdev_device *serdev;
 	struct i2c_adapter adap;
+	struct gpio_chip gc;
 	unsigned int baud;
 	unsigned int i2c_hz;
+
+	/* serialises commands and the GPIO register shadows */
+	struct mutex lock;
+	u16 gpio_conf;
+	u8 gpio_out;
 
 	/* protects the rx_* fields against the serdev receive path */
 	spinlock_t rx_lock;
@@ -240,6 +262,8 @@ static int sc18im704_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs,
 	u8 *tx = priv->tx_buf;
 	int i, ret;
 
+	guard(mutex)(&priv->lock);
+
 	for (i = 0; i < num; i++) {
 		struct i2c_msg *msg = &msgs[i];
 		bool rd = msg->flags & I2C_M_RD;
@@ -314,6 +338,187 @@ static const struct i2c_adapter_quirks sc18im704_quirks = {
 	.max_read_len = SC18IM704_FIFO_SIZE - 1,
 	.max_write_len = SC18IM704_FIFO_SIZE - 4 - sizeof(sc18im704_stat_cmd),
 };
+
+static int sc18im704_gpio_read_port(struct sc18im704 *priv)
+{
+	static const u8 cmd[] = { SC18IM704_CMD_READ_GPIO, SC18IM704_CMD_STOP };
+	int ret;
+
+	ret = sc18im704_xchg(priv, cmd, sizeof(cmd), 1,
+			     sc18im704_timeout(priv, sizeof(cmd) + 1, 0, 0));
+	if (ret < 0)
+		return ret;
+
+	return ret == 1 ? priv->rx_buf[0] : sc18im704_resync(priv, -ETIMEDOUT);
+}
+
+static int sc18im704_gpio_write_port(struct sc18im704 *priv, u8 out)
+{
+	u8 cmd[] = { SC18IM704_CMD_WRITE_GPIO, out, SC18IM704_CMD_STOP };
+	int ret;
+
+	ret = sc18im704_send(priv, cmd, sizeof(cmd));
+	if (ret)
+		return ret;
+
+	priv->gpio_out = out;
+
+	return sc18im704_sync(priv);
+}
+
+static int sc18im704_gpio_write_conf(struct sc18im704 *priv, unsigned int off,
+				     u8 conf, u8 out)
+{
+	unsigned int shift = SC18IM704_GPIO_SHIFT(off);
+	u16 gpio_conf = (priv->gpio_conf & ~(SC18IM704_GPIO_CONF_MASK << shift)) |
+			conf << shift;
+	/* the output latch is written before the pin turns into an output */
+	u8 cmd[] = {
+		SC18IM704_CMD_WRITE_REG,
+		SC18IM704_REG_IO_STATE, out,
+		off < 4 ? SC18IM704_REG_PORT_CONF1 : SC18IM704_REG_PORT_CONF2,
+		off < 4 ? gpio_conf & 0xff : gpio_conf >> 8,
+		SC18IM704_CMD_STOP,
+	};
+	int ret;
+
+	ret = sc18im704_send(priv, cmd, sizeof(cmd));
+	if (ret)
+		return ret;
+
+	priv->gpio_conf = gpio_conf;
+	priv->gpio_out = out;
+
+	return sc18im704_sync(priv);
+}
+
+static int sc18im704_gpio_get_direction(struct gpio_chip *gc, unsigned int off)
+{
+	struct sc18im704 *priv = gpiochip_get_data(gc);
+
+	guard(mutex)(&priv->lock);
+
+	if ((priv->gpio_conf >> SC18IM704_GPIO_SHIFT(off)) & SC18IM704_GPIO_CONF_OUT)
+		return GPIO_LINE_DIRECTION_OUT;
+
+	return GPIO_LINE_DIRECTION_IN;
+}
+
+static int sc18im704_gpio_direction_input(struct gpio_chip *gc,
+					  unsigned int off)
+{
+	struct sc18im704 *priv = gpiochip_get_data(gc);
+
+	guard(mutex)(&priv->lock);
+
+	return sc18im704_gpio_write_conf(priv, off, SC18IM704_GPIO_CONF_IN,
+					 priv->gpio_out);
+}
+
+static int sc18im704_gpio_direction_output(struct gpio_chip *gc,
+					   unsigned int off, int val)
+{
+	struct sc18im704 *priv = gpiochip_get_data(gc);
+	u8 out;
+
+	guard(mutex)(&priv->lock);
+
+	out = val ? priv->gpio_out | BIT(off) : priv->gpio_out & ~BIT(off);
+
+	return sc18im704_gpio_write_conf(priv, off, SC18IM704_GPIO_CONF_OUT, out);
+}
+
+static int sc18im704_gpio_get(struct gpio_chip *gc, unsigned int off)
+{
+	struct sc18im704 *priv = gpiochip_get_data(gc);
+	int ret;
+
+	guard(mutex)(&priv->lock);
+
+	ret = sc18im704_gpio_read_port(priv);
+	if (ret < 0)
+		return ret;
+
+	return !!(ret & BIT(off));
+}
+
+static int sc18im704_gpio_get_multiple(struct gpio_chip *gc,
+				       unsigned long *mask, unsigned long *bits)
+{
+	struct sc18im704 *priv = gpiochip_get_data(gc);
+	int ret;
+
+	guard(mutex)(&priv->lock);
+
+	ret = sc18im704_gpio_read_port(priv);
+	if (ret < 0)
+		return ret;
+
+	*bits = ret & *mask;
+
+	return 0;
+}
+
+static int sc18im704_gpio_set(struct gpio_chip *gc, unsigned int off, int val)
+{
+	struct sc18im704 *priv = gpiochip_get_data(gc);
+
+	guard(mutex)(&priv->lock);
+
+	return sc18im704_gpio_write_port(priv, val ? priv->gpio_out | BIT(off) :
+						     priv->gpio_out & ~BIT(off));
+}
+
+static int sc18im704_gpio_set_multiple(struct gpio_chip *gc,
+				       unsigned long *mask, unsigned long *bits)
+{
+	struct sc18im704 *priv = gpiochip_get_data(gc);
+
+	guard(mutex)(&priv->lock);
+
+	return sc18im704_gpio_write_port(priv, (priv->gpio_out & ~*mask) |
+					       (*bits & *mask));
+}
+
+static int sc18im704_gpio_init(struct sc18im704 *priv)
+{
+	static const u8 cmd[] = {
+		SC18IM704_CMD_READ_REG,
+		SC18IM704_REG_PORT_CONF1,
+		SC18IM704_REG_PORT_CONF2,
+		SC18IM704_REG_IO_STATE,
+		SC18IM704_CMD_STOP,
+	};
+	struct device *dev = &priv->serdev->dev;
+	struct gpio_chip *gc = &priv->gc;
+	int ret;
+
+	ret = sc18im704_xchg(priv, cmd, sizeof(cmd), 3,
+			     sc18im704_timeout(priv, sizeof(cmd) + 3, 0, 0));
+	if (ret < 0)
+		return ret;
+	if (ret != 3)
+		return sc18im704_resync(priv, -ETIMEDOUT);
+
+	priv->gpio_conf = priv->rx_buf[0] | priv->rx_buf[1] << 8;
+	priv->gpio_out = priv->rx_buf[2];
+
+	gc->label = dev_name(dev);
+	gc->parent = dev;
+	gc->owner = THIS_MODULE;
+	gc->base = -1;
+	gc->ngpio = SC18IM704_NGPIO;
+	gc->can_sleep = true;
+	gc->get_direction = sc18im704_gpio_get_direction;
+	gc->direction_input = sc18im704_gpio_direction_input;
+	gc->direction_output = sc18im704_gpio_direction_output;
+	gc->get = sc18im704_gpio_get;
+	gc->get_multiple = sc18im704_gpio_get_multiple;
+	gc->set = sc18im704_gpio_set;
+	gc->set_multiple = sc18im704_gpio_set_multiple;
+
+	return devm_gpiochip_add_data(dev, gc, priv);
+}
 
 static void sc18im704_set_host_baud(struct sc18im704 *priv, unsigned int baud)
 {
@@ -418,6 +623,9 @@ static int sc18im704_probe(struct serdev_device *serdev)
 	priv->serdev = serdev;
 	priv->baud = SC18IM704_RESET_BAUD;
 	priv->i2c_hz = SC18IM704_I2C_CLK / (8 * SC18IM704_I2C_CLK_RESET);
+	ret = devm_mutex_init(dev, &priv->lock);
+	if (ret)
+		return ret;
 	spin_lock_init(&priv->rx_lock);
 	init_completion(&priv->rx_done);
 	serdev_device_set_drvdata(serdev, priv);
@@ -471,6 +679,10 @@ static int sc18im704_probe(struct serdev_device *serdev)
 		return ret;
 
 	ret = sc18im704_set_i2c_clk(priv, clk);
+	if (ret)
+		return ret;
+
+	ret = sc18im704_gpio_init(priv);
 	if (ret)
 		return ret;
 
