@@ -428,6 +428,10 @@
 	};
 };
 
+&cvbs_dac {
+	status = "okay";
+};
+
 &ethmac {
 	status = "okay";
 	phy-handle = <&internal_ephy>;
