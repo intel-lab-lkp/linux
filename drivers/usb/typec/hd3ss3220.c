@@ -410,7 +410,7 @@ static int hd3ss3220_probe(struct i2c_client *client)
 	struct hd3ss3220 *hd3ss3220;
 	struct regulator *vbus;
 	unsigned int data;
-	int ret;
+	int ret, rev;
 
 	hd3ss3220 = devm_kzalloc_obj(&client->dev, struct hd3ss3220);
 	if (!hd3ss3220)
@@ -497,16 +497,16 @@ static int hd3ss3220_probe(struct i2c_client *client)
 
 	ret = hd3ss3220_configure_source_pref(hd3ss3220, connector, &typec_cap);
 	if (ret < 0)
-		goto err_put_role;
+		goto err_free_id_irq;
 
 	ret = hd3ss3220_configure_port_type(hd3ss3220, connector, &typec_cap);
 	if (ret < 0)
-		goto err_put_role;
+		goto err_free_id_irq;
 
 	hd3ss3220->port = typec_register_port(&client->dev, &typec_cap);
 	if (IS_ERR(hd3ss3220->port)) {
 		ret = PTR_ERR(hd3ss3220->port);
-		goto err_put_role;
+		goto err_free_id_irq;
 	}
 
 	ret = hd3ss3220_configure_power_opmode(hd3ss3220, connector);
@@ -529,6 +529,12 @@ static int hd3ss3220_probe(struct i2c_client *client)
 	if (ret < 0)
 		goto err_unreg_port;
 
+	rev = i2c_smbus_read_byte_data(client, HD3SS3220_REG_DEV_REV);
+	if (rev < 0) {
+		ret = rev;
+		goto err_unreg_port;
+	}
+
 	if (client->irq > 0) {
 		ret = devm_request_threaded_irq(&client->dev, client->irq, NULL,
 					hd3ss3220_irq_handler, IRQF_ONESHOT,
@@ -540,20 +546,20 @@ static int hd3ss3220_probe(struct i2c_client *client)
 		hd3ss3220->poll = true;
 	}
 
-	ret = i2c_smbus_read_byte_data(client, HD3SS3220_REG_DEV_REV);
-	if (ret < 0)
-		goto err_unreg_port;
-
 	fwnode_handle_put(connector);
 
 	if (hd3ss3220->poll)
 		schedule_delayed_work(&hd3ss3220->output_poll_work, HZ);
 
-	dev_info(&client->dev, "probed revision=0x%x\n", ret);
+	dev_info(&client->dev, "probed revision=0x%x\n", rev);
 
 	return 0;
 err_unreg_port:
 	typec_unregister_port(hd3ss3220->port);
+err_free_id_irq:
+	if (hd3ss3220->id_gpiod)
+		devm_free_irq(hd3ss3220->dev, hd3ss3220->id_irq, hd3ss3220);
+	hd3ss3220_regulator_control(hd3ss3220, false);
 err_put_role:
 	usb_role_switch_put(hd3ss3220->role_sw);
 err_put_fwnode:
@@ -568,9 +574,15 @@ static void hd3ss3220_remove(struct i2c_client *client)
 
 	if (hd3ss3220->poll)
 		cancel_delayed_work_sync(&hd3ss3220->output_poll_work);
+	else
+		devm_free_irq(&client->dev, client->irq, &client->dev);
+
+	if (hd3ss3220->id_gpiod)
+		devm_free_irq(hd3ss3220->dev, hd3ss3220->id_irq, hd3ss3220);
 
 	typec_unregister_port(hd3ss3220->port);
 	usb_role_switch_put(hd3ss3220->role_sw);
+	hd3ss3220_regulator_control(hd3ss3220, false);
 }
 
 static const struct of_device_id dev_ids[] = {
