@@ -196,12 +196,15 @@ static void fscache_wreq_done(void *priv, ssize_t transferred_or_error)
 {
 	struct fscache_write_request *wreq = priv;
 
+	/* If this failed, the cache may have older data there.  Let the netfs
+	 * invalidate it before the folios can be dropped and read again.
+	 */
+	if (wreq->term_func)
+		wreq->term_func(wreq->term_func_priv, transferred_or_error);
+
 	if (wreq->using_pgpriv2)
 		fscache_clear_page_bits(wreq->mapping, wreq->start, wreq->len,
 					wreq->set_bits);
-
-	if (wreq->term_func)
-		wreq->term_func(wreq->term_func_priv, transferred_or_error);
 	fscache_end_operation(&wreq->cache_resources);
 	kfree(wreq);
 }
@@ -260,10 +263,10 @@ abandon_end:
 abandon_free:
 	kfree(wreq);
 abandon:
-	if (using_pgpriv2)
-		fscache_clear_page_bits(mapping, start, len, cond);
 	if (term_func)
 		term_func(term_func_priv, ret);
+	if (using_pgpriv2)
+		fscache_clear_page_bits(mapping, start, len, cond);
 }
 EXPORT_SYMBOL(__fscache_write_to_cache);
 
