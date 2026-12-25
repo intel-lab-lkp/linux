@@ -2233,6 +2233,20 @@ static int super_1_validate(struct mddev *mddev, struct md_rdev *freshest, struc
 		role = le16_to_cpu(freshest_sb->dev_roles[rdev->desc_nr]);
 		pr_debug("md: %s: rdev[%pg]: role=%d(0x%x) according to freshest %pg\n",
 			 mdname(mddev), rdev->bdev, role, role, freshest->bdev);
+
+		/*
+		 * The other way around, the freshest superblock can give a slot
+		 * to a device whose own superblock has none yet, because the
+		 * update that gave it the slot did not reach it. Then nothing on
+		 * this device says that it was never recovered, and we must not
+		 * set In_sync. Leave it as a spare, so that it is recovered from
+		 * the start. The same goes for a slot that a reshape adds: this
+		 * device does not know the new data offset, and data may already
+		 * have been moved to the slot.
+		 */
+		if (role < MD_DISK_ROLE_MAX &&
+		    le16_to_cpu(sb->dev_roles[rdev->desc_nr]) >= MD_DISK_ROLE_MAX)
+			role = MD_DISK_ROLE_SPARE;
 	} else {
 		role = le16_to_cpu(sb->dev_roles[rdev->desc_nr]);
 	}
