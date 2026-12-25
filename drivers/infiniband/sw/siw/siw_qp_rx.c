@@ -1321,8 +1321,14 @@ static int siw_rdmap_complete(struct siw_qp *qp, int error)
 			rv = siw_check_tx_fence(qp);
 		} else {
 			/* Disable current ORQ element */
-			if (qp->attrs.orq_size)
+			if (qp->attrs.orq_size) {
+				unsigned long flags;
+
+				spin_lock_irqsave(&qp->orq_lock, flags);
 				WRITE_ONCE(orq_get_current(qp)->flags, 0);
+				qp->orq_get++;
+				spin_unlock_irqrestore(&qp->orq_lock, flags);
+			}
 		}
 		break;
 
