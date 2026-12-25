@@ -336,9 +336,15 @@ void tls_ctx_free(struct sock *sk, struct tls_context *ctx)
 static void tls_sk_proto_cleanup(struct sock *sk,
 				 struct tls_context *ctx, long timeo)
 {
+	bool push = !sk->sk_err && !(sk->sk_shutdown & SEND_SHUTDOWN);
+
 	if (unlikely(sk->sk_write_pending) &&
-	    !wait_on_pending_writer(sk, &timeo))
-		tls_handle_open_record(sk, 0);
+	    wait_on_pending_writer(sk, &timeo))
+		push = false;
+
+	/* Send data queued with MSG_MORE, as TCP does on close */
+	if (push)
+		tls_handle_open_record(sk, MSG_DONTWAIT | MSG_NOSIGNAL);
 
 	/* We need these for tls_sw_fallback handling of other packets */
 	if (ctx->tx_conf == TLS_SW) {
