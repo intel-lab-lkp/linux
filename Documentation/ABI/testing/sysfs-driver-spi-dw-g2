@@ -1,0 +1,34 @@
+What:		/sys/bus/platform/devices/<dev>/xip_mode
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	Prakriti Sharma <prakriti@synopsys.com>
+Description:	(RW) Selects how spi-mem direct mappings access the flash
+		on a Synopsys DWC SSI v2.02a controller. Only present when
+		the controller has an XIP memory window in Device Tree.
+
+		- 0: indirect FIFO transfers
+		- 1: memory-mapped XIP transfers
+
+		Defaults to 1 when the XIP window is described. Writing 0
+		also clears xip_continuous_mode and xip_prefetch_mode.
+
+What:		/sys/bus/platform/devices/<dev>/xip_continuous_mode
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	Prakriti Sharma <prakriti@synopsys.com>
+Description:	(RW) Enables XIP continuous-transfer mode, where the
+		controller omits the command on sequential reads while chip
+		select stays asserted. The attached flash must support
+		continuous read. The setting applies to every chip select
+		on the controller, so only enable it when all attached
+		flashes support it. Writing 1 fails with -EINVAL unless
+		xip_mode is 1. Defaults to 0.
+
+What:		/sys/bus/platform/devices/<dev>/xip_prefetch_mode
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	Prakriti Sharma <prakriti@synopsys.com>
+Description:	(RW) Enables XIP hardware prefetch of the next line after a
+		completed XIP access. The setting applies to every chip
+		select on the controller. Writing 1 fails with -EINVAL
+		unless xip_mode is 1. Defaults to 0.
