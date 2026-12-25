@@ -4,12 +4,14 @@
 
 #include <net/net_namespace.h>
 #include <net/netns/generic.h>
+#include <linux/siphash.h>
 
 struct cache_detail;
 
 struct sunrpc_net {
 	struct proc_dir_entry *proc_net_rpc;
 	struct cache_detail *ip_map_cache;
+	siphash_key_t ip_map_hash_key;
 	struct cache_detail *unix_gid_cache;
 	struct cache_detail *rsc_cache;
 	struct cache_detail *rsi_cache;
