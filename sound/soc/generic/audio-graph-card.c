@@ -599,9 +599,18 @@ int audio_graph_parse_of(struct simple_util_priv *priv, struct device *dev)
 	if (ret < 0)
 		goto err;
 
+	card->remove_pre = graph_util_card_remove_pre;
 	snd_soc_card_set_drvdata(card, priv);
 
 	simple_util_debug_info(priv);
+
+	ret = simple_util_get_jack_gpio(dev, &priv->hp_jack, true, NULL);
+	if (ret)
+		goto err;
+
+	ret = simple_util_get_jack_gpio(dev, &priv->mic_jack, false, NULL);
+	if (ret)
+		goto err;
 
 	ret = devm_snd_soc_register_card(dev, card);
 err:
@@ -629,7 +638,6 @@ static int graph_probe(struct platform_device *pdev)
 	card->dapm_widgets	= graph_dapm_widgets;
 	card->num_dapm_widgets	= ARRAY_SIZE(graph_dapm_widgets);
 	card->probe		= graph_util_card_probe;
-	card->remove		= graph_util_card_remove;
 
 	if (of_device_get_match_data(dev))
 		priv->dpcm_selectable = 1;

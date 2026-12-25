@@ -653,27 +653,17 @@ static int simple_soc_probe(struct snd_soc_card *card)
 	struct simple_util_priv *priv = snd_soc_card_get_drvdata(card);
 	int ret;
 
-	ret = simple_util_init_hp(card, &priv->hp_jack, PREFIX);
+	ret = simple_util_attach_jack_gpio(card, &priv->hp_jack, true, NULL);
 	if (ret < 0)
 		goto end;
 
-	ret = simple_util_init_mic(card, &priv->mic_jack, PREFIX);
+	ret = simple_util_attach_jack_gpio(card, &priv->mic_jack, false, NULL);
 	if (ret < 0)
 		goto end;
 
 	ret = simple_util_init_aux_jacks(card, PREFIX);
 end:
 	return simple_ret(priv, ret);
-}
-
-static int simple_soc_remove(struct snd_soc_card *card)
-{
-	struct simple_util_priv *priv = snd_soc_card_get_drvdata(card);
-
-	simple_util_remove_jack(&priv->hp_jack);
-	simple_util_remove_jack(&priv->mic_jack);
-
-	return 0;
 }
 
 static int simple_parse_of(struct simple_util_priv *priv)
@@ -739,6 +729,14 @@ static int simple_parse_of(struct simple_util_priv *priv)
 
 	simple_util_debug_info(priv);
 
+	ret = simple_util_get_jack_gpio(dev, &priv->hp_jack, true, PREFIX);
+	if (ret)
+		goto err;
+
+	ret = simple_util_get_jack_gpio(dev, &priv->mic_jack, false, PREFIX);
+	if (ret)
+		goto err;
+
 	ret = devm_snd_soc_register_card(dev, card);
 err:
 	if (ret < 0) {
@@ -764,7 +762,7 @@ static int simple_probe(struct platform_device *pdev)
 	card->owner		= THIS_MODULE;
 	card->dev		= dev;
 	card->probe		= simple_soc_probe;
-	card->remove		= simple_soc_remove;
+	card->remove_pre	= graph_util_card_remove_pre;
 	card->driver_name       = "simple-card";
 
 	return simple_parse_of(priv);

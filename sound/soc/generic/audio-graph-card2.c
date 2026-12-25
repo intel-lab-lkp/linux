@@ -1314,7 +1314,7 @@ int audio_graph2_parse_of(struct simple_util_priv *priv, struct device *dev,
 		goto end;
 
 	card->probe	= graph_util_card_probe;
-	card->remove	= graph_util_card_remove;
+	card->remove_pre = graph_util_card_remove_pre;
 	card->owner	= THIS_MODULE;
 	card->dev	= dev;
 
@@ -1372,6 +1372,14 @@ int audio_graph2_parse_of(struct simple_util_priv *priv, struct device *dev,
 	}
 
 	simple_util_debug_info(priv);
+
+	ret = simple_util_get_jack_gpio(dev, &priv->hp_jack, true, NULL);
+	if (ret)
+		goto err;
+
+	ret = simple_util_get_jack_gpio(dev, &priv->mic_jack, false, NULL);
+	if (ret)
+		goto err;
 
 	ret = devm_snd_soc_register_card(dev, card);
 err:

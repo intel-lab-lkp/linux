@@ -833,13 +833,79 @@ int simple_util_init_jack(struct snd_soc_card *card,
 }
 EXPORT_SYMBOL_GPL(simple_util_init_jack);
 
+int simple_util_get_jack_gpio(struct device *dev, struct simple_util_jack *sjack,
+			      bool is_hp, const char *prefix)
+{
+	const char *name = is_hp ? "Headphone detection" : "Mic detection";
+	struct gpio_desc *desc;
+	char prop[128];
+	int ret;
+
+	if (sjack->gpio.desc)
+		return 0;
+
+	snprintf(prop, sizeof(prop), "%s%s", prefix ?: "",
+		 is_hp ? "hp-det" : "mic-det");
+	desc = devm_gpiod_get_optional(dev, prop, GPIOD_IN);
+	if (IS_ERR(desc))
+		return dev_err_probe(dev, PTR_ERR(desc), "Failed to get %s GPIO\n", prop);
+	if (!desc)
+		return 0;
+
+	ret = gpiod_to_irq(desc);
+	if (ret < 0) {
+		if (ret == -EPROBE_DEFER) {
+			ret = dev_err_probe(dev, ret, "Failed to map %s GPIO to IRQ\n", prop);
+		} else {
+			dev_warn(dev, "Disabling %s jack detection: GPIO IRQ unavailable (%pe)\n",
+				 prop, ERR_PTR(ret));
+			ret = 0;
+		}
+		goto put_gpio;
+	}
+
+	ret = gpiod_set_consumer_name(desc, name);
+	if (ret)
+		goto put_gpio;
+
+	sjack->gpio.name = name;
+	sjack->gpio.desc = desc;
+	return 0;
+
+put_gpio:
+	devm_gpiod_put(dev, desc);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(simple_util_get_jack_gpio);
+
+int simple_util_attach_jack_gpio(struct snd_soc_card *card,
+				 struct simple_util_jack *sjack, bool is_hp,
+				 const char *pin)
+{
+	int mask = is_hp ? SND_JACK_HEADPHONE : SND_JACK_MICROPHONE;
+	int ret;
+
+	if (!sjack->gpio.desc)
+		return 0;
+
+	sjack->pin.pin = pin ?: (is_hp ? "Headphones" : "Mic Jack");
+	sjack->pin.mask = mask;
+	sjack->gpio.report = mask;
+	sjack->gpio.debounce_time = 150;
+	sjack->jack.status = 0;
+
+	ret = snd_soc_card_jack_new_pins(card, sjack->pin.pin, mask,
+					 &sjack->jack, &sjack->pin, 1);
+	if (ret)
+		return ret;
+
+	return snd_soc_jack_attach_gpio(&sjack->jack, &sjack->gpio);
+}
+EXPORT_SYMBOL_GPL(simple_util_attach_jack_gpio);
+
 void simple_util_remove_jack(struct simple_util_jack *sjack)
 {
-	if (!sjack->gpio.desc)
-		return;
-
-	snd_soc_jack_free_gpios(&sjack->jack, 1, &sjack->gpio);
-	sjack->gpio.desc = NULL;
+	snd_soc_jack_detach_gpio(&sjack->gpio);
 }
 EXPORT_SYMBOL_GPL(simple_util_remove_jack);
 
@@ -1025,17 +1091,17 @@ int graph_util_card_probe(struct snd_soc_card *card)
 	struct simple_util_priv *priv = snd_soc_card_get_drvdata(card);
 	int ret;
 
-	ret = simple_util_init_hp(card, &priv->hp_jack, NULL);
+	ret = simple_util_attach_jack_gpio(card, &priv->hp_jack, true, NULL);
 	if (ret < 0)
 		goto end;
 
-	ret = simple_util_init_mic(card, &priv->mic_jack, NULL);
+	ret = simple_util_attach_jack_gpio(card, &priv->mic_jack, false, NULL);
 end:
 	return simple_ret(priv, ret);
 }
 EXPORT_SYMBOL_GPL(graph_util_card_probe);
 
-int graph_util_card_remove(struct snd_soc_card *card)
+int graph_util_card_remove_pre(struct snd_soc_card *card)
 {
 	struct simple_util_priv *priv = snd_soc_card_get_drvdata(card);
 
@@ -1044,7 +1110,7 @@ int graph_util_card_remove(struct snd_soc_card *card)
 
 	return 0;
 }
-EXPORT_SYMBOL_GPL(graph_util_card_remove);
+EXPORT_SYMBOL_GPL(graph_util_card_remove_pre);
 
 int graph_util_is_ports0(struct device_node *np)
 {
