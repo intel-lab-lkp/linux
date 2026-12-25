@@ -1343,12 +1343,11 @@ static const struct regmap_config saw_regmap_config = {
 	.use_raw_spinlock = true,
 };
 
-static void spmi_saw_set_vdd(void *data)
+static int spmi_saw_set_vdd(u8 voltage_sel)
 {
 	u32 vctl, data3, avs_ctl, pmic_sts;
 	bool avs_enabled = false;
-	unsigned long timeout;
-	u8 voltage_sel = *(u8 *)data;
+	int ret;
 
 	regmap_read(saw_regmap, SAW3_AVS_CTL, &avs_ctl);
 	regmap_read(saw_regmap, SAW3_VCTL, &vctl);
@@ -1372,16 +1371,10 @@ static void spmi_saw_set_vdd(void *data)
 	regmap_write(saw_regmap, SAW3_VCTL, vctl);
 	regmap_write(saw_regmap, SAW3_SPM_PMIC_DATA_3, data3);
 
-	timeout = jiffies + usecs_to_jiffies(100);
-	do {
-		regmap_read(saw_regmap, SAW3_PMIC_STS, &pmic_sts);
-		pmic_sts &= SAW3_VCTL_DATA_MASK;
-		if (pmic_sts == (u32)voltage_sel)
-			break;
-
-		cpu_relax();
-
-	} while (time_before(jiffies, timeout));
+	ret = regmap_read_poll_timeout_atomic(saw_regmap, SAW3_PMIC_STS, pmic_sts,
+					      (pmic_sts & SAW3_VCTL_DATA_MASK) ==
+					      voltage_sel, 0, 100);
+	pmic_sts &= SAW3_VCTL_DATA_MASK;
 
 	/* After successful voltage change, switch the AVS back on */
 	if (avs_enabled) {
@@ -1392,12 +1385,15 @@ static void spmi_saw_set_vdd(void *data)
 		avs_ctl |= SAW3_AVS_CTL_TGGL_MASK;
 		regmap_write(saw_regmap, SAW3_AVS_CTL, avs_ctl);
 	}
+
+	return ret;
 }
 
 static int
 spmi_regulator_saw_set_voltage(struct regulator_dev *rdev, unsigned selector)
 {
 	struct spmi_regulator *vreg = rdev_get_drvdata(rdev);
+	unsigned long flags;
 	int ret;
 	u8 range_sel, voltage_sel;
 
@@ -1411,9 +1407,16 @@ spmi_regulator_saw_set_voltage(struct regulator_dev *rdev, unsigned selector)
 		return -EINVAL;
 	}
 
-	/* Always do the SAW register writes on the first CPU */
-	return smp_call_function_single(0, spmi_saw_set_vdd, \
-					&voltage_sel, true);
+	/*
+	 * The SAW controls the rail of all the CPUs and any of them may
+	 * program it. Keep interrupts off so that nothing stretches the
+	 * sequence while the PMIC is waiting for it.
+	 */
+	local_irq_save(flags);
+	ret = spmi_saw_set_vdd(voltage_sel);
+	local_irq_restore(flags);
+
+	return ret;
 }
 
 static struct regulator_ops spmi_saw_ops = {};
