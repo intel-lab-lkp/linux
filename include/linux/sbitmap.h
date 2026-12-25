@@ -170,12 +170,27 @@ struct sbitmap_queue {
 int sbitmap_init_node(struct sbitmap *sb, unsigned int depth, int shift,
 		      gfp_t flags, int node, bool round_robin, bool alloc_hint);
 
+/*
+ * sbitmap internal helper: number of bits that word @index has in a bitmap of
+ * @depth bits, 0 if the word is past the end. sbitmap_resize() can change
+ * sb->depth at any time, so users that need more than one value have to read
+ * it once and derive everything from that.
+ */
+static inline unsigned int __sbitmap_word_depth(const struct sbitmap *sb,
+						unsigned int depth,
+						unsigned int index)
+{
+	unsigned int start = index << sb->shift;
+
+	if (depth <= start)
+		return 0;
+	return min(depth - start, 1U << sb->shift);
+}
+
 /* sbitmap internal helper */
 static inline unsigned int __map_depth(const struct sbitmap *sb, int index)
 {
-	if (index == sb->map_nr - 1)
-		return sb->depth - (index << sb->shift);
-	return 1U << sb->shift;
+	return __sbitmap_word_depth(sb, READ_ONCE(sb->depth), index);
 }
 
 /**
@@ -237,20 +252,21 @@ static inline void __sbitmap_for_each_set(struct sbitmap *sb,
 					  unsigned int start,
 					  sb_for_each_fn fn, void *data)
 {
+	unsigned int sb_depth = READ_ONCE(sb->depth);
 	unsigned int index;
 	unsigned int nr;
 	unsigned int scanned = 0;
 
-	if (start >= sb->depth)
+	if (start >= sb_depth)
 		start = 0;
 	index = SB_NR_TO_INDEX(sb, start);
 	nr = SB_NR_TO_BIT(sb, start);
 
-	while (scanned < sb->depth) {
+	while (scanned < sb_depth) {
 		unsigned long word;
 		unsigned int depth = min_t(unsigned int,
-					   __map_depth(sb, index) - nr,
-					   sb->depth - scanned);
+					   __sbitmap_word_depth(sb, sb_depth, index) - nr,
+					   sb_depth - scanned);
 
 		scanned += depth;
 		word = sb->map[index].word & ~sb->map[index].cleared;
@@ -274,7 +290,7 @@ static inline void __sbitmap_for_each_set(struct sbitmap *sb,
 		}
 next:
 		nr = 0;
-		if (++index >= sb->map_nr)
+		if ((++index << sb->shift) >= sb_depth)
 			index = 0;
 	}
 }

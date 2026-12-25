@@ -206,18 +206,19 @@ static int sbitmap_find_bit_in_word(struct sbitmap_word *map,
 }
 
 static unsigned int __map_depth_with_shallow(const struct sbitmap *sb,
+					     unsigned int depth,
 					     int index,
 					     unsigned int shallow_depth)
 {
 	u64 shallow_word_depth;
 	unsigned int word_depth, reminder;
 
-	word_depth = __map_depth(sb, index);
-	if (shallow_depth >= sb->depth)
+	word_depth = __sbitmap_word_depth(sb, depth, index);
+	if (shallow_depth >= depth)
 		return word_depth;
 
 	shallow_word_depth = word_depth * shallow_depth;
-	reminder = do_div(shallow_word_depth, sb->depth);
+	reminder = do_div(shallow_word_depth, depth);
 
 	if (reminder >= (index + 1) * word_depth)
 		shallow_word_depth++;
@@ -231,11 +232,21 @@ static int sbitmap_find_bit(struct sbitmap *sb,
 			    unsigned int alloc_hint,
 			    bool wrap)
 {
+	/* A concurrent sbitmap_resize() must not change the depth halfway. */
+	unsigned int sb_depth = READ_ONCE(sb->depth);
+	unsigned int map_nr = DIV_ROUND_UP(sb_depth, 1U << sb->shift);
 	unsigned int i;
 	int nr = -1;
 
-	for (i = 0; i < sb->map_nr; i++) {
-		unsigned int depth = __map_depth_with_shallow(sb, index,
+	/* @index may come from a hint that is older than the resize */
+	if (index >= map_nr) {
+		index = 0;
+		alloc_hint = 0;
+	}
+
+	for (i = 0; i < map_nr; i++) {
+		unsigned int depth = __map_depth_with_shallow(sb, sb_depth,
+							      index,
 							      shallow_depth);
 
 		if (depth)
@@ -248,7 +259,7 @@ static int sbitmap_find_bit(struct sbitmap *sb,
 
 		/* Jump to next index. */
 		alloc_hint = 0;
-		if (++index >= sb->map_nr)
+		if (++index >= map_nr)
 			index = 0;
 	}
 
@@ -513,7 +524,7 @@ unsigned long __sbitmap_queue_get_batch(struct sbitmap_queue *sbq, int nr_tags,
 					unsigned int *offset)
 {
 	struct sbitmap *sb = &sbq->sb;
-	unsigned int hint, depth;
+	unsigned int hint, depth, map_nr;
 	unsigned long index, nr;
 	int i;
 
@@ -521,14 +532,16 @@ unsigned long __sbitmap_queue_get_batch(struct sbitmap_queue *sbq, int nr_tags,
 		return 0;
 
 	depth = READ_ONCE(sb->depth);
+	map_nr = DIV_ROUND_UP(depth, 1U << sb->shift);
 	hint = update_alloc_hint_before_get(sb, depth);
 
 	index = SB_NR_TO_INDEX(sb, hint);
 
-	for (i = 0; i < sb->map_nr; i++) {
+	for (i = 0; i < map_nr; i++) {
 		struct sbitmap_word *map = &sb->map[index];
 		unsigned long get_mask;
-		unsigned int map_depth = __map_depth(sb, index);
+		unsigned int map_depth = __sbitmap_word_depth(sb, depth,
+							       index);
 		unsigned long val;
 
 		sbitmap_deferred_clear(map, 0, 0, 0);
@@ -554,7 +567,7 @@ unsigned long __sbitmap_queue_get_batch(struct sbitmap_queue *sbq, int nr_tags,
 		}
 next:
 		/* Jump to next index. */
-		if (++index >= sb->map_nr)
+		if (++index >= map_nr)
 			index = 0;
 	}
 
