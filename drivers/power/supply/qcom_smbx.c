@@ -278,6 +278,18 @@
 #define ENG_SSUPPLY_IVREF_OTG_SS_MASK			GENMASK(2, 0)
 #define OTG_SS_SLOW					0x3
 
+#define DCIN_INT_RT_STS					0x410
+#define DCIN_PLUGIN_RT_STS_BIT				BIT(4)
+
+#define DCIN_CMD_IL					0x440
+#define DCIN_SUSPEND_BIT				BIT(0)
+
+#define DCIN_CURRENT_LIMIT_CFG				0x470
+#define DCIN_CURRENT_LIMIT_MASK				GENMASK(7, 0)
+
+#define DCIN_AICL_OPTIONS_CFG				0x480
+#define DCIN_AICL_ADC_EN_BIT				BIT(3)
+
 #define DCIN_AICL_REF_SEL_CFG				0x481
 #define DCIN_CONT_AICL_THRESHOLD_CFG_MASK		GENMASK(5, 0)
 
@@ -372,6 +384,7 @@ struct smb_init_register {
  * @initial_charge_enable: Charging enable state before hardware setup
  * @status_change_work: Worker to handle plug/unplug events
  * @cable_irq:		USB plugin IRQ
+ * @has_dcin:		Whether the board describes a DCIN input
  * @wakeup_enabled:	If the cable IRQ will cause a wakeup
  * @usb_in_i_chan:	USB_IN current measurement channel
  * @usb_in_v_chan:	USB_IN voltage measurement channel
@@ -387,6 +400,7 @@ struct smb_chip {
 
 	struct delayed_work status_change_work;
 	int cable_irq;
+	bool has_dcin;
 	bool wakeup_enabled;
 
 	struct iio_channel *usb_in_i_chan;
@@ -407,19 +421,42 @@ static enum power_supply_property smb_properties[] = {
 	POWER_SUPPLY_PROP_USB_TYPE,
 };
 
+static int smb_get_power_path_status(struct smb_chip *chip, unsigned int *stat)
+{
+	int rc;
+
+	rc = regmap_read(chip->regmap, chip->base + POWER_PATH_STATUS, stat);
+	if (rc < 0)
+		dev_err(chip->dev, "Couldn't read power path status: %d\n", rc);
+
+	return rc;
+}
+
 static int smb_get_prop_usb_online(struct smb_chip *chip, int *val)
 {
 	unsigned int stat;
 	int rc;
 
-	rc = regmap_read(chip->regmap, chip->base + POWER_PATH_STATUS, &stat);
-	if (rc < 0) {
-		dev_err(chip->dev, "Couldn't read power path status: %d\n", rc);
+	rc = smb_get_power_path_status(chip, &stat);
+	if (rc < 0)
 		return rc;
-	}
 
 	*val = (stat & P_PATH_USE_USBIN_BIT) &&
 	       (stat & P_PATH_VALID_INPUT_POWER_SOURCE_STS_BIT);
+	return 0;
+}
+
+/* Any valid input, USBIN or DCIN */
+static int smb_get_prop_input_present(struct smb_chip *chip, int *val)
+{
+	unsigned int stat;
+	int rc;
+
+	rc = smb_get_power_path_status(chip, &stat);
+	if (rc < 0)
+		return rc;
+
+	*val = !!(stat & P_PATH_VALID_INPUT_POWER_SOURCE_STS_BIT);
 	return 0;
 }
 
@@ -470,11 +507,11 @@ static int smb_apsd_get_charger_type(struct smb_chip *chip, int *val)
 static int smb_get_prop_status(struct smb_chip *chip, int *val)
 {
 	unsigned char stat[2];
-	int usb_online = 0;
+	int input_present = 0;
 	int rc;
 
-	rc = smb_get_prop_usb_online(chip, &usb_online);
-	if (!usb_online) {
+	rc = smb_get_prop_input_present(chip, &input_present);
+	if (!input_present) {
 		*val = POWER_SUPPLY_STATUS_DISCHARGING;
 		return rc;
 	}
@@ -739,6 +776,24 @@ static irqreturn_t smb_handle_usb_plugin(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static irqreturn_t smb_handle_dcin_plugin(int irq, void *data)
+{
+	struct smb_chip *chip = data;
+	unsigned int stat;
+	int rc;
+
+	rc = regmap_read(chip->regmap, chip->base + DCIN_INT_RT_STS, &stat);
+	if (rc < 0)
+		dev_err(chip->dev, "Couldn't read DCIN status: %d\n", rc);
+	else
+		dev_dbg(chip->dev, "DCIN %s\n",
+			stat & DCIN_PLUGIN_RT_STS_BIT ? "plugged" : "unplugged");
+
+	power_supply_changed(chip->chg_psy);
+
+	return IRQ_HANDLED;
+}
+
 static irqreturn_t smb_handle_usb_icl_change(int irq, void *data)
 {
 	struct smb_chip *chip = data;
@@ -888,6 +943,17 @@ static const struct smb_init_register smb_init_seq[] = {
 	{ .addr = FAST_CHARGE_CURRENT_CFG,
 	  .mask = FAST_CHARGE_CURRENT_SETTING_MASK,
 	  .val = 1000000 / CURRENT_SCALE_FACTOR },
+	/*
+	 * DCIN is fed by a wireless power receiver on some boards. Don't use
+	 * the WiPower protocol and limit the input current to what a 5V
+	 * baseline power profile transmitter can deliver.
+	 */
+	{ .addr = WI_PWR_OPTIONS, .mask = 0xff, .val = 0 },
+	{ .addr = DCIN_AICL_REF_SEL_CFG, .mask = 0xff, .val = 0x02 },
+	{ .addr = DCIN_AICL_OPTIONS_CFG, .mask = DCIN_AICL_ADC_EN_BIT, .val = 0 },
+	{ .addr = DCIN_CURRENT_LIMIT_CFG,
+	  .mask = DCIN_CURRENT_LIMIT_MASK,
+	  .val = 700000 / CURRENT_SCALE_FACTOR },
 };
 
 static int smb_init_hw(struct smb_chip *chip)
@@ -952,7 +1018,7 @@ static int smb_probe(struct platform_device *pdev)
 	unsigned int charge_enable;
 	unsigned int float_voltage_sel;
 	int float_voltage_uv;
-	int rc, irq;
+	int rc, irq, dcin_irq;
 
 	chip = devm_kzalloc_obj(&pdev->dev, *chip);
 	if (!chip)
@@ -1010,6 +1076,12 @@ static int smb_probe(struct platform_device *pdev)
 			       (const char *)device_get_match_data(chip->dev));
 	if (!desc->name)
 		return -ENOMEM;
+
+	dcin_irq = platform_get_irq_byname_optional(pdev, "dcin-plugin");
+	if (dcin_irq < 0 && dcin_irq != -ENXIO)
+		return dev_err_probe(chip->dev, dcin_irq,
+				     "Couldn't get irq dcin-plugin\n");
+	chip->has_dcin = dcin_irq > 0;
 
 	chip->chg_psy =
 		devm_power_supply_register(chip->dev, desc, &supply_config);
@@ -1087,6 +1159,17 @@ skip_float_voltage:
 	} else if (irq != -ENXIO) {
 		return dev_err_probe(chip->dev, irq,
 				     "Couldn't get irq chg-state-change\n");
+	}
+
+	/* Optional: not every device tree lists it */
+	if (chip->has_dcin) {
+		rc = devm_request_threaded_irq(chip->dev, dcin_irq, NULL,
+					       smb_handle_dcin_plugin,
+					       IRQF_ONESHOT, "dcin-plugin",
+					       chip);
+		if (rc < 0)
+			return dev_err_probe(chip->dev, rc,
+					     "Couldn't request irq dcin-plugin\n");
 	}
 
 	devm_device_init_wakeup(chip->dev);
