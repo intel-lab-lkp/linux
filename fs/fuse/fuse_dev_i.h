@@ -12,6 +12,7 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <linux/fs.h>
+#include <linux/percpu.h>
 
 /* Ordinary requests have even IDs, while interrupts IDs are odd */
 #define FUSE_INT_REQ_BIT (1ULL << 0)
@@ -154,21 +155,30 @@ struct fuse_iqueue_ops {
 	void (*release)(struct fuse_iqueue *fiq);
 };
 
+/** A per-CPU range of unique request ids: [next, end) */
+struct fuse_unique_cache {
+	u64 next;
+	u64 end;
+};
+
 struct fuse_iqueue {
 	/** Connection established */
 	unsigned connected;
 
 	/**
 	 * Lock protecting accesses to members of this structure,
-	 * except @reqctr, which is accessed atomically
+	 * except @reqctr and @ucache, which are lockless
 	 */
 	spinlock_t lock;
 
 	/** Readers of the connection are waiting on this */
 	wait_queue_head_t waitq;
 
-	/** The next unique request id */
+	/* Pool of unique request ids, allocated singly or in ranges. */
 	atomic64_t reqctr;
+
+	/* Per-CPU caches of unique request id ranges */
+	struct fuse_unique_cache __percpu *ucache;
 
 	/** The list of pending requests */
 	struct list_head pending;

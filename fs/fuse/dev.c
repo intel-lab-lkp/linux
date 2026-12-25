@@ -194,9 +194,40 @@ unsigned int fuse_len_args(unsigned int numargs, struct fuse_arg *args)
 }
 EXPORT_SYMBOL_GPL(fuse_len_args);
 
+/* Counter span of a per-CPU range: 2^16 ids, FUSE_REQ_ID_STEP apart */
+#define FUSE_UNIQUE_RANGE (FUSE_REQ_ID_STEP * BIT(16))
+
+static void fuse_refill_unique_cache(struct fuse_iqueue *fiq,
+				     struct fuse_unique_cache *cache)
+{
+	cache->next = atomic64_fetch_add(FUSE_UNIQUE_RANGE, &fiq->reqctr);
+	cache->end = cache->next + FUSE_UNIQUE_RANGE;
+}
+
+/*
+ * Return the next unique id from this CPU's cached range, which is
+ * refilled on demand from the global pool as CPUs need ids.
+ *
+ * Task context only, so preempt_disable() keeps it CPU-private.
+ */
 u64 fuse_get_unique(struct fuse_iqueue *fiq)
 {
-	return atomic64_fetch_add(FUSE_REQ_ID_STEP, &fiq->reqctr);
+	struct fuse_unique_cache *cache;
+	u64 unique;
+
+	/* alloc_percpu() failed at init, use the shared counter directly */
+	if (!fiq->ucache)
+		return atomic64_fetch_add(FUSE_REQ_ID_STEP, &fiq->reqctr);
+
+	preempt_disable();
+	cache = this_cpu_ptr(fiq->ucache);
+	if (cache->next >= cache->end)
+		fuse_refill_unique_cache(fiq, cache);
+	unique = cache->next;
+	cache->next += FUSE_REQ_ID_STEP;
+	preempt_enable();
+
+	return unique;
 }
 EXPORT_SYMBOL_GPL(fuse_get_unique);
 
@@ -307,6 +338,9 @@ void fuse_iqueue_init(struct fuse_iqueue *fiq, const struct fuse_iqueue_ops *ops
 	fiq->priv = priv;
 	/* The first valid id is FUSE_REQ_ID_STEP */
 	atomic64_set(&fiq->reqctr, FUSE_REQ_ID_STEP);
+	fiq->ucache = alloc_percpu(struct fuse_unique_cache);
+	if (!fiq->ucache)
+		pr_warn("fuse: percpu id cache alloc failed, using shared counter\n");
 }
 EXPORT_SYMBOL_GPL(fuse_iqueue_init);
 
@@ -324,6 +358,7 @@ void fuse_chan_release(struct fuse_chan *fch)
 void fuse_chan_free(struct fuse_chan *fch)
 {
 	WARN_ON(!list_empty(&fch->devices));
+	free_percpu(fch->iq.ucache);
 	kfree(fch->pq_prealloc);
 	kfree(fch);
 }
