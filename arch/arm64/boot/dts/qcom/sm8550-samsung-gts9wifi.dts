@@ -131,6 +131,9 @@
 	sound {
 		compatible = "qcom,sm8550-sndcard", "qcom,sm8450-sndcard";
 		model = "Samsung-Galaxy-Tab-S9";
+		audio-routing = "VA DMIC1", "vdd-micb",
+				"VA DMIC3", "vdd-micb",
+				"VA DMIC5", "vdd-micb";
 
 		pinctrl-0 = <&tdm0_clk_active>, <&tdm0_ws_active>,
 			    <&tdm0_din_active>, <&tdm0_dout_active>;
@@ -336,13 +339,11 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
-		/* DMIC bias, not switched by the VA macro driver. */
 		vreg_l10b_1p8: ldo10 {
 			regulator-name = "vreg_l10b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
-			regulator-always-on;
 		};
 
 		vreg_l15b_1p8: ldo15 {
