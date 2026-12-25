@@ -19,7 +19,7 @@ static void prime_numbers_test(struct kunit *test)
 	const unsigned long max = 65536;
 	unsigned long x, last, next;
 
-	for (last = 0, x = 2; x < max; x++) {
+	for (last = 0, x = 0; x < max; x++) {
 		const bool slow = slow_is_prime_number(x);
 		const bool fast = is_prime_number(x);
 

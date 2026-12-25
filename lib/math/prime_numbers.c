@@ -78,8 +78,12 @@ static
 #endif
 bool slow_is_prime_number(unsigned long x)
 {
-	unsigned long y = int_sqrt(x);
+	unsigned long y;
 
+	if (x < 2)
+		return false;
+
+	y = int_sqrt(x);
 	while (y > 1) {
 		if ((x % y) == 0)
 			break;
