@@ -586,20 +586,22 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
 	/* Do we need to break any of a levelII oplock? */
 	smb_break_all_levII_oplock(work, fp, 1);
 
-	err = kernel_write(filp, buf, count, pos);
-	if (err < 0) {
-		ksmbd_debug(VFS, "smb write failed, err = %d\n", err);
-		goto out;
-	}
+	scoped_with_creds(filp->f_cred) {
+		err = kernel_write(filp, buf, count, pos);
+		if (err < 0) {
+			ksmbd_debug(VFS, "smb write failed, err = %d\n", err);
+			goto out;
+		}
 
-	filp->f_pos = *pos;
-	*written = err;
-	err = 0;
-	if (sync) {
-		err = vfs_fsync_range(filp, *pos - *written, *pos, 0);
-		if (err < 0)
-			pr_err("fsync failed for filename = %pD, err = %d\n",
-			       fp->filp, err);
+		filp->f_pos = *pos;
+		*written = err;
+		err = 0;
+		if (sync) {
+			err = vfs_fsync_range(filp, *pos - *written, *pos, 0);
+			if (err < 0)
+				pr_err("fsync failed for filename = %pD, err = %d\n",
+				       fp->filp, err);
+		}
 	}
 	ksmbd_counter_add(KSMBD_COUNTER_WRITE_BYTES, (s64)*written);
 
@@ -2178,6 +2180,33 @@ static bool ksmbd_vfs_copy_range_valid(loff_t offset, size_t len)
 	return offset >= 0 && (loff_t)len <= MAX_LFS_FILESIZE - offset;
 }
 
+int ksmbd_vfs_copy_range(struct ksmbd_work *work, struct file *src, loff_t src_off,
+			 struct file *dst, loff_t dst_off, unsigned int len,
+			 unsigned int flags, unsigned int *written)
+{
+	*written = 0;
+	while (*written < len) {
+		size_t count = min_t(size_t, len - *written, SZ_1M);
+		ssize_t ret;
+
+		ret = ksmbd_work_status(work);
+		if (ret)
+			return ret;
+		ret = vfs_copy_file_range(src, src_off + *written, dst, dst_off + *written,
+					  count, flags);
+		if (!flags && (ret == -EOPNOTSUPP || ret == -EXDEV)) {
+			flags = COPY_FILE_SPLICE;
+			continue;
+		}
+		if (ret <= 0)
+			return ret ?: -EIO;
+
+		/* Retry a short copy to surface errors such as EDQUOT. */
+		*written += ret;
+	}
+	return 0;
+}
+
 int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
 			       struct ksmbd_file *src_fp,
 			       struct ksmbd_file *dst_fp,
@@ -2347,13 +2376,15 @@ int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
 							  dst_fp, src_off,
 							  dst_off, copy_len);
 		} else {
-			ret = vfs_copy_file_range(src_fp->filp, src_off,
-					dst_fp->filp, dst_off, copy_len, 0);
-			if (ret == -EOPNOTSUPP || ret == -EXDEV)
-				ret = vfs_copy_file_range(src_fp->filp, src_off,
-							  dst_fp->filp, dst_off,
-							  copy_len,
-							  COPY_FILE_SPLICE);
+			ret = ksmbd_vfs_copy_range(work, src_fp->filp, src_off,
+						   dst_fp->filp, dst_off, copy_len,
+						   0, chunk_size_written);
+			if (ret) {
+				*total_size_written += *chunk_size_written;
+				return ret;
+			}
+			ret = *chunk_size_written;
+			*chunk_size_written = 0;
 		}
 		if (ret < 0)
 			return ret;
