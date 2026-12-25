@@ -313,6 +313,12 @@ error_clock_rate_exclusive:
 static void sun6i_csi_resources_cleanup(struct sun6i_csi_device *csi_dev)
 {
 	pm_runtime_disable(csi_dev->dev);
+
+	if (!pm_runtime_status_suspended(csi_dev->dev)) {
+		sun6i_csi_suspend(csi_dev->dev);
+		pm_runtime_set_suspended(csi_dev->dev);
+	}
+
 	clk_rate_exclusive_put(csi_dev->clock_mod);
 }
 
