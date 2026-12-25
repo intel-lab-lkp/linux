@@ -28,6 +28,8 @@ struct ovl_sb {
 	const struct mnt_idmap *lower_idmap;
 	/* Unusable (conflicting) uuid */
 	bool bad_uuid;
+	/* Cannot decode file handles */
+	bool nofh;
 	/* Used as a lower layer (but maybe also as upper) */
 	bool is_lower;
 };
@@ -45,6 +47,12 @@ struct ovl_layer {
 	/* xwhiteouts were found on this layer */
 	bool has_xwhiteouts;
 };
+
+/* A lower fs uuid that is not unique cannot be matched to a layer */
+static inline bool ovl_layer_bad_uuid(const struct ovl_layer *layer)
+{
+	return layer->fsid && layer->fs->bad_uuid;
+}
 
 struct ovl_path {
 	const struct ovl_layer *layer;

@@ -1180,10 +1180,10 @@ struct inode *ovl_get_trap_inode(struct super_block *sb, struct dentry *dir)
 }
 
 /*
- * Does overlay inode need to be hashed by lower inode?
+ * Does overlay inode have the st_ino of the lower inode, also after copy up?
  */
-static bool ovl_hash_bylower(struct super_block *sb, struct dentry *upper,
-			     struct dentry *lower, bool index)
+static bool ovl_const_ino(struct super_block *sb, struct dentry *upper,
+			  struct dentry *lower, bool index)
 {
 	struct ovl_fs *ofs = OVL_FS(sb);
 
@@ -1208,8 +1208,41 @@ static bool ovl_hash_bylower(struct super_block *sb, struct dentry *upper,
 	if (ofs->config.nfs_export && upper)
 		return false;
 
-	/* Otherwise, hash by lower inode for fsnotify */
 	return true;
+}
+
+/*
+ * Will lookup of the upper of a copied up non-dir not find its origin?
+ */
+static bool ovl_no_origin(struct ovl_fs *ofs, const struct ovl_path *lowerpath)
+{
+	/* index=on requires that all layers can decode origin */
+	if (ofs->config.index || d_is_dir(lowerpath->dentry))
+		return false;
+
+	/* Origin cannot be stored in upper, "user.*" only on regular files */
+	if (ofs->noxattr ||
+	    (ofs->config.userxattr && !d_is_reg(lowerpath->dentry)))
+		return true;
+
+	return lowerpath->layer->fs->nofh ||
+	       ovl_layer_bad_uuid(lowerpath->layer);
+}
+
+/*
+ * Does overlay inode need to be hashed by lower inode?
+ *
+ * An inode with const st_ino is hashed by lower inode for fsnotify, unless
+ * lookup will only have the upper inode as the key after copy up.  A hashed
+ * inode cannot move to another key, because lockless readers may be walking
+ * its hash chain.  So like a lower hardlink that will be broken on copy up,
+ * it is not hashed until copy up hashes it by upper inode.
+ */
+static bool ovl_hash_bylower(struct ovl_fs *ofs,
+			     const struct ovl_path *lowerpath, bool const_ino)
+{
+	return const_ino &&
+	       (!ovl_upper_mnt(ofs) || !ovl_no_origin(ofs, lowerpath));
 }
 
 static struct inode *ovl_iget5(struct super_block *sb, struct inode *newinode,
@@ -1234,9 +1267,10 @@ struct inode *ovl_get_inode(struct super_block *sb,
 		.dentry = upperdentry ?: lowerdentry,
 		.mnt = upperdentry ? ovl_upper_mnt(ofs) : lowerpath->layer->mnt,
 	};
-	bool bylower = ovl_hash_bylower(sb, upperdentry, lowerdentry,
-					oip->index);
-	int fsid = bylower ? lowerpath->layer->fsid : 0;
+	bool const_ino = ovl_const_ino(sb, upperdentry, lowerdentry,
+				       oip->index);
+	bool bylower = ovl_hash_bylower(ofs, lowerpath, const_ino);
+	int fsid = const_ino ? lowerpath->layer->fsid : 0;
 	bool is_dir;
 	unsigned long ino = 0;
 	int err = oip->newinode ? -EEXIST : -ENOMEM;
@@ -1281,9 +1315,9 @@ struct inode *ovl_get_inode(struct super_block *sb,
 			nlink = ovl_get_nlink(ofs, lowerdentry, upperdentry,
 					      oip->index, nlink);
 		set_nlink(inode, nlink);
-		ino = key->i_ino;
+		ino = const_ino ? d_inode(lowerdentry)->i_ino : key->i_ino;
 	} else {
-		/* Lower hardlink that will be broken on copy up */
+		/* Lower that will be hashed by upper on copy up */
 		inode = new_inode(sb);
 		if (!inode) {
 			err = -ENOMEM;
@@ -1302,7 +1336,7 @@ struct inode *ovl_get_inode(struct super_block *sb,
 	if (oip->index)
 		ovl_set_flag(OVL_INDEX, inode);
 
-	if (bylower)
+	if (const_ino)
 		ovl_set_flag(OVL_CONST_INO, inode);
 
 	/* Check for non-merge dir that may have whiteouts */

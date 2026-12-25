@@ -1029,6 +1029,7 @@ static int ovl_get_fsid(struct ovl_fs *ofs, const struct path *path)
 	ofs->fs[ofs->numfs].sb = sb;
 	ofs->fs[ofs->numfs].pseudo_dev = dev;
 	ofs->fs[ofs->numfs].bad_uuid = bad_uuid;
+	ofs->fs[ofs->numfs].nofh = !ovl_can_decode_fh(sb);
 
 	return ofs->numfs++;
 }
@@ -1094,6 +1095,7 @@ static int ovl_get_layers(struct super_block *sb, struct ovl_fs *ofs,
 	if (ovl_upper_mnt(ofs)) {
 		ofs->fs[0].sb = ovl_upper_mnt(ofs)->mnt_sb;
 		ofs->fs[0].is_lower = false;
+		ofs->fs[0].nofh = !ovl_can_decode_fh(ofs->fs[0].sb);
 
 		if (ofs->casefold) {
 			err = ovl_set_encoding(sb, ofs->fs[0].sb);
