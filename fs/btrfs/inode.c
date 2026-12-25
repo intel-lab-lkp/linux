@@ -2989,7 +2989,19 @@ static void btrfs_writepage_fixup_worker(struct work_struct *work)
 		container_of(work, struct btrfs_writepage_fixup, work);
 	struct btrfs_inode *inode = fixup->inode;
 
-	btrfs_fixup_folio(inode, fixup->folio);
+	/*
+	 * Take mmap lock to serialize with reflinks. After waiting for the
+	 * ordered extents in the source range, they rely on the file extent
+	 * items there not to change until they added a reference to the extents.
+	 *
+	 * Don't wait for it. The queue is ordered, and other tasks can depend on
+	 * the work behind this one. The folio keeps its fixup state, so the next
+	 * writeback queues it again.
+	 */
+	if (down_read_trylock(&inode->i_mmap_lock)) {
+		btrfs_fixup_folio(inode, fixup->folio);
+		up_read(&inode->i_mmap_lock);
+	}
 	folio_put(fixup->folio);
 	kfree(fixup);
 	btrfs_add_delayed_iput(inode);

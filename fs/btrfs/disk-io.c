@@ -4709,6 +4709,25 @@ void btrfs_btree_balance_dirty(struct btrfs_fs_info *fs_info)
 	__btrfs_btree_balance_dirty(fs_info, 1);
 }
 
+/*
+ * For callers that hold an i_mmap_lock. Folios that were dirtied without a space
+ * reservation can't be written while it's held, so don't wait here until there
+ * are fewer dirty pages.
+ */
+void btrfs_btree_balance_dirty_async(struct btrfs_fs_info *fs_info)
+{
+	if (current->flags & PF_MEMALLOC)
+		return;
+
+	btrfs_balance_delayed_items(fs_info);
+
+	if (__percpu_counter_compare(&fs_info->dirty_metadata_bytes,
+				     BTRFS_DIRTY_METADATA_THRESH,
+				     fs_info->dirty_metadata_batch) > 0)
+		balance_dirty_pages_ratelimited_flags(fs_info->btree_inode->i_mapping,
+						      BDP_ASYNC);
+}
+
 void btrfs_btree_balance_dirty_nodelay(struct btrfs_fs_info *fs_info)
 {
 	__btrfs_btree_balance_dirty(fs_info, 0);

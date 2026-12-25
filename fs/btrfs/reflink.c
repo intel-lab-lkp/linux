@@ -738,8 +738,6 @@ static int btrfs_extent_same_range(struct btrfs_inode *src, u64 loff, u64 len,
 
 	ret = btrfs_clone_range(src, dst, loff, len, ALIGN(len, bs), dst_loff, true);
 
-	btrfs_btree_balance_dirty(fs_info);
-
 	return ret;
 }
 
@@ -854,8 +852,6 @@ static noinline int btrfs_clone_files(struct file *file, struct file *file_src,
 	ret = filemap_invalidate_inode(&inode->vfs_inode, false, destoff, end);
 	if (ret < 0)
 		return ret;
-
-	btrfs_btree_balance_dirty(fs_info);
 
 	return 0;
 }
@@ -1043,6 +1039,8 @@ out_unlock:
 						  &dst_inode->vfs_inode);
 		}
 	}
+
+	btrfs_btree_balance_dirty(src_inode->root->fs_info);
 
 	/*
 	 * If either the source or the destination file was opened with O_SYNC,

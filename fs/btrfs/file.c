@@ -2582,7 +2582,7 @@ int btrfs_replace_file_extents(struct btrfs_inode *inode,
 		}
 
 		btrfs_end_transaction(trans);
-		btrfs_btree_balance_dirty(fs_info);
+		btrfs_btree_balance_dirty_async(fs_info);
 
 		trans = btrfs_start_transaction(root, rsv_count);
 		if (IS_ERR(trans)) {
@@ -2821,7 +2821,7 @@ static int btrfs_punch_hole(struct file *file, loff_t offset, loff_t len)
 	else
 		updated_inode = true;
 	btrfs_end_transaction(trans);
-	btrfs_btree_balance_dirty(fs_info);
+	btrfs_btree_balance_dirty_async(fs_info);
 out:
 	btrfs_unlock_extent(&BTRFS_I(inode)->io_tree, lockstart, lockend,
 			    &cached_state);
