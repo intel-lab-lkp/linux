@@ -101,12 +101,14 @@ pub const NV_VGPU_MSG_FUNCTION_FREE: _bindgen_ty_2 = 10;
 pub const NV_VGPU_MSG_FUNCTION_LOG: _bindgen_ty_2 = 11;
 pub const NV_VGPU_MSG_FUNCTION_UNLOADING_GUEST_DRIVER: _bindgen_ty_2 = 47;
 pub const NV_VGPU_MSG_FUNCTION_GET_STATIC_INFO: _bindgen_ty_2 = 51;
+pub const NV_VGPU_MSG_FUNCTION_RESERVED_58: _bindgen_ty_2 = 58;
 pub const NV_VGPU_MSG_FUNCTION_GET_GSP_STATIC_INFO: _bindgen_ty_2 = 65;
 pub const NV_VGPU_MSG_FUNCTION_CONTINUATION_RECORD: _bindgen_ty_2 = 71;
 pub const NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO: _bindgen_ty_2 = 72;
 pub const NV_VGPU_MSG_FUNCTION_SET_REGISTRY: _bindgen_ty_2 = 73;
 pub const NV_VGPU_MSG_FUNCTION_GSP_INIT_POST_OBJGPU: _bindgen_ty_2 = 74;
 pub const NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL: _bindgen_ty_2 = 76;
+pub const NV_VGPU_MSG_FUNCTION_SEND_GUEST_STUN_COMPLETION: _bindgen_ty_2 = 232;
 pub type _bindgen_ty_2 = ffi::c_uint;
 pub const NV_VGPU_MSG_EVENT_GSP_INIT_DONE: _bindgen_ty_3 = 4097;
 pub const NV_VGPU_MSG_EVENT_POST_EVENT: _bindgen_ty_3 = 4099;
@@ -155,6 +157,7 @@ pub struct GSP_ARGUMENTS_CACHED {
     pub rmStateMonitorBufferArgs: GSP_ARGUMENTS_CACHED__bindgen_ty_3,
     pub bindataArgs: GSP_ARGUMENTS_CACHED__bindgen_ty_4,
     pub vbiosOverrideArgs: GSP_ARGUMENTS_CACHED__bindgen_ty_5,
+    pub ctxswDumpArgs: GSP_ARGUMENTS_CACHED__bindgen_ty_6,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
@@ -184,6 +187,12 @@ pub struct GSP_ARGUMENTS_CACHED__bindgen_ty_4 {
 #[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
 pub struct GSP_ARGUMENTS_CACHED__bindgen_ty_5 {
     pub pa: u64_,
+    pub size: u64_,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+pub struct GSP_ARGUMENTS_CACHED__bindgen_ty_6 {
+    pub radix3: u64_,
     pub size: u64_,
 }
 #[repr(C)]
@@ -479,7 +488,11 @@ pub const GMCAPI_COMMANDS_GMCAPI_CMD_VGPU_MGR_SCRUB_GUEST_FB: GMCAPI_COMMANDS = 
 pub const GMCAPI_COMMANDS_GMCAPI_CMD_VGPU_MGR_ALLOC_GSP_CEUTILS: GMCAPI_COMMANDS = 131110;
 pub const GMCAPI_COMMANDS_GMCAPI_CMD_VGPU_MGR_FREE_GSP_CEUTILS: GMCAPI_COMMANDS = 131111;
 pub const GMCAPI_COMMANDS_GMCAPI_CMD_SCHED_CONTROL: GMCAPI_COMMANDS = 196609;
+pub const GMCAPI_COMMANDS_GMCAPI_CMD_SCHED_RC_DONE: GMCAPI_COMMANDS = 196610;
+pub const GMCAPI_COMMANDS_GMCAPI_CMD_SCHED_RC_RECOVER_RUNLIST: GMCAPI_COMMANDS = 196611;
 pub const GMCAPI_COMMANDS_GMCAPI_CMD_MMU_FAULT_QUEUED: GMCAPI_COMMANDS = 262145;
+pub const GMCAPI_COMMANDS_GMCAPI_CMD_GR_GET_GOLDEN_CTX_IMAGE_INFO: GMCAPI_COMMANDS = 327681;
+pub const GMCAPI_COMMANDS_GMCAPI_CMD_GR_COPY_GOLDEN_CTX_IMAGE: GMCAPI_COMMANDS = 327682;
 pub const GMCAPI_COMMANDS_GMCAPI_CMD_INVALID: GMCAPI_COMMANDS = 4294967295;
 pub type GMCAPI_COMMANDS = ffi::c_uint;
 pub const GSP_DMA_TARGET_GSP_DMA_TARGET_LOCAL_FB: GSP_DMA_TARGET = 0;
@@ -504,6 +517,8 @@ pub struct GSP_ACR_BOOT_GSP_RM_PARAMS {
     pub bInstInSysMode: u8_,
     pub bIcuEnabled: u8_,
     pub bScrubCbcSr: u8_,
+    pub flags: u32_,
+    pub reserved: u32_,
 }
 impl Default for GSP_ACR_BOOT_GSP_RM_PARAMS {
     fn default() -> Self {
@@ -553,6 +568,11 @@ pub struct GSP_RM_MEM_PARAMS {
     pub flushSysmemAddrValHi: u32_,
 }
 #[repr(C)]
+#[derive(Debug, Default, Copy, Clone, MaybeZeroable)]
+pub struct GSP_TDISP_PARAMS {
+    pub bTdispEnabled: u8_,
+}
+#[repr(C)]
 #[derive(Debug, Copy, Clone, MaybeZeroable)]
 pub struct GSP_FMC_BOOT_PARAMS {
     pub magic: u32_,
@@ -562,13 +582,15 @@ pub struct GSP_FMC_BOOT_PARAMS {
     pub initParams: GSP_FMC_INIT_PARAMS,
     pub reserved2: [u64_; 3usize],
     pub bootGspRmParams: GSP_ACR_BOOT_GSP_RM_PARAMS,
-    pub reserved3: [u64_; 4usize],
+    pub reserved3: [u64_; 3usize],
     pub gspRmParams: GSP_RM_PARAMS,
     pub reserved4: [u64_; 2usize],
     pub gspSpdmParams: GSP_SPDM_PARAMS,
     pub reserved5: [u64_; 2usize],
     pub gspRmMemParams: GSP_RM_MEM_PARAMS,
-    pub reserved6: [u64_; 7usize],
+    pub reserved6: [u64_; 6usize],
+    pub gspTdispParams: GSP_TDISP_PARAMS,
+    pub __bindgen_padding_0: [u8; 7usize],
 }
 impl Default for GSP_FMC_BOOT_PARAMS {
     fn default() -> Self {
