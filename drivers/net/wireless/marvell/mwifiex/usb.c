@@ -1206,6 +1206,9 @@ static int mwifiex_usb_host_to_card(struct mwifiex_adapter *adapter, u8 ep,
 
 		if (adapter->bus_aggr.enable) {
 			spin_lock_bh(&port->tx_aggr_lock);
+			/* the hold timer may have advanced tx_data_ix */
+			if (port->tx_data_ix >= MWIFIEX_TX_DATA_URB)
+				port->tx_data_ix = 0;
 			ret =  mwifiex_usb_aggr_tx_data(adapter, ep, skb,
 							tx_param, port);
 			spin_unlock_bh(&port->tx_aggr_lock);
