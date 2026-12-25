@@ -676,14 +676,28 @@ xfs_alloc_rsum_cache(
 	struct xfs_rtgroup	*rtg,
 	xfs_extlen_t		rbmblocks)
 {
+	uint8_t			*rsum_cache;
+
 	/*
 	 * The rsum cache is initialized to the maximum value, which is
 	 * trivially an upper bound on the maximum level with any free extents.
 	 */
-	rtg->rtg_rsum_cache = kvmalloc(rbmblocks, GFP_KERNEL);
-	if (!rtg->rtg_rsum_cache)
+	rsum_cache = kvmalloc(rbmblocks, GFP_KERNEL);
+	if (!rsum_cache)
 		return -ENOMEM;
-	memset(rtg->rtg_rsum_cache, -1, rbmblocks);
+	memset(rsum_cache, -1, rbmblocks);
+
+	/* Without an old cache, nobody else uses the rtgroup yet. */
+	if (!rtg->rtg_rsum_cache) {
+		rtg->rtg_rsum_cache = rsum_cache;
+		return 0;
+	}
+
+	/* Take the lock so that nobody uses the old cache when it is freed. */
+	xfs_rtgroup_lock(rtg, XFS_RTGLOCK_BITMAP);
+	swap(rtg->rtg_rsum_cache, rsum_cache);
+	xfs_rtgroup_unlock(rtg, XFS_RTGLOCK_BITMAP);
+	kvfree(rsum_cache);
 	return 0;
 }
 
@@ -1208,7 +1222,6 @@ xfs_growfs_rtg(
 	xfs_rfsblock_t		nrblocks,
 	xfs_agblock_t		rextsize)
 {
-	uint8_t			*old_rsum_cache = NULL;
 	xfs_extlen_t		bmblocks;
 	xfs_fileoff_t		bmbno;
 	struct xfs_rtgroup	*rtg;
@@ -1235,7 +1248,6 @@ xfs_growfs_rtg(
 		goto out_rele;
 
 	if (bmblocks != rtg_mount(rtg)->m_sb.sb_rbmblocks) {
-		old_rsum_cache = rtg->rtg_rsum_cache;
 		error = xfs_alloc_rsum_cache(rtg, bmblocks);
 		if (error)
 			goto out_rele;
@@ -1248,7 +1260,6 @@ xfs_growfs_rtg(
 			goto out_error;
 	}
 
-	kvfree(old_rsum_cache);
 	goto out_rele;
 
 out_error:
@@ -1257,10 +1268,6 @@ out_error:
 	 */
 	xfs_rtgroup_calc_geometry(mp, rtg, rtg_rgno(rtg), mp->m_sb.sb_rgcount,
 			mp->m_sb.sb_rextents);
-	if (old_rsum_cache) {
-		kvfree(rtg->rtg_rsum_cache);
-		rtg->rtg_rsum_cache = old_rsum_cache;
-	}
 out_rele:
 	xfs_rtgroup_rele(rtg);
 	return error;
