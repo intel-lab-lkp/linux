@@ -893,6 +893,12 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
 	if (!q->ndesc)
 		return;
 
+	if (mt76_queue_is_npu_txfree(q) ||
+	    (mt76_npu_device_active(dev) &&
+	     !mtk_wed_device_active(&dev->mmio.wed) &&
+	     mt76_queue_is_wed_rro(q)))
+		return;
+
 	if (mt76_queue_is_npu(q)) {
 		mt76_npu_queue_cleanup(dev, q);
 		return;
@@ -936,6 +942,12 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
 	if (!q->ndesc)
 		return;
 
+	if (mt76_queue_is_npu_txfree(q) ||
+	    (mt76_npu_device_active(dev) &&
+	     !mtk_wed_device_active(&dev->mmio.wed) &&
+	     mt76_queue_is_wed_rro(q)))
+		return;
+
 	if (!mt76_queue_is_wed_rro_ind(q) &&
 	    !mt76_queue_is_wed_rro_rxdmad_c(q) && !mt76_queue_is_npu(q)) {
 		int i;
@@ -954,13 +966,6 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
 
 	if (mtk_wed_device_active(&dev->mmio.wed) &&
 	    mt76_queue_is_wed_rro(q))
-		return;
-
-	if (mt76_npu_device_active(dev) &&
-	    mt76_queue_is_wed_rro(q))
-		return;
-
-	if (mt76_queue_is_npu_txfree(q))
 		return;
 
 	mt76_dma_sync_idx(dev, q);
@@ -1164,7 +1169,8 @@ mt76_dma_init(struct mt76_dev *dev,
 	init_completion(&dev->mmio.wed_reset_complete);
 
 	mt76_for_each_q_rx(dev, i) {
-		if (mt76_queue_is_wed_rro(&dev->q_rx[i]))
+		if (mt76_queue_is_wed_rro(&dev->q_rx[i]) ||
+		    mt76_queue_is_npu_txfree(&dev->q_rx[i]))
 			continue;
 
 		mt76_dma_rx_queue_init(dev, i, poll);

@@ -635,6 +635,9 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev)
 		return;
 	}
 
+	if (mt76_npu_device_active(&dev->mt76))
+		return;
+
 	if (is_mt7996(&dev->mt76)) {
 		mt76_queue_rx_init(dev, MT_RXQ_MSDU_PAGE_BAND1,
 				   mt76_dma_rx_poll);
@@ -658,8 +661,7 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev)
 				   mt76_dma_rx_poll);
 	}
 
-	if (!mt76_npu_device_active(&dev->mt76))
-		mt7996_irq_enable(dev, MT_INT_RRO_RX_DONE);
+	mt7996_irq_enable(dev, MT_INT_RRO_RX_DONE);
 }
 
 int mt7996_dma_init(struct mt7996_dev *dev)
@@ -892,7 +894,8 @@ int mt7996_dma_init(struct mt7996_dev *dev)
 				/* tx free notify event from WA for band0 */
 				dev->mt76.q_rx[MT_RXQ_TXFREE_BAND0].flags = MT_WED_Q_TXFREE;
 				dev->mt76.q_rx[MT_RXQ_TXFREE_BAND0].wed = wed;
-			} else if (mt76_npu_device_active(&dev->mt76)) {
+			} else if (is_mt7996(&dev->mt76) &&
+				   mt76_npu_device_active(&dev->mt76)) {
 				dev->mt76.q_rx[MT_RXQ_TXFREE_BAND0].flags = MT_NPU_Q_TXFREE(0);
 			}
 
@@ -1054,6 +1057,10 @@ void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
 					mt76_queue_reset(dev, q, false);
 				continue;
 			}
+		} else if (mt76_npu_device_active(&dev->mt76) &&
+			   (mt76_queue_is_wed_rro(q) ||
+			    mt76_queue_is_npu_txfree(q))) {
+			continue;
 		}
 		mt76_queue_reset(dev, q, true);
 	}

@@ -2379,7 +2379,7 @@ mt7996_mac_restart(struct mt7996_dev *dev)
 		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
 			continue;
 
-		if (mdev->q_rx[i].ndesc)
+		if (dev->mt76.napi[i].dev)
 			napi_disable(&dev->mt76.napi[i]);
 	}
 	napi_disable(&dev->mt76.tx_napi);
@@ -2395,7 +2395,7 @@ mt7996_mac_restart(struct mt7996_dev *dev)
 		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
 			continue;
 
-		if (mdev->q_rx[i].ndesc) {
+		if (dev->mt76.napi[i].dev) {
 			napi_enable(&dev->mt76.napi[i]);
 			local_bh_disable();
 			napi_schedule(&dev->mt76.napi[i]);
