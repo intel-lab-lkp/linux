@@ -1479,7 +1479,7 @@ static __noclone int copy_iovec_from_user(struct iovec *iov,
 
 			iov[i].iov_base = buf;
 			iov[i].iov_len = len;
-		} while (--nr_segs);
+		}
 	}
 	return 0;
 
