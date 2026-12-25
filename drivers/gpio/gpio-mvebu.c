@@ -396,8 +396,14 @@ static int mvebu_gpio_get_direction(struct gpio_chip *chip, unsigned int pin)
 static int mvebu_gpio_to_irq(struct gpio_chip *chip, unsigned int pin)
 {
 	struct mvebu_gpio_chip *mvchip = gpiochip_get_data(chip);
+	struct irq_domain *domain;
 
-	return irq_create_mapping(mvchip->domain, pin);
+	/* Pairs with smp_store_release() in mvebu_gpio_probe(). */
+	domain = smp_load_acquire(&mvchip->domain);
+	if (!domain)
+		return -EPROBE_DEFER;
+
+	return irq_create_mapping(domain, pin);
 }
 
 /*
@@ -1237,7 +1243,11 @@ static int mvebu_gpio_probe_syscon(struct platform_device *pdev,
 
 static void mvebu_gpio_remove_irq_domain(void *data)
 {
-	struct irq_domain *domain = data;
+	struct mvebu_gpio_chip *mvchip = data;
+	struct irq_domain *domain = mvchip->domain;
+
+	if (!domain)
+		return;
 
 	irq_domain_remove_generic_chips(domain);
 	irq_domain_remove(domain);
@@ -1247,6 +1257,7 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 {
 	struct mvebu_gpio_chip *mvchip;
 	struct device_node *np = pdev->dev.of_node;
+	struct irq_domain *domain;
 	struct irq_chip_generic *gc;
 	struct irq_chip_type *ct;
 	unsigned int ngpios;
@@ -1353,6 +1364,19 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 		BUG();
 	}
 
+	/*
+	 * The IRQ domain is set up after the gpiochip is registered, but has
+	 * to be torn down after the gpiochip is removed, as removing the
+	 * gpiochip frees the interrupts of its lines through ->to_irq().
+	 */
+	if (have_irqs) {
+		err = devm_add_action_or_reset(&pdev->dev,
+					       mvebu_gpio_remove_irq_domain,
+					       mvchip);
+		if (err)
+			return err;
+	}
+
 	err = devm_gpiochip_add_data(&pdev->dev, &mvchip->chip, mvchip);
 	if (err)
 		return dev_err_probe(&pdev->dev, err,
@@ -1369,25 +1393,21 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	if (!have_irqs)
 		return 0;
 
-	mvchip->domain = irq_domain_create_linear(dev_fwnode(&pdev->dev), ngpios,
-						  &irq_generic_chip_ops, NULL);
-	if (!mvchip->domain) {
+	domain = irq_domain_create_linear(dev_fwnode(&pdev->dev), ngpios,
+					  &irq_generic_chip_ops, NULL);
+	if (!domain) {
 		dev_err(&pdev->dev, "couldn't allocate irq domain %s (DT).\n",
 			mvchip->chip.label);
 		return -ENODEV;
 	}
 
-	err = devm_add_action_or_reset(&pdev->dev, mvebu_gpio_remove_irq_domain,
-				       mvchip->domain);
-	if (err)
-		return err;
-
 	err = irq_alloc_domain_generic_chips(
-	    mvchip->domain, ngpios, 2, np->name, handle_level_irq,
+	    domain, ngpios, 2, np->name, handle_level_irq,
 	    IRQ_NOREQUEST | IRQ_NOPROBE | IRQ_LEVEL, 0, IRQ_GC_INIT_NESTED_LOCK);
 	if (err) {
 		dev_err(&pdev->dev, "couldn't allocate irq chips %s (DT).\n",
 			mvchip->chip.label);
+		irq_domain_remove(domain);
 		return err;
 	}
 
@@ -1395,7 +1415,7 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	 * NOTE: The common accessors cannot be used because of the percpu
 	 * access to the mask registers
 	 */
-	gc = irq_get_domain_generic_chip(mvchip->domain, 0);
+	gc = irq_get_domain_generic_chip(domain, 0);
 	gc->private = mvchip;
 	ct = &gc->chip_types[0];
 	ct->type = IRQ_TYPE_LEVEL_MASK;
@@ -1416,6 +1436,9 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	ct->chip.flags = IRQCHIP_SET_TYPE_MASKED | IRQCHIP_MASK_ON_SUSPEND;
 	ct->handler = handle_edge_irq;
 	ct->chip.name = mvchip->chip.label;
+
+	/* Let ->to_irq() and the teardown see the domain only now. */
+	smp_store_release(&mvchip->domain, domain);
 
 	/*
 	 * Setup the interrupt handlers. Each chip can have up to 4
