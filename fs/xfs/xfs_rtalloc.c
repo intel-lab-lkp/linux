@@ -1491,19 +1491,16 @@ xfs_growfs_rt(
 			goto out_unlock;
 	}
 
-	if (xfs_grow_last_rtg(mp)) {
+	if (xfs_grow_last_rtg(mp))
 		error = xfs_growfs_rtg(mp, old_rgcount - 1, in->newblocks,
 				in->extsize);
-		if (error)
-			goto out_unlock;
-	}
 
-	for (rgno = old_rgcount; rgno < new_rgcount; rgno++) {
+	for (rgno = old_rgcount; !error && rgno < new_rgcount; rgno++) {
 		xfs_rtbxlen_t	rextents = div_u64(in->newblocks, in->extsize);
 
 		error = xfs_rtgroup_alloc(mp, rgno, new_rgcount, rextents);
 		if (error)
-			goto out_unlock;
+			break;
 
 		error = xfs_growfs_rtg(mp, rgno, in->newblocks, in->extsize);
 		if (error) {
