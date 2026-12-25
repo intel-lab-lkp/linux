@@ -2723,6 +2723,13 @@ static int amdgpu_pmops_suspend_noirq(struct device *dev)
 	if (drm_dev->switch_power_state == DRM_SWITCH_POWER_OFF)
 		return 0;
 
+	/*
+	 * amdgpu_pmops_suspend() did not suspend the device in this case and
+	 * amdgpu_pmops_resume() will not resume it, so do not reset it either.
+	 */
+	if (!adev->in_s0ix && !adev->in_s3)
+		return 0;
+
 	if (amdgpu_acpi_should_gpu_reset(adev)) {
 		amdgpu_device_lock_reset_domain(adev->reset_domain);
 		r = amdgpu_asic_reset(adev);
