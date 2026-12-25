@@ -153,6 +153,14 @@ int sun4i_lvds_init(struct drm_device *drm, struct sun4i_tcon *tcon)
 			goto err_cleanup_connector;
 		}
 
+		ret = drm_connector_set_orientation_from_panel(&lvds->connector,
+							       lvds->panel);
+		if (ret) {
+			dev_err(drm->dev, "Couldn't set the lvds panel orientation\n");
+			drm_connector_cleanup(&lvds->connector);
+			goto err_cleanup_connector;
+		}
+
 		drm_connector_attach_encoder(&lvds->connector,
 						  &lvds->encoder);
 	}
