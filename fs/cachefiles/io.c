@@ -662,7 +662,8 @@ static void cachefiles_issue_write(struct netfs_io_subrequest *subreq)
  * and, furthermore, is rounded up to the nearest DIO block boundary.
  *
  * Concurrent updates should be protected against by the caller.  Netfslib
- * holds NETFS_ICTX_WB_LOCK as a lock on writeback requests.  DIO writes
+ * holds NETFS_ICTX_WB_LOCK as a lock on writeback requests, but not on requests
+ * that copy data that was read (NETFS_PGPRIV2_COPY_TO_CACHE).  DIO writes
  * invalidate the cookie and caching is kept disabled until all users have
  * unused the cookie.  Writes by fscache_write_to_cache() aren't covered by
  * that; object->size_lock serialises us with those and with resizing.
@@ -683,6 +684,7 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 	bool uncollected;
 	uoff_t end = start + len;
 	uoff_t pad_end;
+	bool copy = wreq->origin == NETFS_PGPRIV2_COPY_TO_CACHE;
 	unsigned int nofs_flags;
 	int ret;
 
@@ -724,6 +726,18 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 	    block_type == NETFS_CACHE_COLLECT_WRITE_CANCEL) {
 		start = end;
 		len = 0;
+	}
+
+	/* Copies of data that was read may run in parallel with each other and
+	 * with a truncation.  The size of the backing file when this one was
+	 * started may be out of date or include data of others that isn't
+	 * collected yet, so go by what was collected so far, and leave out what
+	 * was cut off in the meantime.
+	 */
+	if (copy) {
+		old_size = atomic64_read(&object->read_limit);
+		end = umin(end, new_size);
+		start = umin(start, end);
 	}
 
 	/* Zeroth case: Single monolithic files are handled specially.
@@ -850,8 +864,10 @@ update_sizes_2:
 	 */
 	object->object_size = umin(read_limit, wreq->i_size);
 
-	/* wreq->i_size and old_size may predate an uncollected write. */
-	if (uncollected)
+	/* wreq->i_size and old_size may predate an uncollected write, and
+	 * wreq->i_size that of a copy may predate another copy.
+	 */
+	if (uncollected || copy)
 		object->object_size = umax(object->object_size, data_to);
 
 	/* Raise the limit at which reads can access the file. */
