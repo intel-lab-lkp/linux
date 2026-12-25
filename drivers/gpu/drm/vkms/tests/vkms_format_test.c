@@ -353,9 +353,49 @@ static void vkms_format_test_argb_u16_to_packed(struct kunit *test)
 	KUNIT_EXPECT_MEMEQ(test, out, &expected, c->width);
 }
 
+struct u8_read_case {
+	const char *name;
+	struct pixel_argb_u16 (*read)(u8 pixel);   /* which converter to test */
+	u8 in;
+	u16 r, g, b;                               /* expected result */
+};
+
+static const struct u8_read_case u8_read_cases[] = {
+	{ "RGB332/zero",       argb_u16_from_RGB332, 0x00,     0,     0,     0 },
+	{ "RGB332/max",        argb_u16_from_RGB332, 0xff, 65535, 65535, 65535 },
+	{ "RGB332/red-only",   argb_u16_from_RGB332, 0xe0, 65535,     0,     0 },
+	{ "RGB332/green-only", argb_u16_from_RGB332, 0x1c,     0, 65535,     0 },
+	{ "RGB332/blue-only",  argb_u16_from_RGB332, 0x03,     0,     0, 65535 },
+	{ "RGB332/low-steps",  argb_u16_from_RGB332, 0x29,  9362, 18724, 21845 }, /* r=1 g=2 b=1 */
+	{ "RGB332/round-up",   argb_u16_from_RGB332, 0x96, 37449, 46811, 43690 }, /* r=4 g=5 b=2 */
+	{ "RGB332/mixed",      argb_u16_from_RGB332, 0xcc, 56173, 28086,     0 }, /* r=6 g=3 b=0 */
+	{ "BGR233/zero",       argb_u16_from_BGR233, 0x00,     0,     0,     0 },
+	{ "BGR233/max",        argb_u16_from_BGR233, 0xff, 65535, 65535, 65535 },
+	{ "BGR233/red-only",   argb_u16_from_BGR233, 0x07, 65535,     0,     0 },
+	{ "BGR233/green-only", argb_u16_from_BGR233, 0x38,     0, 65535,     0 },
+	{ "BGR233/blue-only",  argb_u16_from_BGR233, 0xc0,     0,     0, 65535 },
+	{ "BGR233/low-steps",  argb_u16_from_BGR233, 0x51,  9362, 18724, 21845 }, /* r=1 g=2 b=1 */
+	{ "BGR233/round-up",   argb_u16_from_BGR233, 0xac, 37449, 46811, 43690 }, /* r=4 g=5 b=2 */
+	{ "BGR233/mixed",      argb_u16_from_BGR233, 0x1e, 56173, 28086,     0 }, /* r=6 g=3 b=0 */
+};
+
+KUNIT_ARRAY_PARAM_DESC(u8_read, u8_read_cases, name);
+
+static void vkms_format_test_argb_u16_from_u8(struct kunit *test)
+{
+	const struct u8_read_case *c = test->param_value;
+	struct pixel_argb_u16 out = c->read(c->in);
+
+	KUNIT_EXPECT_EQ(test, out.r, c->r);
+	KUNIT_EXPECT_EQ(test, out.g, c->g);
+	KUNIT_EXPECT_EQ(test, out.b, c->b);
+	KUNIT_EXPECT_EQ(test, out.a, 0xffff);
+}
+
 static struct kunit_case vkms_format_test_cases[] = {
 	KUNIT_CASE_PARAM(vkms_format_test_yuv_u16_to_argb_u16, yuv_u16_to_argb_u16_gen_params),
 	KUNIT_CASE_PARAM(vkms_format_test_argb_u16_to_packed, packed_write_gen_params),
+	KUNIT_CASE_PARAM(vkms_format_test_argb_u16_from_u8, u8_read_gen_params),
 	{}
 };
 
