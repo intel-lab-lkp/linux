@@ -474,8 +474,9 @@ u16 rtl92ee_rx_desc_buff_remained_cnt(struct ieee80211_hw *hw, u8 queue_index)
 	if (!start_rx)
 		return 0;
 
-	remind_cnt = calc_fifo_space(read_point, write_point,
-				     RTL_PCI_MAX_RX_COUNT);
+	/* Number of received frames, not of free slots */
+	remind_cnt = (read_point + RTL_PCI_MAX_RX_COUNT - write_point) %
+		     RTL_PCI_MAX_RX_COUNT;
 
 	if (remind_cnt == 0)
 		return 0;
