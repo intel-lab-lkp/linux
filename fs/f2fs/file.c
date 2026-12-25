@@ -5617,6 +5617,7 @@ static int f2fs_dio_read_end_io(struct kiocb *iocb, ssize_t size, int error,
 	struct f2fs_sb_info *sbi = F2FS_I_SB(file_inode(iocb->ki_filp));
 
 	dec_cache_count(sbi, F2FS_DIO_READ);
+	atomic_dec(&F2FS_I(file_inode(iocb->ki_filp))->i_dio_inplace);
 	if (error)
 		return error;
 	f2fs_update_iostat(sbi, NULL, APP_DIRECT_READ_IO, size);
@@ -5673,14 +5674,21 @@ static ssize_t f2fs_dio_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	 * We have to use __iomap_dio_rw() and iomap_dio_complete() instead of
 	 * the higher-level function iomap_dio_rw() in order to ensure that the
 	 * F2FS_DIO_READ counter will be decremented correctly in all cases.
+	 *
+	 * i_dio_inplace has to be incremented first.  __iomap_dio_rw() then
+	 * waits for writeback, before it looks up the blocks.
 	 */
+	atomic_inc(&fi->i_dio_inplace);
+	smp_mb__after_atomic();	/* see above */
 	inc_cache_count(sbi, F2FS_DIO_READ);
 	dio = __iomap_dio_rw(iocb, to, &f2fs_iomap_ops,
 			     &f2fs_iomap_dio_read_ops, 0, NULL, 0);
 	if (IS_ERR_OR_NULL(dio)) {
 		ret = PTR_ERR_OR_ZERO(dio);
-		if (ret != -EIOCBQUEUED)
+		if (ret != -EIOCBQUEUED) {
 			dec_cache_count(sbi, F2FS_DIO_READ);
+			atomic_dec(&fi->i_dio_inplace);
+		}
 	} else {
 		ret = iomap_dio_complete(dio);
 	}
@@ -5929,6 +5937,7 @@ static int f2fs_dio_write_end_io(struct kiocb *iocb, ssize_t size, int error,
 	loff_t old_size = i_size_read(inode);
 
 	dec_cache_count(sbi, F2FS_DIO_WRITE);
+	atomic_dec(&F2FS_I(inode)->i_dio_inplace);
 	if (error)
 		return error;
 
@@ -6052,7 +6061,10 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 	 * We have to use __iomap_dio_rw() and iomap_dio_complete() instead of
 	 * the higher-level function iomap_dio_rw() in order to ensure that the
 	 * F2FS_DIO_WRITE counter will be decremented correctly in all cases.
+	 * See f2fs_dio_read_iter() for i_dio_inplace.
 	 */
+	atomic_inc(&fi->i_dio_inplace);
+	smp_mb__after_atomic();	/* see above */
 	inc_cache_count(sbi, F2FS_DIO_WRITE);
 	dio_flags = 0;
 	if (pos + count > inode->i_size)
@@ -6063,8 +6075,10 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 		ret = PTR_ERR_OR_ZERO(dio);
 		if (ret == -ENOTBLK)
 			ret = 0;
-		if (ret != -EIOCBQUEUED)
+		if (ret != -EIOCBQUEUED) {
 			dec_cache_count(sbi, F2FS_DIO_WRITE);
+			atomic_dec(&fi->i_dio_inplace);
+		}
 	} else {
 		ret = iomap_dio_complete(dio);
 	}

@@ -3961,6 +3961,13 @@ static inline bool need_inplace_update(struct f2fs_io_info *fio)
 	if (f2fs_should_update_outplace(inode, fio))
 		return false;
 
+	/*
+	 * Direct I/O that is in progress uses the old block.  An out-of-place
+	 * update would free it, and it could end up in another file.
+	 */
+	if (atomic_read(&F2FS_I(inode)->i_dio_inplace))
+		return true;
+
 	return f2fs_should_update_inplace(inode, fio);
 }
 

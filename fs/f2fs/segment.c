@@ -4277,6 +4277,12 @@ void f2fs_outplace_write_data(struct dnode_of_data *dn,
 	if (fio->io_type == FS_DATA_IO || fio->io_type == FS_CP_DATA_IO)
 		f2fs_update_age_extent_cache(dn);
 	set_summary(&sum, dn->nid, dn->ofs_in_node, fio->version);
+	/*
+	 * The writeback can end before the new address is set below.  Don't let
+	 * direct I/O find the old one in the extent cache.  Without it, the
+	 * lookup waits for the lock of the node block.
+	 */
+	f2fs_remove_read_extent_cache(dn);
 	do_write_block(&sum, fio);
 	f2fs_update_data_blkaddr(dn, fio->new_blkaddr);
 
