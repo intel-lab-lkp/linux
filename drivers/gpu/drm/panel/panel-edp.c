@@ -2215,6 +2215,8 @@ static const struct edp_panel_entry edp_panels[] = {
 	EDP_PANEL_ENTRY('T', 'M', 'A', 0x2137, &delay_200_500_e50, "TM140VDXP15"),
 	EDP_PANEL_ENTRY('T', 'M', 'A', 0x2139, &delay_200_500_e80_pu100, "TM156VDXP25"),
 
+	EDP_PANEL_ENTRY('Z', 'T', 'R', 0x0013, &delay_200_500_e200, "ZTRH140FHD09"),
+
 	{ /* sentinal */ }
 };
 
