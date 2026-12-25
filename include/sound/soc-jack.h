@@ -71,6 +71,7 @@ struct snd_soc_jack_gpio {
 	struct delayed_work work;
 	struct notifier_block pm_notifier;
 	struct gpio_desc *desc;
+	bool wake_enabled;
 
 	void *data;
 	/* public: */

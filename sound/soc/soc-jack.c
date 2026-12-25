@@ -278,12 +278,17 @@ static int snd_soc_jack_pm_notifier(struct notifier_block *nb,
 static void jack_free_gpios(struct snd_soc_jack *jack, int count,
 			    struct snd_soc_jack_gpio *gpios)
 {
-	int i;
+	int i, irq;
 
 	for (i = 0; i < count; i++) {
 		gpiod_unexport(gpios[i].desc);
 		unregister_pm_notifier(&gpios[i].pm_notifier);
-		free_irq(gpiod_to_irq(gpios[i].desc), &gpios[i]);
+		irq = gpiod_to_irq(gpios[i].desc);
+		if (gpios[i].wake_enabled) {
+			irq_set_irq_wake(irq, 0);
+			gpios[i].wake_enabled = false;
+		}
+		free_irq(irq, &gpios[i]);
 		cancel_delayed_work_sync(&gpios[i].work);
 		gpiod_put(gpios[i].desc);
 		gpios[i].jack = NULL;
@@ -364,7 +369,8 @@ got_gpio:
 
 		if (gpios[i].wake) {
 			ret = irq_set_irq_wake(gpiod_to_irq(gpios[i].desc), 1);
-			if (ret != 0)
+			gpios[i].wake_enabled = !ret;
+			if (ret)
 				dev_err(jack->card->dev,
 					"ASoC: Failed to mark GPIO at index %d as wake source: %d\n",
 					i, ret);
