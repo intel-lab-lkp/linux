@@ -804,6 +804,7 @@ static int ufs_update_inode(struct inode * inode, int do_sync)
 	bh = sb_bread(sb, ufs_inotofsba(inode->i_ino));
 	if (!bh) {
 		ufs_warning (sb, "ufs_read_inode", "unable to read inode %llu\n", inode->i_ino);
+		UFS_SB(sb)->s_was_clean = false;
 		return -1;
 	}
 	if (uspi->fs_magic == UFS2_MAGIC) {
@@ -965,8 +966,11 @@ static void free_full_branch(struct inode *inode, u64 ind_block, int depth)
 	struct ufs_buffer_head *ubh = ubh_bread(sb, ind_block, uspi->s_bsize);
 	unsigned i;
 
-	if (!ubh)
+	if (!ubh) {
+		/* The blocks below stay allocated. */
+		UFS_SB(sb)->s_was_clean = false;
 		return;
+	}
 
 	if (--depth) {
 		for (i = 0; i < uspi->s_apb; i++) {
@@ -1137,6 +1141,7 @@ static void ufs_truncate_blocks(struct inode *inode)
 				break;
 			ubh[i] = ubh_bread(sb, block, uspi->s_bsize);
 			if (!ubh[i]) {
+				UFS_SB(sb)->s_was_clean = false;
 				write_seqlock(&ufsi->meta_lock);
 				ufs_data_ptr_clear(uspi, p);
 				write_sequnlock(&ufsi->meta_lock);
