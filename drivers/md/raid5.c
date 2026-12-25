@@ -6574,7 +6574,7 @@ static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr, int *sk
 	 * update the metadata to advance 'safepos' to match 'readpos' so that
 	 * we can be safe in the event of a crash.
 	 * So we insist on updating metadata if safepos is behind writepos and
-	 * readpos is beyond writepos.
+	 * readpos is not.
 	 * In any case, update the metadata every 10 seconds.
 	 * Maybe that number should be configurable, but I'm not sure it is
 	 * worth it.... maybe it could be a multiple of safemode_delay???
@@ -6586,8 +6586,8 @@ static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr, int *sk
 		writepos += conf->min_offset_diff;
 
 	if ((mddev->reshape_backwards
-	     ? (safepos > writepos && readpos < writepos)
-	     : (safepos < writepos && readpos > writepos)) ||
+	     ? (safepos > writepos && readpos <= writepos)
+	     : (safepos < writepos && readpos >= writepos)) ||
 	    time_after(jiffies, conf->reshape_checkpoint + 10*HZ)) {
 		/* Cannot proceed until we've updated the superblock... */
 		wait_event(conf->wait_for_reshape,
