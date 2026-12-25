@@ -32,6 +32,8 @@ struct ehci_ci_priv {
 
 struct ci_hdrc_dma_aligned_buffer {
 	void *original_buffer;
+	dma_addr_t original_dma;
+	unsigned int no_dma_map_flag;
 	u8 data[];
 };
 
@@ -397,6 +399,8 @@ static void ci_hdrc_free_dma_aligned_buffer(struct urb *urb, bool copy_back)
 	temp = container_of(urb->transfer_buffer,
 			    struct ci_hdrc_dma_aligned_buffer, data);
 	urb->transfer_buffer = temp->original_buffer;
+	urb->transfer_dma = temp->original_dma;
+	urb->transfer_flags |= temp->no_dma_map_flag;
 
 	if (copy_back && usb_urb_dir_in(urb)) {
 		size_t length;
@@ -415,11 +419,20 @@ static void ci_hdrc_free_dma_aligned_buffer(struct urb *urb, bool copy_back)
 static int ci_hdrc_alloc_dma_aligned_buffer(struct urb *urb, gfp_t mem_flags)
 {
 	struct ci_hdrc_dma_aligned_buffer *temp;
+	bool aligned;
 
 	if (urb->num_sgs || urb->sg || urb->transfer_buffer_length == 0)
 		return 0;
-	if (IS_ALIGNED((uintptr_t)urb->transfer_buffer, 4)
-	    && IS_ALIGNED(urb->transfer_buffer_length, 4))
+
+	if (urb->transfer_flags & URB_NO_TRANSFER_DMA_MAP) {
+		if (!urb->transfer_buffer || urb->sgt)
+			return 0;
+		aligned = IS_ALIGNED(urb->transfer_dma, 4);
+	} else {
+		aligned = IS_ALIGNED((uintptr_t)urb->transfer_buffer, 4);
+	}
+
+	if (aligned && IS_ALIGNED(urb->transfer_buffer_length, 4))
 		return 0;
 
 	temp = kmalloc(sizeof(*temp) + ALIGN(urb->transfer_buffer_length, 4), mem_flags);
@@ -431,7 +444,10 @@ static int ci_hdrc_alloc_dma_aligned_buffer(struct urb *urb, gfp_t mem_flags)
 		       urb->transfer_buffer_length);
 
 	temp->original_buffer = urb->transfer_buffer;
+	temp->original_dma = urb->transfer_dma;
+	temp->no_dma_map_flag = urb->transfer_flags & URB_NO_TRANSFER_DMA_MAP;
 	urb->transfer_buffer = temp->data;
+	urb->transfer_flags &= ~URB_NO_TRANSFER_DMA_MAP;
 	urb->transfer_flags |= URB_ALIGNED_TEMP_BUFFER;
 
 	return 0;
