@@ -4468,6 +4468,93 @@ err:
 	DMEMIT("Error");
 }
 
+/* Unmapped blocks below origin_size read from the external origin. */
+static loff_t thin_origin_seek(struct thin_c *tc, loff_t pos, int whence)
+{
+	loff_t origin_end = (loff_t)tc->origin_size << SECTOR_SHIFT;
+	loff_t ret;
+
+	if (!tc->origin_dev || pos >= origin_end)
+		return whence == SEEK_DATA ? LLONG_MAX : pos;
+
+	ret = dm_bdev_seek_hole_data(tc->origin_dev->bdev, pos, whence);
+	if (ret < 0)
+		return ret;
+	if (whence == SEEK_DATA)
+		return ret < origin_end ? ret : LLONG_MAX;
+	return min(ret, origin_end);
+}
+
+/* Bounds the time that one metadata walk holds the root lock. */
+#define SEEK_WINDOW_BLOCKS (1 << 16)
+
+static int thin_next_unmapped(struct thin_c *tc, dm_block_t block,
+			      dm_block_t nr_blocks, dm_block_t *result)
+{
+	dm_block_t end;
+	int r;
+
+	do {
+		if (fatal_signal_pending(current))
+			return -EINTR;
+		end = min(nr_blocks, block + SEEK_WINDOW_BLOCKS);
+		r = dm_thin_find_next_unmapped_block(tc->td, block, end, result);
+		block = end;
+	} while (!r && *result == end && end < nr_blocks);
+
+	return r;
+}
+
+static loff_t thin_seek_hole_data(struct dm_target *ti, loff_t offset,
+				  int whence)
+{
+	struct thin_c *tc = ti->private;
+	uint32_t spb = tc->pool->sectors_per_block;
+	loff_t block_bytes = (loff_t)spb << SECTOR_SHIFT;
+	dm_block_t nr_blocks = div_u64(ti->len + spb - 1, spb);
+	dm_block_t block, next;
+	loff_t ret, mapped;
+	int r;
+
+	if (get_pool_mode(tc->pool) == PM_FAIL)
+		return -EIO;
+
+	/* Each pass looks at one unmapped range and the mapped block after it. */
+	for (;;) {
+		block = div_u64(offset >> SECTOR_SHIFT, spb);
+		if (whence == SEEK_HOLE) {
+			r = thin_next_unmapped(tc, block, nr_blocks, &block);
+			if (r)
+				goto fail;
+			if (block >= nr_blocks)
+				return LLONG_MAX;
+			offset = max_t(loff_t, offset, block * block_bytes);
+		}
+
+		r = dm_thin_find_next_mapped_block(tc->td, block, &next);
+		if (r == -ENODATA)
+			mapped = LLONG_MAX;
+		else if (r)
+			goto fail;
+		else
+			mapped = max_t(loff_t, offset, next * block_bytes);
+
+		ret = thin_origin_seek(tc, offset, whence);
+		if (ret < 0 || ret < mapped)
+			return ret;
+		if (whence == SEEK_DATA)
+			return mapped;
+
+		offset = mapped;
+		if (fatal_signal_pending(current))
+			return -EINTR;
+	}
+
+fail:
+	/* the metadata lookups return -EINVAL when the pool failed */
+	return r == -EINVAL ? -EIO : r;
+}
+
 static int thin_iterate_devices(struct dm_target *ti,
 				iterate_devices_callout_fn fn, void *data)
 {
@@ -4504,7 +4591,7 @@ static void thin_io_hints(struct dm_target *ti, struct queue_limits *limits)
 static struct target_type thin_target = {
 	.name = "thin",
 	.features = DM_TARGET_PASSES_CRYPTO,
-	.version = {1, 24, 0},
+	.version = {1, 25, 0},
 	.module	= THIS_MODULE,
 	.ctr = thin_ctr,
 	.dtr = thin_dtr,
@@ -4516,6 +4603,7 @@ static struct target_type thin_target = {
 	.status = thin_status,
 	.iterate_devices = thin_iterate_devices,
 	.io_hints = thin_io_hints,
+	.seek_hole_data = thin_seek_hole_data,
 };
 
 /*----------------------------------------------------------------*/

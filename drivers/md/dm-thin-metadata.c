@@ -1638,6 +1638,40 @@ int dm_thin_find_mapped_range(struct dm_thin_device *td,
 	return r;
 }
 
+int dm_thin_find_next_mapped_block(struct dm_thin_device *td,
+				   dm_block_t begin, dm_block_t *result)
+{
+	int r = -EINVAL;
+	struct dm_pool_metadata *pmd = td->pmd;
+	struct dm_thin_lookup_result lookup;
+
+	down_read(&pmd->root_lock);
+	if (!pmd->fail_io)
+		r = __find_next_mapped_block(td, begin, result, &lookup);
+	up_read(&pmd->root_lock);
+
+	return r;
+}
+
+int dm_thin_find_next_unmapped_block(struct dm_thin_device *td,
+				     dm_block_t begin, dm_block_t end,
+				     dm_block_t *result)
+{
+	int r = -EINVAL;
+	struct dm_pool_metadata *pmd = td->pmd;
+	dm_block_t keys[2] = { td->id, begin };
+
+	down_read(&pmd->root_lock);
+	if (!pmd->fail_io)
+		r = dm_btree_find_next_absent(&pmd->info, pmd->root, keys,
+					      end, result);
+	up_read(&pmd->root_lock);
+
+	if (!r)
+		*result = min(*result, end);
+	return r;
+}
+
 static int __insert(struct dm_thin_device *td, dm_block_t block,
 		    dm_block_t data_block)
 {

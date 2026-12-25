@@ -157,6 +157,21 @@ int dm_thin_find_mapped_range(struct dm_thin_device *td,
 			      dm_block_t *pool_begin, bool *maybe_shared);
 
 /*
+ * Find the first mapped block at or after @begin.  Returns -ENODATA if
+ * there is none.
+ */
+int dm_thin_find_next_mapped_block(struct dm_thin_device *td,
+				   dm_block_t begin, dm_block_t *result);
+
+/*
+ * Find the first unmapped block in [@begin, @end), or @end if every block
+ * in that range is mapped.
+ */
+int dm_thin_find_next_unmapped_block(struct dm_thin_device *td,
+				     dm_block_t begin, dm_block_t end,
+				     dm_block_t *result);
+
+/*
  * Obtain an unused block.
  */
 int dm_pool_alloc_data_block(struct dm_pool_metadata *pmd, dm_block_t *result);
