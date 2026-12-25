@@ -1015,6 +1015,24 @@ xfs_alloc_cur_check(
 	}
 
 	/*
+	 * Once we have a candidate, stop walking bnobt records when
+	 * their minimum possible distance exceeds the best distance.
+	 * Later nonoverlapping records in the same direction cannot
+	 * be closer. Keep equal-distance candidates eligible.
+	 */
+	if (isbnobt && acur->len) {
+		xfs_agblock_t	last = bno + len - 1;
+
+		if ((cur == acur->bnogt && bno >= args->agbno &&
+		     bno - args->agbno > acur->diff) ||
+		    (cur == acur->bnolt && last <= args->agbno &&
+		     args->agbno - last > acur->diff)) {
+			deactivate = true;
+			goto out;
+		}
+	}
+
+	/*
 	 * Check minlen and deactivate a cntbt cursor if out of acceptable size
 	 * range (i.e., walking backwards looking for a minlen extent).
 	 */
