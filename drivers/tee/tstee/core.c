@@ -172,6 +172,9 @@ static int tstee_invoke_func(struct tee_context *ctx,
 	u64 handle;
 	u16 opcode;
 
+	if (!arg->num_params)
+		return -EINVAL;
+
 	xa_lock(&ctxdata->sess_list);
 	sess = xa_load(&ctxdata->sess_list, arg->session);
 
