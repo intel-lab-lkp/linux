@@ -8,6 +8,7 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
 #include <linux/unaligned.h>
 
 enum rtl9300_bus_freq {
@@ -22,10 +23,11 @@ enum rtl9300_bus_freq {
 
 
 struct rtl9300_i2c;
+struct rtl9300_i2c_ctrl;
 
 struct rtl9300_i2c_chan {
 	struct i2c_adapter adap;
-	struct rtl9300_i2c *i2c;
+	struct rtl9300_i2c_ctrl *ctrl;
 	enum rtl9300_bus_freq bus_freq;
 	u8 sda_num;
 	u32 clk_div;
@@ -33,7 +35,7 @@ struct rtl9300_i2c_chan {
 
 enum rtl9300_i2c_reg_scope {
 	REG_SCOPE_GLOBAL,
-	REG_SCOPE_MASTER,
+	REG_SCOPE_CTRL,
 };
 
 struct rtl9300_i2c_reg_field {
@@ -64,10 +66,10 @@ enum rtl9300_i2c_reg_fields {
 
 struct rtl9300_i2c_drv_data {
 	struct rtl9300_i2c_reg_field field_desc[F_NUM_FIELDS];
-	int (*select_scl)(struct rtl9300_i2c *i2c, u8 scl);
-	int (*config_chan)(struct rtl9300_i2c *i2c, struct rtl9300_i2c_chan *chan);
+	int (*select_scl)(struct rtl9300_i2c_ctrl *ctrl, u8 scl);
+	int (*config_chan)(struct rtl9300_i2c_ctrl *ctrl, struct rtl9300_i2c_chan *chan);
 	void (*config_clock)(u32 clock_freq, struct rtl9300_i2c_chan *chan);
-	int (*misc_init)(struct rtl9300_i2c *i2c);
+	int (*misc_init)(struct rtl9300_i2c_ctrl *ctrl);
 	u32 rd_reg;
 	u32 wd_reg;
 	u8 max_nchan;
@@ -85,18 +87,25 @@ struct rtl9300_i2c_drv_data {
 struct rtl9300_i2c {
 	struct regmap *regmap;
 	struct device *dev;
-	struct rtl9300_i2c_chan chans[RTL9310_I2C_MUX_NCHAN];
-	struct regmap_field *fields[F_NUM_FIELDS];
+	struct clk *clk;
 	u32 reg_base;
+	struct rtl9300_i2c_ctrl *ctrl;
+};
+
+struct rtl9300_i2c_ctrl {
+	struct rtl9300_i2c *i2c;
+	struct regmap_field *fields[F_NUM_FIELDS];
 	u32 rd_reg;
 	u32 wd_reg;
 	u8 scl_num;
 	u8 sda_num;
+	/* Serialize channels sharing this controller, not other controllers. */
 	struct mutex lock;
-	struct clk *clk;
+	struct rtl9300_i2c_chan chans[RTL9310_I2C_MUX_NCHAN];
 };
 
-DEFINE_GUARD(rtl9300_i2c, struct rtl9300_i2c *, mutex_lock(&_T->lock), mutex_unlock(&_T->lock))
+DEFINE_GUARD(rtl9300_i2c_ctrl, struct rtl9300_i2c_ctrl *,
+	     mutex_lock(&_T->lock), mutex_unlock(&_T->lock))
 
 enum rtl9300_i2c_xfer_type {
 	RTL9300_I2C_XFER_BYTE,
@@ -137,81 +146,86 @@ struct rtl9300_i2c_xfer {
 #define RTL9607_I2C_IND_RD				0x18
 #define RTL9607_REG_ADDR_8BIT_LEN			0
 
-static int rtl9300_i2c_reg_addr_set(struct rtl9300_i2c *i2c, u32 reg, u16 len)
+
+static int rtl9300_i2c_reg_addr_set(struct rtl9300_i2c_ctrl *ctrl, u32 reg, u16 len)
 {
 	int ret;
 
-	ret = regmap_field_write(i2c->fields[F_MEM_ADDR_WIDTH], len);
+	ret = regmap_field_write(ctrl->fields[F_MEM_ADDR_WIDTH], len);
 	if (ret)
 		return ret;
 
-	return regmap_field_write(i2c->fields[F_MEM_ADDR], reg);
+	return regmap_field_write(ctrl->fields[F_MEM_ADDR], reg);
 }
 
-static int rtl9300_i2c_select_scl(struct rtl9300_i2c *i2c, u8 scl)
+static int rtl9300_i2c_select_scl(struct rtl9300_i2c_ctrl *ctrl, u8 scl)
 {
-	return regmap_field_write(i2c->fields[F_SCL_SEL], 1);
+	return regmap_field_write(ctrl->fields[F_SCL_SEL], 1);
 }
 
-static int rtl9310_i2c_select_scl(struct rtl9300_i2c *i2c, u8 scl)
+static int rtl9310_i2c_select_scl(struct rtl9300_i2c_ctrl *ctrl, u8 scl)
 {
-	return regmap_field_update_bits(i2c->fields[F_SCL_SEL], BIT(scl), BIT(scl));
+	return regmap_field_update_bits(ctrl->fields[F_SCL_SEL], BIT(scl), BIT(scl));
 }
 
-static int rtl9300_i2c_config_chan(struct rtl9300_i2c *i2c, struct rtl9300_i2c_chan *chan)
+static int rtl9300_i2c_config_chan(struct rtl9300_i2c_ctrl *ctrl,
+				 struct rtl9300_i2c_chan *chan)
 {
+	struct rtl9300_i2c *i2c = ctrl->i2c;
 	const struct rtl9300_i2c_drv_data *drv_data;
 	int ret;
 
-	if (i2c->sda_num == chan->sda_num)
+	if (ctrl->sda_num == chan->sda_num)
 		return 0;
 
-	ret = regmap_field_write(i2c->fields[F_SCL_FREQ], chan->bus_freq);
+	ret = regmap_field_write(ctrl->fields[F_SCL_FREQ], chan->bus_freq);
 	if (ret)
 		return ret;
 
 	drv_data = device_get_match_data(i2c->dev);
-	ret = drv_data->select_scl(i2c, i2c->scl_num);
+	ret = drv_data->select_scl(ctrl, ctrl->scl_num);
 	if (ret)
 		return ret;
 
-	ret = regmap_field_update_bits(i2c->fields[F_SDA_SEL], BIT(chan->sda_num),
+	ret = regmap_field_update_bits(ctrl->fields[F_SDA_SEL], BIT(chan->sda_num),
 				       BIT(chan->sda_num));
 	if (ret)
 		return ret;
 
-	ret = regmap_field_write(i2c->fields[F_SDA_OUT_SEL], chan->sda_num);
+	ret = regmap_field_write(ctrl->fields[F_SDA_OUT_SEL], chan->sda_num);
 	if (ret)
 		return ret;
 
-	i2c->sda_num = chan->sda_num;
+	ctrl->sda_num = chan->sda_num;
 	return 0;
 }
 
-static int rtl9607_i2c_config_chan(struct rtl9300_i2c *i2c, struct rtl9300_i2c_chan *chan)
+static int rtl9607_i2c_config_chan(struct rtl9300_i2c_ctrl *ctrl,
+				 struct rtl9300_i2c_chan *chan)
 {
+	struct rtl9300_i2c *i2c = ctrl->i2c;
 	const struct rtl9300_i2c_drv_data *drv_data;
 	int ret;
 
-	if (i2c->sda_num == chan->sda_num)
+	if (ctrl->sda_num == chan->sda_num)
 		return 0;
 
-	ret = regmap_field_write(i2c->fields[F_CLK_DIV], chan->clk_div);
+	ret = regmap_field_write(ctrl->fields[F_CLK_DIV], chan->clk_div);
 	if (ret)
 		return ret;
 
 	drv_data = device_get_match_data(i2c->dev);
-	ret = drv_data->select_scl(i2c, i2c->scl_num);
+	ret = drv_data->select_scl(ctrl, ctrl->scl_num);
 	if (ret)
 		return ret;
 
-	i2c->sda_num = chan->sda_num;
+	ctrl->sda_num = chan->sda_num;
 	return 0;
 }
 
 static void rtl9300_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
 {
-	struct rtl9300_i2c *i2c = chan->i2c;
+	struct rtl9300_i2c *i2c = chan->ctrl->i2c;
 
 	switch (clock_freq) {
 	case I2C_MAX_STANDARD_MODE_FREQ:
@@ -235,20 +249,21 @@ static void rtl9300_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *ch
 
 static void rtl9607_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
 {
-	struct rtl9300_i2c *i2c = chan->i2c;
+	struct rtl9300_i2c *i2c = chan->ctrl->i2c;
 
 	chan->clk_div = clk_get_rate(i2c->clk) / clock_freq - 1;
 }
 
-static int rtl9300_i2c_read(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
+static int rtl9300_i2c_read(struct rtl9300_i2c_ctrl *ctrl, u8 *buf, u8 len)
 {
+	struct rtl9300_i2c *i2c = ctrl->i2c;
 	u32 vals[4] = {};
 	int i, ret;
 
 	if (len > 16)
 		return -EIO;
 
-	ret = regmap_bulk_read(i2c->regmap, i2c->rd_reg, vals, ARRAY_SIZE(vals));
+	ret = regmap_bulk_read(i2c->regmap, ctrl->rd_reg, vals, ARRAY_SIZE(vals));
 	if (ret)
 		return ret;
 
@@ -260,8 +275,9 @@ static int rtl9300_i2c_read(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
 	return 0;
 }
 
-static int rtl9300_i2c_write(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
+static int rtl9300_i2c_write(struct rtl9300_i2c_ctrl *ctrl, u8 *buf, u8 len)
 {
+	struct rtl9300_i2c *i2c = ctrl->i2c;
 	u32 vals[4] = {};
 	int i;
 
@@ -275,16 +291,18 @@ static int rtl9300_i2c_write(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
 		vals[reg] |= buf[i] << shift;
 	}
 
-	return regmap_bulk_write(i2c->regmap, i2c->wd_reg, vals, ARRAY_SIZE(vals));
+	return regmap_bulk_write(i2c->regmap, ctrl->wd_reg, vals, ARRAY_SIZE(vals));
 }
 
-static int rtl9300_i2c_writel(struct rtl9300_i2c *i2c, u32 data)
+static int rtl9300_i2c_writel(struct rtl9300_i2c_ctrl *ctrl, u32 data)
 {
-	return regmap_write(i2c->regmap, i2c->wd_reg, data);
+	return regmap_write(ctrl->i2c->regmap, ctrl->wd_reg, data);
 }
 
-static int rtl9300_i2c_prepare_xfer(struct rtl9300_i2c *i2c, struct rtl9300_i2c_xfer *xfer)
+static int rtl9300_i2c_prepare_xfer(struct rtl9300_i2c_ctrl *ctrl,
+				  struct rtl9300_i2c_xfer *xfer)
 {
+	struct rtl9300_i2c *i2c = ctrl->i2c;
 	const struct rtl9300_i2c_drv_data *drv_data;
 	int ret;
 
@@ -292,32 +310,32 @@ static int rtl9300_i2c_prepare_xfer(struct rtl9300_i2c *i2c, struct rtl9300_i2c_
 	if (xfer->data_len < 1 || xfer->data_len > drv_data->max_data_len)
 		return -EINVAL;
 
-	ret = regmap_field_write(i2c->fields[F_DEV_ADDR], xfer->dev_addr);
+	ret = regmap_field_write(ctrl->fields[F_DEV_ADDR], xfer->dev_addr);
 	if (ret)
 		return ret;
 
-	ret = rtl9300_i2c_reg_addr_set(i2c, xfer->reg_addr, xfer->reg_addr_len);
+	ret = rtl9300_i2c_reg_addr_set(ctrl, xfer->reg_addr, xfer->reg_addr_len);
 	if (ret)
 		return ret;
 
-	ret = regmap_field_write(i2c->fields[F_RWOP], xfer->write);
+	ret = regmap_field_write(ctrl->fields[F_RWOP], xfer->write);
 	if (ret)
 		return ret;
 
-	ret = regmap_field_write(i2c->fields[F_DATA_WIDTH], (xfer->data_len - 1) & 0xf);
+	ret = regmap_field_write(ctrl->fields[F_DATA_WIDTH], (xfer->data_len - 1) & 0xf);
 	if (ret)
 		return ret;
 
 	if (xfer->write) {
 		switch (xfer->type) {
 		case RTL9300_I2C_XFER_BYTE:
-			ret = rtl9300_i2c_writel(i2c, *xfer->data);
+			ret = rtl9300_i2c_writel(ctrl, *xfer->data);
 			break;
 		case RTL9300_I2C_XFER_WORD:
-			ret = rtl9300_i2c_writel(i2c, get_unaligned((const u16 *)xfer->data));
+			ret = rtl9300_i2c_writel(ctrl, get_unaligned((const u16 *)xfer->data));
 			break;
 		default:
-			ret = rtl9300_i2c_write(i2c, xfer->data, xfer->data_len);
+			ret = rtl9300_i2c_write(ctrl, xfer->data, xfer->data_len);
 			break;
 		}
 	}
@@ -325,20 +343,22 @@ static int rtl9300_i2c_prepare_xfer(struct rtl9300_i2c *i2c, struct rtl9300_i2c_
 	return ret;
 }
 
-static int rtl9300_i2c_do_xfer(struct rtl9300_i2c *i2c, struct rtl9300_i2c_xfer *xfer)
+static int rtl9300_i2c_do_xfer(struct rtl9300_i2c_ctrl *ctrl,
+			     struct rtl9300_i2c_xfer *xfer)
 {
+	struct rtl9300_i2c *i2c = ctrl->i2c;
 	u32 val;
 	int ret;
 
-	ret = regmap_field_write(i2c->fields[F_I2C_TRIG], 1);
+	ret = regmap_field_write(ctrl->fields[F_I2C_TRIG], 1);
 	if (ret)
 		return ret;
 
-	ret = regmap_field_read_poll_timeout(i2c->fields[F_BUSY], val, !val, 100, 100000);
+	ret = regmap_field_read_poll_timeout(ctrl->fields[F_BUSY], val, !val, 100, 100000);
 	if (ret)
 		return ret;
 
-	ret = regmap_field_read(i2c->fields[F_I2C_FAIL], &val);
+	ret = regmap_field_read(ctrl->fields[F_I2C_FAIL], &val);
 	if (ret)
 		return ret;
 	if (val)
@@ -347,21 +367,21 @@ static int rtl9300_i2c_do_xfer(struct rtl9300_i2c *i2c, struct rtl9300_i2c_xfer 
 	if (!xfer->write) {
 		switch (xfer->type) {
 		case RTL9300_I2C_XFER_BYTE:
-			ret = regmap_read(i2c->regmap, i2c->rd_reg, &val);
+			ret = regmap_read(i2c->regmap, ctrl->rd_reg, &val);
 			if (ret)
 				return ret;
 
 			*xfer->data = val & 0xff;
 			break;
 		case RTL9300_I2C_XFER_WORD:
-			ret = regmap_read(i2c->regmap, i2c->rd_reg, &val);
+			ret = regmap_read(i2c->regmap, ctrl->rd_reg, &val);
 			if (ret)
 				return ret;
 
 			put_unaligned(val & 0xffff, (u16*)xfer->data);
 			break;
 		default:
-			ret = rtl9300_i2c_read(i2c, xfer->data, xfer->data_len);
+			ret = rtl9300_i2c_read(ctrl, xfer->data, xfer->data_len);
 			if (ret)
 				return ret;
 			break;
@@ -377,17 +397,18 @@ static int rtl9300_i2c_smbus_xfer(struct i2c_adapter *adap, u16 addr, unsigned s
 {
 	struct rtl9300_i2c_chan *chan = i2c_get_adapdata(adap);
 	const struct rtl9300_i2c_drv_data *drv_data;
-	struct rtl9300_i2c *i2c = chan->i2c;
+	struct rtl9300_i2c_ctrl *ctrl = chan->ctrl;
+	struct rtl9300_i2c *i2c = ctrl->i2c;
 	struct rtl9300_i2c_xfer xfer = {0};
 	int ret;
 
 	if (addr > 0x7f)
 		return -EINVAL;
 
-	guard(rtl9300_i2c)(i2c);
+	guard(rtl9300_i2c_ctrl)(ctrl);
 
 	drv_data = device_get_match_data(i2c->dev);
-	ret = drv_data->config_chan(i2c, chan);
+	ret = drv_data->config_chan(ctrl, chan);
 	if (ret)
 		return ret;
 
@@ -429,11 +450,11 @@ static int rtl9300_i2c_smbus_xfer(struct i2c_adapter *adap, u16 addr, unsigned s
 		return -EOPNOTSUPP;
 	}
 
-	ret = rtl9300_i2c_prepare_xfer(i2c, &xfer);
+	ret = rtl9300_i2c_prepare_xfer(ctrl, &xfer);
 	if (ret)
 		return ret;
 
-	return rtl9300_i2c_do_xfer(i2c, &xfer);
+	return rtl9300_i2c_do_xfer(ctrl, &xfer);
 }
 
 static u32 rtl9300_i2c_func(struct i2c_adapter *a)
@@ -454,21 +475,22 @@ static struct i2c_adapter_quirks rtl9300_i2c_quirks = {
 	.max_write_len	= 16,
 };
 
-static int rtl9300_i2c_init(struct rtl9300_i2c *i2c)
+static int rtl9300_i2c_init(struct rtl9300_i2c_ctrl *ctrl)
 {
 	/* only use standard read format */
-	return regmap_field_write(i2c->fields[F_RD_MODE], 0);
+	return regmap_field_write(ctrl->fields[F_RD_MODE], 0);
 }
 
-static int rtl9607_i2c_init(struct rtl9300_i2c *i2c)
+static int rtl9607_i2c_init(struct rtl9300_i2c_ctrl *ctrl)
 {
-	return regmap_field_write(i2c->fields[F_EXT_SCK_5MS], 1);
+	return regmap_field_write(ctrl->fields[F_EXT_SCK_5MS], 1);
 }
 
-static int rtl9300_i2c_add_adapter(struct rtl9300_i2c *i2c,
+static int rtl9300_i2c_add_adapter(struct rtl9300_i2c_ctrl *ctrl,
 				   struct rtl9300_i2c_chan *chan,
 				   struct device_node *node, u32 sda_num)
 {
+	struct rtl9300_i2c *i2c = ctrl->i2c;
 	const struct rtl9300_i2c_drv_data *drv_data = device_get_match_data(i2c->dev);
 	struct i2c_adapter *adap = &chan->adap;
 	struct device *dev = i2c->dev;
@@ -480,7 +502,7 @@ static int rtl9300_i2c_add_adapter(struct rtl9300_i2c *i2c,
 		clock_freq = I2C_MAX_STANDARD_MODE_FREQ;
 
 	chan->sda_num = sda_num;
-	chan->i2c = i2c;
+	chan->ctrl = ctrl;
 	drv_data->config_clock(clock_freq, chan);
 
 	adap->owner = THIS_MODULE;
@@ -500,6 +522,7 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct rtl9300_i2c *i2c;
 	const struct rtl9300_i2c_drv_data *drv_data;
+	struct rtl9300_i2c_ctrl *ctrl;
 	struct reg_field fields[F_NUM_FIELDS];
 	u32 scl_num, sda_num;
 	int ret, i = 0;
@@ -508,18 +531,24 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	if (!i2c)
 		return -ENOMEM;
 
+	ctrl = devm_kzalloc_obj(dev, *ctrl);
+	if (!ctrl)
+		return -ENOMEM;
+	ctrl->i2c = i2c;
+	i2c->ctrl = ctrl;
+
 	/*
 	 * No channel is configured yet. Adapter registration probes the client
 	 * drivers, and their first transfers must configure the controller.
 	 */
-	i2c->sda_num = 0xff;
+	ctrl->sda_num = 0xff;
 
 	i2c->regmap = syscon_node_to_regmap(dev->parent->of_node);
 	if (IS_ERR(i2c->regmap))
 		return PTR_ERR(i2c->regmap);
 	i2c->dev = dev;
 
-	mutex_init(&i2c->lock);
+	mutex_init(&ctrl->lock);
 
 	ret = device_property_read_u32(dev, "reg", &i2c->reg_base);
 	if (ret)
@@ -528,23 +557,23 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	ret = device_property_read_u32(dev, "realtek,scl", &scl_num);
 	if (ret || scl_num != 1)
 		scl_num = 0;
-	i2c->scl_num = (u8)scl_num;
+	ctrl->scl_num = scl_num;
 
 	platform_set_drvdata(pdev, i2c);
 
-	drv_data = device_get_match_data(i2c->dev);
+	drv_data = device_get_match_data(dev);
 	if (device_get_child_node_count(dev) > drv_data->max_nchan)
 		return dev_err_probe(dev, -EINVAL, "Too many channels\n");
 
-	i2c->rd_reg = i2c->reg_base + drv_data->rd_reg;
-	i2c->wd_reg = i2c->reg_base + drv_data->wd_reg;
+	ctrl->rd_reg = i2c->reg_base + drv_data->rd_reg;
+	ctrl->wd_reg = i2c->reg_base + drv_data->wd_reg;
 	for (i = 0; i < F_NUM_FIELDS; i++) {
 		fields[i] = drv_data->field_desc[i].field;
-		if (drv_data->field_desc[i].scope == REG_SCOPE_MASTER)
+		if (drv_data->field_desc[i].scope == REG_SCOPE_CTRL)
 			fields[i].reg += i2c->reg_base;
 	}
-	ret = devm_regmap_field_bulk_alloc(dev, i2c->regmap, i2c->fields,
-					   fields, F_NUM_FIELDS);
+	ret = devm_regmap_field_bulk_alloc(dev, i2c->regmap, ctrl->fields,
+					  fields, F_NUM_FIELDS);
 	if (ret)
 		return ret;
 
@@ -552,19 +581,19 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	if (IS_ERR(i2c->clk))
 		return dev_err_probe(dev, PTR_ERR(i2c->clk), "Failed to enable i2c clock\n");
 
-	ret = drv_data->misc_init(i2c);
+	ret = drv_data->misc_init(ctrl);
 	if (ret)
 		return ret;
 
 	i = 0;
 	for_each_available_child_of_node_scoped(dev->of_node, child) {
-		struct rtl9300_i2c_chan *chan = &i2c->chans[i];
+		struct rtl9300_i2c_chan *chan = &ctrl->chans[i];
 
 		ret = of_property_read_u32(child, "reg", &sda_num);
 		if (ret)
 			return ret;
 
-		ret = rtl9300_i2c_add_adapter(i2c, chan, child, sda_num);
+		ret = rtl9300_i2c_add_adapter(ctrl, chan, child, sda_num);
 		if (ret)
 			return ret;
 		i++;
@@ -576,7 +605,7 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 #define GLB_REG_FIELD(reg, msb, lsb)    \
 	{ .field = REG_FIELD(reg, msb, lsb), .scope = REG_SCOPE_GLOBAL }
 #define MST_REG_FIELD(reg, msb, lsb)    \
-	{ .field = REG_FIELD(reg, msb, lsb), .scope = REG_SCOPE_MASTER }
+	{ .field = REG_FIELD(reg, msb, lsb), .scope = REG_SCOPE_CTRL }
 
 static const struct rtl9300_i2c_drv_data rtl9300_i2c_drv_data = {
 	.field_desc = {
