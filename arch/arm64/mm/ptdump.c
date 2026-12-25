@@ -251,27 +251,32 @@ void note_page(struct ptdump_state *pt_st, unsigned long addr, int level,
 
 }
 
-void note_page_pte(struct ptdump_state *pt_st, unsigned long addr, pte_t pte)
+static void note_page_pte(struct ptdump_state *pt_st, unsigned long addr,
+			  pte_t pte)
 {
 	note_page(pt_st, addr, 4, pte_val(pte));
 }
 
-void note_page_pmd(struct ptdump_state *pt_st, unsigned long addr, pmd_t pmd)
+static void note_page_pmd(struct ptdump_state *pt_st, unsigned long addr,
+			  pmd_t pmd)
 {
 	note_page(pt_st, addr, 3, pmd_val(pmd));
 }
 
-void note_page_pud(struct ptdump_state *pt_st, unsigned long addr, pud_t pud)
+static void note_page_pud(struct ptdump_state *pt_st, unsigned long addr,
+			  pud_t pud)
 {
 	note_page(pt_st, addr, 2, pud_val(pud));
 }
 
-void note_page_p4d(struct ptdump_state *pt_st, unsigned long addr, p4d_t p4d)
+static void note_page_p4d(struct ptdump_state *pt_st, unsigned long addr,
+			  p4d_t p4d)
 {
 	note_page(pt_st, addr, 1, p4d_val(p4d));
 }
 
-void note_page_pgd(struct ptdump_state *pt_st, unsigned long addr, pgd_t pgd)
+static void note_page_pgd(struct ptdump_state *pt_st, unsigned long addr,
+			  pgd_t pgd)
 {
 	note_page(pt_st, addr, 0, pgd_val(pgd));
 }
