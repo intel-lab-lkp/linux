@@ -1490,6 +1490,103 @@ static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
 	return rights & want;
 }
 
+/*
+ * The permission bits of the owning group. With a POSIX ACL, the group bits of
+ * i_mode are the mask, which can have more bits than the group's own entry.
+ * The caller holds the inode lock, so that i_mode and the ACL belong together.
+ */
+static int get_group_mode(const struct mnt_idmap *idmap,
+			  const struct path *path, umode_t *mode)
+{
+	struct inode *inode = d_inode(path->dentry);
+	struct posix_acl_entry *pa, *pe;
+	struct posix_acl *acl;
+
+	*mode = inode->i_mode & 0070;
+	acl = vfs_get_acl(idmap, path->dentry, XATTR_NAME_POSIX_ACL_ACCESS);
+	if (IS_ERR(acl)) {
+		if (acl == ERR_PTR(-ENODATA) || acl == ERR_PTR(-EOPNOTSUPP))
+			return 0;
+		return PTR_ERR(acl);
+	}
+
+	FOREACH_ACL_ENTRY(pa, acl, pe) {
+		if (pa->e_tag == ACL_GROUP_OBJ)
+			*mode &= pa->e_perm << 3;
+	}
+	posix_acl_release(acl);
+	return 0;
+}
+
+/* Name the file's group in the ACL_GROUP entry that has no gid yet */
+static void set_acl_group(struct posix_acl *acl, kgid_t gid)
+{
+	struct posix_acl_entry *pa, *pe;
+
+	FOREACH_ACL_ENTRY(pa, acl, pe) {
+		if (pa->e_tag == ACL_GROUP && !gid_valid(pa->e_gid))
+			pa->e_gid = gid;
+	}
+}
+
+static int remove_posix_acl(const struct mnt_idmap *idmap,
+			    struct dentry *dentry, int type)
+{
+	int rc = set_posix_acl(idmap, dentry, type, NULL);
+
+	return rc == -ENODATA || rc == -EOPNOTSUPP ? 0 : rc;
+}
+
+/*
+ * Remove the POSIX ACLs and set those from the SD, if it has any. An ACL that
+ * cannot be set is not an error. The caller holds the inode lock.
+ */
+static int replace_posix_acls(const struct mnt_idmap *idmap,
+			      const struct path *path, struct smb_fattr *fattr,
+			      umode_t mode)
+{
+	struct dentry *dentry = path->dentry;
+	struct inode *inode = d_inode(dentry);
+	struct iattr attr = {
+		.ia_valid = ATTR_MODE | ATTR_CTIME,
+		.ia_mode = mode,
+	};
+	int rc;
+
+	if (!IS_ENABLED(CONFIG_FS_POSIX_ACL))
+		return 0;
+
+	rc = remove_posix_acl(idmap, dentry, ACL_TYPE_ACCESS);
+	if (!rc && S_ISDIR(inode->i_mode))
+		rc = remove_posix_acl(idmap, dentry, ACL_TYPE_DEFAULT);
+	if (rc || !fattr->cf_dacls)
+		return rc;
+
+	/* An SD without a group SID does not change the group */
+	set_acl_group(fattr->cf_acls, inode->i_gid);
+	set_acl_group(fattr->cf_dacls, inode->i_gid);
+
+	if (S_ISDIR(inode->i_mode)) {
+		rc = set_posix_acl(idmap, dentry, ACL_TYPE_DEFAULT,
+				   fattr->cf_dacls);
+		if (rc)
+			ksmbd_debug(SMB,
+				    "Set posix acl(ACL_TYPE_DEFAULT) failed, rc : %d\n",
+				    rc);
+	}
+
+	rc = set_posix_acl(idmap, dentry, ACL_TYPE_ACCESS, fattr->cf_acls);
+	if (rc) {
+		ksmbd_debug(SMB,
+			    "Set posix acl(ACL_TYPE_ACCESS) failed, rc : %d\n",
+			    rc);
+		return 0;
+	}
+
+	/* With the new ACL, the group bits of the mode are its mask */
+	return notify_change(idmap, dentry, &attr, NULL);
+}
+
 int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 		 const struct path *path, struct smb_ntsd *pntsd, int ntsd_len,
 		 bool type_check, bool posix_open,
@@ -1504,10 +1601,16 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 	struct inode *inode = d_inode(path->dentry);
 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
 	struct iattr newattrs;
+	umode_t mode;
 
 	fattr.cf_uid = INVALID_UID;
 	fattr.cf_gid = INVALID_GID;
+	inode_lock_shared(inode);
 	fattr.cf_mode = inode->i_mode;
+	rc = get_group_mode(idmap, path, &fattr.cf_group_mode);
+	inode_unlock_shared(inode);
+	if (rc)
+		goto out;
 
 	rc = parse_sec_desc(idmap, pntsd, ntsd_len, &fattr, &sd,
 			    type_check && !posix_open);
@@ -1585,37 +1688,29 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 	}
 	newattrs.ia_valid |= ATTR_MODE;
 	if (fattr.cf_posix_mode)
-		newattrs.ia_mode = (inode->i_mode & ~07777) |
-				   (fattr.cf_mode & 07777);
+		mode = (inode->i_mode & ~07777) | (fattr.cf_mode & 07777);
 	else
-		newattrs.ia_mode = (inode->i_mode & ~0777) |
-				   (fattr.cf_mode & 0777);
+		mode = (inode->i_mode & ~0777) | (fattr.cf_mode & 0777);
+	newattrs.ia_mode = mode;
 
-	ksmbd_vfs_remove_acl_xattrs(idmap, path);
 	rc = mnt_want_write(path->mnt);
 	if (rc)
 		goto out;
 
-	/* Update posix acls */
-	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && fattr.cf_dacls) {
-		rc = set_posix_acl(idmap, path->dentry,
-				   ACL_TYPE_ACCESS, fattr.cf_acls);
-		if (rc < 0)
-			ksmbd_debug(SMB,
-				    "Set posix acl(ACL_TYPE_ACCESS) failed, rc : %d\n",
-				    rc);
-		if (S_ISDIR(inode->i_mode) && fattr.cf_dacls) {
-			rc = set_posix_acl(idmap, path->dentry,
-					   ACL_TYPE_DEFAULT, fattr.cf_dacls);
-			if (rc)
-				ksmbd_debug(SMB,
-					    "Set posix acl(ACL_TYPE_DEFAULT) failed, rc : %d\n",
-					    rc);
-		}
-	}
-
+	/*
+	 * Take the mask out of i_mode before the old ACL is removed. After
+	 * that, it would be the permissions of the owning group. The lock is
+	 * held until the new ACL is in place.
+	 */
 	inode_lock(inode);
-	rc = notify_change(idmap, path->dentry, &newattrs, NULL);
+	if (!fattr.cf_posix_mode) {
+		rc = get_group_mode(idmap, path, &fattr.cf_group_mode);
+		newattrs.ia_mode = (mode & ~0070) | fattr.cf_group_mode;
+	}
+	if (!rc)
+		rc = notify_change(idmap, path->dentry, &newattrs, NULL);
+	if (!rc)
+		rc = replace_posix_acls(idmap, path, &fattr, mode);
 	inode_unlock(inode);
 	mnt_drop_write(path->mnt);
 	if (rc)
