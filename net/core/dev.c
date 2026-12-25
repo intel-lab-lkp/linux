@@ -2495,6 +2495,16 @@ static inline void net_timestamp_set(struct sk_buff *skb)
 			(SKB)->tstamp = ktime_get_real();	\
 	}							\
 
+#define net_swtstamp_check(COND, SKB)					\
+	do {								\
+		if (static_branch_unlikely(&swtstamp_needed_key) &&	\
+		    (COND))						\
+			swtstamp_set(SKB);				\
+	} while (0)
+
+DEFINE_STATIC_KEY_FALSE(swtstamp_needed_key);
+EXPORT_SYMBOL(swtstamp_needed_key);
+
 bool is_skb_forwardable(const struct net_device *dev, const struct sk_buff *skb)
 {
 	return __is_skb_forwardable(dev, skb, true);
@@ -2651,6 +2661,8 @@ again:
 			goto out_unlock;
 
 		net_timestamp_set(skb2);
+		skb2->swtstamp = (struct skb_swtstamp){};
+		swtstamp_set(skb2);
 
 		/* skb->nh should be correctly
 		 * set by sender, so that the second statement is
@@ -5984,6 +5996,7 @@ static int netif_rx_internal(struct sk_buff *skb)
 	int ret;
 
 	net_timestamp_check(READ_ONCE(net_hotdata.tstamp_prequeue), skb);
+	net_swtstamp_check(READ_ONCE(net_hotdata.tstamp_prequeue), skb);
 
 	trace_netif_rx(skb);
 
@@ -6271,6 +6284,7 @@ static int __netif_receive_skb_core(struct sk_buff **pskb, bool pfmemalloc,
 	int ret = NET_RX_DROP;
 	__be16 type;
 
+	net_swtstamp_check(!READ_ONCE(net_hotdata.tstamp_prequeue), skb);
 	net_timestamp_check(!READ_ONCE(net_hotdata.tstamp_prequeue), skb);
 
 	trace_netif_receive_skb(skb);
@@ -6682,6 +6696,7 @@ static int netif_receive_skb_internal(struct sk_buff *skb)
 {
 	int ret;
 
+	net_swtstamp_check(READ_ONCE(net_hotdata.tstamp_prequeue), skb);
 	net_timestamp_check(READ_ONCE(net_hotdata.tstamp_prequeue), skb);
 
 	if (skb_defer_rx_timestamp(skb))
@@ -6711,6 +6726,8 @@ void netif_receive_skb_list_internal(struct list_head *head)
 	LIST_HEAD(sublist);
 
 	list_for_each_entry_safe(skb, next, head, list) {
+		net_swtstamp_check(READ_ONCE(net_hotdata.tstamp_prequeue),
+				   skb);
 		net_timestamp_check(READ_ONCE(net_hotdata.tstamp_prequeue),
 				    skb);
 		skb_list_del_init(skb);
