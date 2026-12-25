@@ -495,8 +495,11 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 				(likely(!list_empty(&dev->rx_buffers)) ||
 				 unlikely(dev->interface < 0)));
 		spin_lock_irqsave(&dev->lock, flags);
-		if (dev->interface < 0)
+		if (dev->interface < 0) {
+			if (current_rx_req)
+				list_add(&current_rx_req->list, &dev->rx_reqs);
 			goto out_disabled;
+		}
 	}
 
 	/* We have data to return then copy it to the caller's buffer.*/
@@ -542,8 +545,11 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 			return -EAGAIN;
 		}
 
-		if (dev->interface < 0)
+		if (dev->interface < 0) {
+			if (current_rx_req)
+				list_add(&current_rx_req->list, &dev->rx_reqs);
 			goto out_disabled;
+		}
 
 		if (!copied) {
 			dev->current_rx_req = current_rx_req;
