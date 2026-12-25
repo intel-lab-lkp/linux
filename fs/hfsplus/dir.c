@@ -66,6 +66,8 @@ again:
 			goto fail;
 		}
 		cnid = be32_to_cpu(entry.folder.id);
+		if (cnid < HFSPLUS_FIRSTUSER_CNID)
+			goto bad_cnid;
 		dentry->d_fsdata = (void *)(unsigned long)cnid;
 	} else if (type == HFSPLUS_FILE) {
 		if (fd.entrylength < sizeof(struct hfsplus_cat_file)) {
@@ -73,6 +75,8 @@ again:
 			goto fail;
 		}
 		cnid = be32_to_cpu(entry.file.id);
+		if (cnid < HFSPLUS_FIRSTUSER_CNID)
+			goto bad_cnid;
 		if (entry.file.user_info.fdType ==
 				cpu_to_be32(HFSP_HARDLINK_TYPE) &&
 				entry.file.user_info.fdCreator ==
@@ -122,6 +126,10 @@ again:
 		HFSPLUS_I(inode)->linkid = linkid;
 out:
 	return d_splice_alias(inode, dentry);
+bad_cnid:
+	/* reserved CNIDs belong to the root and the special files */
+	pr_err("invalid CNID %u in catalog record\n", cnid);
+	err = -EIO;
 fail:
 	hfs_find_exit(&fd);
 	return ERR_PTR(err);

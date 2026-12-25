@@ -606,6 +606,12 @@ static int hfsplus_fill_super(struct super_block *sb, struct fs_context *fc)
 			err = -EIO;
 			goto out_put_root;
 		}
+		if (be32_to_cpu(entry.folder.id) < HFSPLUS_FIRSTUSER_CNID) {
+			pr_err("invalid hidden directory CNID %u\n",
+			       be32_to_cpu(entry.folder.id));
+			err = -EIO;
+			goto out_put_root;
+		}
 		inode = hfsplus_iget(sb, be32_to_cpu(entry.folder.id));
 		if (IS_ERR(inode)) {
 			err = PTR_ERR(inode);
