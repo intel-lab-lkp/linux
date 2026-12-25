@@ -1480,7 +1480,7 @@ static irqreturn_t int_abnormal_v1_hw(int irq, void *p)
 	return IRQ_HANDLED;
 }
 
-static irqreturn_t cq_interrupt_v1_hw(int irq, void *p)
+static irqreturn_t cq_thread_v1_hw(int irq, void *p)
 {
 	struct hisi_sas_cq *cq = p;
 	struct hisi_hba *hisi_hba = cq->hisi_hba;
@@ -1491,8 +1491,6 @@ static irqreturn_t cq_interrupt_v1_hw(int irq, void *p)
 			hisi_hba->complete_hdr[queue];
 	u32 rd_point = cq->rd_point, wr_point;
 
-	spin_lock(&hisi_hba->lock);
-	hisi_sas_write32(hisi_hba, OQ_INT_SRC, 1 << queue);
 	wr_point = hisi_sas_read32(hisi_hba,
 			COMPL_Q_0_WR_PTR + (0x14 * queue));
 
@@ -1522,9 +1520,17 @@ static irqreturn_t cq_interrupt_v1_hw(int irq, void *p)
 	/* update rd_point */
 	cq->rd_point = rd_point;
 	hisi_sas_write32(hisi_hba, COMPL_Q_0_RD_PTR + (0x14 * queue), rd_point);
-	spin_unlock(&hisi_hba->lock);
 
 	return IRQ_HANDLED;
+}
+
+static irqreturn_t cq_interrupt_v1_hw(int irq, void *p)
+{
+	struct hisi_sas_cq *cq = p;
+
+	hisi_sas_write32(cq->hisi_hba, OQ_INT_SRC, 1 << cq->id);
+
+	return IRQ_WAKE_THREAD;
 }
 
 static irqreturn_t fatal_ecc_int_v1_hw(int irq, void *p)
@@ -1656,8 +1662,9 @@ static int interrupt_init_v1_hw(struct hisi_hba *hisi_hba)
 		if (irq < 0)
 			return irq;
 
-		rc = devm_request_irq(dev, irq, cq_interrupt_v1_hw, 0,
-				      DRV_NAME " cq", &hisi_hba->cq[i]);
+		rc = devm_request_threaded_irq(dev, irq, cq_interrupt_v1_hw,
+					       cq_thread_v1_hw, IRQF_ONESHOT,
+					       DRV_NAME " cq", &hisi_hba->cq[i]);
 		if (rc) {
 			dev_err(dev, "irq init: could not request cq interrupt %d, rc=%d\n",
 				irq, rc);
