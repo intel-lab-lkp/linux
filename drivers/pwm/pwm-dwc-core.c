@@ -20,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
 #include <linux/pwm.h>
+#include <linux/time.h>
 
 #include "pwm-dwc.h"
 
@@ -31,12 +32,12 @@ struct dwc_pwm_waveform {
 
 static u64 dwc_pwm_ns_to_ticks(struct dwc_pwm *dwc, u64 ns)
 {
-	return div_u64(ns, dwc->clk_ns);
+	return mul_u64_u64_div_u64(ns, dwc->clk_rate, NSEC_PER_SEC);
 }
 
 static u64 dwc_pwm_ticks_to_ns(struct dwc_pwm *dwc, u64 ticks)
 {
-	return ticks * dwc->clk_ns;
+	return mul_u64_u64_div_u64_roundup(ticks, NSEC_PER_SEC, dwc->clk_rate);
 }
 
 /*
@@ -317,7 +318,7 @@ struct pwm_chip *dwc_pwm_alloc(struct device *dev)
 		return chip;
 	dwc = to_dwc_pwm(chip);
 
-	dwc->clk_ns = 10;
+	dwc->clk_rate = DWC_CLK_RATE_DEFAULT;
 	chip->ops = &dwc_pwm_ops;
 
 	return chip;

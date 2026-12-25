@@ -27,6 +27,9 @@ MODULE_IMPORT_NS("dwc_pwm");
 
 #define DWC_TIMERS_TOTAL	8
 
+/* Rate of the timers' input clock unless the bus glue knows better */
+#define DWC_CLK_RATE_DEFAULT	100000000
+
 /* Timer Control Register */
 #define DWC_TIM_CTRL_EN		BIT(0)
 #define DWC_TIM_CTRL_MODE	BIT(1)
@@ -55,7 +58,7 @@ struct dwc_pwm_ctx {
 
 struct dwc_pwm {
 	void __iomem *base;
-	unsigned int clk_ns;
+	unsigned long clk_rate;
 	struct dwc_pwm_ctx ctx[DWC_TIMERS_TOTAL];
 	bool has_0n100_mode;
 };
