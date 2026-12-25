@@ -388,7 +388,6 @@ static int cachefiles_write(struct netfs_cache_resources *cres,
 	if (!fscache_wait_for_operation(cres, FSCACHE_WANT_WRITE)) {
 		if (term_func)
 			term_func(term_func_priv, -ENOBUFS);
-		trace_netfs_sreq(term_func_priv, netfs_sreq_trace_cache_nowrite);
 		return -ENOBUFS;
 	}
 
@@ -634,10 +633,16 @@ static void cachefiles_issue_write(struct netfs_io_subrequest *subreq)
 		return;
 	}
 
+	if (!fscache_wait_for_operation(cres, FSCACHE_WANT_WRITE)) {
+		trace_netfs_sreq(subreq, netfs_sreq_trace_cache_nowrite);
+		netfs_write_subrequest_terminated(subreq, -ENOBUFS);
+		return;
+	}
+
 	trace_netfs_sreq(subreq, netfs_sreq_trace_cache_write);
-	cachefiles_write(&subreq->rreq->cache_resources,
-			 subreq->start, &subreq->io_iter,
-			 netfs_write_subrequest_terminated, subreq);
+	__cachefiles_write(object, cachefiles_cres_file(cres),
+			   subreq->start, &subreq->io_iter,
+			   netfs_write_subrequest_terminated, subreq);
 }
 
 /*
