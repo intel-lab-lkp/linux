@@ -39,6 +39,9 @@ MODULE_IMPORT_NS("dwc_pwm");
 #define DWC_TIM_CTRL_PWM	BIT(3)
 #define DWC_TIM_CTRL_0N100PWM_EN	BIT(4)
 
+struct clk;
+struct reset_control;
+
 struct dwc_pwm_info {
 	unsigned int nr;
 	unsigned int size;
@@ -58,6 +61,9 @@ struct dwc_pwm_ctx {
 
 struct dwc_pwm {
 	void __iomem *base;
+	struct clk *bus_clk;
+	struct clk *clk;
+	struct reset_control *rst;
 	unsigned long clk_rate;
 	struct dwc_pwm_ctx ctx[DWC_TIMERS_TOTAL];
 	bool has_0n100_mode;
