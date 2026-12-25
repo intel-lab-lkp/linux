@@ -173,9 +173,16 @@ int sbitmap_init_node(struct sbitmap *sb, unsigned int depth, int shift,
 /* sbitmap internal helper */
 static inline unsigned int __map_depth(const struct sbitmap *sb, int index)
 {
-	if (index == sb->map_nr - 1)
-		return sb->depth - (index << sb->shift);
-	return 1U << sb->shift;
+	unsigned int start = index << sb->shift;
+	unsigned int depth = READ_ONCE(sb->depth);
+
+	/*
+	 * sbitmap_resize() can run at the same time, so @index may already be
+	 * past the end of the bitmap.
+	 */
+	if (depth <= start)
+		return 0;
+	return min(depth - start, 1U << sb->shift);
 }
 
 /**
