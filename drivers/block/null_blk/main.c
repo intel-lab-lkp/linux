@@ -1814,9 +1814,121 @@ static void null_config_discard(struct nullb *nullb, struct queue_limits *lim)
 	lim->max_hw_discard_sectors = UINT_MAX >> 9;
 }
 
+/* Find the first page at or after @idx in the stores that reads look up. */
+static bool null_next_page(struct nullb *nullb, unsigned long *idx)
+{
+	unsigned long data_idx = *idx, cache_idx = *idx;
+	unsigned long next = ULONG_MAX;
+	bool found = false;
+
+	if (xa_find(&nullb->dev->data, &data_idx, ULONG_MAX, XA_PRESENT)) {
+		next = data_idx;
+		found = true;
+	}
+	if (null_cache_active(nullb) &&
+	    xa_find(&nullb->dev->cache, &cache_idx, ULONG_MAX, XA_PRESENT)) {
+		next = min(next, cache_idx);
+		found = true;
+	}
+	*idx = next;
+	return found;
+}
+
+static bool null_sector_is_bad(struct nullb_device *dev, sector_t sector,
+			       sector_t nr_sectors, sector_t *first_bad,
+			       sector_t *bad_sectors)
+{
+	return dev->badblocks.shift != -1 &&
+	       badblocks_check(&dev->badblocks, sector, nr_sectors,
+			       first_bad, bad_sectors);
+}
+
+/* True if @*sector starts the wanted data or hole, else advance @*sector. */
+static bool null_seek_step(struct nullb *nullb, sector_t *sector,
+			   sector_t unit, sector_t end, int whence)
+{
+	bool cache = null_cache_active(nullb);
+	sector_t first_bad, bad_sectors;
+	unsigned long idx;
+
+	/* As in copy_from_nullb(), the bit of a unit's first sector is its state. */
+	if (whence == SEEK_DATA) {
+		idx = *sector >> PAGE_SECTORS_SHIFT;
+		if (!null_next_page(nullb, &idx)) {
+			*sector = end;
+			return false;
+		}
+		if ((sector_t)idx << PAGE_SECTORS_SHIFT > *sector) {
+			*sector = (sector_t)idx << PAGE_SECTORS_SHIFT;
+			return false;
+		}
+		if (null_lookup_page(nullb, *sector, false, !cache))
+			return true;
+	} else if (!null_lookup_page(nullb, *sector, false, !cache)) {
+		/* A read of a bad block fails: data, not a hole. */
+		if (!null_sector_is_bad(nullb->dev, *sector, unit, &first_bad,
+					&bad_sectors))
+			return true;
+		*sector = round_up(first_bad + bad_sectors, unit);
+		return false;
+	}
+	*sector += unit;
+	return false;
+}
+
+static loff_t null_seek_hole_data(struct gendisk *disk, loff_t pos,
+				  int whence)
+{
+	struct nullb *nullb = disk->private_data;
+	sector_t sector, start, end, unit, first_bad, bad_sectors;
+	bool found = false;
+	loff_t ret;
+	int i;
+
+	/* null_del_dev() runs under lock and marks the disk dead first. */
+	mutex_lock(&lock);
+	if (test_bit(GD_DEAD, &disk->state)) {
+		ret = -ENXIO;
+		goto out;
+	}
+
+	unit = min_t(unsigned int, nullb->dev->blocksize, PAGE_SIZE) >>
+		SECTOR_SHIFT;
+	start = round_down(pos >> SECTOR_SHIFT, unit);
+	end = get_capacity(disk);
+	sector = start;
+	while (!found && sector < end) {
+		if (fatal_signal_pending(current)) {
+			ret = -EINTR;
+			goto out;
+		}
+		spin_lock_irq(&nullb->lock);
+		for (i = 0; i < 1024 && !found && sector < end; i++)
+			found = null_seek_step(nullb, &sector, unit, end, whence);
+		spin_unlock_irq(&nullb->lock);
+		cond_resched();
+	}
+
+	sector = min(sector, end);
+	if (whence == SEEK_DATA && sector > start &&
+	    null_sector_is_bad(nullb->dev, start, sector - start, &first_bad,
+			       &bad_sectors))
+		sector = max(first_bad, start);
+	ret = (loff_t)sector << SECTOR_SHIFT;
+out:
+	mutex_unlock(&lock);
+	return ret;
+}
+
 static const struct block_device_operations null_ops = {
 	.owner		= THIS_MODULE,
 	.report_zones	= null_report_zones,
+};
+
+/* Zoned devices read 0xff past the write pointer, so only non-zoned ones. */
+static const struct block_device_operations null_mem_ops = {
+	.owner		= THIS_MODULE,
+	.seek_hole_data	= null_seek_hole_data,
 };
 
 static int setup_queues(struct nullb *nullb)
@@ -2063,7 +2175,10 @@ static int null_add_dev(struct nullb_device *dev)
 	nullb->disk->major = null_major;
 	nullb->disk->first_minor = nullb->index;
 	nullb->disk->minors = 1;
-	nullb->disk->fops = &null_ops;
+	if (dev->memory_backed && !dev->zoned)
+		nullb->disk->fops = &null_mem_ops;
+	else
+		nullb->disk->fops = &null_ops;
 	nullb->disk->private_data = nullb;
 	strscpy(nullb->disk->disk_name, nullb->disk_name);
 
