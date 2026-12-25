@@ -354,8 +354,10 @@ static int lo_req_flush(struct loop_device *lo, struct request *rq)
 
 /*
  * Short read or write - if we get some data, advance our request and retry it.
- * If we get no data, an oversized completion, or a non-sector-aligned
- * completion, end the request with EIO and zero any remaining read data.
+ * A read that gets no data is at the end of the backing file: the rest of the
+ * device reads as zeroes. End a write that makes no progress, an oversized
+ * completion, or a non-sector-aligned completion with EIO, and zero any
+ * remaining read data.
  *
  * Unaligned completions cannot be passed to blk_update_request(), which
  * advances rq->__sector in SECTOR_SIZE units. Backing files can legitimately
@@ -364,18 +366,21 @@ static int lo_req_flush(struct loop_device *lo, struct request *rq)
 static void lo_handle_short_io(struct request *rq)
 {
 	struct loop_cmd *cmd = blk_mq_rq_to_pdu(rq);
+	blk_status_t sts = BLK_STS_IOERR;
 
+	if (!cmd->ret && req_op(rq) == REQ_OP_READ)
+		sts = BLK_STS_OK;
 	if (!cmd->ret || !IS_ALIGNED(cmd->ret, SECTOR_SIZE))
-		goto fail;
+		goto end;
 	if (WARN_ON_ONCE(cmd->ret > blk_rq_bytes(rq)))
-		goto fail;
+		goto end;
 
 	blk_update_request(rq, BLK_STS_OK, cmd->ret);
 	cmd->ret = 0;
 	blk_mq_requeue_request(rq, true);
 	return;
 
-fail:
+end:
 	if (req_op(rq) == REQ_OP_READ) {
 		struct bio *bio = rq->bio;
 
@@ -384,7 +389,7 @@ fail:
 			bio = bio->bi_next;
 		}
 	}
-	blk_mq_end_request(rq, BLK_STS_IOERR);
+	blk_mq_end_request(rq, sts);
 }
 
 static void lo_complete_rq(struct request *rq)
@@ -1802,7 +1807,7 @@ static void lo_release(struct gendisk *disk)
 		__loop_clr_fd(lo);
 }
 
-/* Reads past the end of the backing file fail: report that range as data. */
+/* The range past the end of the backing file reads as zeroes: a hole. */
 static loff_t lo_seek_hole_data(struct gendisk *disk, loff_t pos, int whence)
 {
 	struct loop_device *lo = disk->private_data;
@@ -1820,19 +1825,17 @@ static loff_t lo_seek_hole_data(struct gendisk *disk, loff_t pos, int whence)
 
 	pos += offset;
 	ret = vfs_llseek(file, pos, whence);
+	size = i_size_read(file->f_mapping->host);
 	if (ret == -EINVAL || ret == -EOPNOTSUPP)	/* no hole support */
-		ret = whence == SEEK_DATA ? pos : LLONG_MAX;
+		ret = whence == SEEK_DATA ? pos : size;
 	else if (ret == -ENXIO)
-		ret = LLONG_MAX;
+		ret = whence == SEEK_DATA ? LLONG_MAX : pos;
 	else if (ret < 0)
 		return ret;
 
-	size = i_size_read(file->f_mapping->host);
-	if (whence == SEEK_DATA)
-		ret = max(min(ret, size), pos);
-	else if (ret >= size)
-		ret = LLONG_MAX;
-	return ret - offset;
+	if (whence == SEEK_DATA && ret >= size)
+		return LLONG_MAX;
+	return max(ret, pos) - offset;
 }
 
 static void lo_free_disk(struct gendisk *disk)
