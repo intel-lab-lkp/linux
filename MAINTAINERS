@@ -23448,6 +23448,15 @@ F:	Documentation/admin-guide/media/qcom_camss.rst
 F:	Documentation/devicetree/bindings/media/qcom,*camss*
 F:	drivers/media/platform/qcom/camss/
 
+QUALCOMM CESTA RESOURCE MANAGER
+M:	Maulik Shah <maulik.shah@oss.qualcomm.com>
+L:	linux-arm-msm@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/soc/qcom/qcom,crm.yaml
+F:	drivers/soc/qcom/crm.c
+F:	drivers/soc/qcom/trace-crm.h
+F:	include/soc/qcom/crm.h
+
 QUALCOMM CLOCK DRIVERS
 M:	Bjorn Andersson <andersson@kernel.org>
 R:	Abel Vesa <abelvesa@kernel.org>
