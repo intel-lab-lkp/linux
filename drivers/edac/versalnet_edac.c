@@ -64,6 +64,8 @@
 #define NUM_CONTROLLERS			8
 #define REGS_PER_CONTROLLER		19
 #define ADEC_NUM			19
+#define MC5_ERR_ID_CE			18
+#define MC5_ERR_ID_UE			19
 #define BUFFER_SZ			80
 
 #define XDDR5_BUS_WIDTH_64		0
@@ -587,6 +589,49 @@ static const guid_t amd_versalnet_guid = GUID_INIT(0x82678888, 0xa556, 0x44f2,
 						 0xb8, 0xb4, 0x45, 0x56, 0x2e,
 						 0x8c, 0x5b, 0xec);
 
+static bool msg_is_valid(struct rpmsg_device *rpdev, struct mc_priv *mc_priv,
+			 const u32 *result, int len)
+{
+	u32 total, length, offset, error_id, expected;
+
+	if (len < ERROR_DATA * sizeof(u32)) {
+		dev_warn_ratelimited(&rpdev->dev,
+				     "Rejecting message shorter than header: %d bytes\n",
+				     len);
+		return false;
+	}
+
+	total    = result[TOTAL_ERR_LENGTH];
+	length   = result[MSG_ERR_LENGTH];
+	offset   = result[MSG_ERR_OFFSET];
+	error_id = result[ERROR_ID];
+
+	if (!offset)
+		mc_priv->part_len = 0;
+
+	if (length > REG_MAX || offset > REG_MAX - length ||
+	    offset + length > total || total > REG_MAX ||
+	    offset != mc_priv->part_len ||
+	    len < (ERROR_DATA + length) * sizeof(u32)) {
+		dev_warn_ratelimited(&rpdev->dev,
+				     "Rejecting message: offset %u length %u total %u len %d\n",
+				     offset, length, total, len);
+		return false;
+	}
+
+	if (error_id == MC5_ERR_ID_CE || error_id == MC5_ERR_ID_UE) {
+		expected = mc_priv->num_ctrl * REGS_PER_CONTROLLER;
+		if (total < expected) {
+			dev_warn_ratelimited(&rpdev->dev,
+					     "Rejecting short report for error ID %u: %u registers, expected %u\n",
+					     error_id, total, expected);
+			return false;
+		}
+	}
+
+	return true;
+}
+
 static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		    int len, void *priv, u32 src)
 {
@@ -599,8 +644,19 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 	const char *err_str;
 	u32 *adec_data;
 
+	if (len < (int)sizeof(struct cdx_dword)) {
+		dev_warn_ratelimited(&rpdev->dev,
+				     "Message too short (%d bytes)\n", len);
+		return 0;
+	}
+
 	if (*(u8 *)data == MCDI_RESPONSE) {
 		cdx_mcdi_process_cmd(mc_priv->mcdi, (struct cdx_dword *)data, len);
+		return 0;
+	}
+
+	if (!msg_is_valid(rpdev, mc_priv, result, len)) {
+		mc_priv->part_len = 0;
 		return 0;
 	}
 
@@ -644,7 +700,7 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 	case 16:	err_str = "HNICX Correctable error"; break;
 	case 17:	err_str = "HNICX Non-Correctable error"; break;
 
-	case 18:
+	case MC5_ERR_ID_CE:
 		p = &mc_priv->stat;
 		memset(p, 0, sizeof(struct ecc_status));
 		p->error_type = MC5_ERR_TYPE_CE;
@@ -655,7 +711,7 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 			}
 		}
 		return 0;
-	case 19:
+	case MC5_ERR_ID_UE:
 		p = &mc_priv->stat;
 		memset(p, 0, sizeof(struct ecc_status));
 		p->error_type = MC5_ERR_TYPE_UE;
