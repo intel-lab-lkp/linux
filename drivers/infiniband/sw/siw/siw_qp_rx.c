@@ -1233,7 +1233,8 @@ static int siw_rdmap_complete(struct siw_qp *qp, int error)
 	struct siw_rx_stream *srx = &qp->rx_stream;
 	struct siw_wqe *wqe = rx_wqe(qp->rx_fpdu);
 	enum siw_wc_status wc_status = wqe->wc_status;
-	u8 opcode = __rdmap_get_opcode(&srx->hdr.ctrl);
+	/* srx->hdr may already hold a rejected header of the next message */
+	u8 opcode = srx->rdmap_op;
 	int rv = 0;
 
 	switch (opcode) {
@@ -1284,9 +1285,11 @@ static int siw_rdmap_complete(struct siw_qp *qp, int error)
 
 		if (error != 0) {
 			if ((srx->state == SIW_GET_HDR &&
-			     qp->rx_fpdu->first_ddp_seg) || error == -ENODATA)
+			     qp->rx_fpdu->first_ddp_seg) || error == -ENODATA) {
 				/* possible RREQ in ORQ left untouched */
+				siw_wqe_put_mem(wqe, SIW_OP_READ);
 				break;
+			}
 
 			if (wc_status == SIW_WC_SUCCESS)
 				wc_status = SIW_WC_GENERAL_ERR;
