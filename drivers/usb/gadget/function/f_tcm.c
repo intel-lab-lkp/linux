@@ -1748,6 +1748,7 @@ unlock_inst:
 }
 
 static int tcm_usbg_drop_nexus(struct usbg_tpg *);
+static void usbg_detach(struct usbg_tpg *);
 
 static void usbg_drop_tpg(struct se_portal_group *se_tpg)
 {
@@ -1755,6 +1756,16 @@ static void usbg_drop_tpg(struct se_portal_group *se_tpg)
 				struct usbg_tpg, se_tpg);
 	unsigned i;
 	struct f_tcm_opts *opts;
+
+	/*
+	 * A tpg can be dropped while the gadget is still bound: the rmdir path
+	 * never calls fabric_enable_tpg(), so nothing else detaches first.
+	 * Detach here rather than testing tpg->gadget_connect, which is written
+	 * outside any lock.  Like enable=0, this unbinds the whole composite
+	 * gadget, not just this function; it is a no-op when nothing is bound,
+	 * because unregister_gadget() returns -ENODEV once udc_name is cleared.
+	 */
+	usbg_detach(tpg);
 
 	tcm_usbg_drop_nexus(tpg);
 	core_tpg_deregister(se_tpg);
@@ -1826,7 +1837,6 @@ static struct configfs_attribute *usbg_wwn_attrs[] = {
 };
 
 static int usbg_attach(struct usbg_tpg *);
-static void usbg_detach(struct usbg_tpg *);
 
 static int usbg_enable_tpg(struct se_portal_group *se_tpg, bool enable)
 {
