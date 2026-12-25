@@ -2113,6 +2113,16 @@ ieee80211_rx_h_decrypt(struct ieee80211_rx_data *rx)
 		}
 		if (!rx->key)
 			rx->key = rcu_dereference(rx->link->gtk[mmie_keyidx]);
+		/*
+		 * A STA that has not negotiated management frame protection
+		 * shall ignore the protection on received group addressed
+		 * robust management frames (IEEE Std 802.11-2012, 11.5.16).
+		 * An AP using PMF signs them for all its STAs, including
+		 * those without PMF (WPA2/WPA3 transition mode), which hold
+		 * no IGTK.
+		 */
+		if (!rx->key && rx->sta && !test_sta_flag(rx->sta, WLAN_STA_MFP))
+			return RX_CONTINUE;
 	} else if (!ieee80211_has_protected(fc)) {
 		/*
 		 * The frame was not protected, so skip decryption. However, we
