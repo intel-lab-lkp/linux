@@ -419,6 +419,7 @@ struct spmi_regulator {
 	int					hpm_min_load;
 	int					slew_rate;
 	ktime_t					vs_enable_time;
+	int					saw_selector;
 	u16					base;
 	struct list_head			node;
 };
@@ -1416,7 +1417,19 @@ spmi_regulator_saw_set_voltage(struct regulator_dev *rdev, unsigned selector)
 	ret = spmi_saw_set_vdd(voltage_sel);
 	local_irq_restore(flags);
 
+	vreg->saw_selector = ret ? -1 : selector;
+
 	return ret;
+}
+
+static int spmi_regulator_saw_get_voltage(struct regulator_dev *rdev)
+{
+	struct spmi_regulator *vreg = rdev_get_drvdata(rdev);
+
+	if (vreg->saw_selector < 0)
+		return spmi_regulator_common_get_voltage(rdev);
+
+	return vreg->saw_selector;
 }
 
 static struct regulator_ops spmi_saw_ops = {};
@@ -2598,7 +2611,10 @@ static int qcom_spmi_regulator_probe(struct platform_device *pdev)
 				spmi_saw_ops = *(vreg->desc.ops);
 				spmi_saw_ops.set_voltage_sel =
 					spmi_regulator_saw_set_voltage;
+				spmi_saw_ops.get_voltage_sel =
+					spmi_regulator_saw_get_voltage;
 				vreg->desc.ops = &spmi_saw_ops;
+				vreg->saw_selector = -1;
 			}
 			of_node_put(reg_node);
 		}
