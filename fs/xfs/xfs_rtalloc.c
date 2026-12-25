@@ -1157,7 +1157,8 @@ xfs_last_rt_bmblock_to_extend(
 }
 
 /*
- * Allocate space to the bitmap and summary files, as necessary.
+ * Allocate space to the bitmap and summary files and a new summary cache, as
+ * necessary.
  */
 static int
 xfs_growfs_rt_alloc_blocks(
@@ -1210,6 +1211,14 @@ xfs_growfs_rt_alloc_blocks(
 		goto out_free;
 	error = xfs_rtfile_initialize_blocks(rtg, XFS_RTGI_SUMMARY, orsumblocks,
 			nmp->m_rsumblocks, NULL);
+	if (error)
+		goto out_free;
+
+	/*
+	 * The allocator looks at all blocks of the bitmap, even if the rtgroup
+	 * only uses some of them.
+	 */
+	error = xfs_alloc_rsum_cache(rtg, nmp->m_sb.sb_rbmblocks);
 out_free:
 	kfree(nmp);
 	return error;
@@ -1246,12 +1255,6 @@ xfs_growfs_rtg(
 	error = xfs_growfs_rt_alloc_blocks(rtg, nrblocks, rextsize, &bmblocks);
 	if (error)
 		goto out_rele;
-
-	if (bmblocks != rtg_mount(rtg)->m_sb.sb_rbmblocks) {
-		error = xfs_alloc_rsum_cache(rtg, bmblocks);
-		if (error)
-			goto out_rele;
-	}
 
 	for (bmbno = xfs_last_rt_bmblock_to_extend(rtg); bmbno < bmblocks;
 			bmbno++) {
