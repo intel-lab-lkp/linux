@@ -32,6 +32,8 @@ integrity(*)
                 Commit metadata changes to the journal.  Use this option to
 		remount a volume where the nointegrity option was
 		previously specified in order to restore normal behavior.
+		A volume mounted read-write has to be remounted read-only
+		first, e.g. with remount,ro,integrity and then remount,rw.
 
 errors=continue
                         Keep going on a filesystem error.

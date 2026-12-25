@@ -372,10 +372,19 @@ static int jfs_reconfigure(struct fs_context *fc)
 	if (ctx->resize && sb_emergency_ro(sb))
 		return -EROFS;
 
+	/* The log can't be switched while the filesystem is in use. */
+	if (!sb_rdonly(sb) && !readonly &&
+	    (JFS_SBI(sb)->flag & JFS_NOINTEGRITY) != (flag & JFS_NOINTEGRITY)) {
+		pr_err("JFS: can't change nointegrity on a read-write mount\n");
+		return -EINVAL;
+	}
+
 	sync_filesystem(sb);
 
-	/* Transfer results of parsing to the sbi */
-	JFS_SBI(sb)->flag = ctx->flag;
+	/*
+	 * Transfer results of parsing to the sbi.  sbi->flag is updated
+	 * below, as the log has to be closed with the old flags.
+	 */
 	JFS_SBI(sb)->uid = ctx->uid;
 	JFS_SBI(sb)->gid = ctx->gid;
 	JFS_SBI(sb)->umask = ctx->umask;
@@ -430,17 +439,6 @@ static int jfs_reconfigure(struct fs_context *fc)
 		rc = jfs_umount_rw(sb);
 		JFS_SBI(sb)->flag = flag;
 		return rc;
-	}
-	if ((JFS_SBI(sb)->flag & JFS_NOINTEGRITY) != (flag & JFS_NOINTEGRITY)) {
-		if (!sb_rdonly(sb)) {
-			rc = jfs_umount_rw(sb);
-			if (rc)
-				return rc;
-
-			JFS_SBI(sb)->flag = flag;
-			ret = jfs_mount_rw(sb, 1);
-			return ret;
-		}
 	}
 	JFS_SBI(sb)->flag = flag;
 
