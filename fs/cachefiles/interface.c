@@ -289,7 +289,8 @@ static void cachefiles_clean_up_object(struct cachefiles_object *object,
 {
 	struct file *file;
 
-	if (test_bit(FSCACHE_COOKIE_RETIRED, &object->cookie->flags)) {
+	if (test_bit(FSCACHE_COOKIE_RETIRED, &object->cookie->flags) ||
+	    test_bit(CACHEFILES_OBJECT_STALE, &object->flags)) {
 		if (!test_bit(CACHEFILES_OBJECT_USING_TMPFILE, &object->flags)) {
 			cachefiles_see_object(object, cachefiles_obj_see_clean_delete);
 			_debug("- inval object OBJ%x", object->debug_id);
@@ -409,6 +410,8 @@ static bool cachefiles_invalidate_cookie(struct fscache_cookie *cookie)
 	return true;
 
 failed:
+	/* Don't commit the old file with the state of the new data. */
+	set_bit(CACHEFILES_OBJECT_STALE, &object->flags);
 	_leave(" = f");
 	return false;
 }

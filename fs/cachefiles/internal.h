@@ -52,6 +52,7 @@ struct cachefiles_object {
 	unsigned long			flags;
 #define CACHEFILES_OBJECT_USING_TMPFILE	0		/* Have an unlinked tmpfile */
 #define CACHEFILES_OBJECT_UNCOLLECTED	1		/* Written by fscache_write_to_cache() */
+#define CACHEFILES_OBJECT_STALE		2		/* Failed to invalidate */
 	uoff_t				object_size;	/* Size of the object stored
 							 * (independent of cookie->object_size for
 							 * coherency reasons)
