@@ -919,3 +919,5 @@ impl GspFmcBootParams {
         init
     }
 }
+
+pub(super) use bindings::GSP_OOM_REPORT_BUFFER_SIZE;

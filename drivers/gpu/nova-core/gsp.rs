@@ -48,7 +48,10 @@ use crate::{
     gpu::Chipset,
     gsp::{
         cmdq::Cmdq,
-        fw::GspArgumentsPadded, //
+        fw::{
+            GspArgumentsPadded,
+            GSP_OOM_REPORT_BUFFER_SIZE, //
+        },
     },
     timer::TimerState,
     vgpu::VgpuManager, //
@@ -147,6 +150,8 @@ pub(crate) struct Gsp<'gsp> {
     rmargs: Coherent<'gsp, GspArgumentsPadded>,
     /// Buffer in which GSP-RM reports its own state.
     rm_state_monitor: Coherent<'gsp, [u8; GSP_PAGE_SIZE]>,
+    /// Buffer in which GSP-RM writes OOM diagnostics.
+    oom_report: Coherent<'gsp, [u8; cv!(GSP_OOM_REPORT_BUFFER_SIZE)]>,
 }
 
 impl<'gsp> Gsp<'gsp> {
@@ -166,6 +171,7 @@ impl<'gsp> Gsp<'gsp> {
             Ok(try_pin_init!(Self {
                 cmdq <- Cmdq::new(dev, bar),
                 rm_state_monitor: Coherent::zeroed(dev, GFP_KERNEL)?,
+                oom_report: Coherent::zeroed(dev, GFP_KERNEL)?,
                 rmargs: Coherent::init(
                     dev,
                     GFP_KERNEL,
@@ -175,6 +181,7 @@ impl<'gsp> Gsp<'gsp> {
                     let mut libos = LibosWriter::new(dev)?;
                     log_buffers.init_arguments(&mut libos)?;
                     libos.push(LibosMemoryRegionInitArgument::new("RMARGS", rmargs))?;
+                    libos.push(LibosMemoryRegionInitArgument::new("OOMRPT", oom_report))?;
                     libos.finish()
                 },
                 logs <- log_buffers.into_debugfs_scope(),
