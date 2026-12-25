@@ -59,7 +59,7 @@
 
 #define TASK_COMM_LEN	16
 #define MAX_MSG_SIZE	1024
-#define MAX_TASKS		1000
+#define MAX_DISPLAY_TASKS	1000
 #define MAX_BUF_LEN		256
 #define SET_TASK_STAT(task_count, field) tasks[task_count].field = stats.field
 #define BOOL_FPRINT(stream, fmt, ...) \
@@ -188,7 +188,8 @@ struct config {
 /* Global variables */
 static struct config cfg;
 static struct psi_stats psi;
-static struct task_info tasks[MAX_TASKS];
+static struct task_info *tasks;
+static int task_capacity;
 static int task_count;
 static int running = 1;
 static struct container_stats container_stats;
@@ -371,10 +372,10 @@ static void parse_args(int argc, char **argv)
 				fprintf(stderr, "Error: processes must be >= 1.\n");
 				exit(1);
 			}
-			if (cfg.max_processes > MAX_TASKS) {
+			if (cfg.max_processes > MAX_DISPLAY_TASKS) {
 				fprintf(stderr, "Warning: processes capped to %d.\n",
-					MAX_TASKS);
-				cfg.max_processes = MAX_TASKS;
+					MAX_DISPLAY_TASKS);
+				cfg.max_processes = MAX_DISPLAY_TASKS;
 			}
 			break;
 		case 'C':
@@ -752,7 +753,7 @@ static void fetch_and_fill_task_info(int pid, const char *comm)
 					if (payload_len > sizeof(stats))
 						payload_len = sizeof(stats);
 					memcpy(&stats, NLA_DATA(nested), payload_len);
-					if (task_count < MAX_TASKS) {
+					if (task_count < task_capacity) {
 						tasks[task_count].pid = pid;
 						tasks[task_count].tgid = pid;
 						strncpy(tasks[task_count].command, comm,
@@ -806,6 +807,8 @@ static void fetch_and_fill_task_info(int pid, const char *comm)
 	return;
 }
 
+static void sort_tasks(void);
+
 static void get_task_delays(void)
 {
 	char comm[TASK_COMM_LEN];
@@ -826,7 +829,7 @@ static void get_task_delays(void)
 		return;
 	}
 
-	while ((entry = readdir(dir)) != NULL && task_count < MAX_TASKS) {
+	while ((entry = readdir(dir)) != NULL) {
 		if (!isdigit(entry->d_name[0]))
 			continue;
 		pid = atoi(entry->d_name);
@@ -834,6 +837,12 @@ static void get_task_delays(void)
 			continue;
 		if (read_comm(pid, comm, sizeof(comm)) != 0)
 			continue;
+
+		/* Keep the best N tasks seen so far and reuse the rest. */
+		if (task_count == task_capacity) {
+			sort_tasks();
+			task_count = cfg.max_processes;
+		}
 		fetch_and_fill_task_info(pid, comm);
 	}
 	closedir(dir);
@@ -1300,6 +1309,15 @@ int main(int argc, char **argv)
 		exit(1);
 	}
 
+	/* Allow another batch of N tasks after keeping the best N. */
+	task_capacity = cfg.monitor_pid ? 1 : 2 * cfg.max_processes;
+	tasks = calloc(task_capacity, sizeof(*tasks));
+	if (!tasks) {
+		perror("Failed to allocate task buffer");
+		close(nl_sd);
+		return 1;
+	}
+
 	/* Set terminal to non-canonical mode for interaction */
 	enable_raw_mode();
 
@@ -1351,6 +1369,7 @@ int main(int argc, char **argv)
 
 	/* Cleanup */
 	close(nl_sd);
+	free(tasks);
 	if (cfg.container_path)
 		free(cfg.container_path);
 
