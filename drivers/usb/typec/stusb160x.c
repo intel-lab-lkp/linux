@@ -459,14 +459,20 @@ static int stusb160x_irq_init(struct stusb160x *chip, int irq)
 	ret = regmap_write_bits(chip->regmap, STUSB160X_ALERT_STATUS_MASK_CTRL,
 				STUSB160X_CC_CONNECTION, 0);
 	if (ret)
-		goto partner_unregister;
+		goto free_irq;
 
 	return 0;
 
+free_irq:
+	devm_free_irq(chip->dev, irq, chip);
 partner_unregister:
 	if (chip->partner) {
 		typec_unregister_partner(chip->partner);
 		chip->partner = NULL;
+	}
+	if (chip->vbus_on) {
+		regulator_disable(chip->vdd_supply);
+		chip->vbus_on = false;
 	}
 
 	return ret;
@@ -800,6 +806,13 @@ fwnode_put:
 static void stusb160x_remove(struct i2c_client *client)
 {
 	struct stusb160x *chip = i2c_get_clientdata(client);
+
+	if (client->irq) {
+		regmap_update_bits(chip->regmap,
+				   STUSB160X_ALERT_STATUS_MASK_CTRL,
+				   STUSB160X_ALL_ALERTS, STUSB160X_ALL_ALERTS);
+		devm_free_irq(chip->dev, client->irq, chip);
+	}
 
 	if (chip->partner) {
 		typec_unregister_partner(chip->partner);
