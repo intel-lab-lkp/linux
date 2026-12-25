@@ -777,62 +777,6 @@ void simple_util_clean_reference(struct simple_util_priv *priv)
 }
 EXPORT_SYMBOL_GPL(simple_util_clean_reference);
 
-int simple_util_init_jack(struct snd_soc_card *card,
-			  struct simple_util_jack *sjack,
-			  int is_hp, char *prefix,
-			  char *pin)
-{
-	struct device *dev = card->dev;
-	struct gpio_desc *desc;
-	char prop[128];
-	char *pin_name;
-	char *gpio_name;
-	int mask;
-	int error;
-
-	if (!prefix)
-		prefix = "";
-
-	if (is_hp) {
-		snprintf(prop, sizeof(prop), "%shp-det", prefix);
-		pin_name	= pin ? pin : "Headphones";
-		gpio_name	= "Headphone detection";
-		mask		= SND_JACK_HEADPHONE;
-	} else {
-		snprintf(prop, sizeof(prop), "%smic-det", prefix);
-		pin_name	= pin ? pin : "Mic Jack";
-		gpio_name	= "Mic detection";
-		mask		= SND_JACK_MICROPHONE;
-	}
-
-	desc = gpiod_get_optional(dev, prop, GPIOD_IN);
-	error = PTR_ERR_OR_ZERO(desc);
-	if (error)
-		return error;
-
-	if (desc) {
-		error = gpiod_set_consumer_name(desc, gpio_name);
-		if (error)
-			return error;
-
-		sjack->pin.pin		= pin_name;
-		sjack->pin.mask		= mask;
-
-		sjack->gpio.name	= gpio_name;
-		sjack->gpio.report	= mask;
-		sjack->gpio.desc	= desc;
-		sjack->gpio.debounce_time = 150;
-
-		snd_soc_card_jack_new_pins(card, pin_name, mask, &sjack->jack,
-					   &sjack->pin, 1);
-
-		snd_soc_jack_add_gpios(&sjack->jack, 1, &sjack->gpio);
-	}
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(simple_util_init_jack);
-
 int simple_util_get_jack_gpio(struct device *dev, struct simple_util_jack *sjack,
 			      bool is_hp, const char *prefix)
 {

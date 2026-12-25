@@ -11,11 +11,6 @@
 #include <linux/clk.h>
 #include <sound/soc.h>
 
-#define simple_util_init_hp(card, sjack, prefix)		\
-	simple_util_init_jack(card, sjack, 1, prefix, NULL)
-#define simple_util_init_mic(card, sjack, prefix)		\
-	simple_util_init_jack(card, sjack, 0, prefix, NULL)
-
 struct simple_util_tdm_width_map {
 	u8 sample_bits;
 	u8 slot_count;
@@ -216,9 +211,6 @@ static inline int simple_util_parse_aux_devs(struct simple_util_priv *priv, char
 					  prefix, "aux-devs");
 }
 
-int simple_util_init_jack(struct snd_soc_card *card,
-			       struct simple_util_jack *sjack,
-			       int is_hp, char *prefix, char *pin);
 int simple_util_get_jack_gpio(struct device *dev, struct simple_util_jack *sjack,
 			      bool is_hp, const char *prefix);
 int simple_util_attach_jack_gpio(struct snd_soc_card *card,
