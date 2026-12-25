@@ -26,6 +26,11 @@ extern asmlinkage void *__memmove(void *, const void *, size_t);
 extern asmlinkage void *memchr(const void *, int, size_t);
 #endif
 
+#if defined(CONFIG_64BIT) && !defined(__DISABLE_EXPORTS)
+#define __HAVE_ARCH_MEMCMP
+extern asmlinkage int memcmp(const void *, const void *, size_t);
+#endif
+
 #define __HAVE_ARCH_STRCMP
 extern asmlinkage int strcmp(const char *cs, const char *ct);
 

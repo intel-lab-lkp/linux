@@ -7,6 +7,7 @@ ifeq ($(CONFIG_KASAN_GENERIC)$(CONFIG_KASAN_SW_TAGS),)
 ifeq ($(CONFIG_RISCV_ISA_ZBB)$(CONFIG_TOOLCHAIN_HAS_ZBB),yy)
 lib-y			+= memchr.o
 endif
+lib-$(CONFIG_64BIT)	+= memcmp.o
 lib-y			+= strcmp.o
 lib-y			+= strlen.o
 lib-y			+= strncmp.o
