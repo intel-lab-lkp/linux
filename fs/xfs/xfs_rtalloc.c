@@ -1338,11 +1338,13 @@ xfs_growfs_rt_prep_groups(
 	xfs_extlen_t		rextsize,
 	xfs_rgnumber_t		*new_rgcount)
 {
+	uint64_t		rgcount;
 	int			error;
 
-	*new_rgcount = howmany_64(rblocks, mp->m_sb.sb_rgextents * rextsize);
-	if (*new_rgcount > XFS_MAX_RGNUMBER)
+	rgcount = howmany_64(rblocks, mp->m_sb.sb_rgextents * rextsize);
+	if (rgcount > XFS_MAX_RGNUMBER)
 		return -EINVAL;
+	*new_rgcount = rgcount;
 
 	/* Make sure the /rtgroups dir has been created */
 	if (!mp->m_rtdirip) {
