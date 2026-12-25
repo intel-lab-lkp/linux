@@ -982,18 +982,12 @@ xfs_growfs_rt_bmblock(
 	xfs_rtbxlen_t		freed_rtx;
 	int			error;
 
-	/*
-	 * Calculate new sb and mount fields for this round.  Also ensure the
-	 * rtg_extents value is uptodate as the rtbitmap code relies on it.
-	 */
+	/* Calculate new sb and mount fields for this round. */
 	nmp = nargs.mp = xfs_growfs_rt_alloc_fake_mount(mp,
 			xfs_growfs_rt_nrblocks(rtg, nrblocks, rextsize, bmbno),
 			rextsize);
 	if (!nmp)
 		return -ENOMEM;
-
-	xfs_rtgroup_calc_geometry(nmp, rtg, rtg_rgno(rtg),
-			nmp->m_sb.sb_rgcount, nmp->m_sb.sb_rextents);
 
 	/*
 	 * Recompute the growfsrt reservation from the new rsumsize, so that the
@@ -1009,6 +1003,14 @@ xfs_growfs_rt_bmblock(
 	xfs_rtgroup_lock(args.rtg, XFS_RTGLOCK_BITMAP | XFS_RTGLOCK_RMAP);
 	xfs_rtgroup_trans_join(args.tp, args.rtg,
 			XFS_RTGLOCK_BITMAP | XFS_RTGLOCK_RMAP);
+
+	/*
+	 * The rtbitmap code relies on rtg_extents. Update it under the bitmap
+	 * lock, because the allocator must not see it before the new
+	 * sb_rbmblocks.
+	 */
+	xfs_rtgroup_calc_geometry(nmp, rtg, rtg_rgno(rtg),
+			nmp->m_sb.sb_rgcount, nmp->m_sb.sb_rextents);
 
 	/*
 	 * Update the bitmap inode's size ondisk and incore.  We need to update
@@ -1260,17 +1262,9 @@ xfs_growfs_rtg(
 			bmbno++) {
 		error = xfs_growfs_rt_bmblock(rtg, nrblocks, rextsize, bmbno);
 		if (error)
-			goto out_error;
+			break;
 	}
 
-	goto out_rele;
-
-out_error:
-	/*
-	 * Reset rtg_extents to the old value if adding more blocks failed.
-	 */
-	xfs_rtgroup_calc_geometry(mp, rtg, rtg_rgno(rtg), mp->m_sb.sb_rgcount,
-			mp->m_sb.sb_rextents);
 out_rele:
 	xfs_rtgroup_rele(rtg);
 	return error;
