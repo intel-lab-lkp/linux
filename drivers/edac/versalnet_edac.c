@@ -150,7 +150,6 @@ struct ecc_status {
  * @regs:		The registers sent on the rpmsg.
  * @adec:		Address decode registers.
  * @mci:		Memory controller interface.
- * @ept:		rpmsg endpoint.
  * @ept_lock:		Protects concurrent endpoint access.
  * @rpmsg_ready:	Completion signaled once rpmsg_probe() has completed successfully.
  * @mcdi:		The mcdi handle.
@@ -168,7 +167,6 @@ struct mc_priv {
 	u32 regs[REG_MAX];
 	u32 adec[ADEC_MAX];
 	struct mem_ctl_info *mci[NUM_CONTROLLERS];
-	struct rpmsg_endpoint *ept;
 	struct mutex ept_lock; /* Protects endpoint */
 	struct completion rpmsg_ready;
 	struct cdx_mcdi *mcdi;
@@ -671,7 +669,7 @@ static bool msg_is_valid(struct rpmsg_device *rpdev, struct mc_priv *mc_priv,
 static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		    int len, void *priv, u32 src)
 {
-	struct mc_priv *mc_priv = dev_get_drvdata(&rpdev->dev);
+	struct mc_priv *mc_priv = (struct mc_priv *)amd_rpmsg_id_table[0].driver_data;
 	const guid_t *sec_type = &guid_null;
 	u32 length, offset, error_id;
 	u32 *result = (u32 *)data;
@@ -810,24 +808,11 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 
 static int rpmsg_probe(struct rpmsg_device *rpdev)
 {
-	struct rpmsg_channel_info chinfo = {
-		.src	= RPMSG_ADDR_ANY,
-		.dst	= rpdev->dst,
-		.name	= RPMSG_CHAN_NAME,
-	};
-	struct mc_priv *pg;
-
-	pg = (struct mc_priv *)amd_rpmsg_id_table[0].driver_data;
-
-	pg->ept = rpmsg_create_ept(rpdev, rpmsg_cb, NULL, chinfo);
-	if (!pg->ept)
-		return dev_err_probe(&rpdev->dev, -ENXIO, "Failed to create ept for channel %s\n",
-				     chinfo.name);
+	struct mc_priv *pg = (struct mc_priv *)amd_rpmsg_id_table[0].driver_data;
 
 	scoped_guard(mutex, &pg->ept_lock) {
-		pg->mcdi->ept = pg->ept;
+		pg->mcdi->ept = rpdev->ept;
 	}
-	dev_set_drvdata(&rpdev->dev, pg);
 
 	complete_all(&pg->rpmsg_ready);
 
@@ -836,11 +821,9 @@ static int rpmsg_probe(struct rpmsg_device *rpdev)
 
 static void rpmsg_remove(struct rpmsg_device *rpdev)
 {
-	struct mc_priv *mc_priv = dev_get_drvdata(&rpdev->dev);
+	struct mc_priv *mc_priv = (struct mc_priv *)amd_rpmsg_id_table[0].driver_data;
 
 	scoped_guard(mutex, &mc_priv->ept_lock) {
-		rpmsg_destroy_ept(mc_priv->ept);
-		dev_set_drvdata(&rpdev->dev, NULL);
 		mc_priv->mcdi->ept = NULL;
 	}
 }
