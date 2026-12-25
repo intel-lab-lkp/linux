@@ -267,10 +267,18 @@ static int at91_twi_probe(struct platform_device *pdev)
 static void at91_twi_remove(struct platform_device *pdev)
 {
 	struct at91_twi_dev *dev = platform_get_drvdata(pdev);
+	int ret;
+
+	ret = pm_runtime_get_sync(dev->dev);
+	if (ret < 0)
+		dev_err(dev->dev, "Failed to resume device (%pe)\n", ERR_PTR(ret));
+
+	pm_runtime_dont_use_autosuspend(dev->dev);
 
 	i2c_del_adapter(&dev->adapter);
 
 	pm_runtime_disable(dev->dev);
+	pm_runtime_put_noidle(dev->dev);
 	pm_runtime_set_suspended(dev->dev);
 }
 
