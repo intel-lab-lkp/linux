@@ -7,6 +7,7 @@
 #include <linux/slab.h>
 #include <linux/buffer_head.h>
 #include <linux/unaligned.h>
+#include <kunit/visibility.h>
 
 #include "exfat_raw.h"
 #include "exfat_fs.h"
@@ -634,6 +635,7 @@ int exfat_utf16_to_nls(struct super_block *sb, struct exfat_uni_name *uniname,
 				buflen);
 	return __exfat_utf16_to_nls(sb, uniname, p_cstring, buflen);
 }
+EXPORT_SYMBOL_IF_KUNIT(exfat_utf16_to_nls);
 
 int exfat_nls_to_utf16(struct super_block *sb, const unsigned char *p_cstring,
 		const int len, struct exfat_uni_name *uniname, int *p_lossy)
@@ -643,6 +645,7 @@ int exfat_nls_to_utf16(struct super_block *sb, const unsigned char *p_cstring,
 				uniname, p_lossy);
 	return exfat_nls_to_ucs2(sb, p_cstring, len, uniname, p_lossy);
 }
+EXPORT_SYMBOL_IF_KUNIT(exfat_nls_to_utf16);
 
 static int exfat_load_upcase_table(struct super_block *sb,
 		sector_t sector, unsigned long long tbl_size,
