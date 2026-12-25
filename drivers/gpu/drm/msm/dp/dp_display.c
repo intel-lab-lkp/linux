@@ -703,6 +703,11 @@ static int msm_dp_display_enable(struct msm_dp_display_private *dp,
 	int rc;
 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
 
+	guard(mutex)(&dp->plugged_lock);
+
+	if (!dp->link->link_params.num_lanes || !dp->link->link_params.rate)
+		return -ENOTCONN;
+
 	drm_dbg_dp(dp->drm_dev, "sink_count=%d\n", dp->link->sink_count);
 
 	rc = msm_dp_ctrl_on_stream(dp->ctrl, msm_dp_panel, msm_dp_display->mst_active,
@@ -721,6 +726,11 @@ static int msm_dp_display_post_enable(struct msm_dp *msm_dp_display)
 	u32 rate;
 
 	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+
+	guard(mutex)(&dp->plugged_lock);
+
+	if (!dp->link->link_params.num_lanes || !dp->link->link_params.rate)
+		return 0;
 
 	rate = dp->link->link_params.rate;
 
@@ -758,6 +768,8 @@ static int msm_dp_display_disable(struct msm_dp_display_private *dp,
 				  struct msm_dp_panel *msm_dp_panel)
 {
 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
+
+	guard(mutex)(&dp->plugged_lock);
 
 	if (!(msm_dp_display->active_stream_mask & BIT(msm_dp_panel->stream_id)))
 		return 0;
@@ -953,6 +965,9 @@ void msm_dp_display_set_psr(struct msm_dp *msm_dp_display, bool enter)
 	}
 
 	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+
+	guard(mutex)(&dp->plugged_lock);
+
 	msm_dp_ctrl_set_psr(dp->ctrl, dp->panel, enter);
 }
 
@@ -1582,8 +1597,10 @@ void msm_dp_display_enable_helper(struct msm_dp *msm_dp_display,
 
 	if (msm_dp_display->link_ready) {
 		rc = msm_dp_display_enable(dp, msm_dp_panel, slots);
-		if (rc)
+		if (rc) {
 			DRM_ERROR("DP display enable failed, rc=%d\n", rc);
+			return;
+		}
 
 		rc = msm_dp_display_post_enable(msm_dp_display);
 		if (rc) {
@@ -1612,6 +1629,8 @@ void msm_dp_display_disable_helper(struct msm_dp *msm_dp_display,
 	struct msm_dp_display_private *dp;
 
 	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+
+	guard(mutex)(&dp->plugged_lock);
 
 	/*
 	 * If .atomic_enable() bailed out - link training failure is the common

@@ -119,6 +119,12 @@ struct msm_dp_vc_tu_mapping_table {
 	u8 tu_size_minus1;
 };
 
+enum msm_dp_stream_state {
+	DP_STREAM_OFF = 0,
+	DP_STREAM_IDLE,
+	DP_STREAM_ON,
+};
+
 struct msm_dp_ctrl_private {
 	struct msm_dp_ctrl msm_dp_ctrl;
 	struct drm_device *drm_dev;
@@ -152,6 +158,7 @@ struct msm_dp_ctrl_private {
 	bool core_clks_on;
 	bool link_clks_on;
 	bool stream_clks_on[DP_STREAM_MAX];
+	enum msm_dp_stream_state stream_state[DP_STREAM_MAX];
 	bool mst_mode;
 	bool dprx_train_active;
 };
@@ -547,6 +554,13 @@ void msm_dp_ctrl_push_idle(struct msm_dp_ctrl *msm_dp_ctrl)
 
 	ctrl = container_of(msm_dp_ctrl, struct msm_dp_ctrl_private, msm_dp_ctrl);
 
+	if (ctrl->stream_state[DP_STREAM_0] != DP_STREAM_ON) {
+		ctrl->stream_state[DP_STREAM_0] = DP_STREAM_OFF;
+		return;
+	}
+
+	ctrl->stream_state[DP_STREAM_0] = DP_STREAM_OFF;
+
 	reinit_completion(&ctrl->idle_comp);
 	msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, DP_STATE_CTRL_PUSH_IDLE);
 
@@ -569,6 +583,13 @@ void msm_dp_ctrl_push_vcpf(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel 
 		msm_dp_ctrl_push_idle(msm_dp_ctrl);
 		return;
 	}
+
+	if (ctrl->stream_state[msm_dp_panel->stream_id] != DP_STREAM_ON) {
+		ctrl->stream_state[msm_dp_panel->stream_id] = DP_STREAM_OFF;
+		return;
+	}
+
+	ctrl->stream_state[msm_dp_panel->stream_id] = DP_STREAM_OFF;
 
 	if (msm_dp_panel->stream_id == DP_STREAM_0)
 		state |= DP_STATE_CTRL_DP0_PUSH_VCPF;
@@ -2162,8 +2183,10 @@ void msm_dp_ctrl_set_psr(struct msm_dp_ctrl *msm_dp_ctrl,
 		msm_dp_ctrl_psr_mainlink_enable(ctrl);
 
 		msm_dp_ctrl_psr_exit(ctrl);
+		reinit_completion(&ctrl->video_comp);
 		msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, DP_STATE_CTRL_SEND_VIDEO);
-		msm_dp_ctrl_wait4video_ready(ctrl);
+		if (!msm_dp_ctrl_wait4video_ready(ctrl))
+			ctrl->stream_state[panel->stream_id] = DP_STREAM_ON;
 		msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, 0);
 	}
 }
@@ -2255,23 +2278,41 @@ static int msm_dp_ctrl_deinitialize_mainlink(struct msm_dp_ctrl_private *ctrl,
 static int msm_dp_ctrl_link_maintenance(struct msm_dp_ctrl_private *ctrl,
 					struct msm_dp_panel *panel)
 {
-	int ret = 0;
+	enum msm_dp_stream_state state = ctrl->stream_state[panel->stream_id];
 	int training_step = DP_TRAINING_NONE;
+	int ret = 0;
 
-	msm_dp_ctrl_push_idle(&ctrl->msm_dp_ctrl);
+	if (ctrl->mst_mode || state == DP_STREAM_OFF ||
+	    !ctrl->link->link_params.num_lanes || !ctrl->link->link_params.rate)
+		return 0;
+
+	if (state == DP_STREAM_ON) {
+		msm_dp_ctrl_push_idle(&ctrl->msm_dp_ctrl);
+		ctrl->stream_state[panel->stream_id] = DP_STREAM_IDLE;
+	}
 
 	ctrl->link->phy_params.p_level = 0;
 	ctrl->link->phy_params.v_level = 0;
 
+	reinit_completion(&ctrl->video_comp);
+
 	ret = msm_dp_ctrl_setup_main_link(ctrl, panel, &training_step);
-	if (ret)
+	if (ret) {
+		if (ctrl->dprx_train_active)
+			msm_dp_ctrl_clear_training_pattern(ctrl, panel,
+							   DP_PHY_DPRX);
 		goto end;
+	}
 
 	msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
 
 	msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, DP_STATE_CTRL_SEND_VIDEO);
 
 	ret = msm_dp_ctrl_wait4video_ready(ctrl);
+	if (ret)
+		msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, 0);
+	else
+		ctrl->stream_state[panel->stream_id] = DP_STREAM_ON;
 end:
 	return ret;
 }
@@ -2441,6 +2482,8 @@ void msm_dp_ctrl_off_pixel_clk(struct msm_dp_ctrl *msm_dp_ctrl, enum msm_dp_stre
 
 	ctrl = container_of(msm_dp_ctrl, struct msm_dp_ctrl_private, msm_dp_ctrl);
 
+	ctrl->stream_state[stream_id] = DP_STREAM_OFF;
+
 	if (ctrl->stream_clks_on[stream_id]) {
 		clk_disable_unprepare(ctrl->pixel_clk[stream_id]);
 		ctrl->stream_clks_on[stream_id] = false;
@@ -2511,6 +2554,11 @@ void msm_dp_ctrl_handle_sink_request(struct msm_dp_ctrl *msm_dp_ctrl,
 		}
 	}
 
+	if (ctrl->mst_mode ||
+	    ctrl->stream_state[panel->stream_id] == DP_STREAM_OFF ||
+	    !ctrl->link->link_params.num_lanes || !ctrl->link->link_params.rate)
+		return;
+
 	if (sink_request & DP_LINK_STATUS_UPDATED) {
 		if (msm_dp_ctrl_link_maintenance(ctrl, panel)) {
 			DRM_ERROR("LM failed: TEST_LINK_TRAINING\n");
@@ -2519,6 +2567,7 @@ void msm_dp_ctrl_handle_sink_request(struct msm_dp_ctrl *msm_dp_ctrl,
 	}
 
 	if (sink_request & DP_TEST_LINK_TRAINING) {
+		msm_dp_link_apply_test_link_params(ctrl->link);
 		msm_dp_link_send_test_response(ctrl->link);
 		if (msm_dp_ctrl_link_maintenance(ctrl, panel)) {
 			DRM_ERROR("LM failed: TEST_LINK_TRAINING\n");
@@ -2905,6 +2954,18 @@ int msm_dp_ctrl_prepare_stream_on(struct msm_dp_ctrl *msm_dp_ctrl,
 	return ret;
 }
 
+static bool msm_dp_ctrl_any_stream_on(const struct msm_dp_ctrl_private *ctrl)
+{
+	int i;
+
+	for (i = 0; i < DP_STREAM_MAX; i++) {
+		if (ctrl->stream_state[i] == DP_STREAM_ON)
+			return true;
+	}
+
+	return false;
+}
+
 int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *panel,
 			  bool mst_active, const struct msm_dp_mst_slot_info *slots)
 {
@@ -2968,6 +3029,8 @@ int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *
 	if (ret)
 		goto err_pclk;
 
+	ctrl->stream_state[panel->stream_id] = DP_STREAM_ON;
+
 	mainlink_ready = msm_dp_ctrl_mainlink_ready(ctrl);
 	drm_dbg_dp(ctrl->drm_dev,
 		"mainlink %s\n", mainlink_ready ? "READY" : "NOT READY");
@@ -2975,6 +3038,9 @@ int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *
 	return ret;
 
 err_pclk:
+	ctrl->stream_state[panel->stream_id] = DP_STREAM_OFF;
+	if (!msm_dp_ctrl_any_stream_on(ctrl))
+		msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, 0);
 	msm_dp_ctrl_off_pixel_clk(msm_dp_ctrl, panel->stream_id);
 	return ret;
 }

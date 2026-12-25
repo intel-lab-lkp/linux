@@ -741,9 +741,9 @@ static int msm_dp_link_parse_sink_status_field(struct msm_dp_link_private *link)
  * msm_dp_link_process_link_training_request() - processes new training requests
  * @link: Display Port link data
  *
- * This function will handle new link training requests that are initiated by
- * the sink. In particular, it will update the requested lane count and link
- * rate, and then trigger the link retraining procedure.
+ * This function checks for new link training requests initiated by the sink.
+ * The requested lane count and link rate are applied later via
+ * msm_dp_link_apply_test_link_params() when link maintenance runs.
  *
  * The function will return 0 if a link training request has been processed,
  * otherwise it will return -EINVAL.
@@ -759,11 +759,21 @@ static int msm_dp_link_process_link_training_request(struct msm_dp_link_private 
 			link->request.test_link_rate,
 			link->request.test_lane_count);
 
-	link->msm_dp_link.link_params.num_lanes = link->request.test_lane_count;
-	link->msm_dp_link.link_params.rate =
-		drm_dp_bw_code_to_link_rate(link->request.test_link_rate);
-
 	return 0;
+}
+
+void msm_dp_link_apply_test_link_params(struct msm_dp_link *msm_dp_link)
+{
+	struct msm_dp_link_private *link;
+
+	if (!msm_dp_link)
+		return;
+
+	link = container_of(msm_dp_link, struct msm_dp_link_private,
+			    msm_dp_link);
+	msm_dp_link->link_params.num_lanes = link->request.test_lane_count;
+	msm_dp_link->link_params.rate =
+		drm_dp_bw_code_to_link_rate(link->request.test_link_rate);
 }
 
 bool msm_dp_link_send_test_response(struct msm_dp_link *msm_dp_link)
