@@ -29,10 +29,6 @@ struct dwc_pwm_waveform {
 	u32 ld_cnt2;
 };
 
-/* Both the low and the high phase are between 1 and 2^32 clock ticks long */
-#define DWC_TIM_PHASE_MIN	1ULL
-#define DWC_TIM_PHASE_MAX	BIT_ULL(32)
-
 static u64 dwc_pwm_ns_to_ticks(struct dwc_pwm *dwc, u64 ns)
 {
 	return div_u64(ns, dwc->clk_ns);
@@ -58,6 +54,7 @@ static int dwc_pwm_round_waveform_tohw(struct pwm_chip *chip,
 	struct dwc_pwm *dwc = to_dwc_pwm(chip);
 	struct dwc_pwm_waveform *wfhw = _wfhw;
 	u64 period, duty, high, low;
+	u64 phase_min, phase_max;
 	int ret = 0;
 
 	if (wf->period_length_ns == 0) {
@@ -68,48 +65,73 @@ static int dwc_pwm_round_waveform_tohw(struct pwm_chip *chip,
 		return 0;
 	}
 
+	/*
+	 * The length of the low and the high phase is
+	 *
+	 *	(Load Count + 1) * input clock period
+	 *
+	 * each, so both are between 1 and 2^32 clock ticks long. In the 0%
+	 * and 100% duty cycle mode it's
+	 *
+	 *	Load Count * input clock period
+	 *
+	 * instead, i.e. between 0 and 2^32 - 1 clock ticks.
+	 */
+	if (dwc->has_0n100_mode) {
+		phase_min = 0;
+		phase_max = U32_MAX;
+	} else {
+		phase_min = 1;
+		phase_max = BIT_ULL(32);
+	}
+
 	period = dwc_pwm_ns_to_ticks(dwc, wf->period_length_ns);
 	duty = dwc_pwm_ns_to_ticks(dwc, wf->duty_length_ns);
 
-	if (period < 2 * DWC_TIM_PHASE_MIN) {
+	if (period < max(2 * phase_min, 1)) {
 		/*
 		 * The requested period is too short for the hardware, pick the
 		 * smallest possible one.
 		 */
-		period = 2 * DWC_TIM_PHASE_MIN;
+		period = max(2 * phase_min, 1);
 		ret = 1;
-	} else if (period > 2 * DWC_TIM_PHASE_MAX) {
-		period = 2 * DWC_TIM_PHASE_MAX;
+	} else if (period > 2 * phase_max) {
+		period = 2 * phase_max;
 	}
 
 	/*
 	 * The high phase must leave room for a valid low phase and the other
 	 * way around.
 	 */
-	high = min3(duty, period - DWC_TIM_PHASE_MIN, DWC_TIM_PHASE_MAX);
-	if (high < DWC_TIM_PHASE_MIN ||
-	    period - high > DWC_TIM_PHASE_MAX) {
+	high = min3(duty, period - phase_min, phase_max);
+	if (high < phase_min || period - high > phase_max) {
 		/*
 		 * Pick the shortest high phase that fits into the period
 		 * together with a valid low phase. Note that
-		 * period - DWC_TIM_PHASE_MAX must not be evaluated for a
-		 * period shorter than DWC_TIM_PHASE_MAX as it would wrap
-		 * around.
+		 * period - phase_max must not be evaluated for a period
+		 * shorter than phase_max as it would wrap around.
 		 */
-		if (period > DWC_TIM_PHASE_MAX)
-			high = period - DWC_TIM_PHASE_MAX;
+		if (period > phase_max)
+			high = period - phase_max;
 		else
-			high = DWC_TIM_PHASE_MIN;
+			high = phase_min;
 		ret = 1;
 	}
 	low = period - high;
 
+	/*
+	 * The timer interrupt is of no use for PWM operation and there is no
+	 * handler for it, so keep it masked.
+	 */
 	*wfhw = (struct dwc_pwm_waveform){
 		.ctrl = DWC_TIM_CTRL_EN | DWC_TIM_CTRL_MODE_USER |
-			DWC_TIM_CTRL_PWM,
-		.ld_cnt = low - 1,
-		.ld_cnt2 = high - 1,
+			DWC_TIM_CTRL_INT_MASK | DWC_TIM_CTRL_PWM,
+		.ld_cnt = low - phase_min,
+		.ld_cnt2 = high - phase_min,
 	};
+
+	if (dwc->has_0n100_mode)
+		wfhw->ctrl |= DWC_TIM_CTRL_0N100PWM_EN;
 
 	dev_dbg(&chip->dev, "pwm#%u: %llu/%llu [+%llu] -> CTRL: %08x, LD_CNT: %08x, LD_CNT2: %08x\n",
 		pwm->hwpwm, wf->duty_length_ns, wf->period_length_ns,
@@ -135,16 +157,22 @@ static int dwc_pwm_round_waveform_fromhw(struct pwm_chip *chip,
 		return 0;
 	}
 
-	low = (u64)wfhw->ld_cnt + 1;
-
-	/*
-	 * If we're not in PWM, technically the output is a 50-50
-	 * based on the timer load-count only.
-	 */
-	if (wfhw->ctrl & DWC_TIM_CTRL_PWM)
-		high = (u64)wfhw->ld_cnt2 + 1;
-	else
+	if (!(wfhw->ctrl & DWC_TIM_CTRL_PWM)) {
+		/*
+		 * If we're not in PWM, technically the output is a 50-50
+		 * based on the timer load-count only.
+		 */
+		low = (u64)wfhw->ld_cnt + 1;
 		high = low;
+	} else if (wfhw->ctrl & DWC_TIM_CTRL_0N100PWM_EN) {
+		/* Width = Count * input clock period */
+		low = wfhw->ld_cnt;
+		high = wfhw->ld_cnt2;
+	} else {
+		/* Width = (Count + 1) * input clock period */
+		low = (u64)wfhw->ld_cnt + 1;
+		high = (u64)wfhw->ld_cnt2 + 1;
+	}
 
 	/*
 	 * Report the waveform relative to the rising edge, consistent with
@@ -228,7 +256,8 @@ static int dwc_pwm_write_waveform(struct pwm_chip *chip, struct pwm_device *pwm,
 	 * Write Load Count and Load Count 2 registers. Former defines the
 	 * width of low period and latter the width of high period in terms
 	 * multiple of input clock periods:
-	 * Width = ((Count + 1) * input clock period).
+	 * Width = ((Count + 1) * input clock period) or
+	 * Width = (Count * input clock period) in 0% and 100% duty cycle mode.
 	 */
 	dwc_pwm_writel(dwc, wfhw->ld_cnt, DWC_TIM_LD_CNT(pwm->hwpwm));
 	dwc_pwm_writel(dwc, wfhw->ld_cnt2, DWC_TIM_LD_CNT2(pwm->hwpwm));
@@ -259,6 +288,24 @@ static const struct pwm_ops dwc_pwm_ops = {
 	.read_waveform = dwc_pwm_read_waveform,
 	.write_waveform = dwc_pwm_write_waveform,
 };
+
+/**
+ * dwc_pwm_detect_features() - Detect the optional features of the IP
+ * @dwc: the DesignWare PWM controller
+ *
+ * To be called by the bus glue once the registers can be accessed and before
+ * the PWM chip is registered. For now the only detected feature is the
+ * "Pulse Width Modulation with 0% and 100% Duty Cycle" mode, which the IP
+ * provides since version 2.11a.
+ */
+void dwc_pwm_detect_features(struct dwc_pwm *dwc)
+{
+	u32 version;
+
+	version = dwc_pwm_readl(dwc, DWC_TIMERS_COMP_VERSION);
+	dwc->has_0n100_mode = version >= DWC_TIMERS_COMP_VERSION_2_11A;
+}
+EXPORT_SYMBOL_GPL(dwc_pwm_detect_features);
 
 struct pwm_chip *dwc_pwm_alloc(struct device *dev)
 {

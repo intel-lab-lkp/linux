@@ -22,6 +22,8 @@ MODULE_IMPORT_NS("dwc_pwm");
 #define DWC_TIMERS_EOI		0xa4
 #define DWC_TIMERS_RAW_INT_STS	0xa8
 #define DWC_TIMERS_COMP_VERSION	0xac
+/* ASCII encoded, "211*" is 2.11a */
+#define DWC_TIMERS_COMP_VERSION_2_11A	0x3231312a
 
 #define DWC_TIMERS_TOTAL	8
 
@@ -32,6 +34,7 @@ MODULE_IMPORT_NS("dwc_pwm");
 #define DWC_TIM_CTRL_MODE_USER	(1 << 1)
 #define DWC_TIM_CTRL_INT_MASK	BIT(2)
 #define DWC_TIM_CTRL_PWM	BIT(3)
+#define DWC_TIM_CTRL_0N100PWM_EN	BIT(4)
 
 struct dwc_pwm_info {
 	unsigned int nr;
@@ -54,6 +57,7 @@ struct dwc_pwm {
 	void __iomem *base;
 	unsigned int clk_ns;
 	struct dwc_pwm_ctx ctx[DWC_TIMERS_TOTAL];
+	bool has_0n100_mode;
 };
 
 static inline struct dwc_pwm *to_dwc_pwm(struct pwm_chip *chip)
@@ -72,3 +76,4 @@ static inline void dwc_pwm_writel(struct dwc_pwm *dwc, u32 value, u32 offset)
 }
 
 extern struct pwm_chip *dwc_pwm_alloc(struct device *dev);
+void dwc_pwm_detect_features(struct dwc_pwm *dwc);
