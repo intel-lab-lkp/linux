@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/i2c/nxp,sc18im704.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: NXP SC18IM704 UART to I2C bus bridge
+
+maintainers:
+  - Johannes Schneider <johannes.schneider@leica-geosystems.com>
+
+description:
+  I2C bus controller with eight GPIOs, driven through an ASCII command
+  protocol over a UART. The bridge is a child node of the UART it is
+  connected to.
+
+allOf:
+  - $ref: /schemas/i2c/i2c-controller.yaml#
+  - $ref: /schemas/serial/serial-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: nxp,sc18im704
+
+  clock-frequency:
+    description:
+      I2C bus clock. The bridge runs at most at 375 kHz, which is used for
+      anything above.
+    minimum: 7353
+    maximum: 400000
+    default: 100000
+
+  max-speed:
+    description:
+      The bridge is switched to the fastest of 9600, 19200, 38400, 57600,
+      115200, 230400 and 460800 baud that does not exceed this.
+    minimum: 9600
+    default: 460800
+
+  reset-gpios:
+    maxItems: 1
+
+  vdd-supply: true
+
+  gpio-controller: true
+
+  '#gpio-cells':
+    const: 2
+
+  gpio-line-names:
+    minItems: 1
+    maxItems: 8
+
+required:
+  - compatible
+  - vdd-supply
+  - gpio-controller
+  - '#gpio-cells'
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    serial {
+        i2c {
+            compatible = "nxp,sc18im704";
+            max-speed = <115200>;
+            clock-frequency = <100000>;
+            reset-gpios = <&gpio1 5 GPIO_ACTIVE_LOW>;
+            vdd-supply = <&reg_3v3>;
+            gpio-controller;
+            #gpio-cells = <2>;
+            gpio-line-names = "OC_FAULT", "AL_PWR_EN", "LED",
+                              "HW_VER2", "HW_VER1", "HW_VER0";
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            eeprom@50 {
+                compatible = "atmel,24c02";
+                reg = <0x50>;
+            };
+        };
+    };
