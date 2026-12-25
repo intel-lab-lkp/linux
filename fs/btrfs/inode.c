@@ -2868,20 +2868,16 @@ struct btrfs_writepage_fixup {
 
 /*
  * Do the real fixup work of reserving space for the blocks a folio's fixup
- * state records. Queued by writepage_fixup() when writeback found the bits set.
+ * state records.
  *
  * Since the fixup can be cancelled by a task dirtying with a reservation, we must
  * re-check the state of fixup under the folio lock.
  */
-static void btrfs_writepage_fixup_worker(struct work_struct *work)
+static int btrfs_fixup_folio(struct btrfs_inode *inode, struct folio *folio)
 {
-	struct btrfs_writepage_fixup *fixup =
-		container_of(work, struct btrfs_writepage_fixup, work);
 	struct extent_state *cached_state = NULL;
 	struct extent_changeset *data_reserved = NULL;
 	unsigned long delalloc_bitmap[BITS_TO_LONGS(BTRFS_MAX_BLOCKS_PER_FOLIO)] = { 0 };
-	struct folio *folio = fixup->folio;
-	struct btrfs_inode *inode = fixup->inode;
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
 	const unsigned int blocks_per_folio = btrfs_blocks_per_folio(fs_info, folio);
 	const u32 sectorsize = fs_info->sectorsize;
@@ -2981,10 +2977,59 @@ out:
 				true);
 	}
 	folio_unlock(folio);
-	folio_put(folio);
-	kfree(fixup);
 	extent_changeset_free(data_reserved);
+
+	return ret;
+}
+
+/* Queued by writepage_fixup() when writeback found a folio with fixup state. */
+static void btrfs_writepage_fixup_worker(struct work_struct *work)
+{
+	struct btrfs_writepage_fixup *fixup =
+		container_of(work, struct btrfs_writepage_fixup, work);
+	struct btrfs_inode *inode = fixup->inode;
+
+	btrfs_fixup_folio(inode, fixup->folio);
+	folio_put(fixup->folio);
+	kfree(fixup);
 	btrfs_add_delayed_iput(inode);
+}
+
+/*
+ * Reserve space for the blocks in a range that were dirtied without a space
+ * reservation, so that the next writeback writes them.
+ *
+ * For callers that need all data on disk and can't wait for the fixup worker.
+ */
+int btrfs_fixup_range(struct btrfs_inode *inode, u64 start, u64 len)
+{
+	struct address_space *mapping = inode->vfs_inode.i_mapping;
+	pgoff_t index = start >> PAGE_SHIFT;
+	u64 last = start + len - 1;
+	struct folio_batch fbatch;
+	int ret = 0;
+
+	if (len == 0)
+		return 0;
+	if (last < start)
+		last = (u64)-1;
+
+	folio_batch_init(&fbatch);
+	while (ret == 0 && filemap_get_folios_tag(mapping, &index, last >> PAGE_SHIFT,
+						  PAGECACHE_TAG_DIRTY, &fbatch)) {
+		for (unsigned int i = 0; i < folio_batch_count(&fbatch); i++) {
+			struct folio *folio = fbatch.folios[i];
+
+			if (folio_test_fixup_pending(folio))
+				ret = btrfs_fixup_folio(inode, folio);
+			if (ret < 0)
+				break;
+		}
+		folio_batch_release(&fbatch);
+		cond_resched();
+	}
+
+	return ret;
 }
 
 /*

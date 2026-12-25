@@ -918,6 +918,19 @@ static int btrfs_remap_file_range_prep(struct file *file_in, loff_t pos_in,
 	wb_len = calc_remap_wb_len(inode_in, pos_in, *len, remap_flags);
 
 	/*
+	 * Writeback leaves blocks that were dirtied without a space reservation
+	 * to the fixup worker, and we don't wait for that. Reserve the space
+	 * here. Otherwise we would share extents with outdated data, and a
+	 * dedupe would compare data that isn't in them.
+	 */
+	ret = btrfs_fixup_range(inode_in, ALIGN_DOWN(pos_in, bs), wb_len);
+	if (ret < 0)
+		return ret;
+	ret = btrfs_fixup_range(inode_out, ALIGN_DOWN(pos_out, bs), wb_len);
+	if (ret < 0)
+		return ret;
+
+	/*
 	 * Workaround to make sure NOCOW buffered write reach disk as NOCOW.
 	 *
 	 * Btrfs' back references do not have a block level granularity, they

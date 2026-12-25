@@ -1643,8 +1643,13 @@ int btrfs_sync_file(struct file *file, loff_t start, loff_t end, int datasync)
 	 *
 	 * So trigger writeback for any eventual new dirty pages and then we
 	 * wait for all ordered extents to complete below.
+	 *
+	 * Folios that were dirtied without a space reservation need one first,
+	 * otherwise writeback leaves them to the fixup worker.
 	 */
-	ret = start_ordered_ops(inode, start, end);
+	ret = btrfs_fixup_range(inode, start, len);
+	if (ret == 0)
+		ret = start_ordered_ops(inode, start, end);
 	if (ret) {
 		if (skip_ilock)
 			up_write(&inode->i_mmap_lock);
