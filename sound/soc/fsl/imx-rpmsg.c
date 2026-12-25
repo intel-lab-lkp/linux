@@ -79,6 +79,15 @@ static const struct snd_soc_ops imx_rpmsg_ops = {
 	.hw_params = imx_rpmsg_hw_params,
 };
 
+static int imx_rpmsg_remove_pre(struct snd_soc_card *card)
+{
+	struct imx_rpmsg *data = snd_soc_card_get_drvdata(card);
+
+	simple_util_remove_jack(&data->hp_jack);
+
+	return 0;
+}
+
 static int imx_rpmsg_late_probe(struct snd_soc_card *card)
 {
 	struct imx_rpmsg *data = snd_soc_card_get_drvdata(card);
@@ -88,14 +97,10 @@ static int imx_rpmsg_late_probe(struct snd_soc_card *card)
 	struct device *dev = card->dev;
 	int ret;
 
-	if (of_property_present(card->dev->of_node, "hp-det-gpios")) {
-		ret = simple_util_init_jack(card, &data->hp_jack,
-					    1, NULL, "Headphone Jack");
-		if (ret) {
-			dev_err(dev, "failed to init hp jack\n");
-			return ret;
-		}
-	}
+	ret = simple_util_attach_jack_gpio(card, &data->hp_jack,
+					   true, "Headphone Jack");
+	if (ret)
+		return ret;
 
 	if (data->lpa) {
 		struct device_node *codec_np;
@@ -246,6 +251,7 @@ static int imx_rpmsg_probe(struct platform_device *pdev)
 	data->card.dapm_widgets = imx_rpmsg_dapm_widgets;
 	data->card.num_dapm_widgets = ARRAY_SIZE(imx_rpmsg_dapm_widgets);
 	data->card.late_probe = imx_rpmsg_late_probe;
+	data->card.remove_pre = imx_rpmsg_remove_pre;
 	data->card.driver_name = "imx-audio-rpmsg";
 	/*
 	 * Inoder to use common api to get card name and audio routing.
@@ -277,6 +283,12 @@ static int imx_rpmsg_probe(struct platform_device *pdev)
 			dev_err(&pdev->dev, "failed to parse ignore-suspend-widgets: %d\n", ret);
 			goto fail;
 		}
+	}
+
+	if (of_property_present(np, "hp-det-gpios")) {
+		ret = simple_util_get_jack_gpio(&pdev->dev, &data->hp_jack, true, NULL);
+		if (ret)
+			goto fail;
 	}
 
 	platform_set_drvdata(pdev, &data->card);
