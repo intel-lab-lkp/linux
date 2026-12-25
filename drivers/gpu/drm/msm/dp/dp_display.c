@@ -648,7 +648,6 @@ int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display)
 {
 	struct msm_dp_display_private *dp;
 	int rc = 0;
-	bool force_link_train = false;
 
 	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
 
@@ -669,7 +668,6 @@ int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display)
 
 	if (!msm_dp_display->active_stream_mask) {
 		msm_dp_display_host_phy_init(dp);
-		force_link_train = true;
 
 		rc = msm_dp_ctrl_on_link(dp->ctrl, dp->panel);
 		if (rc) {
@@ -679,9 +677,14 @@ int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display)
 		}
 	}
 
-	rc = msm_dp_ctrl_prepare_stream_on(dp->ctrl, dp->panel, force_link_train);
-	if (rc)
+	rc = msm_dp_ctrl_prepare_stream_on(dp->ctrl, dp->panel);
+	if (rc) {
+		if (!msm_dp_display->active_stream_mask) {
+			msm_dp_ctrl_off_link(dp->ctrl, dp->panel);
+			msm_dp_ctrl_reinit_phy(dp->ctrl);
+		}
 		goto err_pm_put;
+	}
 
 	msm_dp_display->link_ready = true;
 

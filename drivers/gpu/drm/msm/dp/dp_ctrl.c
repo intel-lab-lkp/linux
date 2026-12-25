@@ -153,6 +153,7 @@ struct msm_dp_ctrl_private {
 	bool link_clks_on;
 	bool stream_clks_on[DP_STREAM_MAX];
 	bool mst_mode;
+	bool dprx_train_active;
 };
 
 static inline u32 msm_dp_read_ahb(const struct msm_dp_ctrl_private *ctrl, u32 offset)
@@ -1617,10 +1618,12 @@ static bool msm_dp_ctrl_train_pattern_set(struct msm_dp_ctrl_private *ctrl,
 	if (pattern && pattern != DP_TRAINING_PATTERN_4)
 		buf |= DP_LINK_SCRAMBLING_DISABLE;
 
-	if (dp_phy == DP_PHY_DPRX)
+	if (dp_phy == DP_PHY_DPRX) {
 		reg = DP_TRAINING_PATTERN_SET;
-	else
+		ctrl->dprx_train_active = (pattern != DP_TRAINING_PATTERN_DISABLE);
+	} else {
 		reg = DP_TRAINING_PATTERN_SET_PHY_REPEATER(dp_phy);
+	}
 
 	ret = drm_dp_dpcd_writeb(ctrl->aux, reg, buf);
 	return ret == 1;
@@ -2548,7 +2551,8 @@ static bool msm_dp_ctrl_channel_eq_ok(struct msm_dp_ctrl_private *ctrl)
 	u8 link_status[DP_LINK_STATUS_SIZE];
 	int num_lanes = ctrl->link->link_params.num_lanes;
 
-	drm_dp_dpcd_read_link_status(ctrl->aux, link_status);
+	if (drm_dp_dpcd_read_link_status(ctrl->aux, link_status) < 0)
+		return false;
 
 	return drm_dp_channel_eq_ok(link_status, num_lanes);
 }
@@ -2867,8 +2871,7 @@ static void msm_dp_ctrl_mst_stream_setup(struct msm_dp_ctrl_private *ctrl,
 }
 
 int msm_dp_ctrl_prepare_stream_on(struct msm_dp_ctrl *msm_dp_ctrl,
-				  struct msm_dp_panel *panel,
-				  bool force_link_train)
+				  struct msm_dp_panel *panel)
 {
 	int ret = 0;
 	struct msm_dp_ctrl_private *ctrl;
@@ -2893,11 +2896,11 @@ int msm_dp_ctrl_prepare_stream_on(struct msm_dp_ctrl *msm_dp_ctrl,
 		}
 	}
 
-	if (force_link_train || !msm_dp_ctrl_channel_eq_ok(ctrl))
-		msm_dp_ctrl_link_retrain(ctrl, panel);
-
-	/* stop txing train pattern to end link training */
-	msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
+	if (!msm_dp_ctrl_channel_eq_ok(ctrl)) {
+		ret = msm_dp_ctrl_link_retrain(ctrl, panel);
+		if (ret && ctrl->dprx_train_active)
+			msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
+	}
 
 	return ret;
 }
@@ -2951,6 +2954,10 @@ int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *
 
 	msm_dp_ctrl_mst_stream_setup(ctrl, panel, slots);
 
+	/* stop txing train pattern to end link training */
+	if (ctrl->dprx_train_active)
+		msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
+
 	msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, DP_STATE_CTRL_SEND_VIDEO);
 
 	ret = msm_dp_ctrl_mst_send_act(msm_dp_ctrl, panel);
@@ -2993,6 +3000,9 @@ void msm_dp_ctrl_off_link(struct msm_dp_ctrl *msm_dp_ctrl,
 
 	ctrl = container_of(msm_dp_ctrl, struct msm_dp_ctrl_private, msm_dp_ctrl);
 	phy = ctrl->phy;
+
+	if (ctrl->dprx_train_active)
+		msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
 
 	msm_dp_ctrl_mainlink_disable(ctrl);
 	msm_dp_ctrl_mst_config(ctrl, false);
