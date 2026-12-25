@@ -1179,6 +1179,14 @@ struct net_device *gether_connect(struct gether *link)
 
 		spin_lock(&dev->lock);
 		dev->port_usb = link;
+		/*
+		 * The host has just selected this link, so the bus is active:
+		 * drop an is_suspend left by a bus suspend that came while the
+		 * link was down and was followed by a reset, not a resume. A
+		 * USB 3 function suspend keeps it: its resume will clear it.
+		 */
+		if (!link->func.func_suspended)
+			link->is_suspend = false;
 		if (netif_running(dev->net)) {
 			if (link->open)
 				link->open(link);
