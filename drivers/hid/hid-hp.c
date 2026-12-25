@@ -8,6 +8,7 @@
  */
 
 #include <linux/hid.h>
+#include <linux/input.h>
 #include <linux/module.h>
 #include <linux/power_supply.h>
 #include <linux/slab.h>
@@ -27,6 +28,7 @@
 #define HYPERX_CMD_GET_BATTERY 0x89
 #define HYPERX_CMD_GET_CHARGING 0x8A
 
+#define HYPERX_RESP_MUTE 0x0A
 #define HYPERX_RESP_CONNECTED 0x0B
 #define HYPERX_RESP_CHARGING 0x0C
 #define HYPERX_RESP_BATTERY 0x0D
@@ -37,6 +39,8 @@ struct hp_headset_device {
 	struct hid_device *hdev;
 	struct power_supply *battery;
 	struct power_supply_desc battery_desc;
+	struct input_dev *input;
+	bool muted;
 
 	/* Protects battery, battery_level, is_charging, and is_connected */
 	spinlock_t lock;
@@ -264,6 +268,23 @@ hp_headset_parse_connected_event(struct hp_headset_device *drvdata, u8 *data)
 		schedule_work(&drvdata->battery_work);
 }
 
+static void
+hp_headset_parse_mute_event(struct hp_headset_device *drvdata, u8 *data)
+{
+	bool muted = data[2];
+
+	if (!(drvdata->hdev->claimed & HID_CLAIMED_INPUT) || !drvdata->input)
+		return;
+	if (muted == drvdata->muted)
+		return;
+
+	drvdata->muted = muted;
+	input_report_key(drvdata->input, KEY_MICMUTE, 1);
+	input_sync(drvdata->input);
+	input_report_key(drvdata->input, KEY_MICMUTE, 0);
+	input_sync(drvdata->input);
+}
+
 static int hp_probe(struct hid_device *hdev, const struct hid_device_id *id)
 {
 	struct hp_headset_device *drvdata;
@@ -335,6 +356,16 @@ err_cleanup_battery:
 	return ret;
 }
 
+static int hp_input_configured(struct hid_device *hdev, struct hid_input *hi)
+{
+	struct hp_headset_device *drvdata = hid_get_drvdata(hdev);
+
+	drvdata->input = hi->input;
+	input_set_capability(drvdata->input, EV_KEY, KEY_MICMUTE);
+
+	return 0;
+}
+
 static int hp_raw_event(struct hid_device *hdev, struct hid_report *report, u8 *data, int size)
 {
 	struct hp_headset_device *drvdata = hid_get_drvdata(hdev);
@@ -356,6 +387,10 @@ static int hp_raw_event(struct hid_device *hdev, struct hid_report *report, u8 *
 	case HYPERX_CMD_GET_CHARGING:
 	case HYPERX_RESP_CHARGING:
 		hp_headset_parse_charging_event(drvdata, data);
+		break;
+
+	case HYPERX_RESP_MUTE:
+		hp_headset_parse_mute_event(drvdata, data);
 		break;
 
 	default:
@@ -398,6 +433,7 @@ static struct hid_driver hp_driver = {
 	.id_table = hp_devices,
 	.probe = hp_probe,
 	.raw_event = hp_raw_event,
+	.input_configured = hp_input_configured,
 	.remove = hp_remove,
 };
 module_hid_driver(hp_driver);
