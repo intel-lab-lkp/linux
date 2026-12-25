@@ -609,8 +609,12 @@ static int iwlagn_mac_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	case WLAN_CIPHER_SUITE_CCMP:
 		key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV;
 		break;
-	default:
+	case WLAN_CIPHER_SUITE_WEP40:
+	case WLAN_CIPHER_SUITE_WEP104:
 		break;
+	default:
+		/* not supported by the device, let mac80211 handle it */
+		return -EOPNOTSUPP;
 	}
 
 	/*
