@@ -277,11 +277,18 @@ static void ufs_set_bad(struct super_block *sb)
 {
 	struct ufs_sb_info *sbi = UFS_SB(sb);
 	struct ufs_super_block_first *usb1 = ubh_get_usb_first(sbi->s_uspi);
+	__s8 bad = UFS_FSBAD;
 
 	if (sb_rdonly(sb) || !sb_set_emergency_ro(sb))
 		return;
+	/*
+	 * FreeBSD and NetBSD have no such value.  Their kernels and fsck test
+	 * a bit or compare with 0, and would take UFS_FSBAD for clean.
+	 */
+	if ((sbi->s_flags & UFS_ST_MASK) == UFS_ST_44BSD)
+		bad = UFS_FSACTIVE;
 	spin_lock(&sbi->s_clean_lock);
-	usb1->fs_clean = UFS_FSBAD;
+	usb1->fs_clean = bad;
 	spin_unlock(&sbi->s_clean_lock);
 	ubh_mark_buffer_dirty(USPI_UBH(sbi->s_uspi));
 }
