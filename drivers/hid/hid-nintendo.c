@@ -126,6 +126,10 @@
 #define JC_CAL_USR_RIGHT_DATA_ADDR	 0x801D
 #define JC_CAL_STICK_DATA_SIZE \
 	(JC_CAL_USR_LEFT_DATA_END - JC_CAL_USR_LEFT_DATA_ADDR + 1)
+/* The console reads the user calibration of both sticks at once, with this size */
+#define JC_CAL_USR_STICKS_SIZE		 24
+#define JC_CAL_USR_RIGHT_OFFSET \
+	(JC_CAL_USR_RIGHT_MAGIC_ADDR - JC_CAL_USR_LEFT_MAGIC_ADDR)
 
 /* SPI storage addresses of factory calibration data */
 #define JC_CAL_FCT_DATA_LEFT_ADDR	 0x603d
@@ -1101,7 +1105,9 @@ static int joycon_check_for_cal_magic(struct joycon_ctlr *ctlr, u32 flash_addr)
 	return reply[0] != JC_CAL_USR_MAGIC_0 || reply[1] != JC_CAL_USR_MAGIC_1;
 }
 
-static int joycon_read_stick_calibration(struct joycon_ctlr *ctlr, u16 cal_addr,
+/* raw_cal is the user calibration, or NULL to read the factory calibration */
+static int joycon_read_stick_calibration(struct joycon_ctlr *ctlr, u8 *raw_cal,
+					 u16 fct_addr,
 					 struct joycon_stick_cal *cal_x,
 					 struct joycon_stick_cal *cal_y,
 					 bool left_stick)
@@ -1110,13 +1116,15 @@ static int joycon_read_stick_calibration(struct joycon_ctlr *ctlr, u16 cal_addr,
 	s32 x_min_below;
 	s32 y_max_above;
 	s32 y_min_below;
-	u8 *raw_cal;
-	int ret;
+	int ret = 0;
 
-	ret = joycon_request_spi_flash_read(ctlr, cal_addr,
-					    JC_CAL_STICK_DATA_SIZE, &raw_cal);
-	if (ret)
-		return ret;
+	if (!raw_cal) {
+		ret = joycon_request_spi_flash_read(ctlr, fct_addr,
+						    JC_CAL_STICK_DATA_SIZE,
+						    &raw_cal);
+		if (ret)
+			return ret;
+	}
 
 	/* stick calibration parsing: note the order differs based on stick */
 	if (left_stick) {
@@ -1177,30 +1185,48 @@ static void joycon_use_default_calibration(struct hid_device *hdev,
 	cal_x->min = cal_y->min = DFLT_STICK_CAL_MIN;
 }
 
+/* Returns the calibration that follows the magic, or NULL if there is no magic */
+static u8 *joycon_find_user_calibration(u8 *data)
+{
+	if (data[0] != JC_CAL_USR_MAGIC_0 || data[1] != JC_CAL_USR_MAGIC_1)
+		return NULL;
+
+	return data + JC_CAL_USR_MAGIC_SIZE;
+}
+
 static int joycon_request_calibration(struct joycon_ctlr *ctlr)
 {
-	u16 left_stick_addr = JC_CAL_FCT_DATA_LEFT_ADDR;
-	u16 right_stick_addr = JC_CAL_FCT_DATA_RIGHT_ADDR;
+	u8 usr_cal[JC_CAL_USR_STICKS_SIZE];
+	u8 *left_usr_cal = NULL;
+	u8 *right_usr_cal = NULL;
+	u8 *reply;
 	int ret;
 
 	hid_dbg(ctlr->hdev, "requesting cal data\n");
 
-	/* check if user stick calibrations are present */
-	if (!joycon_check_for_cal_magic(ctlr, JC_CAL_USR_LEFT_MAGIC_ADDR)) {
-		left_stick_addr = JC_CAL_USR_LEFT_DATA_ADDR;
-		hid_info(ctlr->hdev, "using user cal for left stick\n");
-	} else {
-		hid_info(ctlr->hdev, "using factory cal for left stick\n");
+	/*
+	 * Check if user stick calibrations are present. Read them the way the
+	 * console does, both at once: some third-party controllers don't have
+	 * a real flash, and answer other reads with unrelated data or not at
+	 * all.
+	 */
+	ret = joycon_request_spi_flash_read(ctlr, JC_CAL_USR_LEFT_MAGIC_ADDR,
+					    JC_CAL_USR_STICKS_SIZE, &reply);
+	if (!ret) {
+		/* the next request overwrites the reply */
+		memcpy(usr_cal, reply, sizeof(usr_cal));
+		left_usr_cal = joycon_find_user_calibration(usr_cal);
+		right_usr_cal = joycon_find_user_calibration(usr_cal +
+							     JC_CAL_USR_RIGHT_OFFSET);
 	}
-	if (!joycon_check_for_cal_magic(ctlr, JC_CAL_USR_RIGHT_MAGIC_ADDR)) {
-		right_stick_addr = JC_CAL_USR_RIGHT_DATA_ADDR;
-		hid_info(ctlr->hdev, "using user cal for right stick\n");
-	} else {
-		hid_info(ctlr->hdev, "using factory cal for right stick\n");
-	}
+	hid_info(ctlr->hdev, "using %s cal for left stick\n",
+		 left_usr_cal ? "user" : "factory");
+	hid_info(ctlr->hdev, "using %s cal for right stick\n",
+		 right_usr_cal ? "user" : "factory");
 
 	/* read the left stick calibration data */
-	ret = joycon_read_stick_calibration(ctlr, left_stick_addr,
+	ret = joycon_read_stick_calibration(ctlr, left_usr_cal,
+					    JC_CAL_FCT_DATA_LEFT_ADDR,
 					    &ctlr->left_stick_cal_x,
 					    &ctlr->left_stick_cal_y,
 					    true);
@@ -1212,7 +1238,8 @@ static int joycon_request_calibration(struct joycon_ctlr *ctlr)
 					       "left", ret);
 
 	/* read the right stick calibration data */
-	ret = joycon_read_stick_calibration(ctlr, right_stick_addr,
+	ret = joycon_read_stick_calibration(ctlr, right_usr_cal,
+					    JC_CAL_FCT_DATA_RIGHT_ADDR,
 					    &ctlr->right_stick_cal_x,
 					    &ctlr->right_stick_cal_y,
 					    false);
