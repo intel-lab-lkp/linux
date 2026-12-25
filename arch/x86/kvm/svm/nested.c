@@ -1546,6 +1546,16 @@ void svm_leave_nested(struct kvm_vcpu *vcpu)
 
 		svm_switch_vmcb(svm, &svm->vmcb01);
 
+		/*
+		 * Unlike a nested VM-Exit, which loads L1's CR3 and thus L1's
+		 * root, forcefully leaving nested doesn't touch the MMU.  If L2
+		 * ran without nested NPT, root_mmu still holds L2's role and
+		 * root, while vmcb01 still points at the root L1 used before
+		 * VMRUN, which KVM may have freed since (e.g. if all roots were
+		 * invalidated while L2 was active).  Reset the MMU so that the
+		 * next VMRUN loads a valid root for L1 into vmcb01.
+		 */
+		kvm_mmu_reset_context(vcpu);
 		vmcb_mark_all_dirty(svm->vmcb);
 
 		svm_set_gif(svm, true);
