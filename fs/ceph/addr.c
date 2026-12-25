@@ -1049,6 +1049,25 @@ static u64 get_writepages_data_length(struct inode *inode,
 	return ret;
 }
 
+/*
+ * Clear what follows the EOF in a folio that is about to be written.  A store
+ * through a shared mapping may have left something there.  It must neither get
+ * into fscache, which is given whole pages, nor into the last block of an
+ * encrypted file, or it shows up when the file grows.
+ *
+ * @i_size is the size that limits what is written.  For data of a snapshot that
+ * isn't the size of the inode, which may have been truncated since.
+ *
+ * The folio must be locked, and clean so that nobody can store to it.
+ */
+static void ceph_folio_clear_after_eof(struct folio *folio, loff_t i_size)
+{
+	loff_t pos = folio_pos(folio);
+
+	if (i_size > pos && i_size < pos + folio_size(folio))
+		folio_zero_segment(folio, i_size - pos, folio_size(folio));
+}
+
 /* Write-protect a locked folio, so that the next store to it causes a fault. */
 static void ceph_folio_mkclean(struct folio *folio)
 {
@@ -1232,6 +1251,7 @@ static int write_folio_nounlock(struct folio *folio,
 	if (wlen < len)
 		len = wlen;
 
+	ceph_folio_clear_after_eof(folio, ceph_wbc.i_size);
 	folio_start_writeback(folio);
 	if (caching)
 		ceph_folio_start_fscache(folio);
@@ -1858,6 +1878,11 @@ void ceph_process_folio_batch(struct address_space *mapping,
 			ceph_wbc->fbatch.folios[i] = NULL;
 			continue;
 		}
+
+		/* before it's encrypted */
+		ceph_folio_clear_after_eof(folio, ceph_wbc->size_stable ?
+					   ceph_wbc->i_size :
+					   i_size_read(inode));
 
 		/*
 		 * We have something to write.  If this is
