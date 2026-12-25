@@ -959,6 +959,13 @@ xlog_verify_tail(
 	if (*tail_blk != tmp_tail)
 		*tail_blk = tmp_tail;
 
+	/* A dirty log is not empty. */
+	if (XFS_IS_CORRUPT(log->l_mp, orig_tail == head_blk ||
+				      *tail_blk == head_blk)) {
+		error = -EFSCORRUPTED;
+		goto out;
+	}
+
 	/*
 	 * Run a CRC check from the tail to the head. We can't just check
 	 * MAX_ICLOGS records past the tail because the tail may point to stale
@@ -1085,17 +1092,9 @@ xlog_verify_head(
 		 * Reset the head block to the starting block of the first bad
 		 * log record and set the tail block based on the last good
 		 * record.
-		 *
-		 * Bail out if the updated head/tail match as this indicates
-		 * possible corruption outside of the acceptable
-		 * (XLOG_MAX_ICLOGS) range. This is a job for xfs_repair...
 		 */
 		*head_blk = first_bad;
 		*tail_blk = BLOCK_LSN(be64_to_cpu((*rhead)->h_tail_lsn));
-		if (*head_blk == *tail_blk) {
-			ASSERT(0);
-			return 0;
-		}
 	}
 	if (error)
 		return error;
