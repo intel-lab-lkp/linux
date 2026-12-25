@@ -1158,7 +1158,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 	const struct ksmbd_ace *ace;
 	int i, found = 0;
 	unsigned int access_bits = 0, denied = 0, grp_granted = 0;
-	unsigned int grp_allowed = 0, grp_denied = 0, bits;
+	unsigned int grp_denied = 0, implied = 0, bits;
 	const struct ksmbd_ace *others_ace = NULL;
 	bool or_ace = false, obj_deny = false, au_ace = false, member, counted;
 	bool grp_ace = false;
@@ -1168,8 +1168,8 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 	bool maximal = *pdaccess & FILE_MAXIMAL_ACCESS_LE;
 	/*
 	 * MAXIMUM_ALLOWED requests that are not strict match every session
-	 * against Authenticated Users and do not count ACEs for the
-	 * caller's groups. Strict ones match SIDs as explicit requests do.
+	 * against Authenticated Users. Strict ones match SIDs as explicit
+	 * requests do.
 	 */
 	bool open_max = maximal && !strict;
 	bool authusers = authenticated || open_max;
@@ -1221,8 +1221,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 
 	/*
 	 * Evaluate the DACL in order (MS-DTYP 2.5.3.2). access_bits collects
-	 * the result for the ACEs that apply to the caller, without its groups
-	 * for a MAXIMUM_ALLOWED request that is not strict. grp_granted
+	 * the result for the ACEs that apply to the caller. grp_granted
 	 * collects what ACEs for the caller's groups, or OWNER RIGHTS for the
 	 * owner, grant. It is used when the SID lookup and POSIX ACL fallback
 	 * below do not decide.
@@ -1231,8 +1230,14 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 		ace = &sd->aces[i];
 		if ((ace->type == ACCESS_DENIED_OBJECT_ACE_TYPE ||
 		     ace->type == ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE) &&
-		    !(ace->flags & INHERIT_ONLY_ACE))
+		    !(ace->flags & INHERIT_ONLY_ACE)) {
 			obj_deny = true;
+			break;
+		}
+	}
+
+	for (i = 0; i < sd->num_aces; i++) {
+		ace = &sd->aces[i];
 		/* An object ACE or a SID with no sub-authority matches no one */
 		if (ace->obj_len || !ace->sid->num_subauth)
 			continue;
@@ -1264,40 +1269,51 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 		case ACCESS_ALLOWED_ACE_TYPE:
 			grp_ace |= counted;
 			if (counted)
-				grp_allowed |= bits;
-			/* An open's MAXIMUM_ALLOWED takes no group grants */
-			if (open_max && member)
-				break;
-			if (counted)
 				grp_granted |= bits;
-			access_bits |= bits;
+			/*
+			 * An object deny ACE, which ksmbd does not parse, could
+			 * deny what a group grants, so MAXIMUM_ALLOWED requests
+			 * that are not strict do not count group grants then.
+			 */
+			if (!(open_max && member && obj_deny))
+				access_bits |= bits;
 			break;
 		case ACCESS_DENIED_ACE_TYPE:
 		case ACCESS_DENIED_CALLBACK_ACE_TYPE:
 			grp_ace |= counted;
 			if (counted)
-				grp_denied |= ~grp_allowed & bits;
-			/* nor group denials */
-			if (!(open_max && member))
-				denied |= ~access_bits & bits;
+				grp_denied |= ~grp_granted & bits;
+			denied |= ~access_bits & bits;
 			break;
 		}
 	}
 
-	/* Keep only file rights, not MAXIMUM_ALLOWED or generic bits */
+	/*
+	 * Keep only file rights. A generic bit is not covered by a deny ACE
+	 * for the rights it stands for, and MAXIMUM_ALLOWED left in *pdaccess
+	 * tells the caller that the object has no DACL.
+	 */
 	grp_granted &= GENERIC_ALL_FLAGS & ~grp_denied;
 	if (maximal) {
+		access_bits &= GENERIC_ALL_FLAGS;
 		if (is_owner && !owner_rights)
-			access_bits |= READ_CONTROL | WRITE_DAC |
-				FILE_READ_ATTRIBUTES | DELETE;
+			/* A deny ACE does not take these two from the owner */
+			implied = READ_CONTROL | WRITE_DAC |
+				  ((FILE_READ_ATTRIBUTES | DELETE) & ~denied);
 		access_bits &= ~denied;
+		access_bits |= implied;
 		/* An object deny ACE could deny the parent's rights */
 		if (!open_max && obj_deny)
 			access_bits = 0;
 		if ((raw_daccess & FILE_GENERIC_EXECUTE_LE) &&
-		    S_ISREG(d_inode(path->dentry)->i_mode) &&
-		    (access_bits & GENERIC_READ_FLAGS) == GENERIC_READ_FLAGS)
-			access_bits |= FILE_EXECUTE;
+		    S_ISREG(d_inode(path->dentry)->i_mode)) {
+			if ((access_bits & GENERIC_READ_FLAGS) ==
+			    GENERIC_READ_FLAGS && !(denied & FILE_EXECUTE))
+				access_bits |= FILE_EXECUTE;
+			if ((grp_granted & GENERIC_READ_FLAGS) ==
+			    GENERIC_READ_FLAGS && !(grp_denied & FILE_EXECUTE))
+				grp_granted |= FILE_EXECUTE;
+		}
 		granted = requested | access_bits;
 	} else if (!obj_deny) {
 		/* An explicit request takes the ordered result */
@@ -1371,6 +1387,18 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 					 */
 					access_bits &= ~(grp_denied &
 							 requested);
+					/*
+					 * The entry can come from an inverted
+					 * deny ACE, so a MAXIMUM_ALLOWED
+					 * request gets no other right from it,
+					 * only from ACEs and as the owner.
+					 */
+					if (open_max) {
+						if (!obj_deny)
+							implied |= grp_granted;
+						granted = requested | implied;
+						access_bits |= implied;
+					}
 					posix_acl_release(posix_acls);
 					goto check_access_bits;
 				}

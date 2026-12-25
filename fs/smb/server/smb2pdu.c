@@ -3466,6 +3466,159 @@ static int smb2_create_open_flags(bool file_present, __le32 access,
 	return oflags;
 }
 
+/*
+ * A DACL can give a MAXIMUM_ALLOWED request read, write, execute or DELETE
+ * rights that the VFS does not, for example through a group ACE. Drop those
+ * from @daccess, except the ones in @asked, so that they do not fail the open.
+ * FILE_READ_ATTRIBUTES and READ_CONTROL are not checked against the VFS. An
+ * overwrite writes whatever its access is, so it needs MAY_WRITE.
+ *
+ * ksmbd reads a file with FILE_EXECUTE too, but smb2_create_open_flags() does
+ * not count it. If @exec_read is not NULL, it is set when the result has
+ * FILE_EXECUTE on a file and the VFS allows to open it for reading as well.
+ *
+ * Return:	0 if the VFS allows what is left, so that smb2_open() need not
+ *		check it again, otherwise error
+ */
+static int smb2_limit_max_access(const struct mnt_idmap *idmap,
+				 struct dentry *dentry, __le32 asked,
+				 __le32 coptions, bool overwrite,
+				 __le32 *daccess, bool *exec_read)
+{
+	struct inode *inode = d_inode(dentry);
+	bool dir = S_ISDIR(inode->i_mode) || coptions & FILE_DIRECTORY_FILE_LE;
+	__le32 basic = FILE_READ_ATTRIBUTES_LE | FILE_READ_CONTROL_LE;
+	__le32 read = FILE_READ_DESIRED_ACCESS_LE;
+	__le32 data = FILE_READ_DESIRED_ACCESS_LE;
+	__le32 access = *daccess, extra;
+	int need = overwrite ? MAY_WRITE : 0;
+	int may, want, ok = 0, rc;
+
+	if (!dir) {
+		/* Reading a file needs FILE_READ_DATA or FILE_EXECUTE */
+		read |= FILE_EXECUTE_LE;
+		data |= FILE_WRITE_DESIRE_ACCESS_LE;
+	}
+
+	if (access & FILE_DELETE_LE) {
+		struct dentry *parent = dget_parent(dentry);
+
+		rc = d_inode(parent) ?
+			inode_permission(idmap, d_inode(parent),
+					 MAY_EXEC | MAY_WRITE) : -ENOENT;
+		dput(parent);
+		if (rc && asked & FILE_DELETE_LE)
+			return rc;
+		if (rc)
+			access &= ~FILE_DELETE_LE;
+	}
+
+	/* No right is left, refuse an overwrite without asking the VFS */
+	if (!access)
+		return -EACCES;
+
+	if (!(access & ~basic) && !need)
+		goto out;
+
+	/* One check is enough if the VFS allows everything */
+	extra = access & ~asked;
+	smb2_create_open_flags(true, access, FILE_OPEN_LE, &want, coptions,
+			       inode->i_mode);
+	want |= need;
+	if (extra & FILE_WRITE_DESIRE_ACCESS_LE)
+		want |= MAY_WRITE;
+	if (extra & read || (!dir && access & FILE_EXECUTE_LE))
+		want |= MAY_READ;
+	if (dir && extra & FILE_EXECUTE_LE)
+		want |= MAY_EXEC;
+	if (!is_power_of_2(want & ~MAY_OPEN) &&
+	    !inode_permission(idmap, inode, want)) {
+		if (exec_read && !dir && access & FILE_EXECUTE_LE)
+			*exec_read = true;
+		goto out;
+	}
+
+	if (need || extra & FILE_WRITE_DESIRE_ACCESS_LE) {
+		rc = inode_permission(idmap, inode, MAY_OPEN | MAY_WRITE);
+		if (rc && need)
+			return rc;
+		if (rc)
+			access &= ~FILE_WRITE_DESIRE_ACCESS_LE | asked;
+		else
+			ok |= MAY_WRITE;
+	}
+	if (dir && extra & FILE_EXECUTE_LE &&
+	    inode_permission(idmap, inode, MAY_OPEN | MAY_EXEC))
+		access &= ~FILE_EXECUTE_LE;
+	/*
+	 * With neither a read right nor, on a file, a write right, any right
+	 * besides FILE_READ_ATTRIBUTES and READ_CONTROL makes the open check
+	 * MAY_READ. If the VFS refuses it, keep only those two and the rights
+	 * requested explicitly.
+	 */
+	if (extra & read || (access & ~basic && !(access & data))) {
+		if (inode_permission(idmap, inode, MAY_OPEN | MAY_READ)) {
+			access &= ~read | asked;
+			if (!(access & data))
+				access &= basic | asked;
+		} else {
+			ok |= MAY_READ;
+		}
+	}
+	/*
+	 * The VFS does not allow read and write together here, so this would
+	 * be a write-only open. Keep the right that the request needs, or
+	 * FILE_EXECUTE if the VFS allows read.
+	 */
+	if (!dir && access & FILE_EXECUTE_LE &&
+	    access & FILE_WRITE_DESIRE_ACCESS_LE &&
+	    !(access & FILE_READ_DESIRED_ACCESS_LE)) {
+		if (!need && !(asked & FILE_WRITE_DESIRE_ACCESS_LE) &&
+		    (ok & MAY_READ ||
+		     !inode_permission(idmap, inode, MAY_OPEN | MAY_READ))) {
+			access &= ~FILE_WRITE_DESIRE_ACCESS_LE;
+			ok |= MAY_READ;
+		} else {
+			access &= ~FILE_EXECUTE_LE | asked;
+		}
+	}
+
+	while (need || access & ~basic) {
+		smb2_create_open_flags(true, access, FILE_OPEN_LE, &may,
+				       coptions, inode->i_mode);
+		if (!(access & ~basic))
+			may = MAY_OPEN;
+		may |= need;
+		if (is_power_of_2(may & ~MAY_OPEN) && may & ok)
+			break;
+		rc = inode_permission(idmap, inode, may);
+		if (!rc)
+			break;
+		/*
+		 * Two POSIX ACL entries can allow read and write separately
+		 * but not together. Keep the one that the request needs, or
+		 * read. What is left must not make the open check MAY_READ
+		 * again, see above.
+		 */
+		if ((may & (MAY_READ | MAY_WRITE)) != (MAY_READ | MAY_WRITE))
+			return rc;
+		extra = access;
+		if (!need && !(asked & FILE_WRITE_DESIRE_ACCESS_LE))
+			access &= ~FILE_WRITE_DESIRE_ACCESS_LE;
+		else
+			access &= ~read | asked;
+		if (!(access & data))
+			access &= basic | asked;
+		if (access == extra)
+			return rc;
+	}
+out:
+	if (!access)
+		return -EACCES;
+	*daccess = access;
+	return 0;
+}
+
 /**
  * smb2_tree_disconnect() - handler for smb tree connect request
  * @work:	smb work containing request buffer
@@ -4724,6 +4877,7 @@ int smb2_open(struct ksmbd_work *work)
 	char *name = NULL;
 	char *stream_name = NULL;
 	bool file_present = false, created = false, already_permitted = false;
+	bool exec_read = false, maximal_refused = false;
 	bool app_instance_id_checked = false, app_instance_closed;
 	bool stream_created = false, overwrite = false;
 	int share_ret, need_truncate = 0;
@@ -5262,12 +5416,38 @@ resolve_path:
 		if (rc)
 			goto err_out;
 
+		/* Limit the result to what the VFS allows or was requested */
+		if (req->DesiredAccess & FILE_MAXIMAL_ACCESS_LE &&
+		    !(daccess & FILE_MAXIMAL_ACCESS_LE)) {
+			__le32 asked;
+
+			asked = smb_map_generic_desired_access(req->DesiredAccess);
+			rc = smb2_limit_max_access(idmap, path.dentry, asked,
+						   req->CreateOptions,
+						   overwrite, &daccess,
+						   &exec_read);
+			if (rc)
+				goto err_out;
+			already_permitted = true;
+		}
+
 		if (maximal_access_ctxt) {
 			maximal_access = FILE_MAXIMAL_ACCESS_LE;
 			rc = smb_check_perm_dacl(conn, &path, &maximal_access,
 						 0, sess->user->uid,
 						 ksmbd_user_authenticated(sess->user),
 						 false);
+			if (rc == -EACCES || (!rc && !maximal_access)) {
+				/*
+				 * The parent or the POSIX ACL may have granted
+				 * this open's rights, which the query does not
+				 * count. Report that the query failed, do not
+				 * fail the open.
+				 */
+				maximal_refused = true;
+				maximal_access = 0;
+				rc = 0;
+			}
 			if (rc)
 				goto err_out;
 
@@ -5278,9 +5458,17 @@ resolve_path:
 			 * FILE_MAXIMAL_ACCESS_LE request sentinel instead of
 			 * a real access mask.
 			 */
-			if (maximal_access == FILE_MAXIMAL_ACCESS_LE)
+			if (maximal_access == FILE_MAXIMAL_ACCESS_LE) {
 				ksmbd_vfs_query_maximal_access(idmap, path.dentry,
 							       &maximal_access);
+			} else if (!maximal_refused &&
+				   smb2_limit_max_access(idmap, path.dentry, 0,
+							 req->CreateOptions,
+							 false, &maximal_access,
+							 NULL)) {
+				maximal_refused = true;
+				maximal_access = 0;
+			}
 		}
 	}
 
@@ -5303,7 +5491,8 @@ resolve_path:
 		goto err_out;
 	}
 
-	open_flags = smb2_create_open_flags(file_present, daccess,
+	open_flags = smb2_create_open_flags(file_present, exec_read ?
+					    daccess | FILE_READ_DATA_LE : daccess,
 					    req->CreateDisposition,
 					    &may_flags,
 					    req->CreateOptions,
@@ -5904,7 +6093,7 @@ resolve_path:
 	if (maximal_access_ctxt) {
 		struct create_context *mxac_ccontext;
 
-		if (maximal_access == 0)
+		if (maximal_access == 0 && !maximal_refused)
 			ksmbd_vfs_query_maximal_access(idmap,
 						       path.dentry,
 						       &maximal_access);
@@ -5914,6 +6103,9 @@ resolve_path:
 		create_mxac_rsp_buf(rsp->Buffer +
 				le32_to_cpu(rsp->CreateContextsLength),
 				le32_to_cpu(maximal_access));
+		if (maximal_refused)
+			((struct create_mxac_rsp *)mxac_ccontext)->QueryStatus =
+				STATUS_ACCESS_DENIED;
 		le32_add_cpu(&rsp->CreateContextsLength,
 			     conn->vals->create_mxac_size);
 		iov_len += conn->vals->create_mxac_size;
