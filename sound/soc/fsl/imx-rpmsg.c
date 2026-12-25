@@ -199,10 +199,6 @@ static int imx_rpmsg_probe(struct platform_device *pdev)
 		goto fail;
 	}
 
-	ret = of_reserved_mem_device_init_by_idx(&pdev->dev, np, 0);
-	if (ret)
-		dev_warn(&pdev->dev, "no reserved DMA memory\n");
-
 	/* Optional codec node */
 	ret = of_parse_phandle_with_fixed_args(np, "audio-codec", 0, 0, &args);
 	if (ret) {
@@ -256,6 +252,11 @@ static int imx_rpmsg_probe(struct platform_device *pdev)
 	 * Use parent of_node for this device, revert it after finishing using
 	 */
 	data->card.dev->of_node = np;
+
+	ret = devm_of_reserved_mem_device_init(&pdev->dev);
+	if (ret)
+		dev_warn(&pdev->dev, "Failed to assign reserved DMA memory: %pe\n",
+			 ERR_PTR(ret));
 
 	ret = snd_soc_of_parse_card_name(&data->card, "model");
 	if (ret)
