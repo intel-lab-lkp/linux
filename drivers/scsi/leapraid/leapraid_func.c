@@ -6946,6 +6946,7 @@ static int leapraid_enable_pcie(struct leapraid_adapter *adapter)
 	if (rc) {
 		dev_err(&adapter->pdev->dev,
 			"Failed to obtain PCI resources\n");
+		pci_disable_device(adapter->pdev);
 		return rc;
 	}
 
