@@ -8122,6 +8122,7 @@ struct inode *btrfs_alloc_inode(struct super_block *sb)
 	ei->file_extent_tree = NULL;
 
 	mutex_init(&ei->log_mutex);
+	mutex_init(&ei->qgroup_rsv_lock);
 	spin_lock_init(&ei->ordered_tree_lock);
 	ei->ordered_tree = RB_ROOT;
 	ei->ordered_tree_last = NULL;
