@@ -344,6 +344,8 @@ static inline const char *btrfs_space_info_type_str(const struct btrfs_space_inf
 		return "DATA";
 	case BTRFS_BLOCK_GROUP_METADATA:
 		return "METADATA";
+	case BTRFS_BLOCK_GROUP_METADATA_REMAP:
+		return "METADATA_REMAP";
 	default:
 		return "UNKNOWN";
 	}
