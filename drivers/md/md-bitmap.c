@@ -208,6 +208,10 @@ struct bitmap {
 
 	/* pending writes to the bitmap file */
 	atomic_t pending_writes;
+	/* flushes in flight to the members */
+	atomic_t pending_flushes;
+	/* false if one of them failed, read it when none is in flight */
+	bool members_flushed;
 	wait_queue_head_t write_wait;
 	wait_queue_head_t overflow_wait;
 	wait_queue_head_t behind_wait;
@@ -499,6 +503,64 @@ static void write_sb_page(struct bitmap *bitmap, unsigned long pg_index,
 			}
 		}
 	} while (wait && md_super_wait(mddev) < 0);
+}
+
+static void end_member_flush(struct bio *bio)
+{
+	struct md_rdev *rdev = bio->bi_private;
+	struct mddev *mddev = rdev->mddev;
+	struct bitmap *bitmap = mddev->bitmap;
+
+	if (bio->bi_status) {
+		pr_err("%s: flush of %pg failed, error %d\n", mdname(mddev),
+		       rdev->bdev, blk_status_to_errno(bio->bi_status));
+		/* two members can fail at the same time */
+		WRITE_ONCE(bitmap->members_flushed, false);
+		md_error(mddev, rdev);
+	}
+
+	bio_put(bio);
+	rdev_dec_pending(rdev, mddev);
+	if (atomic_dec_and_test(&bitmap->pending_flushes))
+		wake_up(&mddev->sb_wait);
+}
+
+/*
+ * Send a flush to every member. Once all of them have succeeded, the data of
+ * every chunk whose counter is 1 now is on non-volatile storage.
+ */
+static void bitmap_flush_members(struct bitmap *bitmap)
+{
+	struct mddev *mddev = bitmap->mddev;
+	struct md_rdev *rdev = NULL;
+
+	bitmap->members_flushed = true;
+	atomic_set(&bitmap->pending_flushes, 1);
+
+	while ((rdev = next_active_rdev(rdev, mddev)) != NULL) {
+		struct bio *bio = bio_alloc_bioset(rdev->bdev, 0,
+						   REQ_OP_WRITE | REQ_PREFLUSH,
+						   GFP_NOIO, &mddev->sync_set);
+
+		atomic_inc(&rdev->nr_pending);
+		atomic_inc(&bitmap->pending_flushes);
+		bio->bi_private = rdev;
+		bio->bi_end_io = end_member_flush;
+		submit_bio(bio);
+	}
+
+	if (atomic_dec_and_test(&bitmap->pending_flushes))
+		wake_up(&mddev->sb_wait);
+}
+
+/*
+ * The acquire pairs with atomic_dec_and_test() in end_member_flush(), which no
+ * longer uses the bitmap after it. The caller may free the bitmap.
+ */
+static void bitmap_wait_flushes(struct bitmap *bitmap)
+{
+	wait_event(bitmap->mddev->sb_wait,
+		   atomic_read_acquire(&bitmap->pending_flushes) == 0);
 }
 
 static void md_bitmap_file_kick(struct bitmap *bitmap);
@@ -1523,6 +1585,7 @@ static void bitmap_daemon_work(struct mddev *mddev)
 	unsigned long nextpage;
 	sector_t blocks;
 	struct bitmap_counts *counts;
+	bool flushed, need_flush = false;
 
 	/* Use a mutex to guard daemon_work against
 	 * bitmap_destroy.
@@ -1542,6 +1605,18 @@ static void bitmap_daemon_work(struct mddev *mddev)
 		mddev_set_timeout(mddev, MAX_SCHEDULE_TIMEOUT, true);
 		goto done;
 	}
+
+	/*
+	 * If a member is still flushing, leave everything as it is: a counter
+	 * set to 1 now would be taken as covered by that flush in the next run.
+	 *
+	 * The acquire pairs with atomic_dec_and_test() in end_member_flush():
+	 * members_flushed is final once no flush is in flight.
+	 */
+	if (atomic_read_acquire(&bitmap->pending_flushes))
+		goto done;
+	flushed = bitmap->members_flushed;
+	bitmap->members_flushed = false;
 	bitmap->allclean = 1;
 
 	mddev_add_trace_msg(bitmap->mddev, "md bitmap_daemon_work");
@@ -1595,7 +1670,7 @@ static void bitmap_daemon_work(struct mddev *mddev)
 			j |= PAGE_COUNTER_MASK;
 			continue;
 		}
-		if (*bmc == 1 && !bitmap->need_sync &&
+		if (*bmc == 1 && !bitmap->need_sync && flushed &&
 		    !bitmap_keep_recent(bitmap)) {
 			/* We can clear the bit */
 			*bmc = 0;
@@ -1605,9 +1680,15 @@ static void bitmap_daemon_work(struct mddev *mddev)
 			*bmc = 1;
 			md_bitmap_set_pending(counts, block);
 			bitmap->allclean = 0;
+			need_flush = true;
 		}
 	}
 	spin_unlock_irq(&counts->lock);
+
+	/* no flush if the counters are kept anyway, or if it can only fail */
+	if (need_flush && !bitmap_keep_recent(bitmap) &&
+	    !test_bit(MD_BROKEN, &mddev->flags))
+		bitmap_flush_members(bitmap);
 
 	md_bitmap_wait_writes(bitmap);
 	/* Now start writeout on any page in NEEDWRITE that isn't DIRTY.
@@ -2024,10 +2105,13 @@ static void bitmap_flush(struct mddev *mddev)
 	 * that can be
 	 */
 	sleep = mddev->bitmap_info.daemon_sleep * 2;
+	bitmap_wait_flushes(bitmap);
 	bitmap->daemon_lastrun -= sleep;
 	bitmap_daemon_work(mddev);
+	bitmap_wait_flushes(bitmap);
 	bitmap->daemon_lastrun -= sleep;
 	bitmap_daemon_work(mddev);
+	bitmap_wait_flushes(bitmap);
 	bitmap->daemon_lastrun -= sleep;
 	bitmap_daemon_work(mddev);
 	if (mddev->bitmap_info.external)
@@ -2122,6 +2206,7 @@ static void bitmap_destroy(struct mddev *mddev)
 		mddev_destroy_serial_pool(mddev, NULL);
 
 	mutex_lock(&mddev->bitmap_info.mutex);
+	bitmap_wait_flushes(bitmap);
 	spin_lock(&mddev->lock);
 	mddev->bitmap = NULL; /* disconnect from the md device */
 	spin_unlock(&mddev->lock);
@@ -2160,6 +2245,7 @@ static struct bitmap *__bitmap_create(struct mddev *mddev, int slot)
 
 	spin_lock_init(&bitmap->counts.lock);
 	atomic_set(&bitmap->pending_writes, 0);
+	atomic_set(&bitmap->pending_flushes, 0);
 	init_waitqueue_head(&bitmap->write_wait);
 	init_waitqueue_head(&bitmap->overflow_wait);
 	init_waitqueue_head(&bitmap->behind_wait);
