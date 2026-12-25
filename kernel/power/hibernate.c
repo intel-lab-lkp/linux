@@ -763,6 +763,37 @@ static int load_image_and_restore(void)
 #define COMPRESSION_ALGO_LZ4 "lz4"
 
 /**
+ * hibernation_recover_devices - Resume devices after a failed image save.
+ *
+ * Once the image has been created, a driver may leave its device quiescent in
+ * ->thaw() if the device is not needed for saving the image, on the assumption
+ * that the system is about to power off.  If the image cannot be saved after
+ * all, run the ->poweroff() callbacks followed by the ->restore() callbacks,
+ * like hibernation_platform_enter() does when it fails, so that such a device
+ * is resumed before tasks are thawed.
+ *
+ * A device is only restored if its ->poweroff() callback has run, so this does
+ * not help if that pass is aborted by another device.
+ */
+static void hibernation_recover_devices(void)
+{
+	int error;
+
+	pr_info("Image not saved, resuming devices\n");
+
+	/* Do not let a wakeup event recorded earlier abort the pass. */
+	events_check_enabled = false;
+	pm_wakeup_clear(0);
+
+	console_suspend_all();
+	error = dpm_suspend_start(PMSG_HIBERNATE);
+	if (error)
+		pr_err("Some devices may not have been resumed: %d\n", error);
+	dpm_resume_end(PMSG_RESTORE);
+	console_resume_all();
+}
+
+/**
  * hibernate - Carry out system hibernation, including saving the image.
  */
 int hibernate(void)
@@ -851,6 +882,8 @@ int hibernate(void)
 				snapshot_test = true;
 			else
 				power_down();
+		} else {
+			hibernation_recover_devices();
 		}
 		in_suspend = 0;
 		pm_restore_gfp_mask();
