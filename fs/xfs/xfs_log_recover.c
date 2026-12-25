@@ -38,7 +38,8 @@ xlog_find_zeroed(
 STATIC int
 xlog_clear_stale_blocks(
 	struct xlog	*,
-	xfs_lsn_t);
+	xfs_lsn_t,
+	int);
 STATIC int
 xlog_do_recovery_pass(
         struct xlog *, xfs_daddr_t, xfs_daddr_t, int, xfs_daddr_t *);
@@ -1425,6 +1426,14 @@ xlog_find_tail(
 		goto done;
 
 	/*
+	 * Look for stale blocks when the in-core head is set, because that
+	 * tells which blocks are stale.
+	 */
+	error = xlog_find_stale_blocks(log, *head_blk, &stale_blks);
+	if (error)
+		goto done;
+
+	/*
 	 * Verify the log head if the log is not clean (e.g., we have anything
 	 * but an unmount record at the head). This uses CRC verification to
 	 * detect and trim torn writes. If discovered, CRC failures are
@@ -1436,10 +1445,6 @@ xlog_find_tail(
 	 */
 	if (!clean) {
 		xfs_daddr_t	orig_head = *head_blk;
-
-		error = xlog_find_stale_blocks(log, *head_blk, &stale_blks);
-		if (error)
-			goto done;
 
 		/* keep the head check out of the stale blocks */
 		error = xlog_skip_stale_blocks(log, *head_blk, tail_blk,
@@ -1504,7 +1509,7 @@ xlog_find_tail(
 	 * We can't recover this device anyway, so it won't matter.
 	 */
 	if (!xfs_readonly_buftarg(log->l_targ))
-		error = xlog_clear_stale_blocks(log, tail_lsn);
+		error = xlog_clear_stale_blocks(log, tail_lsn, stale_blks);
 
 done:
 	kvfree(buffer);
@@ -1662,11 +1667,13 @@ xlog_write_log_records(
 
 	/*
 	 * Greedily allocate a buffer big enough to handle the full
-	 * range of basic blocks to be written.  If that fails, try
-	 * a smaller size.  We need to be able to write at least a
-	 * log sector, or we're out of luck.
+	 * range of basic blocks to be written, but not more than for
+	 * max iclog bufs. If that fails, try a smaller size. We need
+	 * to be able to write at least a log sector, or we're out of
+	 * luck.
 	 */
-	bufblks = roundup_pow_of_two(blocks);
+	bufblks = roundup_pow_of_two(min_t(int, blocks,
+					   XLOG_TOTAL_REC_SHIFT(log)));
 	while (bufblks > log->l_logBBsize)
 		bufblks >>= 1;
 	while (!(buffer = xlog_alloc_buffer(log, bufblks))) {
@@ -1731,7 +1738,8 @@ xlog_write_log_records(
 STATIC int
 xlog_clear_stale_blocks(
 	struct xlog	*log,
-	xfs_lsn_t	tail_lsn)
+	xfs_lsn_t	tail_lsn,
+	int		stale_blks)
 {
 	int		tail_cycle, head_cycle;
 	int		tail_block, head_block;
@@ -1792,8 +1800,12 @@ xlog_clear_stale_blocks(
 	 * We take the smaller so that we don't overwrite the tail and
 	 * we don't waste all day writing from the head to the tail
 	 * for no reason.
+	 *
+	 * But clear all stale blocks that were found. If they reach over this
+	 * tail, recovery starts past them.
 	 */
 	max_distance = min(max_distance, tail_distance);
+	max_distance = max(max_distance, stale_blks);
 
 	if ((head_block + max_distance) <= log->l_logBBsize) {
 		/*
