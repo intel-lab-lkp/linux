@@ -971,20 +971,26 @@ static enum resp_states read_reply(struct rxe_qp *qp,
 			if (!mr)
 				return RESPST_ERR_RKEY_VIOLATION;
 		}
+	} else {
+		/* re-lookup mr from rkey on later packets of a non-zero read.
+		 * This can fail if someone modifies or destroys the mr
+		 * since the first packet.
+		 */
+		if (res->read.length) {
+			mr = rxe_recheck_mr(qp, res->read.rkey);
+			if (!mr)
+				return RESPST_ERR_RKEY_VIOLATION;
+		} else {
+			mr = NULL;
+		}
+	}
 
+	if (res->read.resid == res->read.length) {
 		if (res->read.resid <= mtu)
 			opcode = IB_OPCODE_RC_RDMA_READ_RESPONSE_ONLY;
 		else
 			opcode = IB_OPCODE_RC_RDMA_READ_RESPONSE_FIRST;
 	} else {
-		/* re-lookup mr from rkey on all later packets.
-		 * length will be non-zero. This can fail if someone
-		 * modifies or destroys the mr since the first packet.
-		 */
-		mr = rxe_recheck_mr(qp, res->read.rkey);
-		if (!mr)
-			return RESPST_ERR_RKEY_VIOLATION;
-
 		if (res->read.resid > mtu)
 			opcode = IB_OPCODE_RC_RDMA_READ_RESPONSE_MIDDLE;
 		else
