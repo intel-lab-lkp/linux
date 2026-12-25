@@ -6455,6 +6455,26 @@ static bool raid5_make_request(struct mddev *mddev, struct bio * bi)
 
 static sector_t raid5_size(struct mddev *mddev, sector_t sectors, int raid_disks);
 
+/*
+ * Everything from 'pos' on (or up to 'pos' when reshaping backwards) still has
+ * to be read from the old layout.  Return the device address where that begins
+ * (or ends).  'pos' is on a stripe boundary of the new layout only, and the old
+ * stripe that it falls in is needed from its first sector to its last.
+ */
+static sector_t reshape_old_pos(struct r5conf *conf, sector_t pos)
+{
+	sector_t chunk_sectors = conf->prev_chunk_sectors;
+	int data_disks = conf->previous_raid_disks - conf->max_degraded;
+
+	if (conf->mddev->reshape_backwards) {
+		pos = DIV_ROUND_UP_SECTOR_T(pos, data_disks);
+		return round_up(pos, chunk_sectors);
+	}
+
+	sector_div(pos, data_disks);
+	return round_down(pos, chunk_sectors);
+}
+
 static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr, int *skipped)
 {
 	/* reshaping is quite different to recovery/resync so it is
@@ -6470,8 +6490,6 @@ static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr, int *sk
 	struct stripe_head *sh;
 	struct md_rdev *rdev;
 	sector_t first_sector, last_sector;
-	int raid_disks = conf->previous_raid_disks;
-	int data_disks = raid_disks - conf->max_degraded;
 	int new_data_disks = conf->raid_disks - conf->max_degraded;
 	int i;
 	int dd_idx;
@@ -6519,25 +6537,15 @@ static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr, int *sk
 	 */
 	writepos = conf->reshape_progress;
 	sector_div(writepos, new_data_disks);
-	readpos = conf->reshape_progress;
-	sector_div(readpos, data_disks);
-	safepos = conf->reshape_safe;
-	sector_div(safepos, data_disks);
+	readpos = reshape_old_pos(conf, conf->reshape_progress);
+	safepos = reshape_old_pos(conf, conf->reshape_safe);
 	if (mddev->reshape_backwards) {
 		if (WARN_ON(writepos < reshape_sectors))
 			return MaxSector;
 
 		writepos -= reshape_sectors;
-		readpos += reshape_sectors;
-		safepos += reshape_sectors;
 	} else {
 		writepos += reshape_sectors;
-		/* readpos and safepos are worst-case calculations.
-		 * A negative number is overly pessimistic, and causes
-		 * obvious problems for unsigned storage.  So clip to 0.
-		 */
-		readpos -= min_t(sector_t, reshape_sectors, readpos);
-		safepos -= min_t(sector_t, reshape_sectors, safepos);
 	}
 
 	/* Having calculated the 'writepos' possibly use it
