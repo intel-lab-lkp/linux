@@ -50,6 +50,9 @@ struct amdgpu_bo_list {
 	unsigned first_userptr;
 	unsigned num_entries;
 
+	/* protects range, user_invalidated and bo_va in the entries */
+	struct mutex bo_list_mutex;
+
 	struct amdgpu_bo_list_entry entries[] __counted_by(num_entries);
 };
 

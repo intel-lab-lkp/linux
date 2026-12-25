@@ -47,6 +47,7 @@ static void amdgpu_bo_list_free(struct kref *ref)
 	amdgpu_bo_list_for_each_entry(e, list)
 		amdgpu_bo_unref(&e->bo);
 
+	mutex_destroy(&list->bo_list_mutex);
 	kvfree(list);
 }
 
@@ -127,6 +128,7 @@ amdgpu_bo_list_create(struct amdgpu_device *adev, struct drm_file *filp,
 
 	trace_amdgpu_cs_bo_status(list->num_entries, total_size);
 
+	mutex_init(&list->bo_list_mutex);
 	return list;
 
 error_free:

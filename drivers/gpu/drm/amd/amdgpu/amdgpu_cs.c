@@ -911,6 +911,8 @@ static int amdgpu_cs_parser_bos(struct amdgpu_cs_parser *p,
 	else
 		list = p->bo_list;
 
+	mutex_lock(&list->bo_list_mutex);
+
 	/* Get userptr backing pages. If pages are updated after registered
 	 * in amdgpu_gem_userptr_ioctl(), amdgpu_cs_list_validate() will do
 	 * amdgpu_ttm_backend_bind() to flush and invalidate new pages
@@ -1026,6 +1028,7 @@ out_free_user_pages:
 		amdgpu_hmm_range_free(e->range);
 		e->range = NULL;
 	}
+	mutex_unlock(&list->bo_list_mutex);
 	return r;
 }
 
@@ -1391,6 +1394,7 @@ static int amdgpu_cs_submit(struct amdgpu_cs_parser *p,
 	amdgpu_vm_move_to_lru_tail(p->adev, &fpriv->vm);
 
 	mutex_unlock(&p->adev->notifier_lock);
+	mutex_unlock(&p->bo_list->bo_list_mutex);
 	return 0;
 }
 
@@ -1509,6 +1513,7 @@ error_free_user_pages:
 		amdgpu_hmm_range_free(e->range);
 		e->range = NULL;
 	}
+	mutex_unlock(&parser.bo_list->bo_list_mutex);
 error_fini:
 	amdgpu_cs_parser_fini(&parser);
 	return r;
