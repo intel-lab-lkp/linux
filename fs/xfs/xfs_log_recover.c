@@ -1512,12 +1512,11 @@ xlog_write_log_records(
 {
 	char		*offset;
 	char		*buffer;
-	int		balign, ealign;
 	int		sectbb = log->l_sectBBsize;
 	int		end_block = start_block + blocks;
 	int		bufblks;
 	int		error = 0;
-	int		i, j = 0;
+	int		i;
 
 	/*
 	 * Greedily allocate a buffer big enough to handle the full
@@ -1534,52 +1533,39 @@ xlog_write_log_records(
 			return -ENOMEM;
 	}
 
-	/* We may need to do a read at the start to fill in part of
-	 * the buffer in the starting sector not covered by the first
-	 * write below.
-	 */
-	balign = round_down(start_block, sectbb);
-	if (balign != start_block) {
-		error = xlog_bread_noalign(log, start_block, 1, buffer);
-		if (error)
-			goto out_free_buffer;
+	while (start_block < end_block) {
+		int		stop = min(start_block + bufblks, end_block);
+		int		balign = round_down(start_block, sectbb);
+		int		ealign = round_down(stop, sectbb);
 
-		j = start_block - balign;
-	}
-
-	for (i = start_block; i < end_block; i += bufblks) {
-		int		bcount, endcount;
-
-		bcount = min(bufblks, end_block - start_block);
-		endcount = bcount - j;
-
-		/* We may need to do a read at the end to fill in part of
-		 * the buffer in the final sector not covered by the write.
-		 * If this is the same sector as the above read, skip it.
+		/*
+		 * We write whole log sectors. Read the first and the last one
+		 * if they have blocks that must not change.
 		 */
-		ealign = round_down(end_block, sectbb);
-		if (j == 0 && (start_block + endcount > ealign)) {
-			error = xlog_bread_noalign(log, ealign, sectbb,
-					buffer + BBTOB(ealign - start_block));
+		if (balign != start_block) {
+			error = xlog_bread_noalign(log, balign, sectbb, buffer);
 			if (error)
 				break;
-
+		}
+		if (ealign != stop) {
+			error = xlog_bread_noalign(log, ealign, sectbb,
+					buffer + BBTOB(ealign - balign));
+			if (error)
+				break;
 		}
 
 		offset = buffer + xlog_align(log, start_block);
-		for (; j < endcount; j++) {
-			xlog_add_record(log, offset, cycle, i+j,
-					tail_cycle, tail_block);
+		for (i = start_block; i < stop; i++) {
+			xlog_add_record(log, offset, cycle, i, tail_cycle,
+					tail_block);
 			offset += BBSIZE;
 		}
-		error = xlog_bwrite(log, start_block, endcount, buffer);
+		error = xlog_bwrite(log, balign, stop - balign, buffer);
 		if (error)
 			break;
-		start_block += endcount;
-		j = 0;
+		start_block = stop;
 	}
 
-out_free_buffer:
 	kvfree(buffer);
 	return error;
 }
