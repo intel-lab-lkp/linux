@@ -780,6 +780,36 @@ static bool should_rename_device(const struct btrfs_device *dev)
 }
 
 /*
+ * Return true if another replace target device is already registered.
+ *
+ * If it is on the same block device, the old one is stale and will be
+ * removed by btrfs_free_stale_devices(), unless a mount is holding the
+ * fs_devices, which prevents the removal.
+ */
+static bool is_dup_replace_tgtdev(struct btrfs_fs_devices *fs_devices,
+				  const char *path, dev_t path_devt)
+{
+	struct btrfs_device *device;
+
+	lockdep_assert_held(&fs_devices->device_list_mutex);
+
+	list_for_each_entry(device, &fs_devices->devices, dev_list) {
+		if (device->devid != BTRFS_DEV_REPLACE_DEVID)
+			continue;
+		if (device->devt == path_devt && !fs_devices->holding)
+			return false;
+		btrfs_err(NULL,
+"duplicate replace target device %s (%d:%d), already registered %s (%d:%d), scanned by %s (%d)",
+			  path, MAJOR(path_devt), MINOR(path_devt),
+			  btrfs_dev_name(device),
+			  MAJOR(device->devt), MINOR(device->devt),
+			  current->comm, task_pid_nr(current));
+		return true;
+	}
+	return false;
+}
+
+/*
  * Add new device to list of registered devices
  *
  * Returns:
@@ -837,6 +867,14 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 
 		mutex_lock(&fs_devices->device_list_mutex);
 		device = btrfs_find_device(fs_devices, &args);
+
+		if (!device && devid == BTRFS_DEV_REPLACE_DEVID &&
+		    !fs_devices->opened &&
+		    is_dup_replace_tgtdev(fs_devices, path, path_devt)) {
+			fs_devices->assembly_failed = true;
+			mutex_unlock(&fs_devices->device_list_mutex);
+			return ERR_PTR(-EEXIST);
+		}
 
 		if (found_transid > fs_devices->latest_generation) {
 			memcpy(fs_devices->fsid, disk_super->fsid,
@@ -1016,6 +1054,7 @@ static struct btrfs_fs_devices *clone_fs_devices(struct btrfs_fs_devices *orig)
 		return fs_devices;
 
 	fs_devices->total_devices = orig->total_devices;
+	fs_devices->assembly_failed = orig->assembly_failed;
 
 	list_for_each_entry(orig_dev, &orig->devices, dev_list) {
 		const char *dev_path = NULL;
@@ -1258,6 +1297,13 @@ static int open_fs_devices(struct btrfs_fs_devices *fs_devices,
 	struct btrfs_device *tmp_device;
 	s64 __maybe_unused value = 0;
 	int ret = 0;
+
+	if (fs_devices->assembly_failed) {
+		btrfs_err(NULL,
+	"fsid %pU failed device assembly, forget all its devices and rescan",
+			  fs_devices->fsid);
+		return -EUCLEAN;
+	}
 
 	list_for_each_entry_safe(device, tmp_device, &fs_devices->devices,
 				 dev_list) {
