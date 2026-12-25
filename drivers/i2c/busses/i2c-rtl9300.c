@@ -465,13 +465,43 @@ static int rtl9607_i2c_init(struct rtl9300_i2c *i2c)
 	return regmap_field_write(i2c->fields[F_EXT_SCK_5MS], 1);
 }
 
+static int rtl9300_i2c_add_adapter(struct rtl9300_i2c *i2c,
+				   struct rtl9300_i2c_chan *chan,
+				   struct device_node *node, u32 sda_num)
+{
+	const struct rtl9300_i2c_drv_data *drv_data = device_get_match_data(i2c->dev);
+	struct i2c_adapter *adap = &chan->adap;
+	struct device *dev = i2c->dev;
+	u32 clock_freq;
+	int ret;
+
+	ret = of_property_read_u32(node, "clock-frequency", &clock_freq);
+	if (ret)
+		clock_freq = I2C_MAX_STANDARD_MODE_FREQ;
+
+	chan->sda_num = sda_num;
+	chan->i2c = i2c;
+	drv_data->config_clock(clock_freq, chan);
+
+	adap->owner = THIS_MODULE;
+	adap->algo = &rtl9300_i2c_algo;
+	adap->quirks = &rtl9300_i2c_quirks;
+	adap->retries = 3;
+	adap->dev.parent = dev;
+	i2c_set_adapdata(adap, chan);
+	adap->dev.of_node = node;
+	snprintf(adap->name, sizeof(adap->name), "%s SDA%d\n", dev_name(dev), sda_num);
+
+	return devm_i2c_add_adapter(dev, adap);
+}
+
 static int rtl9300_i2c_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct rtl9300_i2c *i2c;
 	const struct rtl9300_i2c_drv_data *drv_data;
 	struct reg_field fields[F_NUM_FIELDS];
-	u32 clock_freq, scl_num, sda_num;
+	u32 scl_num, sda_num;
 	int ret, i = 0;
 
 	i2c = devm_kzalloc_obj(dev, *i2c);
@@ -529,35 +559,15 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	i = 0;
 	for_each_available_child_of_node_scoped(dev->of_node, child) {
 		struct rtl9300_i2c_chan *chan = &i2c->chans[i];
-		struct i2c_adapter *adap = &chan->adap;
 
 		ret = of_property_read_u32(child, "reg", &sda_num);
 		if (ret)
 			return ret;
 
-		ret = of_property_read_u32(child, "clock-frequency", &clock_freq);
-		if (ret)
-			clock_freq = I2C_MAX_STANDARD_MODE_FREQ;
-
-		chan->sda_num = sda_num;
-		chan->i2c = i2c;
-
-		drv_data->config_clock(clock_freq, chan);
-
-		adap = &i2c->chans[i].adap;
-		adap->owner = THIS_MODULE;
-		adap->algo = &rtl9300_i2c_algo;
-		adap->quirks = &rtl9300_i2c_quirks;
-		adap->retries = 3;
-		adap->dev.parent = dev;
-		i2c_set_adapdata(adap, chan);
-		adap->dev.of_node = child;
-		snprintf(adap->name, sizeof(adap->name), "%s SDA%d\n", dev_name(dev), sda_num);
-		i++;
-
-		ret = devm_i2c_add_adapter(dev, adap);
+		ret = rtl9300_i2c_add_adapter(i2c, chan, child, sda_num);
 		if (ret)
 			return ret;
+		i++;
 	}
 
 	return 0;
