@@ -265,8 +265,97 @@ KUNIT_ARRAY_PARAM(yuv_u16_to_argb_u16, yuv_u16_to_argb_u16_cases,
 		  vkms_format_test_yuv_u16_to_argb_u16_case_desc
 );
 
+struct packed_write_case {
+	const char *name;
+	void (*write)(u8 *out, const struct pixel_argb_u16 *in);
+	struct pixel_argb_u16 in;
+	u16 expected;
+	size_t width;
+};
+
+static const struct packed_write_case packed_write_cases[] = {
+	{ "RGB565/zero", argb_u16_to_RGB565,
+	  { .a = 0xffff, .r = 0, .g = 0, .b = 0 }, 0x0000, 2 },
+	{ "RGB565/max", argb_u16_to_RGB565,
+	  { .a = 0xffff, .r = 0xffff, .g = 0xffff, .b = 0xffff }, 0xffff, 2 },
+	{ "RGB565/midpoint", argb_u16_to_RGB565,	/* r=16, g=32, b=16 */
+	  { .a = 0xffff, .r = 0x8000, .g = 0x8000, .b = 0x8000 }, 0x8410, 2 },
+	{ "RGB565/below-step", argb_u16_to_RGB565,	/* r=0, g=0, b=0 */
+	  { .a = 0xffff, .r = 1057, .g = 0, .b = 0 }, 0x0000, 2 },
+	{ "RGB565/above-step", argb_u16_to_RGB565,	/* r=1, g=0, b=0 */
+	  { .a = 0xffff, .r = 1058, .g = 0, .b = 0 }, 0x0800, 2 },
+	{ "RGB565/distinct", argb_u16_to_RGB565,	/* r=31, g=32, b=0 */
+	  { .a = 0xffff, .r = 0xffff, .g = 0x8000, .b = 0 }, 0xfc00, 2 },
+	{ "BGR565/zero", argb_u16_to_BGR565,
+	  { .a = 0xffff, .r = 0, .g = 0, .b = 0 }, 0x0000, 2 },
+	{ "BGR565/max", argb_u16_to_BGR565,
+	  { .a = 0xffff, .r = 0xffff, .g = 0xffff, .b = 0xffff }, 0xffff, 2 },
+	{ "BGR565/midpoint", argb_u16_to_BGR565,	/* r=16, g=32, b=16 */
+	  { .a = 0xffff, .r = 0x8000, .g = 0x8000, .b = 0x8000 }, 0x8410, 2 },
+	{ "BGR565/below-step", argb_u16_to_BGR565,	/* r=0, g=0, b=0 */
+	  { .a = 0xffff, .r = 1057, .g = 0, .b = 0 }, 0x0000, 2 },
+	{ "BGR565/above-step", argb_u16_to_BGR565,	/* r=1, g=0, b=0 */
+	  { .a = 0xffff, .r = 1058, .g = 0, .b = 0 }, 0x0001, 2 },
+	{ "BGR565/distinct", argb_u16_to_BGR565,	/* r=31, g=32, b=0 */
+	  { .a = 0xffff, .r = 0xffff, .g = 0x8000, .b = 0 }, 0x041f, 2 },
+	{ "RGB332/zero", argb_u16_to_RGB332,
+	  { .a = 0xffff, .r = 0, .g = 0, .b = 0 }, 0x00, 1 },
+	{ "RGB332/max", argb_u16_to_RGB332,
+	  { .a = 0xffff, .r = 0xffff, .g = 0xffff, .b = 0xffff }, 0xff, 1 },
+	{ "RGB332/red-only", argb_u16_to_RGB332,
+	  { .a = 0xffff, .r = 0xffff, .g = 0, .b = 0 }, 0xe0, 1 },
+	{ "RGB332/green-only", argb_u16_to_RGB332,
+	  { .a = 0xffff, .r = 0, .g = 0xffff, .b = 0 }, 0x1c, 1 },
+	{ "RGB332/blue-only", argb_u16_to_RGB332,
+	  { .a = 0xffff, .r = 0, .g = 0, .b = 0xffff }, 0x03, 1 },
+	{ "RGB332/midpoint", argb_u16_to_RGB332,	/* r=4, g=4, b=2 */
+	  { .a = 0xffff, .r = 0x8000, .g = 0x8000, .b = 0x8000 }, 0x92, 1 },
+	{ "RGB332/steps-1", argb_u16_to_RGB332,	/* r=1, g=0, b=0 */
+	  { .a = 0xffff, .r = 4682, .g = 4681, .b = 10922 }, 0x20, 1 },
+	{ "RGB332/steps-2", argb_u16_to_RGB332,	/* r=0, g=1, b=1 */
+	  { .a = 0xffff, .r = 4681, .g = 4682, .b = 10923 }, 0x05, 1 },
+	{ "RGB332/round-trip", argb_u16_to_RGB332,	/* r=4, g=5, b=2 */
+	  { .a = 0xffff, .r = 37449, .g = 46811, .b = 43690 }, 0x96, 1 },
+	{ "RGB332/distinct", argb_u16_to_RGB332,	/* r=7, g=4, b=0 */
+	  { .a = 0xffff, .r = 0xffff, .g = 0x8000, .b = 0 }, 0xf0, 1 },
+	{ "BGR233/zero", argb_u16_to_BGR233,
+	  { .a = 0xffff, .r = 0, .g = 0, .b = 0 }, 0x00, 1 },
+	{ "BGR233/max", argb_u16_to_BGR233,
+	  { .a = 0xffff, .r = 0xffff, .g = 0xffff, .b = 0xffff }, 0xff, 1 },
+	{ "BGR233/red-only", argb_u16_to_BGR233,
+	  { .a = 0xffff, .r = 0xffff, .g = 0, .b = 0 }, 0x07, 1 },
+	{ "BGR233/green-only", argb_u16_to_BGR233,
+	  { .a = 0xffff, .r = 0, .g = 0xffff, .b = 0 }, 0x38, 1 },
+	{ "BGR233/blue-only", argb_u16_to_BGR233,
+	  { .a = 0xffff, .r = 0, .g = 0, .b = 0xffff }, 0xc0, 1 },
+	{ "BGR233/midpoint", argb_u16_to_BGR233,	/* r=4, g=4, b=2 */
+	  { .a = 0xffff, .r = 0x8000, .g = 0x8000, .b = 0x8000 }, 0xa4, 1 },
+	{ "BGR233/steps-1", argb_u16_to_BGR233,	/* r=1, g=0, b=0 */
+	  { .a = 0xffff, .r = 4682, .g = 4681, .b = 10922 }, 0x01, 1 },
+	{ "BGR233/steps-2", argb_u16_to_BGR233,	/* r=0, g=1, b=1 */
+	  { .a = 0xffff, .r = 4681, .g = 4682, .b = 10923 }, 0x48, 1 },
+	{ "BGR233/round-trip", argb_u16_to_BGR233,	/* r=4, g=5, b=2 */
+	  { .a = 0xffff, .r = 37449, .g = 46811, .b = 43690 }, 0xac, 1 },
+	{ "BGR233/distinct", argb_u16_to_BGR233,	/* r=7, g=4, b=0 */
+	  { .a = 0xffff, .r = 0xffff, .g = 0x8000, .b = 0 }, 0x27, 1 },
+};
+
+KUNIT_ARRAY_PARAM_DESC(packed_write, packed_write_cases, name);
+
+static void vkms_format_test_argb_u16_to_packed(struct kunit *test)
+{
+	const struct packed_write_case *c = test->param_value;
+	__le16 expected = cpu_to_le16(c->expected);
+	u8 out[2] = {};
+
+	c->write(out, &c->in);
+
+	KUNIT_EXPECT_MEMEQ(test, out, &expected, c->width);
+}
+
 static struct kunit_case vkms_format_test_cases[] = {
 	KUNIT_CASE_PARAM(vkms_format_test_yuv_u16_to_argb_u16, yuv_u16_to_argb_u16_gen_params),
+	KUNIT_CASE_PARAM(vkms_format_test_argb_u16_to_packed, packed_write_gen_params),
 	{}
 };
 
