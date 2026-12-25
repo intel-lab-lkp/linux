@@ -152,23 +152,37 @@ static void __sched __rwbase_read_unlock(struct rwbase_rt *rwb,
 {
 	struct rt_mutex_base *rtm = &rwb->rtmutex;
 	struct task_struct *owner;
-	DEFINE_RT_WAKE_Q(wqh);
 
-	raw_spin_lock_irq(&rtm->wait_lock);
 	/*
-	 * Wake the writer, i.e. the rtmutex owner. It might release the
-	 * rtmutex concurrently in the fast path (due to a signal), but to
-	 * clean up rwb->readers it needs to acquire rtm->wait_lock. The
-	 * worst case which can happen is a spurious wakeup.
+	 * Wake the writer which waits for the readers to leave, i.e. the
+	 * rtmutex owner. rtm->wait_lock is not required for that:
+	 *
+	 *  - The writer became the rtmutex owner before it removed
+	 *    READER_BIAS with release semantics, which pairs with the fully
+	 *    ordered atomic_dec_and_test() of the last reader. So the owner
+	 *    is visible here.
+	 *
+	 *  - The writer sets its task state before it rechecks rwb->readers,
+	 *    either with a full barrier (rwsem) or under its pi_lock, which
+	 *    the wakeup acquires (rwlock). So the wakeup cannot be lost.
+	 *
+	 * The writer might give up due to a signal and release the rtmutex
+	 * concurrently. The owner can then be NULL or an unrelated task which
+	 * acquired the rtmutex afterwards, and that task might even exit. Its
+	 * task_struct cannot be freed before an RCU grace period, which the
+	 * disabled preemption prevents. The worst case which can happen is a
+	 * spurious wakeup.
+	 *
+	 * Disabling preemption rather than using rcu_read_lock() lets a woken
+	 * up writer with a higher priority preempt a rwsem reader in
+	 * preempt_enable() and not inside of an RCU read side critical
+	 * section. rwlock readers are inside of one anyway.
 	 */
+	preempt_disable();
 	owner = rt_mutex_owner(rtm);
 	if (owner)
-		rt_mutex_wake_q_add_task(&wqh, owner, state);
-
-	/* Pairs with the preempt_enable in rt_mutex_wake_up_q() */
-	preempt_disable();
-	raw_spin_unlock_irq(&rtm->wait_lock);
-	rt_mutex_wake_up_q(&wqh);
+		wake_up_state(owner, state);
+	preempt_enable();
 }
 
 static __always_inline void rwbase_read_unlock(struct rwbase_rt *rwb,
@@ -251,8 +265,12 @@ static int __sched rwbase_write_lock(struct rwbase_rt *rwb,
 	if (rwbase_rtmutex_lock_state(rtm, state))
 		return -EINTR;
 
-	/* Force readers into slow path */
-	atomic_sub(READER_BIAS, &rwb->readers);
+	/*
+	 * Force readers into slow path. _release() orders the store of the
+	 * rtmutex owner before the subtraction, so the last reader can look
+	 * up the owner locklessly in __rwbase_read_unlock().
+	 */
+	(void)atomic_fetch_sub_release(READER_BIAS, &rwb->readers);
 
 	rwbase_pre_schedule();
 
