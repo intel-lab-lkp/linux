@@ -1167,12 +1167,11 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 	bool is_owner, owner_rights = false;
 	bool maximal = *pdaccess & FILE_MAXIMAL_ACCESS_LE;
 	/*
-	 * MAXIMUM_ALLOWED requests that are not strict match every session
-	 * against Authenticated Users. Strict ones match SIDs as explicit
-	 * requests do.
+	 * Strict MAXIMUM_ALLOWED requests match SIDs as explicit requests
+	 * do. Authenticated Users matches only authenticated sessions, also
+	 * for MAXIMUM_ALLOWED.
 	 */
 	bool open_max = maximal && !strict;
-	bool authusers = authenticated || open_max;
 	vfsuid_t vfsuid;
 
 	ksmbd_debug(SMB, "check permission using windows acl\n");
@@ -1258,7 +1257,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 		     (!open_max ||
 		      compare_sids(&sid_unix_NFS_mode, ace->sid)) &&
 		     !smb_sid_equal(&sid_everyone, ace->sid) &&
-		     (!authusers ||
+		     (!authenticated ||
 		      !smb_sid_equal(&sid_authusers, ace->sid)) &&
 		     !smb_sid_is_owner_rights(ace->sid) &&
 		     !member))
@@ -1339,7 +1338,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 		    !(ace->flags & INHERIT_ONLY_ACE))
 			or_ace = true;
 		if (smb_sid_equal(&sid_everyone, ace->sid) ||
-		    (authusers &&
+		    (authenticated &&
 		     smb_sid_equal(&sid_authusers, ace->sid)))
 			others_ace = ace;
 		if (smb_sid_equal(&sid_authusers, ace->sid))
