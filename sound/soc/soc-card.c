@@ -924,7 +924,7 @@ static void snd_soc_remove_device_links(struct snd_soc_card *card)
 void snd_soc_card_unbind(struct snd_soc_card *card, bool reuse)
 {
 	if (snd_soc_card_is_instantiated(card)) {
-		card->instantiated = false;
+		WRITE_ONCE(card->instantiated, false);
 
 		snd_soc_remove_device_links(card);
 
@@ -1098,7 +1098,7 @@ static int snd_soc_card_bind(struct snd_soc_card *card)
 		goto probe_end;
 	}
 
-	card->instantiated = 1;
+	WRITE_ONCE(card->instantiated, true);
 	snd_soc_dapm_mark_endpoints_dirty(card);
 	snd_soc_dapm_sync(dapm);
 
@@ -1221,7 +1221,7 @@ void snd_soc_card_dpcm_mutex_assert_held(struct snd_soc_card *card)
 
 int snd_soc_card_is_instantiated(struct snd_soc_card *card)
 {
-	return card && card->instantiated;
+	return card && READ_ONCE(card->instantiated);
 }
 EXPORT_SYMBOL_GPL(snd_soc_card_is_instantiated);
 
@@ -1299,7 +1299,7 @@ int snd_soc_register_card(struct snd_soc_card *card)
 	INIT_LIST_HEAD(&card->unbound_list);
 	INIT_LIST_HEAD(&card->rtd_list_head);
 
-	card->instantiated = 0;
+	WRITE_ONCE(card->instantiated, false);
 	mutex_init(&card->mutex);
 	mutex_init(&card->dapm_mutex);
 	mutex_init(&card->pcm_mutex);

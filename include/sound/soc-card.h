@@ -91,6 +91,32 @@ void snd_soc_card_dapm_mutex_unlock(struct snd_soc_card *card);
 void snd_soc_card_dapm_mutex_assert_held(struct snd_soc_card *card);
 
 int snd_soc_card_is_instantiated(struct snd_soc_card *card);
+
+/**
+ * snd_soc_card_bind_ready - check whether a card has finished binding
+ * @card: card whose registration started asynchronous work
+ *
+ * The card is instantiated before the final DAPM sync. Bind holds the
+ * card mutex through that sync and the subsequent pinctrl setup. Never
+ * wait for it here, as disconnect may need a lock held by the caller.
+ *
+ * The caller must protect the card lifetime and serialize with disconnect.
+ * Cache success only for the current registration.
+ *
+ * Return: false if the card is not instantiated or its mutex is busy.
+ */
+static inline bool snd_soc_card_bind_ready(struct snd_soc_card *card)
+{
+	if (!snd_soc_card_is_instantiated(card))
+		return false;
+
+	if (!mutex_trylock(&card->mutex))
+		return false;
+	mutex_unlock(&card->mutex);
+
+	return true;
+}
+
 struct snd_soc_dapm_context *snd_soc_card_to_dapm(struct snd_soc_card *card);
 void *snd_soc_card_to_priv(struct snd_soc_card *card);
 void snd_soc_card_set_priv(struct snd_soc_card *card, void *data);
