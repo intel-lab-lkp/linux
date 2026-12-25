@@ -19,6 +19,7 @@
 #include <net/gro.h>
 #include <net/gso.h>
 #include <net/ip.h>
+#include <net/ip_tunnels.h>
 #include <net/xfrm.h>
 #include <net/esp.h>
 #include <linux/scatterlist.h>
@@ -218,6 +219,10 @@ static struct sk_buff *esp4_gso_segment(struct sk_buff *skb,
 		return ERR_PTR(-EINVAL);
 
 	if (!(skb_shinfo(skb)->gso_type & SKB_GSO_ESP))
+		return ERR_PTR(-EINVAL);
+
+	/* The inner protocol can be ESP again. */
+	if (unlikely(gso_recursion_inc_test(skb, IP_TUNNEL_RECURSION_LIMIT)))
 		return ERR_PTR(-EINVAL);
 
 	sp = skb_sec_path(skb);
