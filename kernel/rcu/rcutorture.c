@@ -2614,7 +2614,7 @@ static int rcu_torture_updown_init(void)
 	struct torture_random_state *rand = &rcu_torture_updown_rand;
 	int ret;
 
-	if (n_up_down < 0)
+	if (n_up_down <= 0)
 		return 0;
 	if (!srcu_torture_have_up_down()) {
 		VERBOSE_TOROUT_STRING("rcu_torture_updown_init: Disabling up/down reader tests due to lack of primitives");
