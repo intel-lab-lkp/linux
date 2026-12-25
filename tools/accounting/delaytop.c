@@ -210,6 +210,7 @@ static int sort_selected;
 /* Netlink socket variables */
 static int nl_sd = -1;
 static int family_id;
+static pid_t self_pid;
 
 /* Set terminal to non-canonical mode for q-to-quit */
 static struct termios orig_termios;
@@ -473,9 +474,8 @@ static int create_nl_socket(void)
 }
 
 /* Send a command via netlink */
-static int send_cmd(int sd, __u16 nlmsg_type, __u32 nlmsg_pid,
-			 __u8 genl_cmd, __u16 nla_type,
-			 void *nla_data, int nla_len)
+static int send_cmd(int sd, __u16 nlmsg_type, __u8 genl_cmd,
+		    __u16 nla_type, void *nla_data, int nla_len)
 {
 	struct sockaddr_nl nladdr;
 	struct nlattr *na;
@@ -492,7 +492,7 @@ static int send_cmd(int sd, __u16 nlmsg_type, __u32 nlmsg_pid,
 	msg.n.nlmsg_type = nlmsg_type;
 	msg.n.nlmsg_flags = NLM_F_REQUEST;
 	msg.n.nlmsg_seq = 0;
-	msg.n.nlmsg_pid = nlmsg_pid;
+	msg.n.nlmsg_pid = self_pid;
 	msg.g.cmd = genl_cmd;
 	msg.g.version = 0x1;
 	na = (struct nlattr *) GENLMSG_DATA(&msg);
@@ -532,9 +532,9 @@ static int get_family_id(int sd)
 
 	strncpy(name, TASKSTATS_GENL_NAME, sizeof(name) - 1);
 	name[sizeof(name) - 1] = '\0';
-	rc = send_cmd(sd, GENL_ID_CTRL, getpid(), CTRL_CMD_GETFAMILY,
-			CTRL_ATTR_FAMILY_NAME, (void *)name,
-			strlen(TASKSTATS_GENL_NAME)+1);
+	rc = send_cmd(sd, GENL_ID_CTRL, CTRL_CMD_GETFAMILY,
+		      CTRL_ATTR_FAMILY_NAME, (void *)name,
+		      strlen(TASKSTATS_GENL_NAME) + 1);
 	if (rc < 0) {
 		fprintf(stderr, "Failed to send cmd for family id\n");
 		return 0;
@@ -738,8 +738,8 @@ static bool fetch_and_fill_task_info(int pid)
 	int rc;
 
 	/* Send request for task stats */
-	if (send_cmd(nl_sd, family_id, getpid(), TASKSTATS_CMD_GET,
-				 TASKSTATS_CMD_ATTR_PID, &pid, sizeof(pid)) < 0) {
+	if (send_cmd(nl_sd, family_id, TASKSTATS_CMD_GET,
+		     TASKSTATS_CMD_ATTR_PID, &pid, sizeof(pid)) < 0) {
 		fprintf(stderr, "Failed to send request for task stats\n");
 		return false;
 	}
@@ -1064,8 +1064,8 @@ static void get_container_stats(void)
 	}
 
 	/* Send request for container stats */
-	if (send_cmd(nl_sd, family_id, getpid(), CGROUPSTATS_CMD_GET,
-				CGROUPSTATS_CMD_ATTR_FD, &cfd, sizeof(__u32)) < 0) {
+	if (send_cmd(nl_sd, family_id, CGROUPSTATS_CMD_GET,
+		     CGROUPSTATS_CMD_ATTR_FD, &cfd, sizeof(__u32)) < 0) {
 		fprintf(stderr, "Failed to send request for container stats\n");
 		close(cfd);
 		return;
@@ -1343,6 +1343,7 @@ int main(int argc, char **argv)
 	remaining = cfg.output_one_time ? 1 : cfg.iterations;
 
 	/* Setup netlink socket */
+	self_pid = getpid();
 	nl_sd = create_nl_socket();
 	if (nl_sd < 0) {
 		fprintf(stderr, "Error creating netlink socket\n");
