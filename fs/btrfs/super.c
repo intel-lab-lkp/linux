@@ -2302,8 +2302,11 @@ static long btrfs_control_ioctl(struct file *file, unsigned int cmd,
 			ret = PTR_ERR_OR_ZERO(device);
 			break;
 		}
-		ret = !(device->fs_devices->num_devices ==
-			device->fs_devices->total_devices);
+		if (device->fs_devices->assembly_failed)
+			ret = -EUCLEAN;
+		else
+			ret = !(device->fs_devices->num_devices ==
+				device->fs_devices->total_devices);
 		mutex_unlock(&uuid_mutex);
 		break;
 	case BTRFS_IOC_GET_SUPPORTED_FEATURES:
