@@ -1136,11 +1136,6 @@ static int aqr111_get_features(struct phy_device *phydev)
 
 static int aqr113c_get_features(struct phy_device *phydev)
 {
-	/* The PHY can be found via Clause 22, in which case MDIO_DEVS1/2
-	 * haven't been read. Set the MMDs needed to read the abilities.
-	 */
-	phydev->c45_ids.mmds_present |= MDIO_DEVS_PMAPMD | MDIO_DEVS_AN;
-
 	linkmode_set_bit(ETHTOOL_LINK_MODE_TP_BIT, phydev->supported);
 
 	return genphy_c45_pma_read_abilities(phydev);
@@ -1481,6 +1476,7 @@ static struct phy_driver aqr_driver[] = {
 {
 	PHY_ID_MATCH_MODEL(PHY_ID_AQR113C),
 	.name           = "Aquantia AQR113C",
+	.flags          = PHY_HAS_C45_REGS,
 	.probe          = aqr107_probe,
 	.get_rate_matching = aqr_gen2_get_rate_matching,
 	.config_init    = aqr_gen4_config_init,
