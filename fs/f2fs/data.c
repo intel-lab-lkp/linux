@@ -5208,7 +5208,7 @@ void f2fs_write_failed(struct inode *inode, loff_t to)
 
 	/* In the fs-verity case, f2fs_end_enable_verity() does the truncate */
 	if (to > i_size && !f2fs_verity_in_progress(inode)) {
-		f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+		f2fs_lock_remove_blocks(inode);
 		filemap_invalidate_lock(inode->i_mapping);
 
 		truncate_pagecache(inode, i_size);
@@ -5220,7 +5220,7 @@ void f2fs_write_failed(struct inode *inode, loff_t to)
 			f2fs_truncate_blocks(inode, i_size, true);
 
 		filemap_invalidate_unlock(inode->i_mapping);
-		f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+		f2fs_unlock_remove_blocks(inode);
 	}
 }
 
@@ -6176,7 +6176,7 @@ static int f2fs_migrate_blocks(struct inode *inode, block_t start_blk,
 		return 0;
 	end_sec = end_blk / blk_per_sec;
 
-	f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	f2fs_lock_remove_blocks(inode);
 	filemap_invalidate_lock(inode->i_mapping);
 
 	set_inode_flag(inode, FI_ALIGNED_WRITE);
@@ -6230,7 +6230,7 @@ done:
 	clear_inode_flag(inode, FI_ALIGNED_WRITE);
 
 	filemap_invalidate_unlock(inode->i_mapping);
-	f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	f2fs_unlock_remove_blocks(inode);
 
 	return ret;
 }

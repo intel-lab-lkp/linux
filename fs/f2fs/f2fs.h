@@ -3807,6 +3807,25 @@ static inline int f2fs_has_extra_attr(struct inode *inode)
 	return is_inode_flag_set(inode, FI_EXTRA_ATTR);
 }
 
+/*
+ * Blocks must not be freed or moved while direct I/O is using them.  Direct
+ * writes start under the inode lock, which the callers of this hold, but direct
+ * reads only take i_gc_rwsem[READ].  Take it, too, so that none can start after
+ * inode_dio_wait().
+ */
+static inline void f2fs_lock_remove_blocks(struct inode *inode)
+{
+	f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[READ]);
+	inode_dio_wait(inode);
+}
+
+static inline void f2fs_unlock_remove_blocks(struct inode *inode)
+{
+	f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[READ]);
+	f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+}
+
 static inline int f2fs_has_inline_xattr(struct inode *inode)
 {
 	return is_inode_flag_set(inode, FI_INLINE_XATTR);

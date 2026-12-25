@@ -1336,14 +1336,11 @@ int f2fs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 				return err;
 		}
 
-		/*
-		 * wait for inflight dio, blocks should be removed after
-		 * IO completion.
-		 */
-		if (attr->ia_size < old_size)
-			inode_dio_wait(inode);
-
-		f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
+		/* the same size removes blocks past the end of the file */
+		if (attr->ia_size <= old_size)
+			f2fs_lock_remove_blocks(inode);
+		else
+			f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
 		filemap_invalidate_lock(inode->i_mapping);
 
 		if (attr->ia_size > old_size) {
@@ -1367,7 +1364,10 @@ int f2fs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		 */
 err_out:
 		filemap_invalidate_unlock(inode->i_mapping);
-		f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
+		if (attr->ia_size <= old_size)
+			f2fs_unlock_remove_blocks(inode);
+		else
+			f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
 		if (err)
 			return err;
 
@@ -1565,7 +1565,7 @@ static int f2fs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
 			byte_start = F2FS_BLK_TO_BYTES(sbi, blk_start);
 			byte_end = F2FS_BLK_TO_BYTES(sbi, blk_end);
 
-			f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+			f2fs_lock_remove_blocks(inode);
 			filemap_invalidate_lock(inode->i_mapping);
 
 			f2fs_truncate_pagecache_range(inode, byte_start, byte_end);
@@ -1575,7 +1575,7 @@ static int f2fs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
 			f2fs_unlock_op(sbi, &lc);
 
 			filemap_invalidate_unlock(inode->i_mapping);
-			f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+			f2fs_unlock_remove_blocks(inode);
 		}
 	}
 
@@ -1897,7 +1897,7 @@ static int f2fs_collapse_range(struct inode *inode, loff_t offset, loff_t len)
 	 * then, it holds the old data of the source blocks, which neither
 	 * page_mkwrite nor GC may write back.
 	 */
-	f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	f2fs_lock_remove_blocks(inode);
 	filemap_invalidate_lock(inode->i_mapping);
 
 	ret = f2fs_do_collapse(inode, offset, len);
@@ -1917,7 +1917,7 @@ static int f2fs_collapse_range(struct inode *inode, loff_t offset, loff_t len)
 		f2fs_i_size_write(inode, new_size);
 out_unlock:
 	filemap_invalidate_unlock(inode->i_mapping);
-	f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	f2fs_unlock_remove_blocks(inode);
 	return ret;
 }
 
@@ -2038,7 +2038,7 @@ static int f2fs_zero_range(struct inode *inode, loff_t offset, loff_t len,
 			unsigned int end_offset;
 			pgoff_t end;
 
-			f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+			f2fs_lock_remove_blocks(inode);
 			filemap_invalidate_lock(mapping);
 
 			f2fs_truncate_pagecache_range(inode,
@@ -2052,7 +2052,7 @@ static int f2fs_zero_range(struct inode *inode, loff_t offset, loff_t len,
 			if (ret) {
 				f2fs_unlock_op(sbi, &lc);
 				filemap_invalidate_unlock(mapping);
-				f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+				f2fs_unlock_remove_blocks(inode);
 				goto out;
 			}
 
@@ -2064,7 +2064,7 @@ static int f2fs_zero_range(struct inode *inode, loff_t offset, loff_t len,
 
 			f2fs_unlock_op(sbi, &lc);
 			filemap_invalidate_unlock(mapping);
-			f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+			f2fs_unlock_remove_blocks(inode);
 
 			f2fs_balance_fs(sbi, dn.node_changed);
 
@@ -2126,20 +2126,18 @@ static int f2fs_insert_range(struct inode *inode, loff_t offset, loff_t len)
 
 	f2fs_balance_fs(sbi, true);
 
-	filemap_invalidate_lock(mapping);
-	ret = f2fs_truncate_blocks(inode, i_size_read(inode), true);
-	filemap_invalidate_unlock(mapping);
-	if (ret)
-		return ret;
-
 	blk_start = F2FS_BYTES_TO_BLK(sbi, offset);
 	blk_end = F2FS_BYTES_TO_BLK(sbi, offset + len);
 	delta = blk_end - blk_start;
 	idx = F2FS_BLK_ALIGN(sbi, i_size_read(inode));
 
 	/* avoid gc operation during block exchange */
-	f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	f2fs_lock_remove_blocks(inode);
 	filemap_invalidate_lock(mapping);
+
+	ret = f2fs_truncate_blocks(inode, i_size_read(inode), true);
+	if (ret)
+		goto out_unlock;
 
 	/*
 	 * Write back under invalidate_lock, which blocks page_mkwrite, so
@@ -2187,7 +2185,7 @@ static int f2fs_insert_range(struct inode *inode, loff_t offset, loff_t len)
 		f2fs_i_size_write(inode, new_size);
 out_unlock:
 	filemap_invalidate_unlock(mapping);
-	f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	f2fs_unlock_remove_blocks(inode);
 	return ret;
 }
 
@@ -2669,8 +2667,7 @@ static int f2fs_ioc_start_atomic_write(struct file *filp, bool truncate)
 	if (ret)
 		goto out;
 
-	f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
-	f2fs_down_write(&fi->i_gc_rwsem[READ]);
+	f2fs_lock_remove_blocks(inode);
 	/* serialize with f2fs_vm_page_mkwrite(), see the comment there */
 	filemap_invalidate_lock(inode->i_mapping);
 
@@ -2729,8 +2726,7 @@ static int f2fs_ioc_start_atomic_write(struct file *filp, bool truncate)
 
 out_unlock:
 	filemap_invalidate_unlock(inode->i_mapping);
-	f2fs_up_write(&fi->i_gc_rwsem[READ]);
-	f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
+	f2fs_unlock_remove_blocks(inode);
 	if (ret)
 		goto out;
 
@@ -3329,6 +3325,7 @@ static int f2fs_defragment_range(struct f2fs_sb_info *sbi,
 	f2fs_balance_fs(sbi, true);
 
 	inode_lock(inode);
+	f2fs_lock_remove_blocks(inode);
 	pg_start = F2FS_BYTES_TO_BLK(sbi, range->start);
 	pg_end = min_t(pgoff_t,
 				F2FS_BYTES_TO_BLK(sbi, range->start + range->len),
@@ -3472,6 +3469,7 @@ clear_out:
 out:
 	clear_inode_flag(inode, FI_OPU_WRITE);
 unlock_out:
+	f2fs_unlock_remove_blocks(inode);
 	inode_unlock(inode);
 	if (!err) {
 		range->len = F2FS_BLK_TO_BYTES(sbi, total);
@@ -3630,11 +3628,16 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 
 	f2fs_balance_fs(sbi, true);
 
-	f2fs_down_write(&F2FS_I(src)->i_gc_rwsem[WRITE]);
+	f2fs_lock_remove_blocks(src);
 	if (src != dst) {
 		ret = -EBUSY;
 		if (!f2fs_down_write_trylock(&F2FS_I(dst)->i_gc_rwsem[WRITE]))
 			goto out_src;
+		if (!f2fs_down_write_trylock(&F2FS_I(dst)->i_gc_rwsem[READ])) {
+			f2fs_up_write(&F2FS_I(dst)->i_gc_rwsem[WRITE]);
+			goto out_src;
+		}
+		inode_dio_wait(dst);
 	}
 
 	/*
@@ -3709,9 +3712,9 @@ out_inval:
 	filemap_invalidate_unlock_two(src->i_mapping, dst->i_mapping);
 
 	if (src != dst)
-		f2fs_up_write(&F2FS_I(dst)->i_gc_rwsem[WRITE]);
+		f2fs_unlock_remove_blocks(dst);
 out_src:
-	f2fs_up_write(&F2FS_I(src)->i_gc_rwsem[WRITE]);
+	f2fs_unlock_remove_blocks(src);
 	if (ret)
 		goto out_unlock;
 
@@ -6184,12 +6187,12 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 	/* Don't leave any preallocated blocks around past i_size. */
 	if (preallocated && i_size_read(inode) < target_size) {
-		f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+		f2fs_lock_remove_blocks(inode);
 		filemap_invalidate_lock(inode->i_mapping);
 		if (!f2fs_truncate(inode))
 			file_dont_truncate(inode);
 		filemap_invalidate_unlock(inode->i_mapping);
-		f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+		f2fs_unlock_remove_blocks(inode);
 	} else {
 		file_dont_truncate(inode);
 	}
