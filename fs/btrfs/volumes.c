@@ -788,15 +788,13 @@ static bool should_rename_device(const struct btrfs_device *dev)
  */
 static noinline struct btrfs_device *device_list_add(const char *path,
 			   struct btrfs_super_block *disk_super,
-			   bool *new_device_added)
+			   dev_t path_devt, bool *new_device_added)
 {
 	struct btrfs_device *device;
 	struct btrfs_fs_devices *fs_devices = NULL;
 	const char *name;
 	u64 found_transid = btrfs_super_generation(disk_super);
 	u64 devid = btrfs_stack_device_id(&disk_super->dev_item);
-	dev_t path_devt;
-	int ret;
 	bool same_fsid_diff_dev = false;
 	bool has_metadata_uuid = (btrfs_super_incompat_flags(disk_super) &
 		BTRFS_FEATURE_INCOMPAT_METADATA_UUID);
@@ -806,13 +804,6 @@ static noinline struct btrfs_device *device_list_add(const char *path,
 "device %s has incomplete metadata_uuid change, please use btrfstune to complete",
 			  path);
 		return ERR_PTR(-EAGAIN);
-	}
-
-	ret = lookup_bdev(path, &path_devt);
-	if (ret) {
-		btrfs_err(NULL, "failed to lookup block device for path %s: %d",
-			  path, ret);
-		return ERR_PTR(ret);
 	}
 
 	fs_devices = find_fsid_by_device(disk_super, path_devt, &same_fsid_diff_dev);
@@ -1518,7 +1509,7 @@ struct btrfs_device *btrfs_scan_one_device(const char *path,
 		goto free_disk_super;
 	}
 
-	device = device_list_add(path, disk_super, &new_device_added);
+	device = device_list_add(path, disk_super, devt, &new_device_added);
 	if (!IS_ERR(device) && new_device_added)
 		btrfs_free_stale_devices(device->devt, device);
 
