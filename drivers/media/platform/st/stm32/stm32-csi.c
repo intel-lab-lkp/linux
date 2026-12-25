@@ -1065,17 +1065,6 @@ err_cleanup:
 	return ret;
 }
 
-static void stm32_csi_remove(struct platform_device *pdev)
-{
-	struct stm32_csi_dev *csidev = platform_get_drvdata(pdev);
-
-	v4l2_async_nf_unregister(&csidev->notifier);
-	v4l2_async_nf_cleanup(&csidev->notifier);
-	v4l2_async_unregister_subdev(&csidev->sd);
-
-	pm_runtime_disable(&pdev->dev);
-}
-
 static int stm32_csi_runtime_suspend(struct device *dev)
 {
 	struct stm32_csi_dev *csidev = dev_get_drvdata(dev);
@@ -1127,6 +1116,17 @@ static const struct dev_pm_ops stm32_csi_pm_ops = {
 	RUNTIME_PM_OPS(stm32_csi_runtime_suspend,
 		       stm32_csi_runtime_resume, NULL)
 };
+
+static void stm32_csi_remove(struct platform_device *pdev)
+{
+	struct stm32_csi_dev *csidev = platform_get_drvdata(pdev);
+
+	v4l2_async_nf_unregister(&csidev->notifier);
+	v4l2_async_nf_cleanup(&csidev->notifier);
+	v4l2_async_unregister_subdev(&csidev->sd);
+
+	pm_runtime_disable(&pdev->dev);
+}
 
 static struct platform_driver stm32_csi_driver = {
 	.driver	= {
