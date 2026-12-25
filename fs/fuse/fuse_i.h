@@ -350,6 +350,9 @@ struct fuse_file {
 
 	/** @flock: Has flock been performed on this file? */
 	bool flock:1;
+
+	/** @ofd_lock: Has an OFD lock been taken on this file? */
+	bool ofd_lock;
 };
 
 struct fuse_release_args {

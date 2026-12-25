@@ -358,6 +358,63 @@ static void fuse_prepare_release(struct fuse_inode *fi, struct fuse_file *ff,
 	ra->inode = sync ? NULL : igrab(&fi->inode);
 }
 
+static u64 fuse_scramble_id(struct fuse_conn *fc, u64 v);
+
+/*
+ * Unlike the struct file address, ff->kh is never reused.  Bit 62 set with
+ * bit 63 clear keeps it apart from pointer based owners.
+ */
+static u64 fuse_ofd_owner_id(struct fuse_file *ff)
+{
+	return fuse_scramble_id(ff->fm->fc, BIT_ULL(62) | ff->kh);
+}
+
+struct fuse_unlock_args {
+	struct fuse_args args;
+	struct fuse_lk_in inarg;
+	struct fuse_file *ff;
+};
+
+static void fuse_unlock_end(struct fuse_args *args, int error)
+{
+	struct fuse_unlock_args *ua = container_of(args, typeof(*ua), args);
+
+	fuse_file_put(ua->ff, false);
+	kfree(ua);
+}
+
+/* The reference on @ff delays RELEASE until the unlock is done. */
+static int fuse_unlock_ofd(struct fuse_file *ff, bool sync)
+{
+	struct fuse_unlock_args *ua;
+	int err = 0;
+
+	ua = kzalloc_obj(*ua, GFP_KERNEL | __GFP_NOFAIL);
+	ua->ff = fuse_file_get(ff);
+	ua->inarg.fh = ff->fh;
+	ua->inarg.owner = fuse_ofd_owner_id(ff);
+	ua->inarg.lk.type = F_UNLCK;
+	ua->inarg.lk.end = OFFSET_MAX;
+	ua->args.opcode = FUSE_SETLK;
+	ua->args.nodeid = ff->nodeid;
+	ua->args.in_numargs = 1;
+	ua->args.in_args[0].size = sizeof(ua->inarg);
+	ua->args.in_args[0].value = &ua->inarg;
+	ua->args.force = true;
+	ua->args.nocreds = true;
+
+	if (sync) {
+		err = fuse_simple_request(ff->fm, &ua->args);
+		fuse_unlock_end(&ua->args, err);
+	} else {
+		ua->args.end = fuse_unlock_end;
+		if (fuse_simple_background(ff->fm, &ua->args,
+					   GFP_KERNEL | __GFP_NOFAIL))
+			fuse_unlock_end(&ua->args, -ENOTCONN);
+	}
+	return err;
+}
+
 void fuse_file_release(struct inode *inode, struct fuse_file *ff,
 		       unsigned int open_flags, fl_owner_t id, bool isdir)
 {
@@ -371,6 +428,9 @@ void fuse_file_release(struct inode *inode, struct fuse_file *ff,
 		ra->inarg.release_flags |= FUSE_RELEASE_FLOCK_UNLOCK;
 		ra->inarg.lock_owner = fuse_lock_owner_id(ff->fm->fc, id);
 	}
+
+	if (ff->ofd_lock)
+		fuse_unlock_ofd(ff, ff->fm->fc->auto_submounts);
 
 	/*
 	 * Normally this will send the RELEASE request, however if
@@ -432,10 +492,9 @@ EXPORT_SYMBOL_GPL(fuse_sync_release);
  * Scramble the ID space with XTEA, so that the value of the files_struct
  * pointer is not exposed to userspace.
  */
-u64 fuse_lock_owner_id(struct fuse_conn *fc, fl_owner_t id)
+static u64 fuse_scramble_id(struct fuse_conn *fc, u64 v)
 {
 	u32 *k = fc->scramble_key;
-	u64 v = (unsigned long) id;
 	u32 v0 = v;
 	u32 v1 = v >> 32;
 	u32 sum = 0;
@@ -448,6 +507,11 @@ u64 fuse_lock_owner_id(struct fuse_conn *fc, fl_owner_t id)
 	}
 
 	return (u64) v0 + ((u64) v1 << 32);
+}
+
+u64 fuse_lock_owner_id(struct fuse_conn *fc, fl_owner_t id)
+{
+	return fuse_scramble_id(fc, (unsigned long)id);
 }
 
 struct fuse_writepage_args {
@@ -472,7 +536,7 @@ static void fuse_sync_writes(struct inode *inode)
 	fuse_release_nowrite(inode);
 }
 
-static int fuse_flush(struct file *file, fl_owner_t id)
+static int fuse_do_flush(struct file *file, fl_owner_t id)
 {
 	struct inode *inode = file_inode(file);
 	struct fuse_mount *fm = get_fuse_mount(inode);
@@ -522,6 +586,24 @@ inval_attr_out:
 	 */
 	if (!err && fm->fc->writeback_cache)
 		fuse_invalidate_attr_mask(inode, STATX_BLOCKS);
+	return err;
+}
+
+static int fuse_flush(struct file *file, fl_owner_t id)
+{
+	struct fuse_file *ff = file->private_data;
+	int err = fuse_do_flush(file, id);
+
+	/*
+	 * If this was the last descriptor then unlock before close() returns.
+	 * fuse_file_release() covers files which are dropped some other way.
+	 */
+	if (ff->ofd_lock && file_count(file) == 1) {
+		ff->ofd_lock = false;
+		/* if this fails then fuse_file_release() tries again */
+		if (fuse_unlock_ofd(ff, true))
+			ff->ofd_lock = true;
+	}
 	return err;
 }
 
@@ -2576,7 +2658,10 @@ static void fuse_lk_fill(struct fuse_args *args, struct file *file,
 
 	memset(inarg, 0, sizeof(*inarg));
 	inarg->fh = ff->fh;
-	inarg->owner = fuse_lock_owner_id(fc, fl->c.flc_owner);
+	if (fl->c.flc_flags & FL_OFDLCK)
+		inarg->owner = fuse_ofd_owner_id(ff);
+	else
+		inarg->owner = fuse_lock_owner_id(fc, fl->c.flc_owner);
 	inarg->lk.start = fl->fl_start;
 	inarg->lk.end = fl->fl_end;
 	inarg->lk.type = fl->c.flc_type;
@@ -2651,10 +2736,15 @@ static int fuse_file_lock(struct file *file, int cmd, struct file_lock *fl)
 		} else
 			err = fuse_getlk(file, fl);
 	} else {
-		if (fc->no_lock)
+		if (fc->no_lock) {
 			err = posix_lock_file(file, fl, NULL);
-		else
+		} else {
+			struct fuse_file *ff = file->private_data;
+
 			err = fuse_setlk(file, fl, 0);
+			if (!err && (fl->c.flc_flags & FL_OFDLCK))
+				ff->ofd_lock = true;
+		}
 	}
 	return err;
 }
