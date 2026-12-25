@@ -1668,6 +1668,8 @@ struct block_device_operations {
 			enum blk_unique_id id_type);
 	int (*init_dma_buf_io_ctx)(struct block_device *,
 				   struct dma_buf_io_ctx *);
+	/* contract: see bdev_seek_hole_data() */
+	loff_t (*seek_hole_data)(struct gendisk *disk, loff_t pos, int whence);
 	struct module *owner;
 	const struct pr_ops *pr_ops;
 	const struct blk_se_ops	*se_ops;
@@ -1720,6 +1722,7 @@ static inline void bio_end_io_acct(struct bio *bio, unsigned long start_time)
 }
 
 int bdev_validate_blocksize(struct block_device *bdev, int block_size);
+loff_t bdev_seek_hole_data(struct block_device *bdev, loff_t pos, int whence);
 int set_blocksize(struct file *file, int size);
 
 int lookup_bdev(const char *pathname, dev_t *dev);

@@ -585,6 +585,29 @@ const struct address_space_operations def_blk_aops = {
 };
 #endif /* CONFIG_BUFFER_HEAD */
 
+static loff_t blkdev_seek_hole_data(struct file *file, loff_t offset,
+				    int whence)
+{
+	struct block_device *bdev = I_BDEV(file->f_mapping->host);
+	int error;
+
+	if (!bdev->bd_disk->fops->seek_hole_data)
+		return -EOPNOTSUPP;
+	if (offset < 0 || offset >= bdev_nr_bytes(bdev))
+		return -ENXIO;
+
+	/* the driver does not see dirty page cache: write it back first */
+	error = filemap_fdatawrite_range(file->f_mapping, offset, LLONG_MAX);
+	if (error)
+		return error;
+	filemap_fdatawait_range_keep_errors(file->f_mapping, offset, LLONG_MAX);
+
+	offset = bdev_seek_hole_data(bdev, offset, whence);
+	if (offset < 0)
+		return offset;
+	return vfs_setpos(file, offset, MAX_LFS_FILESIZE);
+}
+
 /*
  * for a block special file file_inode(file)->i_size is zero
  * so we compute the size by hand (just as in block_read/write above)
@@ -592,6 +615,9 @@ const struct address_space_operations def_blk_aops = {
 static loff_t blkdev_llseek(struct file *file, loff_t offset, int whence)
 {
 	struct inode *bd_inode = bdev_file_inode(file);
+
+	if (whence == SEEK_DATA || whence == SEEK_HOLE)
+		return blkdev_seek_hole_data(file, offset, whence);
 
 	return fixed_size_llseek(file, offset, whence, i_size_read(bd_inode));
 }

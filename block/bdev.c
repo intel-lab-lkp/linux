@@ -156,6 +156,62 @@ int bdev_validate_blocksize(struct block_device *bdev, int block_size)
 }
 EXPORT_SYMBOL_GPL(bdev_validate_blocksize);
 
+/**
+ * bdev_seek_hole_data - find the next hole or data in a block device
+ * @bdev:	block device to query
+ * @pos:	byte offset into @bdev to start the search at
+ * @whence:	%SEEK_DATA or %SEEK_HOLE
+ *
+ * A hole is a range that reads as zeroes and has no storage allocated.
+ * Everything else is data. The driver may report less hole than exists, but
+ * never more. The answer includes all writes that completed before the call.
+ * Writes in the page cache of @bdev that are not yet written back are not
+ * seen; the caller has to write them back first if it needs them.
+ *
+ * The file position of @bdev, or of any file the driver uses, does not change.
+ *
+ * Drivers implement ->seek_hole_data() in &struct block_device_operations.
+ * It works on whole-disk offsets: @pos is checked to be inside the disk, and
+ * a return value at or past the disk size means "nothing found before the
+ * end". It may sleep. A driver loop that can cover a large range checks
+ * fatal_signal_pending() and returns -%EINTR. The block layer does not enter
+ * the request queue around the call, so the driver may send requests to its
+ * own queue to find the answer. As for the other block_device_operations, the
+ * driver keeps the data it uses valid until ->free_disk(), or protects it
+ * itself.
+ *
+ * Return: the offset of the first data (%SEEK_DATA) or hole (%SEEK_HOLE) at or
+ * after @pos. With %SEEK_HOLE and no hole before the end of @bdev, the size of
+ * @bdev. -%ENXIO if @pos is outside of @bdev, or with %SEEK_DATA if there is
+ * no data at or after @pos. -%EOPNOTSUPP if the driver does not report holes;
+ * a stacked driver then treats the range as data. Other negative errors come
+ * from the driver.
+ */
+loff_t bdev_seek_hole_data(struct block_device *bdev, loff_t pos, int whence)
+{
+	struct gendisk *disk = bdev->bd_disk;
+	loff_t start = (loff_t)bdev->bd_start_sect << SECTOR_SHIFT;
+	loff_t size = bdev_nr_bytes(bdev);
+	loff_t ret;
+
+	if (whence != SEEK_DATA && whence != SEEK_HOLE)
+		return -EINVAL;
+	if (!disk->fops->seek_hole_data)
+		return -EOPNOTSUPP;
+	if (pos < 0 || pos >= size ||
+	    start + pos >= bdev_nr_bytes(disk->part0))
+		return -ENXIO;
+
+	ret = disk->fops->seek_hole_data(disk, start + pos, whence);
+	if (ret < 0)
+		return ret;
+	ret = max(ret - start, pos);
+	if (ret >= size)
+		return whence == SEEK_DATA ? -ENXIO : size;
+	return ret;
+}
+EXPORT_SYMBOL_GPL(bdev_seek_hole_data);
+
 int set_blocksize(struct file *file, int size)
 {
 	struct inode *inode = file->f_mapping->host;
