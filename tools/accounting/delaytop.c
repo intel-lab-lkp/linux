@@ -710,7 +710,7 @@ static int read_comm(int pid, char *comm_buf, size_t buf_size)
 	return ret;
 }
 
-static void fetch_and_fill_task_info(int pid, const char *comm)
+static bool fetch_and_fill_task_info(int pid)
 {
 	struct {
 		struct nlmsghdr n;
@@ -728,14 +728,14 @@ static void fetch_and_fill_task_info(int pid, const char *comm)
 	if (send_cmd(nl_sd, family_id, getpid(), TASKSTATS_CMD_GET,
 				 TASKSTATS_CMD_ATTR_PID, &pid, sizeof(pid)) < 0) {
 		fprintf(stderr, "Failed to send request for task stats\n");
-		return;
+		return false;
 	}
 
 	/* Receive response */
 	rc = recv(nl_sd, &resp, sizeof(resp), 0);
 	if (rc < 0 || resp.n.nlmsg_type == NLMSG_ERROR) {
 		fprintf(stderr, "Failed to receive response for task stats\n");
-		return;
+		return false;
 	}
 
 	/* Parse response */
@@ -756,9 +756,6 @@ static void fetch_and_fill_task_info(int pid, const char *comm)
 					if (task_count < task_capacity) {
 						tasks[task_count].pid = pid;
 						tasks[task_count].tgid = pid;
-						strncpy(tasks[task_count].command, comm,
-							TASK_COMM_LEN - 1);
-						tasks[task_count].command[TASK_COMM_LEN - 1] = '\0';
 						SET_TASK_STAT(task_count, cpu_count);
 						SET_TASK_STAT(task_count, cpu_delay_total);
 						SET_TASK_STAT(task_count, cpu_delay_max);
@@ -793,7 +790,7 @@ static void fetch_and_fill_task_info(int pid, const char *comm)
 						SET_TASK_STAT(task_count, irq_delay_max_ts);
 						set_mem_count(&tasks[task_count]);
 						set_mem_delay_total(&tasks[task_count]);
-						task_count++;
+						return true;
 					}
 					break;
 				}
@@ -804,7 +801,31 @@ static void fetch_and_fill_task_info(int pid, const char *comm)
 		nl_len -= NLA_ALIGN(na->nla_len);
 		na = NLA_NEXT(na);
 	}
-	return;
+	return false;
+}
+
+static int compare_tasks(const void *a, const void *b);
+
+/* A task below the cutoff is a successful sample, even if discarded. */
+static bool collect_task(int pid, const struct task_info *cutoff)
+{
+	struct task_info *task = &tasks[task_count];
+
+	if (cutoff) {
+		if (!fetch_and_fill_task_info(pid))
+			return false;
+		/* Already have N named tasks that rank at least as high. */
+		if (compare_tasks(task, cutoff) >= 0)
+			return true;
+	}
+
+	if (read_comm(pid, task->command, sizeof(task->command)))
+		return false;
+	if (!cutoff && !fetch_and_fill_task_info(pid))
+		return false;
+
+	task_count++;
+	return true;
 }
 
 static void sort_tasks(void);
@@ -818,17 +839,16 @@ static bool quit_requested(char key)
 
 static char get_task_delays(bool poll_keys)
 {
+	const struct task_info *cutoff = NULL;
 	unsigned int scanned = 0;
 	char key = 0;
-	char comm[TASK_COMM_LEN];
 	struct dirent *entry;
 	DIR *dir;
 	int pid;
 
 	task_count = 0;
 	if (cfg.monitor_pid > 0) {
-		if (read_comm(cfg.monitor_pid, comm, sizeof(comm)) == 0)
-			fetch_and_fill_task_info(cfg.monitor_pid, comm);
+		collect_task(cfg.monitor_pid, NULL);
 		return 0;
 	}
 
@@ -852,15 +872,15 @@ static char get_task_delays(bool poll_keys)
 				break;
 		}
 
-		if (read_comm(pid, comm, sizeof(comm)) != 0)
-			continue;
-
 		/* Keep the best N tasks seen so far and reuse the rest. */
 		if (task_count == task_capacity) {
 			sort_tasks();
 			task_count = cfg.max_processes;
+			cutoff = &tasks[task_count - 1];
 		}
-		fetch_and_fill_task_info(pid, comm);
+		/* On failure, check names first again until the next batch. */
+		if (!collect_task(pid, cutoff))
+			cutoff = NULL;
 	}
 	closedir(dir);
 	return key;
