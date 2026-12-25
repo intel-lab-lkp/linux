@@ -1748,6 +1748,7 @@ unlock_inst:
 }
 
 static int tcm_usbg_drop_nexus(struct usbg_tpg *);
+static void usbg_detach(struct usbg_tpg *);
 
 static void usbg_drop_tpg(struct se_portal_group *se_tpg)
 {
@@ -1755,6 +1756,24 @@ static void usbg_drop_tpg(struct se_portal_group *se_tpg)
 				struct usbg_tpg, se_tpg);
 	unsigned i;
 	struct f_tcm_opts *opts;
+
+	/*
+	 * A tpg can be dropped while the gadget is still bound: rmdir never
+	 * goes through fabric_enable_tpg(), so nothing else detaches first and
+	 * the command paths keep dereferencing fu->tpg after this function
+	 * frees it.  Detaching unbinds the whole composite gadget, not just
+	 * this function.
+	 *
+	 * The flag is read with READ_ONCE() because usbg_enable_tpg() writes it
+	 * outside dep_lock; a store cannot be in flight here, since
+	 * configfs_rmdir() holds frag->frag_sem for write while the enable
+	 * store takes it for read.  The check matters on the legacy g_target
+	 * path, whose unregister callback is usb_composite_unregister(): unlike
+	 * unregister_gadget() it has no already-unbound guard, and a second
+	 * driver_unregister() uses a freed driver_private.
+	 */
+	if (READ_ONCE(tpg->gadget_connect))
+		usbg_detach(tpg);
 
 	tcm_usbg_drop_nexus(tpg);
 	core_tpg_deregister(se_tpg);
@@ -1826,7 +1845,6 @@ static struct configfs_attribute *usbg_wwn_attrs[] = {
 };
 
 static int usbg_attach(struct usbg_tpg *);
-static void usbg_detach(struct usbg_tpg *);
 
 static int usbg_enable_tpg(struct se_portal_group *se_tpg, bool enable)
 {
