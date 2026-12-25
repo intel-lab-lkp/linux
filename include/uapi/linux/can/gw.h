@@ -176,6 +176,16 @@ enum {
  * frame can be processed as much as 'max_hops' times (which is given at module
  * load time of the can-gw module). This value is used to reduce the number of
  * possible hops for this gateway rule to a value smaller then max_hops.
+ * The limit only takes effect when this rule is the first one to route the
+ * frame.
+ *
+ * CGW_FLAGS_CAN_IIF_TX_OK (flag of struct rtcanmsg):
+ * Allow sending a CAN frame back to its incoming interface, the first one
+ * it appeared on since it last entered this network namespace. Without this
+ * flag the rule skips such frames without counting them, and a rule with the
+ * same source and destination interface is rejected. A frame that enters
+ * another namespace via vxcan starts there with a new incoming interface and
+ * hop counter. Routing loops across namespaces are therefore not detected.
  *
  * CGW_MOD_UID (length 4 bytes):
  * Optional non-zero user defined routing job identifier to alter existing

@@ -13,7 +13,8 @@
 
 /**
  * struct can_skb_ext - skb extensions for CAN specific content
- * @can_iif: ifindex of the first interface the CAN frame appeared on
+ * @can_iif: ifindex of the first interface the CAN frame appeared on since it
+ *           last entered the current network namespace
  * @can_framelen: cached echo CAN frame length for bql
  * @can_gw_hops: can-gw CAN frame time-to-live counter
  * @can_ext_flags: CAN skb extensions flags
