@@ -621,6 +621,13 @@ static void snd_soc_card_cleanup_resources(struct snd_soc_card *card)
 	if (card->snd_card)
 		snd_card_disconnect_sync(card->snd_card);
 
+	if (card->remove_pre) {
+		int ret = card->remove_pre(card);
+
+		if (ret < 0)
+			dev_err(card->dev, "ASoC: remove_pre failed: %d\n", ret);
+	}
+
 	snd_soc_dapm_shutdown(card);
 
 	/* release machine specific resources */
