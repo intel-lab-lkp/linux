@@ -2569,6 +2569,11 @@ cfg80211_parse_mbssid_data(struct wiphy *wiphy,
 
 	if (!source_bss)
 		return;
+	/* mesh entries are matched by mesh ID, not BSSID (see cmp_bss()),
+	 * so a profile in a mesh beacon can resolve to source_bss itself
+	 */
+	if (WLAN_CAPABILITY_IS_STA_BSS(tx_data->capability))
+		return;
 	if (!cfg80211_find_elem(WLAN_EID_MULTIPLE_BSSID,
 				tx_data->ie, tx_data->ielen))
 		return;
