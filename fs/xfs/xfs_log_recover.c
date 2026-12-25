@@ -2926,6 +2926,12 @@ xlog_recover_process(
 		return 0;
 	}
 
+	/* Never replay a record that is newer than the head. */
+	if (XFS_IS_CORRUPT(log->l_mp, XFS_LSN_CMP(be64_to_cpu(rhead->h_lsn),
+			   xlog_assign_lsn(log->l_curr_cycle,
+					   log->l_curr_block)) >= 0))
+		return -EFSCORRUPTED;
+
 	/*
 	 * We're in the normal recovery path. Issue a warning if and only if the
 	 * CRC in the header is non-zero. This is an advisory warning and the
