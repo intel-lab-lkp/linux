@@ -48,11 +48,33 @@ static struct mpam_resctrl_res mpam_resctrl_controls[RDT_NUM_RESOURCES];
 #define MPAM_MAX_EVENT QOS_L3_MBM_TOTAL_EVENT_ID
 static struct mpam_resctrl_mon mpam_resctrl_counters[MPAM_MAX_EVENT + 1];
 
+/* Bits describing the MPAM MSMON_CFG_MBWU_FLT.RWBW filter in evt_cfg. */
+#define MPAM_MBM_FILTER_READ	BIT(0)
+#define MPAM_MBM_FILTER_WRITE	BIT(1)
+
+static const struct resctrl_mbm_transaction mpam_mbm_transactions[] = {
+	{ "reads", MPAM_MBM_FILTER_READ },
+	{ "writes", MPAM_MBM_FILTER_WRITE },
+};
+
 const struct resctrl_mbm_transaction *
 resctrl_arch_mbm_transactions(unsigned int *num)
 {
-	*num = 0;
-	return NULL;
+	*num = ARRAY_SIZE(mpam_mbm_transactions);
+	return mpam_mbm_transactions;
+}
+
+static enum mon_filter_options mpam_evt_cfg_to_opts(u32 evt_cfg)
+{
+	switch (evt_cfg) {
+	case MPAM_MBM_FILTER_READ:
+		return COUNT_READ;
+	case MPAM_MBM_FILTER_WRITE:
+		return COUNT_WRITE;
+	default:
+		/* RWBW 0b00 counts all traffic. */
+		return COUNT_BOTH;
+	}
 }
 
 #define for_each_mpam_resctrl_mon(mon, eventid)					\
@@ -482,8 +504,9 @@ static int mon_idx_from_cntr_id(struct mpam_resctrl_mon *mon, int cntr_id,
 
 static int __read_mon(struct mpam_resctrl_mon *mon, struct mpam_component *mon_comp,
 		      enum mpam_device_features mon_type,
-		      int mon_idx,
-		      enum resctrl_conf_type cdp_type, u32 closid, u32 rmid, u64 *val)
+		      int mon_idx, enum resctrl_conf_type cdp_type,
+		      u32 closid, u32 rmid,
+		      enum resctrl_event_id eventid, u64 *val)
 {
 	struct mon_cfg cfg;
 
@@ -513,12 +536,19 @@ static int __read_mon(struct mpam_resctrl_mon *mon, struct mpam_component *mon_c
 		.pmg = rmid,
 	};
 
+	if (mon_type == mpam_feat_msmon_mbwu) {
+		u32 evt_cfg = resctrl_get_mon_evt_cfg(eventid);
+
+		cfg.opts = mpam_evt_cfg_to_opts(evt_cfg);
+	}
+
 	return mpam_msmon_read(mon_comp, &cfg, mon_type, val);
 }
 
 static int read_mon_cdp_safe(struct mpam_resctrl_mon *mon, struct mpam_component *mon_comp,
 			     enum mpam_device_features mon_type, bool is_cntr,
-			     int mon_idx, u32 closid, u32 rmid, u64 *val)
+			     int mon_idx, u32 closid, u32 rmid,
+			     enum resctrl_event_id eventid, u64 *val)
 {
 	if (cdp_enabled) {
 		int code_idx = mon_idx, data_idx = mon_idx;
@@ -531,16 +561,19 @@ static int read_mon_cdp_safe(struct mpam_resctrl_mon *mon, struct mpam_component
 		}
 
 		err = __read_mon(mon, mon_comp, mon_type, code_idx,
-				 CDP_CODE, closid, rmid, &code_val);
+				 CDP_CODE, closid, rmid, eventid,
+				 val ? &code_val : NULL);
 		if (err)
 			return err;
 
 		err = __read_mon(mon, mon_comp, mon_type, data_idx,
-				 CDP_DATA, closid, rmid, &data_val);
+				 CDP_DATA, closid, rmid, eventid,
+				 val ? &data_val : NULL);
 		if (err)
 			return err;
 
-		*val = code_val + data_val;
+		if (val)
+			*val = code_val + data_val;
 		return 0;
 	}
 
@@ -548,7 +581,7 @@ static int read_mon_cdp_safe(struct mpam_resctrl_mon *mon, struct mpam_component
 		mon_idx = mon_idx_from_cntr_id(mon, mon_idx, CDP_NONE);
 
 	return __read_mon(mon, mon_comp, mon_type, mon_idx,
-			  CDP_NONE, closid, rmid, val);
+			  CDP_NONE, closid, rmid, eventid, val);
 }
 
 /* MBWU when not in ABMC mode (not supported), and CSU counters. */
@@ -579,7 +612,7 @@ int resctrl_arch_rmid_read(struct rdt_resource *r, struct rdt_domain_hdr *hdr,
 	mon_type = mpam_feat_msmon_csu;
 
 	return read_mon_cdp_safe(mon, mon_comp, mon_type, false, mon_idx,
-				 closid, rmid, val);
+				 closid, rmid, eventid, val);
 }
 
 /* MBWU counters when in ABMC mode */
@@ -601,7 +634,7 @@ int resctrl_arch_cntr_read(struct rdt_resource *r, struct rdt_l3_mon_domain *d,
 	mon_comp = l3_dom->mon_comp[eventid];
 
 	return read_mon_cdp_safe(mon, mon_comp, mpam_feat_msmon_mbwu, true,
-				 cntr_id, closid, rmid, val);
+				 cntr_id, closid, rmid, eventid, val);
 }
 
 static void __reset_mon(struct mpam_resctrl_mon *mon, struct mpam_component *mon_comp,
@@ -1226,6 +1259,9 @@ void resctrl_arch_config_cntr(struct rdt_resource *r, struct rdt_l3_mon_domain *
 			      u32 cntr_id, bool assign)
 {
 	struct mpam_resctrl_mon *mon = &mpam_resctrl_counters[evtid];
+	struct mpam_resctrl_dom *l3_dom;
+	struct mpam_component *mon_comp;
+	int err;
 
 	if (evtid != QOS_L3_MBM_TOTAL_EVENT_ID) {
 		pr_debug("unexpected event id\n");
@@ -1244,7 +1280,24 @@ void resctrl_arch_config_cntr(struct rdt_resource *r, struct rdt_l3_mon_domain *
 		__config_cntr(mon, cntr_id, CDP_NONE, closid, rmid, assign);
 	}
 
-	resctrl_arch_reset_cntr(r, d, closid, rmid, cntr_id, QOS_L3_MBM_TOTAL_EVENT_ID);
+	resctrl_arch_reset_cntr(r, d, closid, rmid, cntr_id, evtid);
+
+	if (!assign)
+		return;
+
+	l3_dom = container_of(d, struct mpam_resctrl_dom, resctrl_mon_dom);
+	mon_comp = l3_dom->mon_comp[evtid];
+	if (!mon_comp)
+		return;
+
+	/*
+	 * Program the monitor with the new configuration now instead of
+	 * waiting for the next read.
+	 */
+	err = read_mon_cdp_safe(mon, mon_comp, mpam_feat_msmon_mbwu, true,
+				cntr_id, closid, rmid, evtid, NULL);
+	if (err)
+		pr_debug("Failed to configure monitor: %d\n", err);
 }
 
 static int mpam_resctrl_control_init(struct mpam_resctrl_res *res)
@@ -1353,7 +1406,8 @@ static int mpam_resctrl_monitor_init_abmc(struct mpam_resctrl_mon *mon)
 
 	l3->mon.mbm_cntr_assignable = true;
 	l3->mon.mbm_assign_on_mkdir = true;
-	l3->mon.mbm_cntr_configurable = false;
+	l3->mon.mbm_cntr_configurable =
+		mpam_has_feature(mpam_feat_msmon_mbwu_rwbw, &class->props);
 	l3->mon.mbm_cntr_assign_fixed = true;
 
 	mpam_resctrl_monitor_sync_abmc_vals(l3);
@@ -1404,8 +1458,8 @@ static int mpam_resctrl_monitor_init(struct mpam_resctrl_mon *mon,
 		if (err)
 			return err;
 
-		static_assert(MAX_EVT_CONFIG_BITS == 0x7f);
-		l3->mon.mbm_cfg_mask = MAX_EVT_CONFIG_BITS;
+		l3->mon.mbm_cfg_mask = MPAM_MBM_FILTER_READ |
+				       MPAM_MBM_FILTER_WRITE;
 	}
 
 	if (!resctrl_enable_mon_event(type, false, 0, NULL))
