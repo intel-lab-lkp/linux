@@ -226,6 +226,7 @@ static int freecom_transport(struct scsi_cmnd *srb, struct us_data *us)
 	int result;
 	unsigned int partial;
 	int length;
+	unsigned long deadline = jiffies + scsi_cmd_to_rq(srb)->timeout;
 
 	fcb = (struct freecom_cb_wrap *) us->iobuf;
 	fst = (struct freecom_status *) us->iobuf;
@@ -276,10 +277,21 @@ static int freecom_transport(struct scsi_cmnd *srb, struct us_data *us)
 	 * command that only waits for the interrupt and then sends status,
 	 * without having to send a new ATAPI command to the device.
 	 *
+	 * Re-reading the status is therefore how a legitimately long command
+	 * is waited out, so the only safe bound on it is the command's own
+	 * SCSI timeout: once that has passed the error handler is going to
+	 * abort the command anyway, while a bridge that never clears
+	 * FCM_STATUS_BUSY would otherwise keep this thread polling forever.
+	 *
 	 * NOTE: There is some indication that a data transfer after a timeout
 	 * may not work, but that is a condition that should never happen.
 	 */
 	while (fst->Status & FCM_STATUS_BUSY) {
+		if (time_after(jiffies, deadline)) {
+			usb_stor_dbg(us, "Bridge still BUSY, giving up\n");
+			return USB_STOR_TRANSPORT_ERROR;
+		}
+
 		usb_stor_dbg(us, "20 second USB/ATAPI bridge TIMEOUT occurred!\n");
 		usb_stor_dbg(us, "fst->Status is %x\n", fst->Status);
 
