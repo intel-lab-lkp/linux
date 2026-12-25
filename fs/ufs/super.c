@@ -596,6 +596,31 @@ out:
 }
 
 /*
+ * FreeBSD's fsck takes the soft updates journal as current when the time
+ * kept with it is fs_mtime, and then skips the full check.  FreeBSD sets
+ * fs_mtime at each read-write mount; do the same, as the journal knows
+ * nothing about what is written here.
+ */
+static void ufs_44bsd_set_mtime(struct super_block *sb)
+{
+	struct ufs_sb_private_info *uspi = UFS_SB(sb)->s_uspi;
+	struct ufs_super_block_first *usb1 = ubh_get_usb_first(uspi);
+	struct ufs_super_block_third *usb3 = ubh_get_usb_third(uspi);
+	time64_t now = ktime_get_real_seconds();
+	__fs64 mtime;
+
+	/* Without these the place belongs to fields of the old superblock. */
+	if (uspi->fs_magic != UFS2_MAGIC &&
+	    !(usb1->fs_flags & UFS_FLAGS_UPDATED))
+		return;
+	memcpy(&mtime, usb3->fs_un2.fs_44.fs_mtime, sizeof(mtime));
+	/* Never go back, the journal can be of any time up to this one. */
+	now = max_t(time64_t, now, fs64_to_cpu(sb, mtime) + 1);
+	mtime = cpu_to_fs64(sb, now);
+	memcpy(usb3->fs_un2.fs_44.fs_mtime, &mtime, sizeof(mtime));
+}
+
+/*
  * FreeBSD keeps fs_clean at 0 and NetBSD at 2 or 0 while a filesystem is
  * mounted read-write, and at 1 otherwise, so that their fsck checks it after
  * a crash.  Use 0 here.
@@ -614,6 +639,7 @@ static int ufs_44bsd_set_active(struct super_block *sb)
 				 &sbi->s_bdev_wb_err);
 	sbi->s_was_clean = clean == UFS_FSCLEAN;
 	usb1->fs_clean = UFS_FSACTIVE;
+	ufs_44bsd_set_mtime(sb);
 	ubh_mark_buffer_dirty(USPI_UBH(sbi->s_uspi));
 	err = ubh_sync_block(USPI_UBH(sbi->s_uspi));
 	/* This has to be on the disk before anything else changes there. */
