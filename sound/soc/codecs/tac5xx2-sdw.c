@@ -855,6 +855,34 @@ static int tac5xx2_sdca_headset_detect(struct tac5xx2_prv *tac_dev)
 	return 0;
 }
 
+/*
+ * Read the current jack state and report it. A jack interrupt that wakes a
+ * powered-off link is lost in the bus reset and re-enumeration that follow,
+ * and no interrupt is raised for a jack plugged in before the jack was set
+ * up, so the state is read back on attach, on resume and from set_jack().
+ */
+static void tac5xx2_jack_report_state(struct tac5xx2_prv *tac_dev)
+{
+	if (!tac_has_uaj_support(tac_dev))
+		return;
+
+	if (tac5xx2_sdca_headset_detect(tac_dev))
+		return;
+
+	dev_dbg(tac_dev->dev, "jack state read back, jack_type=0x%x (%s)\n",
+		tac_dev->jack_type,
+		tac_dev->jack_type == SND_JACK_HEADSET   ? "headset" :
+		tac_dev->jack_type == SND_JACK_HEADPHONE ? "headphone" :
+		tac_dev->jack_type == SND_JACK_MICROPHONE ? "microphone" :
+		tac_dev->jack_type == 0 ? "unplugged" : "unknown");
+
+	if (tac_dev->hs_jack)
+		snd_soc_jack_report(tac_dev->hs_jack, tac_dev->jack_type,
+				    SND_JACK_HEADSET | SND_JACK_BTN_0 |
+				    SND_JACK_BTN_1 | SND_JACK_BTN_2 |
+				    SND_JACK_BTN_3 | SND_JACK_BTN_4);
+}
+
 static int tac5xx2_jack_init(struct tac5xx2_prv *tac_dev)
 {
 	u32 jd_int_mask, hid_int_mask;
@@ -924,6 +952,8 @@ static int tac5xx2_set_jack(struct snd_soc_component *component,
 	ret = tac5xx2_jack_init(tac_dev);
 	if (ret)
 		dev_err(tac_dev->dev, "jack init failed, err=%d\n", ret);
+	else if (hs_jack)
+		tac5xx2_jack_report_state(tac_dev);
 
 	pm_runtime_mark_last_busy(component->dev);
 	pm_runtime_put_autosuspend(component->dev);
@@ -1350,12 +1380,12 @@ static s32 tac5xx2_sdca_dev_resume(struct device *dev)
 	if (ret < 0)
 		dev_warn(dev, "Failed to sync regcache: %d\n", ret);
 
-	/* Detect and set jack type for UAJ path before playback.
-	 * This is required as jack detection does not trigger interrupt
-	 * when device is in runtime_pm suspend with bus in clock stop mode.
+	/*
+	 * Detect and set the jack type for the UAJ path before playback, and
+	 * report it: jack changes while the device was suspended may not have
+	 * raised an interrupt.
 	 */
-	if (tac_has_uaj_support(tac_dev))
-		tac5xx2_sdca_headset_detect(tac_dev);
+	tac5xx2_jack_report_state(tac_dev);
 
 	return 0;
 }
@@ -1776,6 +1806,9 @@ static int tac_update_status(struct sdw_slave *slave,
 	tac_dev->hw_init = true;
 	if (first)
 		tac_dev->first_hw_init_done = true;
+
+	/* Interrupts from before a bus reset are gone, re-read the jack */
+	tac5xx2_jack_report_state(tac_dev);
 err_out:
 	pm_runtime_mark_last_busy(tac_dev->dev);
 	pm_runtime_put_autosuspend(tac_dev->dev);
