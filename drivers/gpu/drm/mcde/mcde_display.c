@@ -866,6 +866,7 @@ static void mcde_enable_fifo(struct mcde *mcde, enum mcde_fifo fifo)
 {
 	u32 val;
 	u32 cr;
+	unsigned long flags;
 
 	switch (fifo) {
 	case MCDE_FIFO_A:
@@ -880,12 +881,12 @@ static void mcde_enable_fifo(struct mcde *mcde, enum mcde_fifo fifo)
 		return;
 	}
 
-	spin_lock(&mcde->flow_lock);
+	spin_lock_irqsave(&mcde->flow_lock, flags);
 	val = readl(mcde->regs + cr);
 	val |= MCDE_CRX0_FLOEN;
 	writel(val, mcde->regs + cr);
 	mcde->flow_active++;
-	spin_unlock(&mcde->flow_lock);
+	spin_unlock_irqrestore(&mcde->flow_lock, flags);
 }
 
 static void mcde_disable_fifo(struct mcde *mcde, enum mcde_fifo fifo,
@@ -894,6 +895,7 @@ static void mcde_disable_fifo(struct mcde *mcde, enum mcde_fifo fifo,
 	int timeout = 100;
 	u32 val;
 	u32 cr;
+	unsigned long flags;
 
 	switch (fifo) {
 	case MCDE_FIFO_A:
@@ -908,12 +910,12 @@ static void mcde_disable_fifo(struct mcde *mcde, enum mcde_fifo fifo,
 		return;
 	}
 
-	spin_lock(&mcde->flow_lock);
+	spin_lock_irqsave(&mcde->flow_lock, flags);
 	val = readl(mcde->regs + cr);
 	val &= ~MCDE_CRX0_FLOEN;
 	writel(val, mcde->regs + cr);
 	mcde->flow_active = 0;
-	spin_unlock(&mcde->flow_lock);
+	spin_unlock_irqrestore(&mcde->flow_lock, flags);
 
 	if (!wait_for_drain)
 		return;
