@@ -8336,6 +8336,11 @@ F:	include/linux/aperture.h
 F:	include/linux/sysfb.h
 F:	include/video/nomodeset.h
 
+DRM DRIVER FOR FREENOVE EK79007 PANELS
+M:	Zhentao Lin <173039613@qq.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/freenove,ek79007-7inch-c.yaml
+
 DRM DRIVER FOR GENERIC EDP PANELS
 R:	Douglas Anderson <dianders@chromium.org>
 F:	Documentation/devicetree/bindings/display/panel/panel-edp.yaml
