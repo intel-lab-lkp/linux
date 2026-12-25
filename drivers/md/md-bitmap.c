@@ -168,6 +168,8 @@ struct bitmap {
 
 	__u64	events_cleared;
 	int need_sync;
+	/* all counters were set by bitmap_load(), not by writes */
+	bool fresh;
 
 	struct bitmap_storage {
 		/* backing disk file */
@@ -1500,6 +1502,17 @@ out:
 }
 
 /*
+ * A chunk that was written or copied shortly before a member failed is still
+ * counted, but not NEEDED. The member may have lost the data with its write
+ * cache, so a degraded array keeps the counters, and a recovery copies the
+ * chunks. The counters of a fresh bitmap are all set and are cleared as usual.
+ */
+static bool bitmap_keep_recent(struct bitmap *bitmap)
+{
+	return bitmap->mddev->degraded && !bitmap->fresh;
+}
+
+/*
  * bitmap daemon -- periodically wakes up to clean bits and flush pages
  *			out to disk
  */
@@ -1582,7 +1595,8 @@ static void bitmap_daemon_work(struct mddev *mddev)
 			j |= PAGE_COUNTER_MASK;
 			continue;
 		}
-		if (*bmc == 1 && !bitmap->need_sync) {
+		if (*bmc == 1 && !bitmap->need_sync &&
+		    !bitmap_keep_recent(bitmap)) {
 			/* We can clear the bit */
 			*bmc = 0;
 			md_bitmap_count_page(counts, block, -1);
@@ -1795,9 +1809,17 @@ static bool __bitmap_start_sync(struct bitmap *bitmap, sector_t offset,
 		/* locked */
 		if (RESYNC(*bmc)) {
 			rv = true;
-		} else if (NEEDED(*bmc)) {
+		} else if (NEEDED(*bmc) ||
+			   (*bmc && bitmap_keep_recent(bitmap))) {
 			rv = true;
 			if (!degraded) { /* don't set/clear bits if degraded */
+				/*
+				 * With a flag set the counter must be at least
+				 * 2: bitmap_start_write() raises only a plain
+				 * 0 or 1 to 2.
+				 */
+				if (*bmc == 1)
+					*bmc = 2;
 				*bmc |= RESYNC_MASK;
 				*bmc &= ~NEEDED_MASK;
 			}
@@ -1882,6 +1904,7 @@ static void bitmap_close_sync(struct mddev *mddev)
 		__bitmap_end_sync(bitmap, sector, &blocks, false);
 		sector += blocks;
 	}
+	bitmap->fresh = false;
 }
 
 static void bitmap_cond_end_sync(struct mddev *mddev, sector_t sector,
@@ -2241,11 +2264,13 @@ static int bitmap_load(struct mddev *mddev)
 	}
 	bitmap_close_sync(mddev);
 
-	if (mddev->degraded == 0
-	    || bitmap->events_cleared == mddev->events)
+	if (mddev->degraded == 0 ||
+	    bitmap->events_cleared == mddev->events) {
 		/* no need to keep dirty bits to optimise a
 		 * re-add of a missing device */
 		start = mddev->resync_offset;
+		bitmap->fresh = mddev->degraded;
+	}
 
 	mutex_lock(&mddev->bitmap_info.mutex);
 	err = md_bitmap_init_from_disk(bitmap, start);
