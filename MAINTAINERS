@@ -20492,6 +20492,7 @@ M:	Johannes Schneider <johannes.schneider@leica-geosystems.com>
 L:	linux-i2c@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/i2c/nxp,sc18im704.yaml
+F:	drivers/i2c/busses/i2c-sc18im704.c
 
 NXP SGTL5000 DRIVER
 M:	Fabio Estevam <festevam@gmail.com>
