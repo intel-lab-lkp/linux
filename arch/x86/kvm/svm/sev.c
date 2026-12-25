@@ -3004,7 +3004,12 @@ void sev_vm_destroy(struct kvm *kvm)
 	 */
 	sev_free_have_run_cpus(sev);
 
-	if (!sev_guest(kvm))
+	/*
+	 * Checking for SEV+ outside of kvm->lock is safe, nothing else can
+	 * reach the VM.  Don't use sev_guest(), users_count is still elevated
+	 * if VM creation failed.
+	 */
+	if (!____sev_guest(kvm))
 		return;
 
 	WARN_ON_ONCE(!list_empty(&sev->mirror_vms));
