@@ -551,7 +551,13 @@ static inline bool pte_access_permitted(pte_t pte, bool write)
 
 static inline bool pte_user_accessible_page(struct mm_struct *mm, unsigned long addr, pte_t pte)
 {
-	return pte_present(pte) && pte_user(pte);
+	/*
+	 * Entries temporarily invalidated with _PAGE_INVALID (such as by
+	 * pmdp_invalidate() or pudp_invalidate()) still satisfy pte_present(),
+	 * even though _PAGE_PRESENT is clear and page_table_check has already
+	 * cleared them. Test pte_hw_valid() so they are not counted again.
+	 */
+	return pte_hw_valid(pte) && pte_user(pte);
 }
 
 /*
