@@ -1748,6 +1748,7 @@ unlock_inst:
 }
 
 static int tcm_usbg_drop_nexus(struct usbg_tpg *);
+static void usbg_detach(struct usbg_tpg *);
 
 static void usbg_drop_tpg(struct se_portal_group *se_tpg)
 {
@@ -1755,6 +1756,16 @@ static void usbg_drop_tpg(struct se_portal_group *se_tpg)
 				struct usbg_tpg, se_tpg);
 	unsigned i;
 	struct f_tcm_opts *opts;
+
+	/*
+	 * Dropping an enabled tpg never goes through fabric_enable_tpg(), so
+	 * the gadget may still be bound here and the function's command paths
+	 * keep dereferencing fu->tpg after this function frees it.  Detach
+	 * first: tcm_unregister_callback() unregisters the gadget, which is
+	 * what the enable=0 path already does.
+	 */
+	if (tpg->gadget_connect)
+		usbg_detach(tpg);
 
 	tcm_usbg_drop_nexus(tpg);
 	core_tpg_deregister(se_tpg);
