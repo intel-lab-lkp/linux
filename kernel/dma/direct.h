@@ -69,19 +69,27 @@ static inline void dma_direct_sync_single_for_device(struct device *dev,
 	}
 }
 
-static inline void dma_direct_sync_single_for_cpu(struct device *dev,
-		dma_addr_t addr, size_t size, enum dma_data_direction dir,
-		bool flush)
+static inline void dma_direct_sync_phys_for_cpu(struct device *dev,
+						phys_addr_t phys, size_t size,
+						enum dma_data_direction dir,
+						bool flush)
 {
-	phys_addr_t paddr = dma_to_phys(dev, addr);
-
 	if (!dev_is_dma_coherent(dev)) {
-		arch_sync_dma_for_cpu(paddr, size, dir);
+		arch_sync_dma_for_cpu(phys, size, dir);
 		if (flush)
 			arch_sync_dma_flush();
 		arch_sync_dma_for_cpu_all();
 	}
+}
 
+static inline void dma_direct_sync_single_for_cpu(struct device *dev,
+						  dma_addr_t addr, size_t size,
+						  enum dma_data_direction dir,
+						  bool flush)
+{
+	phys_addr_t paddr = dma_to_phys(dev, addr);
+
+	dma_direct_sync_phys_for_cpu(dev, paddr, size, dir, flush);
 	swiotlb_sync_single_for_cpu(dev, paddr, size, dir);
 }
 
@@ -97,9 +105,8 @@ static inline void dma_direct_unmap_phys(struct device *dev, dma_addr_t addr,
 
 	phys = dma_to_phys(dev, addr);
 	if (!(attrs & DMA_ATTR_SKIP_CPU_SYNC))
-		dma_direct_sync_single_for_cpu(dev, addr, size, dir, flush);
+		dma_direct_sync_phys_for_cpu(dev, phys, size, dir, flush);
 
-	swiotlb_tbl_unmap_single(dev, phys, size, dir,
-					 attrs | DMA_ATTR_SKIP_CPU_SYNC);
+	swiotlb_tbl_unmap_single(dev, phys, size, dir, attrs);
 }
 #endif /* _KERNEL_DMA_DIRECT_H */
