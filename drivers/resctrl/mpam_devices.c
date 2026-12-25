@@ -1536,6 +1536,10 @@ static void __ris_msmon_read_locked(struct mon_read *m)
 			return;
 	}
 
+	/* Configuration-only operations do not read the counter. */
+	if (!m->val)
+		return;
+
 	switch (m->type) {
 	case mpam_feat_msmon_csu:
 		m->err = mpam_read_monsel_reg(msc, CSU, &now32);
@@ -1665,6 +1669,10 @@ static enum mpam_device_features mpam_msmon_choose_counter(struct mpam_class *cl
 	return mpam_feat_msmon_mbwu_31counter;
 }
 
+/*
+ * A NULL @val configures the monitor and resets the counter without reading
+ * the counter value.
+ */
 int mpam_msmon_read(struct mpam_component *comp, struct mon_cfg *ctx,
 		    enum mpam_device_features type, u64 *val)
 {
@@ -1690,9 +1698,13 @@ int mpam_msmon_read(struct mpam_component *comp, struct mon_cfg *ctx,
 		.type = type,
 		.val = val,
 	};
-	*val = 0;
+	if (val)
+		*val = 0;
 
 	err = _msmon_read(comp, &arg);
+	if (!val)
+		return err;
+
 	if (err == -EBUSY && class->nrdy_usec)
 		wait_jiffies = usecs_to_jiffies(class->nrdy_usec);
 
