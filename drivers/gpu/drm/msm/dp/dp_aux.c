@@ -650,6 +650,8 @@ void msm_dp_aux_hpd_intr_disable(struct drm_dp_aux *msm_dp_aux)
 	reg &= ~DP_DP_HPD_INT_MASK;
 	msm_dp_write_aux(aux, REG_DP_DP_HPD_INT_MASK,
 		     reg & DP_DP_HPD_INT_MASK);
+	/* Flush posted write before callers synchronize_irq() */
+	msm_dp_read_aux(aux, REG_DP_DP_HPD_INT_MASK);
 }
 
 u32 msm_dp_aux_get_hpd_intr_status(struct drm_dp_aux *msm_dp_aux)

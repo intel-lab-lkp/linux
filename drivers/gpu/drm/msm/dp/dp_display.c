@@ -1751,6 +1751,7 @@ void msm_dp_bridge_hpd_disable(struct drm_bridge *bridge)
 	struct msm_dp_display_private *dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
 
 	msm_dp_aux_hpd_intr_disable(dp->aux);
+	synchronize_irq(dp->irq);
 	msm_dp_aux_hpd_disable(dp->aux);
 
 	pm_runtime_put_sync(&msm_dp_display->pdev->dev);
