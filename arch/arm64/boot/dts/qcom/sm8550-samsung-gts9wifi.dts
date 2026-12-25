@@ -79,6 +79,16 @@
 		};
 	};
 
+	/* Kept on: the MAX77816 boost has no driver to set it up again. */
+	panel_vci: regulator-panel-vci {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_vci";
+		gpio = <&tlmm 187 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
 	speaker_vdd: regulator-speaker-vdd {
 		compatible = "regulator-fixed";
 		regulator-name = "speaker_vdd";
@@ -473,11 +483,6 @@
 	};
 };
 
-/* Keep the bootloader-initialised display clocks for simple-framebuffer. */
-&dispcc {
-	status = "disabled";
-};
-
 &gpi_dma1 {
 	status = "okay";
 };
@@ -674,6 +679,45 @@
 	pinctrl-names = "default";
 	qcom,dmic-sample-rate = <4800000>;
 	vdd-micb-supply = <&vreg_l10b_1p8>;
+
+	status = "okay";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l3e_1p2>;
+
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,amsa10fa01", "anapass,ana38407";
+		reg = <0>;
+
+		pinctrl-0 = <&panel_reset>, <&panel_te>;
+		pinctrl-names = "default";
+
+		vci-supply = <&panel_vci>;
+
+		reset-gpios = <&tlmm 125 GPIO_ACTIVE_LOW>;
+
+		port {
+			panel0_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel0_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l1e_0p88>;
 
 	status = "okay";
 };
@@ -903,6 +947,20 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+	};
+
+	panel_reset: panel-reset-state {
+		pins = "gpio125";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	panel_te: panel-te-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
 	};
 
 	tdm0_clk_active: tdm0-clk-active-state {
