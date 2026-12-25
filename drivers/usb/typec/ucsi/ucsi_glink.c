@@ -4,14 +4,17 @@
  * Copyright (c) 2023, Linaro Ltd
  */
 #include <linux/auxiliary_bus.h>
+#include <linux/cleanup.h>
+#include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/property.h>
+#include <linux/regulator/consumer.h>
 #include <linux/soc/qcom/pdr.h>
-#include <linux/usb/typec_mux.h>
-#include <linux/gpio/consumer.h>
 #include <linux/soc/qcom/pmic_glink.h>
+#include <linux/usb/typec_mux.h>
 #include "ucsi.h"
 
 #define PMIC_GLINK_MAX_PORTS		3
@@ -64,6 +67,9 @@ struct pmic_glink_ucsi {
 	struct device *dev;
 
 	struct gpio_desc *port_orientation[PMIC_GLINK_MAX_PORTS];
+	struct regulator *port_vbus[PMIC_GLINK_MAX_PORTS];
+	bool port_vbus_enabled[PMIC_GLINK_MAX_PORTS];
+	struct mutex vbus_lock; /* protects port_vbus_enabled transitions */
 
 	struct pmic_glink_client *client;
 
@@ -204,21 +210,65 @@ static void pmic_glink_ucsi_update_connector(struct ucsi_connector *con)
 	con->typec_cap.orientation_aware = true;
 }
 
+static void pmic_glink_ucsi_set_vbus(struct pmic_glink_ucsi *ucsi,
+				     unsigned int index, bool enable)
+{
+	int ret;
+
+	if (index >= PMIC_GLINK_MAX_PORTS || !ucsi->port_vbus[index])
+		return;
+
+	guard(mutex)(&ucsi->vbus_lock);
+	if (ucsi->port_vbus_enabled[index] == enable)
+		return;
+
+	if (enable)
+		ret = regulator_enable(ucsi->port_vbus[index]);
+	else
+		ret = regulator_disable(ucsi->port_vbus[index]);
+
+	if (ret) {
+		dev_err(ucsi->dev, "failed to %s vbus on port %u: %d\n",
+			enable ? "enable" : "disable", index, ret);
+		return;
+	}
+
+	ucsi->port_vbus_enabled[index] = enable;
+}
+
+static void pmic_glink_ucsi_disable_all_vbus(void *data)
+{
+	struct pmic_glink_ucsi *ucsi = data;
+	unsigned int i;
+
+	for (i = 0; i < PMIC_GLINK_MAX_PORTS; i++)
+		pmic_glink_ucsi_set_vbus(ucsi, i, false);
+}
+
 static void pmic_glink_ucsi_connector_status(struct ucsi_connector *con)
 {
 	struct pmic_glink_ucsi *ucsi = ucsi_get_drvdata(con->ucsi);
+	unsigned int index;
 	int orientation;
 
+	if (!con->num || con->num > PMIC_GLINK_MAX_PORTS)
+		return;
+
+	index = con->num - 1;
+
 	if (!UCSI_CONSTAT(con, CONNECTED)) {
+		pmic_glink_ucsi_set_vbus(ucsi, index, false);
 		typec_set_orientation(con->port, TYPEC_ORIENTATION_NONE);
 		return;
 	}
 
-	if (con->num > PMIC_GLINK_MAX_PORTS ||
-	    !ucsi->port_orientation[con->num - 1])
+	pmic_glink_ucsi_set_vbus(ucsi, index,
+				 UCSI_CONSTAT(con, PWR_DIR) == TYPEC_SOURCE);
+
+	if (!ucsi->port_orientation[index])
 		return;
 
-	orientation = gpiod_get_value(ucsi->port_orientation[con->num - 1]);
+	orientation = gpiod_get_value(ucsi->port_orientation[index]);
 	if (orientation >= 0) {
 		typec_set_orientation(con->port,
 				      orientation ?
@@ -326,6 +376,7 @@ static void pmic_glink_ucsi_register(struct work_struct *work)
 	} else if (ucsi->ucsi_registered && !pd_running) {
 		ucsi_unregister(ucsi->ucsi);
 		ucsi->ucsi_registered = false;
+		pmic_glink_ucsi_disable_all_vbus(ucsi);
 	}
 }
 
@@ -411,6 +462,52 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
 	init_completion(&ucsi->write_ack);
 	spin_lock_init(&ucsi->state_lock);
 	mutex_init(&ucsi->lock);
+	mutex_init(&ucsi->vbus_lock);
+
+	device_for_each_child_node_scoped(dev, fwnode) {
+		struct regulator *vbus;
+		struct gpio_desc *desc;
+		u32 port;
+
+		ret = fwnode_property_read_u32(fwnode, "reg", &port);
+		if (ret < 0) {
+			dev_err(dev, "missing reg property of %pfwP\n", fwnode);
+			return ret;
+		}
+
+		if (port >= PMIC_GLINK_MAX_PORTS) {
+			dev_warn(dev, "invalid connector number, ignoring\n");
+			continue;
+		}
+
+		/*
+		 * dev->of_node is the parent pmic-glink node; verify the
+		 * property is present on this connector node so
+		 * of_get_regulator() cannot fall back to a sibling connector.
+		 */
+		if (of_property_present(to_of_node(fwnode), "vbus-supply")) {
+			vbus = devm_of_regulator_get_optional(dev, to_of_node(fwnode),
+							      "vbus");
+			if (IS_ERR(vbus)) {
+				if (PTR_ERR(vbus) != -ENODEV)
+					return dev_err_probe(dev, PTR_ERR(vbus),
+							     "unable to acquire vbus regulator\n");
+			} else {
+				ucsi->port_vbus[port] = vbus;
+			}
+		}
+
+		desc = devm_gpiod_get_index_optional(&adev->dev, "orientation", port, GPIOD_IN);
+		if (IS_ERR(desc))
+			return dev_err_probe(dev, PTR_ERR(desc),
+					     "unable to acquire orientation gpio\n");
+
+		ucsi->port_orientation[port] = desc;
+	}
+
+	ret = devm_add_action_or_reset(dev, pmic_glink_ucsi_disable_all_vbus, ucsi);
+	if (ret)
+		return ret;
 
 	ucsi->ucsi = ucsi_create(dev, &pmic_glink_ucsi_ops);
 	if (IS_ERR(ucsi->ucsi))
@@ -426,34 +523,6 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
 		ucsi->ucsi->quirks = *(unsigned long *)match->data;
 
 	ucsi_set_drvdata(ucsi->ucsi, ucsi);
-
-	device_for_each_child_node_scoped(dev, fwnode) {
-		struct gpio_desc *desc;
-		u32 port;
-
-		ret = fwnode_property_read_u32(fwnode, "reg", &port);
-		if (ret < 0) {
-			dev_err(dev, "missing reg property of %pfwP\n", fwnode);
-			return ret;
-		}
-
-		if (port >= PMIC_GLINK_MAX_PORTS) {
-			dev_warn(dev, "invalid connector number, ignoring\n");
-			continue;
-		}
-
-		desc = devm_gpiod_get_index_optional(&adev->dev, "orientation", port, GPIOD_IN);
-
-		/* If GPIO isn't found, continue */
-		if (!desc)
-			continue;
-
-		if (IS_ERR(desc))
-			return dev_err_probe(dev, PTR_ERR(desc),
-					     "unable to acquire orientation gpio\n");
-
-		ucsi->port_orientation[port] = desc;
-	}
 
 	ucsi->client = devm_pmic_glink_client_alloc(dev, PMIC_GLINK_OWNER_USBC,
 						    pmic_glink_ucsi_callback,
@@ -480,6 +549,8 @@ static void pmic_glink_ucsi_remove(struct auxiliary_device *adev)
 		ucsi->ucsi_registered = false;
 		ucsi_unregister(ucsi->ucsi);
 	}
+
+	pmic_glink_ucsi_disable_all_vbus(ucsi);
 }
 
 static const struct auxiliary_device_id pmic_glink_ucsi_id_table[] = {
