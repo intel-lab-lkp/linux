@@ -11890,6 +11890,7 @@ F:	tools/testing/selftests/hid/
 
 HID HP DRIVER
 M:	Sofia Schneider <sofia@schn.dev>
+R:	Brian Mak <brian@bmak.me>
 L:	linux-input@vger.kernel.org
 S:	Maintained
 F:	drivers/hid/hid-hp.c
