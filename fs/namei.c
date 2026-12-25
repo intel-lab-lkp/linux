@@ -1852,7 +1852,8 @@ found:
 	if (IS_ERR(dentry))
 		return dentry;
 	if (d_is_negative(dentry) && !(flags & LOOKUP_CREATE)) {
-		dput(dentry);
+		/* nothing to remove or rename, no reason to keep the name */
+		dput_unused(dentry);
 		return ERR_PTR(-ENOENT);
 	}
 	if (d_is_positive(dentry) && (flags & LOOKUP_EXCL)) {

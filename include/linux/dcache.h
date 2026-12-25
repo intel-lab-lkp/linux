@@ -241,7 +241,8 @@ enum dentry_flags {
 	DCACHE_NORCU			= BIT(26),	/* No RCU delay for freeing */
 	DCACHE_PERSISTENT		= BIT(27),
 	DCACHE_UNCOVERED		= BIT(28),	/* Name that lost its mounts */
-/* 29, 30 free */
+	DCACHE_PUT_UNUSED		= BIT(29),	/* Next final dput() is not a use */
+/* 30 free */
 	DCACHE_PRIVATE			= BIT(31)	/* fs-specific flag */
 };
 

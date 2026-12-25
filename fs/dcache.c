@@ -425,7 +425,7 @@ static inline void __d_set_inode_and_type(struct dentry *dentry,
 
 	dentry->d_inode = inode;
 	flags = READ_ONCE(dentry->d_flags);
-	flags &= ~DCACHE_ENTRY_TYPE;
+	flags &= ~(DCACHE_ENTRY_TYPE | DCACHE_PUT_UNUSED);
 	flags |= type_flags;
 	smp_store_release(&dentry->d_flags, flags);
 }
@@ -969,11 +969,16 @@ static inline bool retain_dentry(struct dentry *dentry, bool locked)
 	if (unlikely(!(d_flags & DCACHE_LRU_LIST))) {
 		if (!locked)
 			return false;
+		dentry->d_flags &= ~DCACHE_PUT_UNUSED;
 		d_lru_add(dentry);
 	} else if (unlikely(!(d_flags & DCACHE_REFERENCED))) {
 		if (!locked)
 			return false;
-		dentry->d_flags |= DCACHE_REFERENCED;
+		// The put that ends an unlink does not use the negative dentry.
+		if (d_flags & DCACHE_PUT_UNUSED)
+			dentry->d_flags &= ~DCACHE_PUT_UNUSED;
+		else
+			dentry->d_flags |= DCACHE_REFERENCED;
 	}
 	return true;
 }
@@ -1116,6 +1121,18 @@ void dput(struct dentry *dentry)
 	finish_dput(dentry);
 }
 EXPORT_SYMBOL(dput);
+
+// Like dput(), but do not count this reference as a use of the dentry.
+void dput_unused(struct dentry *dentry)
+{
+	spin_lock(&dentry->d_lock);
+	// Keep the mark of an earlier use, and leave other users alone.
+	if (dentry->d_lockref.count == 1 &&
+	    !(dentry->d_flags & DCACHE_REFERENCED))
+		dentry->d_flags |= DCACHE_PUT_UNUSED;
+	spin_unlock(&dentry->d_lock);
+	dput(dentry);
+}
 
 void d_make_discardable(struct dentry *dentry)
 {
@@ -2930,7 +2947,9 @@ void d_delete(struct dentry * dentry)
 	if (dentry->d_lockref.count == 1) {
 		if (d_delete_drop(dentry))
 			__d_drop(dentry);
-		dentry->d_flags &= ~(DCACHE_CANT_MOUNT | DCACHE_UNCOVERED);
+		dentry->d_flags &= ~(DCACHE_CANT_MOUNT | DCACHE_UNCOVERED |
+				     DCACHE_REFERENCED);
+		dentry->d_flags |= DCACHE_PUT_UNUSED;
 		dentry_unlink_inode(dentry);
 	} else {
 		__d_drop(dentry);
