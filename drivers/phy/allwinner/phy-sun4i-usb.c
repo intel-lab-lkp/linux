@@ -470,8 +470,15 @@ static int sun4i_usb_phy_power_on(struct phy *_phy)
 	/* For phy0 only turn on Vbus if we don't have an ext. Vbus */
 	if (phy->index == 0 && sun4i_usb_phy0_have_vbus_det(data) &&
 				data->vbus_det) {
-		dev_warn(&_phy->dev, "External vbus detected, not enabling our own vbus\n");
-		return 0;
+		ret = regulator_is_enabled(phy->vbus);
+		if (ret < 0) {
+			dev_err(&_phy->dev, "Error checking VBUS regulator state: %d\n", ret);
+			return ret;
+		}
+		if (ret == 0) {
+			dev_warn(&_phy->dev, "External vbus detected, not enabling our own vbus\n");
+			return 0;
+		}
 	}
 
 	ret = regulator_enable(phy->vbus);
