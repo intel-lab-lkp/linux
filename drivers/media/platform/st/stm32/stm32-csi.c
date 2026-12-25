@@ -1126,6 +1126,11 @@ static void stm32_csi_remove(struct platform_device *pdev)
 	v4l2_async_unregister_subdev(&csidev->sd);
 
 	pm_runtime_disable(&pdev->dev);
+
+	if (IS_ENABLED(CONFIG_PM) && !pm_runtime_status_suspended(&pdev->dev)) {
+		stm32_csi_runtime_suspend(&pdev->dev);
+		pm_runtime_set_suspended(&pdev->dev);
+	}
 }
 
 static struct platform_driver stm32_csi_driver = {
