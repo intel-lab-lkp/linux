@@ -8,6 +8,7 @@
 #include <linux/uaccess.h>
 #include <linux/debugfs.h>
 #include <linux/component.h>
+#include <linux/of_graph.h>
 #include <linux/of_irq.h>
 #include <linux/phy/phy.h>
 #include <linux/delay.h>
@@ -15,6 +16,7 @@
 #include <drm/display/drm_dp_aux_bus.h>
 #include <drm/display/drm_hdmi_audio_helper.h>
 #include <drm/drm_edid.h>
+#include <drm/drm_panel.h>
 
 #include "msm_drv.h"
 #include "msm_kms.h"
@@ -1177,23 +1179,127 @@ static int msm_dp_auxbus_done_probe(struct drm_dp_aux *aux)
 	return msm_dp_display_probe_tail(aux->dev);
 }
 
-static int msm_dp_display_get_connector_type(struct platform_device *pdev,
-					 const struct msm_dp_desc *desc)
+static bool msm_dp_display_has_aux_bus_panel(struct device_node *node)
 {
-	struct device_node *node = pdev->dev.of_node;
-	struct device_node *aux_bus = of_get_child_by_name(node, "aux-bus");
-	struct device_node *panel = of_get_child_by_name(aux_bus, "panel");
-	int connector_type;
+	struct device_node *aux_bus;
+	struct device_node *panel;
 
-	if (panel)
-		connector_type = DRM_MODE_CONNECTOR_eDP;
-	else
-		connector_type = DRM_MODE_SUBCONNECTOR_DisplayPort;
-
+	/* Match of_dp_aux_populate_bus() availability lookup semantics. */
+	aux_bus = of_get_child_by_name(node, "aux-bus");
+	panel = of_get_available_child_by_name(aux_bus, "panel");
 	of_node_put(panel);
 	of_node_put(aux_bus);
 
-	return connector_type;
+	return panel;
+}
+
+static int msm_dp_display_get_downstream_type(struct device_node *node)
+{
+	struct device_node *prev_node;
+	struct device_node *remote;
+	int type = DRM_MODE_CONNECTOR_Unknown;
+	int hops = 0;
+
+	if (!of_graph_is_present(node))
+		return DRM_MODE_CONNECTOR_Unknown;
+
+	remote = of_graph_get_remote_node(node, 1, 0);
+	if (!remote)
+		return DRM_MODE_CONNECTOR_Unknown;
+
+	prev_node = of_node_get(node);
+
+	while (remote) {
+		struct drm_panel *panel;
+		struct drm_bridge *bridge;
+		struct device_node *next_remote;
+
+		panel = of_drm_find_panel(remote);
+		if (!IS_ERR(panel)) {
+			type = panel->connector_type;
+			drm_panel_put(panel);
+			break;
+		}
+
+		bridge = of_drm_find_and_get_bridge(remote);
+		if (!bridge) {
+			/*
+			 * Hop 0 is the controller's direct port@1 target, which
+			 * devm_drm_of_get_bridge() requires to probe. Beyond
+			 * hop 0, the preceding bridge is already registered, so
+			 * an unregistered remote is a passive/non-bridge node.
+			 */
+			if (hops == 0)
+				type = -EPROBE_DEFER;
+			break;
+		}
+
+		type = bridge->type;
+		drm_bridge_put(bridge);
+		if (type != DRM_MODE_CONNECTOR_Unknown)
+			break;
+
+		if (++hops >= 8) {
+			type = -EINVAL;
+			break;
+		}
+
+		next_remote = of_graph_get_remote_node(remote, 0, 0);
+		if (!next_remote || next_remote == prev_node) {
+			of_node_put(next_remote);
+			next_remote = of_graph_get_remote_node(remote, 1, 0);
+			if (!next_remote || next_remote == prev_node) {
+				of_node_put(next_remote);
+				next_remote = of_graph_get_remote_node(remote, 1, -1);
+			}
+		}
+		if (next_remote == prev_node) {
+			of_node_put(next_remote);
+			next_remote = NULL;
+		}
+
+		of_node_put(prev_node);
+		prev_node = remote;
+		remote = next_remote;
+	}
+
+	of_node_put(remote);
+	of_node_put(prev_node);
+
+	return type;
+}
+
+static int msm_dp_display_setup_connector_type(struct msm_dp_display_private *dp)
+{
+	struct platform_device *pdev = dp->msm_dp_display.pdev;
+	struct device_node *node = pdev->dev.of_node;
+	int bridge_type;
+
+	if (msm_dp_display_has_aux_bus_panel(node)) {
+		dp->msm_dp_display.connector_type = DRM_MODE_CONNECTOR_eDP;
+		dp->msm_dp_display.is_edp = true;
+		return 0;
+	}
+
+	bridge_type = msm_dp_display_get_downstream_type(node);
+	if (bridge_type < 0)
+		return dev_err_probe(&pdev->dev, bridge_type,
+				     "failed to resolve downstream bridge\n");
+
+	/*
+	 * Treat eDP panels and eDP-to-LVDS bridges (e.g. nxp-ptn3460,
+	 * parade-ps8622) as eDP on the controller side.
+	 */
+	if (bridge_type == DRM_MODE_CONNECTOR_eDP ||
+	    bridge_type == DRM_MODE_CONNECTOR_LVDS) {
+		dp->msm_dp_display.connector_type = DRM_MODE_CONNECTOR_eDP;
+		dp->msm_dp_display.is_edp = true;
+	} else {
+		dp->msm_dp_display.connector_type = DRM_MODE_CONNECTOR_DisplayPort;
+		dp->msm_dp_display.is_edp = false;
+	}
+
+	return 0;
 }
 
 static void __iomem *msm_dp_ioremap(struct platform_device *pdev, int idx, size_t *len)
@@ -1328,11 +1434,12 @@ static int msm_dp_display_probe(struct platform_device *pdev)
 
 	dp->msm_dp_display.pdev = pdev;
 	dp->id = desc->id;
-	dp->msm_dp_display.connector_type = msm_dp_display_get_connector_type(pdev, desc);
 	dp->wide_bus_supported = desc->wide_bus_supported;
-	dp->msm_dp_display.is_edp =
-		(dp->msm_dp_display.connector_type == DRM_MODE_CONNECTOR_eDP);
 	dp->hpd_isr_status = 0;
+
+	rc = msm_dp_display_setup_connector_type(dp);
+	if (rc)
+		return rc;
 
 	mutex_init(&dp->plugged_lock);
 
@@ -1361,7 +1468,8 @@ static int msm_dp_display_probe(struct platform_device *pdev)
 	if (rc)
 		goto err;
 
-	if (dp->msm_dp_display.is_edp) {
+	if (dp->msm_dp_display.is_edp &&
+	    msm_dp_display_has_aux_bus_panel(pdev->dev.of_node)) {
 		rc = devm_of_dp_aux_populate_bus(dp->aux, msm_dp_auxbus_done_probe);
 		if (rc) {
 			DRM_ERROR("eDP auxbus population failed, rc=%d\n", rc);
