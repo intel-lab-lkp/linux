@@ -279,6 +279,10 @@ struct dw_spi_g2 {
 	/* Per-CS RX sample delay (in SSI clock cycles) */
 	u8			rx_sample_dly[DW_SPI_G2_MAX_CS];
 	u8			cur_rx_sample_dly[DW_SPI_G2_MAX_CS];
+	/* Device on each CS is a SPI-NAND, cached at setup() */
+	bool			is_nand[DW_SPI_G2_MAX_CS];
+	/* Current spi-mem device drives a data strobe (DQS) */
+	bool			dqs;
 
 	/*
 	 * IRQ-driven transfer_one() state (spi-mem stays on polled FIFO).

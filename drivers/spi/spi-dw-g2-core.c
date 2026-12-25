@@ -212,6 +212,8 @@ static int dw_spi_g2_setup(struct spi_device *spi)
 	 * block and only use transfer_one(), which programs it per transfer.
 	 */
 	if (native) {
+		dws->is_nand[dws->cs] = spi->dev.of_node &&
+			of_device_is_compatible(spi->dev.of_node, "spi-nand");
 		dws->rx_sample_dly[dws->cs] = dw_spi_g2_rx_sample_dly(dws, spi);
 		dw_spi_g2_update_rx_sample_dly(dws, dws->cs,
 					       dws->rx_sample_dly[dws->cs]);
@@ -390,6 +392,35 @@ static inline bool dw_spi_g2_is_reg_op(struct dw_spi_g2 *dws,
 
 	return dw_spi_g2_op_is_std_spi(op) &&
 	       op->data.nbytes > 0 && total <= limit;
+}
+
+/**
+ * dw_spi_g2_dummy_cycles - Number of SCLK cycles in the dummy phase
+ * @op: SPI memory operation
+ *
+ * Two bits per line are clocked per cycle in DTR, so the dummy phase
+ * takes half as many cycles as in SDR.
+ *
+ * Return: dummy cycles, or -EINVAL if the phase is not a whole number of
+ * cycles
+ */
+static int dw_spi_g2_dummy_cycles(const struct spi_mem_op *op)
+{
+	u32 bits;
+
+	if (!op->dummy.nbytes)
+		return 0;
+	if (!op->dummy.buswidth || op->dummy.buswidth > 8)
+		return -EINVAL;
+
+	bits = op->dummy.nbytes * 8 / op->dummy.buswidth;
+	if (op->dummy.dtr) {
+		if (bits % 2)
+			return -EINVAL;
+		bits /= 2;
+	}
+
+	return bits;
 }
 
 /**
@@ -787,6 +818,15 @@ static int dw_spi_g2_reg_op(struct dw_spi_g2 *dws, const struct spi_mem_op *op)
 	for (i = 0; i < len; i++)
 		dw_spi_g2_writel(dws->regs, DW_SPI_G2_DR0, buf[i]);
 
+	/*
+	 * The command shifts out as soon as CS is asserted, so any extra
+	 * deselect time has to come before it. Back-to-back register ops
+	 * otherwise leave too little CS high time for SPI-NAND ID and
+	 * feature commands on W25N01JW.
+	 */
+	if (dws->is_nand[dws->cs])
+		usleep_range(10, 20);
+
 	dw_spi_g2_cs_assert(dws, dws->cs);
 
 	if (op->data.dir == SPI_MEM_DATA_IN) {
@@ -848,27 +888,19 @@ static int dw_spi_g2_indirect_read_setup(struct dw_spi_g2 *dws,
 	u32 ctrlr0 = dw_spi_g2_build_ctrlr0(dws, DW_SPI_G2_CTRLR0_TMOD_RO,
 					    dw_spi_g2_get_frf(op));
 	u32 spictrlr0 = 0;
-	u32 dummy_cycles = 0;
+	bool ddr = op->addr.dtr || op->data.dtr;
+	/* Data strobe sampling is only defined for SPI mode 0 */
+	bool strobe = op->data.dtr && dws->dqs &&
+		      dw_spi_g2_mode0(dws->curr_spi);
+	int dummy_cycles;
 	int tt;
 
-	if (op->dummy.nbytes) {
-		if (!op->dummy.buswidth || op->dummy.buswidth > 8) {
-			dev_err(dws->dev, "Invalid dummy buswidth %u\n",
-				op->dummy.buswidth);
-			return -EINVAL;
-		}
-		dummy_cycles = (op->dummy.nbytes * 8) / op->dummy.buswidth;
-		/*
-		 * In DTR mode two bits are clocked per cycle, so the dummy
-		 * phase needs half as many controller cycles as in SDR mode.
-		 */
-		if (op->data.dtr && dummy_cycles)
-			dummy_cycles /= 2;
-		if (dummy_cycles > DW_SPI_G2_SPI_CTRLR0_WAIT_CYCLES_MAX) {
-			dev_err(dws->dev, "Dummy cycles %u exceed maximum %u\n",
-				dummy_cycles, DW_SPI_G2_SPI_CTRLR0_WAIT_CYCLES_MAX);
-			return -EINVAL;
-		}
+	dummy_cycles = dw_spi_g2_dummy_cycles(op);
+	if (dummy_cycles < 0 ||
+	    dummy_cycles > DW_SPI_G2_SPI_CTRLR0_WAIT_CYCLES_MAX) {
+		dev_err(dws->dev, "unsupported dummy phase: %u bytes on %u lines\n",
+			op->dummy.nbytes, op->dummy.buswidth);
+		return -EINVAL;
 	}
 
 	tt = dw_spi_g2_get_tt(op);
@@ -892,22 +924,16 @@ static int dw_spi_g2_indirect_read_setup(struct dw_spi_g2 *dws,
 
 	if (op->cmd.dtr)
 		spictrlr0 |= DW_SPI_G2_SPI_CTRLR0_INST_DDR_EN_MASK;
-	if (op->addr.dtr || op->data.dtr)
+	if (ddr)
 		spictrlr0 |= DW_SPI_G2_SPI_CTRLR0_DDR_EN_MASK;
 
 	/*
-	 * DTR mode with data strobe: set RXDS_EN and enforce mutual
-	 * exclusivity with the RX-delay sampling mode.
+	 * Sample on the flash data strobe only when the device drives one;
+	 * otherwise keep the RX sample delay, also for DTR reads.
 	 */
-	if (op->data.dtr)
-		spictrlr0 |= DW_SPI_G2_SPI_CTRLR0_INST_RXDS_EN_MASK;
-
-	if (op->data.dtr)
-		dw_spi_g2_apply_sampling_fields(&ctrlr0, &spictrlr0,
-						DW_SPI_G2_SAMPLING_DATA_STROBE);
-	else
-		dw_spi_g2_apply_sampling_fields(&ctrlr0, &spictrlr0,
-						DW_SPI_G2_SAMPLING_RX_DELAY);
+	dw_spi_g2_apply_sampling_fields(&ctrlr0, &spictrlr0,
+					strobe ? DW_SPI_G2_SAMPLING_DATA_STROBE :
+						 DW_SPI_G2_SAMPLING_RX_DELAY);
 
 	dw_spi_g2_writel(dws->regs, DW_SPI_G2_CTRLR0(dws->cs), ctrlr0);
 	dw_spi_g2_writel(dws->regs, DW_SPI_G2_CTRLR1(dws->cs),
@@ -920,7 +946,8 @@ static int dw_spi_g2_indirect_read_setup(struct dw_spi_g2 *dws,
 	 * which is only used for DTR reads, so SDR reads keep it >= 2.
 	 */
 	dw_spi_g2_program_baudr(dws, dw_spi_g2_op_freq(dws, op),
-				DW_SPI_G2_BAUDR_STEP_STD);
+				ddr ? DW_SPI_G2_BAUDR_STEP_DDR :
+				      DW_SPI_G2_BAUDR_STEP_STD);
 	dw_spi_g2_update_ddr_drive_edge(dws, op);
 
 	dw_spi_g2_writel(dws->regs, DW_SPI_G2_TXFTLR, 0);
@@ -1097,19 +1124,85 @@ static int dw_spi_g2_indirect_write(struct dw_spi_g2 *dws,
 static bool dw_spi_g2_supports_mem_ops(struct spi_mem *mem,
 				       const struct spi_mem_op *op)
 {
+	struct spi_device *spi = mem->spi;
+	bool op_is_dtr =
+		op->cmd.dtr || op->addr.dtr || op->dummy.dtr || op->data.dtr;
+
 	/*
 	 * With a GPIO chip select spi-mem sends the op as a regular message,
 	 * and transfer_one() only drives a single line.
 	 */
-	if (spi_get_csgpiod(mem->spi, 0))
+	if (spi_get_csgpiod(spi, 0))
 		return dw_spi_g2_op_is_std_spi(op) &&
 		       spi_mem_default_supports_op(mem, op);
+
+	/* DDR is only defined for SPI modes 0 and 3 */
+	if (op_is_dtr && !(spi->mode & SPI_CPOL) != !(spi->mode & SPI_CPHA))
+		return false;
+
+	if (op_is_dtr) {
+		/*
+		 * DDR framing only exists for Dual/Quad/Octal reads; writes and
+		 * command-only ops always use the standard frame format.
+		 *
+		 * The instruction could be sent in DDR too, but a flash put in
+		 * a full-DTR protocol (e.g. 8D-8D-8D) needs every op in that
+		 * protocol, including writes, so only accept reads that send
+		 * the instruction in SDR and address, dummy and data in DDR
+		 * (1S-xD-xD). One enable bit covers address and data, and a
+		 * DDR read needs at least one wait cycle.
+		 */
+		if (op->data.dir != SPI_MEM_DATA_IN || op->cmd.dtr ||
+		    op->cmd.buswidth != 1 || op->cmd.nbytes != 1)
+			return false;
+		if (op->data.buswidth == 1 || !op->data.dtr)
+			return false;
+		if (!op->addr.nbytes || !op->addr.dtr ||
+		    op->addr.buswidth != op->data.buswidth)
+			return false;
+		if (!op->dummy.nbytes || !op->dummy.dtr)
+			return false;
+	}
+
+	/*
+	 * cmd_only / indirect_write stay FRF_STANDARD. Reject multi-wire
+	 * or DTR data-out and command-only so spi-mem falls back to 1-1-1.
+	 * Multi-wire reads use the enhanced RO path when get_tt() works.
+	 */
+	if (op->data.dir == SPI_MEM_DATA_OUT ||
+	    op->data.dir == SPI_MEM_NO_DATA) {
+		if (!dw_spi_g2_op_is_std_spi(op))
+			return false;
+	} else if (!dw_spi_g2_op_is_std_spi(op)) {
+		int dummy_cycles;
+
+		if (dw_spi_g2_get_tt(op) < 0)
+			return false;
+
+		/* CTRLR0.SPI_FRF is one width for data and multi-wire cmd/addr */
+		if (op->data.buswidth == 1 ||
+		    (op->cmd.buswidth > 1 &&
+		     op->cmd.buswidth != op->data.buswidth) ||
+		    (op->addr.nbytes && op->addr.buswidth > 1 &&
+		     op->addr.buswidth != op->data.buswidth))
+			return false;
+
+		/* indirect_read() pushes the address as one 32-bit FIFO entry */
+		if (op->addr.nbytes > 4)
+			return false;
+
+		dummy_cycles = dw_spi_g2_dummy_cycles(op);
+		if (dummy_cycles < 0 ||
+		    dummy_cycles > DW_SPI_G2_SPI_CTRLR0_WAIT_CYCLES_MAX)
+			return false;
+	}
 
 	return spi_mem_default_supports_op(mem, op);
 }
 
 /*
  * Controller capabilities advertised to the spi-mem core:
+ *   - .dtr: 1S-xD-xD reads, see dw_spi_g2_supports_mem_ops().
  *   - .per_op_freq: BAUDR is reprogrammed at the start of every op, so
  *     op->max_freq may differ from mem->spi->max_speed_hz.
  *   - .no_cs_assertion: without clock stretching, the native chip select
@@ -1117,6 +1210,7 @@ static bool dw_spi_g2_supports_mem_ops(struct spi_mem *mem,
  *     across FIFO-sized chunks.
  */
 static const struct spi_controller_mem_caps dw_spi_g2_mem_caps = {
+	.dtr = true,
 	.per_op_freq = true,
 	.no_cs_assertion = true,
 };
@@ -1134,6 +1228,10 @@ static int dw_spi_g2_adjust_mem_op_size(struct spi_mem *mem,
 	/*
 	 * Standard-SPI ops are sent by reg_op() as one TR/TO FIFO stream:
 	 * cmd + addr + dummy + data must fit the FIFO in a single fill.
+	 *
+	 * Enhanced reads must fit one CS assertion (RX FIFO depth). Hidden
+	 * driver-side chunking would toggle CS mid-read; let spi-mem /
+	 * spinand advance the address.
 	 */
 	if (dw_spi_g2_op_is_std_spi(op)) {
 		u32 hdr = op->cmd.nbytes + op->addr.nbytes + op->dummy.nbytes;
@@ -1142,6 +1240,8 @@ static int dw_spi_g2_adjust_mem_op_size(struct spi_mem *mem,
 		if (hdr >= fifo)
 			return -EINVAL;
 		limit = fifo - hdr;
+	} else if (op->data.dir == SPI_MEM_DATA_IN && dws->fifo_len) {
+		limit = min(limit, dws->fifo_len);
 	}
 
 	if (op->data.nbytes)
@@ -1164,6 +1264,7 @@ static int dw_spi_g2_exec_mem_op(struct spi_mem *mem,
 
 	dws->cs = spi_get_chipselect(spi, 0);
 	dws->curr_spi = spi;
+	dws->dqs = spi_mem_has_dqs(mem);
 
 	if (op->data.dir == SPI_MEM_NO_DATA) {
 		if (!dw_spi_g2_op_is_std_spi(op))
