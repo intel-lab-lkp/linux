@@ -2020,6 +2020,11 @@ EXPORT_SYMBOL_GPL(pwm_get);
 static void __pwm_put(struct pwm_device *pwm)
 {
 	struct pwm_chip *chip = pwm->chip;
+	/*
+	 * This is used only once, but it must be read before chip->dev is
+	 * passed to put_device() as that might free chip.
+	 */
+	struct module *owner = chip->owner;
 
 	/*
 	 * Trigger a warning if a consumer called pwm_put() twice.
@@ -2038,7 +2043,13 @@ static void __pwm_put(struct pwm_device *pwm)
 
 	put_device(&chip->dev);
 
-	module_put(chip->owner);
+	/*
+	 * module_put() must be done after put_device() because
+	 * rust/kernel/pwm.rs sets chip->dev.release to a callback in the
+	 * provider module, so the module could go away before the release
+	 * callback runs.
+	 */
+	module_put(owner);
 }
 
 /**
