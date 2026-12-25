@@ -1416,7 +1416,7 @@ static int ov8858_set_fmt(struct v4l2_subdev *sd,
 {
 	struct ov8858 *ov8858 = sd_to_ov8858(sd);
 	const struct ov8858_mode *mode;
-	s64 h_blank, vblank_def;
+	s64 h_blank, vblank_def, exposure_max;
 
 	mode = v4l2_find_nearest_size(ov8858_modes, ARRAY_SIZE(ov8858_modes),
 				      width, height, fmt->format.width,
@@ -1443,7 +1443,12 @@ static int ov8858_set_fmt(struct v4l2_subdev *sd,
 				 OV8858_VTS_MAX - mode->height, 1,
 				 vblank_def);
 
-	return 0;
+	/* The frame height can change without a change in VBLANK. */
+	exposure_max = mode->height + ov8858->vblank->val -
+		       OV8858_EXPOSURE_MARGIN;
+	return __v4l2_ctrl_modify_range(ov8858->exposure, OV8858_EXPOSURE_MIN,
+					exposure_max, OV8858_EXPOSURE_STEP,
+					mode->exp_def);
 }
 
 static int ov8858_enum_frame_sizes(struct v4l2_subdev *sd,
