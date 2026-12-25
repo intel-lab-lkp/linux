@@ -20,6 +20,7 @@
 #include <linux/soundwire/sdw_type.h>
 #include <linux/time.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 #include <sound/pcm_params.h>
 #include <sound/sdw.h>
 #include <sound/soc.h>
@@ -156,6 +157,7 @@ struct tac5xx2_prv {
 	struct completion fw_caching_complete;
 	bool fw_dl_success;
 	u8 fw_binaryname[64];
+	struct work_struct hid_work;
 };
 
 static const struct reg_default tac_reg_default[] = {
@@ -748,59 +750,78 @@ static int tac5xx2_sdca_btn_type(unsigned char *buffer, struct tac5xx2_prv *tac_
 	}
 }
 
-static int tac5xx2_sdca_button_detect(struct tac5xx2_prv *tac_dev)
+static void tac5xx2_jack_button_detect(struct tac5xx2_prv *tac_dev)
 {
-	unsigned int btn_type, offset, idx;
-	int ret, value, owner;
+	u32 jack_report_mask = SND_JACK_BTN_0 | SND_JACK_BTN_1 |
+			       SND_JACK_BTN_2 | SND_JACK_BTN_3 | SND_JACK_BTN_4;
+	unsigned int owner, offset, next_offset, idx;
+	u32 next_val;
+	int ret, value, btn_type;
 	u8 buf[2];
 
-	ret = regmap_read(tac_dev->regmap,
-			  SDW_SDCA_CTL(TAC_FUNCTION_ID_HID, TAC_SDCA_ENT_HID1,
-				       TAC_SDCA_CTL_HIDTX_CURRENT_OWNER, 0), &owner);
-	if (ret) {
-		dev_err(tac_dev->dev,
-			"Failed to read current UMP message owner 0x%x", ret);
-		return ret;
-	}
-
-	if (owner == SDCA_UMP_OWNER_DEVICE) {
-		dev_dbg(tac_dev->dev, "skip button detect as current owner is not host\n");
-		return 0;
-	}
-
-	ret = regmap_read(tac_dev->regmap,
-			  SDW_SDCA_CTL(TAC_FUNCTION_ID_HID, TAC_SDCA_ENT_HID1,
-				       TAC_SDCA_CTL_HIDTX_MESSAGE_OFFSET, 0), &offset);
-	if (ret) {
-		dev_err(tac_dev->dev,
-			"Failed to read current UMP message offset: %d", ret);
-		goto end_btn_det;
-	}
-
-	dev_dbg(tac_dev->dev, "button detect: message offset = %x", offset);
-
-	for (idx = 0; idx < sizeof(buf); idx++) {
+	while (true) {
 		ret = regmap_read(tac_dev->regmap,
-				  TAC_BUF_ADDR_HID1 + offset + idx, &value);
+				  SDW_SDCA_CTL(TAC_FUNCTION_ID_HID, TAC_SDCA_ENT_HID1,
+					       TAC_SDCA_CTL_HIDTX_CURRENT_OWNER, 0),
+				  &owner);
 		if (ret) {
-			dev_err(tac_dev->dev,
-				"Failed to read HID buffer: %d", ret);
-			goto end_btn_det;
+			dev_err(tac_dev->dev, "button detect: failed to read owner: %d\n", ret);
+			break;
 		}
-		buf[idx] = value & 0xff;
+		if (owner == SDCA_UMP_OWNER_DEVICE)
+			break;
+
+		ret = regmap_read(tac_dev->regmap,
+				  SDW_SDCA_CTL(TAC_FUNCTION_ID_HID, TAC_SDCA_ENT_HID1,
+					       TAC_SDCA_CTL_HIDTX_MESSAGE_OFFSET, 0),
+				  &offset);
+		if (ret) {
+			dev_err(tac_dev->dev, "Failed to read HID message offset: %d\n", ret);
+			break;
+		}
+
+		for (idx = 0; idx < sizeof(buf); idx++) {
+			ret = regmap_read(tac_dev->regmap,
+					  TAC_BUF_ADDR_HID1 + offset + idx, &value);
+			if (ret) {
+				dev_err(tac_dev->dev, "Failed to read HID buffer[%u]: %d\n",
+					idx, ret);
+				break;
+			}
+			buf[idx] = value & 0xff;
+		}
+		if (ret)
+			break;
+
+		/* peek at the next FIFO slot to detect queued events */
+		next_offset = (offset + 2) % 8;
+		regmap_read(tac_dev->regmap, TAC_BUF_ADDR_HID1 + next_offset, &next_val);
+		if ((next_val & 0xff) == 0x1) {
+			u32 next_btn;
+
+			regmap_read(tac_dev->regmap,
+				    TAC_BUF_ADDR_HID1 + next_offset + 1, &next_btn);
+			dev_dbg(tac_dev->dev,
+				"button detect: next slot offset=0x%x buf[0]=0x%02x buf[1]=0x%02x\n",
+				next_offset, next_val & 0xff, next_btn & 0xff);
+		} else {
+			dev_dbg(tac_dev->dev,
+				"button detect: next slot offset=0x%x buf[0]=0x%02x (empty)\n",
+				next_offset, next_val & 0xff);
+		}
+
+		if (buf[0] == 0x1) {
+			btn_type = tac5xx2_sdca_btn_type(&buf[1], tac_dev);
+			if (tac_dev->jack_type != 0 && tac_dev->hs_jack)
+				snd_soc_jack_report(tac_dev->hs_jack,
+						    tac_dev->jack_type | btn_type,
+						    jack_report_mask);
+		}
+
+		regmap_write(tac_dev->regmap,
+			     SDW_SDCA_CTL(TAC_FUNCTION_ID_HID, TAC_SDCA_ENT_HID1,
+					  TAC_SDCA_CTL_HIDTX_CURRENT_OWNER, 0), 0x01);
 	}
-
-	if (buf[0] == 0x1) {
-		btn_type = tac5xx2_sdca_btn_type(&buf[1], tac_dev);
-		ret = btn_type;
-	}
-
-end_btn_det:
-	regmap_write(tac_dev->regmap,
-		     SDW_SDCA_CTL(TAC_FUNCTION_ID_HID, TAC_SDCA_ENT_HID1,
-				  TAC_SDCA_CTL_HIDTX_CURRENT_OWNER, 0), 0x01);
-
-	return ret;
 }
 
 static int tac5xx2_sdca_headset_detect(struct tac5xx2_prv *tac_dev)
@@ -961,14 +982,48 @@ static int tac5xx2_set_jack(struct snd_soc_component *component,
 	return ret;
 }
 
+static void tac5xx2_jack_work(struct work_struct *work)
+{
+	struct tac5xx2_prv *tac_dev = container_of(work, struct tac5xx2_prv, hid_work);
+	int ret;
+
+	ret = pm_runtime_resume_and_get(tac_dev->dev);
+	if (ret < 0) {
+		dev_err(tac_dev->dev, "failed to resume for HID work: %d\n", ret);
+		return;
+	}
+
+	tac5xx2_jack_button_detect(tac_dev);
+
+	pm_runtime_mark_last_busy(tac_dev->dev);
+	pm_runtime_put_autosuspend(tac_dev->dev);
+}
+
+static void tac_clear_sdca_int(struct tac5xx2_prv *tac_dev,
+			       unsigned int sdca_int2, unsigned int sdca_int3)
+{
+	int ret;
+
+	if (sdca_int2) {
+		ret = regmap_write(tac_dev->regmap, SDW_SCP_SDCA_INT2, sdca_int2);
+		if (ret)
+			dev_dbg(tac_dev->dev, "Failed to clear jack interrupt\n");
+	}
+
+	if (sdca_int3) {
+		ret = regmap_write(tac_dev->regmap, SDW_SCP_SDCA_INT3, sdca_int3);
+		if (ret)
+			dev_dbg(tac_dev->dev, "failed to clear hid interrupt\n");
+	}
+}
+
 static int tac_interrupt_callback(struct sdw_slave *slave,
 				  struct sdw_slave_intr_status *status)
 {
-	unsigned int sdca_int2, sdca_int3, jack_report_mask = 0;
+	unsigned int sdca_int2, sdca_int3;
 	struct tac5xx2_prv *tac_dev = dev_get_drvdata(&slave->dev);
 	struct device *dev = &slave->dev;
 	u32 headset_detect_chk, hid_detect_chk;
-	int btn_type = 0;
 	int ret = 0;
 
 	if (status->control_port) {
@@ -1006,45 +1061,35 @@ static int tac_interrupt_callback(struct sdw_slave *slave,
 		hid_detect_chk = SDW_SCP_SDCA_INT_SDCA_16;
 	}
 
+	if (tac_dev->rev_id >= 0x40) {
+		tac_clear_sdca_int(tac_dev, sdca_int2, sdca_int3);
+		if (sdca_int2 & headset_detect_chk) {
+			ret = tac5xx2_sdca_headset_detect(tac_dev);
+			if (ret < 0)
+				return ret;
+			if (tac_dev->hs_jack)
+				snd_soc_jack_report(tac_dev->hs_jack, tac_dev->jack_type,
+						    SND_JACK_HEADSET);
+		}
+		if (sdca_int3 & hid_detect_chk)
+			schedule_work(&tac_dev->hid_work);
+		return 0;
+	}
+
 	if (sdca_int2 & headset_detect_chk) {
 		ret = tac5xx2_sdca_headset_detect(tac_dev);
 		if (ret < 0)
 			goto clear;
-		jack_report_mask |= SND_JACK_HEADSET;
+		if (tac_dev->hs_jack)
+			snd_soc_jack_report(tac_dev->hs_jack, tac_dev->jack_type,
+					    SND_JACK_HEADSET);
 	}
 
-	if (sdca_int3 & hid_detect_chk) {
-		btn_type = tac5xx2_sdca_button_detect(tac_dev);
-		if (btn_type < 0)
-			btn_type = 0;
-		jack_report_mask |= SND_JACK_BTN_0 | SND_JACK_BTN_1 |
-			SND_JACK_BTN_2 | SND_JACK_BTN_3 | SND_JACK_BTN_4;
-	}
-
-	if (tac_dev->jack_type == 0)
-		btn_type = 0;
-
-	dev_dbg(tac_dev->dev, "in %s, jack_type=%d\n", __func__, tac_dev->jack_type);
-	dev_dbg(tac_dev->dev, "in %s, btn_type=0x%x\n", __func__, btn_type);
-
-	if (!tac_dev->hs_jack)
-		goto clear;
-
-	snd_soc_jack_report(tac_dev->hs_jack, tac_dev->jack_type | btn_type,
-			    jack_report_mask);
+	if (sdca_int3 & hid_detect_chk)
+		tac5xx2_jack_button_detect(tac_dev);
 
 clear:
-	if (sdca_int2) {
-		ret = regmap_write(tac_dev->regmap, SDW_SCP_SDCA_INT2, sdca_int2);
-		if (ret)
-			dev_dbg(tac_dev->dev, "Failed to clear jack interrupt\n");
-	}
-
-	if (sdca_int3) {
-		ret = regmap_write(tac_dev->regmap, SDW_SCP_SDCA_INT3, sdca_int3);
-		if (ret)
-			dev_dbg(tac_dev->dev, "failed to clear hid interrupt\n");
-	}
+	tac_clear_sdca_int(tac_dev, sdca_int2, sdca_int3);
 
 	return 0;
 }
@@ -1955,6 +2000,7 @@ static s32 tac_sdw_probe(struct sdw_slave *peripheral,
 	tac_dev->regmap = regmap;
 
 	tac_dev->jack_type = 0;
+	INIT_WORK(&tac_dev->hid_work, tac5xx2_jack_work);
 	init_completion(&tac_dev->fw_caching_complete);
 
 	tac_generate_fw_name(peripheral, tac_dev->fw_binaryname,
@@ -1988,6 +2034,7 @@ static void tac_sdw_remove(struct sdw_slave *peripheral)
 {
 	struct tac5xx2_prv *tac_dev = dev_get_drvdata(&peripheral->dev);
 
+	cancel_work_sync(&tac_dev->hid_work);
 	pm_runtime_disable(tac_dev->dev);
 
 	dev_set_drvdata(&peripheral->dev, NULL);
