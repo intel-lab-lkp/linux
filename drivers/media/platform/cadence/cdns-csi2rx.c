@@ -1092,6 +1092,12 @@ static void csi2rx_remove(struct platform_device *pdev)
 	v4l2_subdev_cleanup(&csi2rx->subdev);
 	media_entity_cleanup(&csi2rx->subdev.entity);
 	pm_runtime_disable(csi2rx->dev);
+
+	if (!pm_runtime_status_suspended(csi2rx->dev)) {
+		csi2rx_runtime_suspend(csi2rx->dev);
+		pm_runtime_set_suspended(csi2rx->dev);
+	}
+
 	kfree(csi2rx);
 }
 
