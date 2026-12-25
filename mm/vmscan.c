@@ -5614,7 +5614,7 @@ static bool should_abort_scan(struct lruvec *lruvec, struct scan_control *sc)
 
 static long evict_folio_lists(unsigned long nr_to_scan[], struct lruvec *lruvec,
 			     struct scan_control *sc, int swappiness,
-			     unsigned long max_batch, bool *drained)
+			     bool *drained)
 {
 	int type;
 	unsigned long batch, scanned, total_scanned = 0;
@@ -5627,7 +5627,7 @@ static long evict_folio_lists(unsigned long nr_to_scan[], struct lruvec *lruvec,
 		if (!nr_to_scan[type])
 			continue;
 
-		batch = min(nr_to_scan[type], max_batch);
+		batch = min(nr_to_scan[type], MIN_LRU_BATCH);
 		scanned = evict_folios(batch, lruvec, sc, type, swappiness);
 
 		if (drained && !scanned)
@@ -5683,7 +5683,7 @@ static bool try_to_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
 			break;
 		}
 
-		scanned = evict_folio_lists(nr, lruvec, sc, swappiness, MIN_LRU_BATCH, &drained);
+		scanned = evict_folio_lists(nr, lruvec, sc, swappiness, &drained);
 
 		if (should_abort_scan(lruvec, sc))
 			break;
@@ -6366,7 +6366,7 @@ static int run_eviction(struct lruvec *lruvec, unsigned long seq, struct scan_co
 		lru_gen_balance_scan(lruvec, sc, swappiness,
 				     nr_to_reclaim - sc->nr_reclaimed, nr_to_scan);
 
-		if (!evict_folio_lists(nr_to_scan, lruvec, sc, swappiness, MAX_LRU_BATCH, NULL))
+		if (!evict_folio_lists(nr_to_scan, lruvec, sc, swappiness, NULL))
 			return 0;
 
 		cond_resched();
