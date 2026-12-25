@@ -19,6 +19,7 @@
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/pwm.h>
 #include <linux/time.h>
 
@@ -312,8 +313,26 @@ struct pwm_chip *dwc_pwm_alloc(struct device *dev)
 {
 	struct pwm_chip *chip;
 	struct dwc_pwm *dwc;
+	u32 npwm;
+	int ret;
 
-	chip = devm_pwmchip_alloc(dev, DWC_TIMERS_TOTAL, sizeof(*dwc));
+	/*
+	 * The number of implemented timers is a synthesis parameter. Without
+	 * the optional npwm property all channels are registered.
+	 */
+	ret = device_property_read_u32(dev, "npwm", &npwm);
+	if (ret == -EINVAL) {
+		npwm = DWC_TIMERS_TOTAL;
+	} else if (ret) {
+		dev_err(dev, "Failed to read npwm: %d\n", ret);
+		return ERR_PTR(ret);
+	} else if (!npwm || npwm > DWC_TIMERS_TOTAL) {
+		dev_err(dev, "Invalid npwm %u, must be between 1 and %u\n",
+			npwm, DWC_TIMERS_TOTAL);
+		return ERR_PTR(-EINVAL);
+	}
+
+	chip = devm_pwmchip_alloc(dev, npwm, sizeof(*dwc));
 	if (IS_ERR(chip))
 		return chip;
 	dwc = to_dwc_pwm(chip);
