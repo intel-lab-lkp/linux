@@ -4845,6 +4845,11 @@ static void analyse_stripe(struct stripe_head *sh, struct stripe_head_state *s)
 			 * it official.
 			 */
 			set_bit(R5_Insync, &dev->flags);
+		else if (s->expanded && (i == sh->pd_idx || i == sh->qd_idx))
+			/* The parity of a new stripe is not computed yet,
+			 * but it is only written, never read.
+			 */
+			set_bit(R5_Insync, &dev->flags);
 
 		if (test_bit(R5_WriteError, &dev->flags)) {
 			/* This flag does not apply to '.replacement'
