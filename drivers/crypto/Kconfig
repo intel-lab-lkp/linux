@@ -470,7 +470,6 @@ config CRYPTO_DEV_MXS_DCP
 	select CRYPTO_ECB
 	select CRYPTO_AES
 	select CRYPTO_SKCIPHER
-	select CRYPTO_HASH
 	help
 	  The Freescale i.MX23/i.MX28 has SHA1/SHA256 and AES128 CBC/ECB
 	  co-processor on the die.
