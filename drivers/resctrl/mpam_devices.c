@@ -2831,11 +2831,20 @@ static void mpam_enable_merge_vmsc_features(struct mpam_component *comp)
 	struct mpam_class *class = comp->class;
 
 	list_for_each_entry(vmsc, &comp->vmsc, comp_list) {
+		bool all_rwbw = true;
+
 		list_for_each_entry(ris, &vmsc->ris, vmsc_list) {
 			__vmsc_props_mismatch(vmsc, ris);
+			if (!mpam_has_feature(mpam_feat_msmon_mbwu_rwbw,
+					      &ris->props))
+				all_rwbw = false;
 			class->nrdy_usec = max(class->nrdy_usec,
 					       vmsc->msc->nrdy_usec);
 		}
+
+		if (!all_rwbw)
+			mpam_clear_feature(mpam_feat_msmon_mbwu_rwbw,
+					   &vmsc->props);
 	}
 }
 
