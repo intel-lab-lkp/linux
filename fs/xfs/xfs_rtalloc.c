@@ -24,6 +24,7 @@
 #include "xfs_rtbitmap.h"
 #include "xfs_rtrmap_btree.h"
 #include "xfs_quota.h"
+#include "xfs_log.h"
 #include "xfs_log_priv.h"
 #include "xfs_health.h"
 #include "xfs_da_format.h"
@@ -1535,8 +1536,15 @@ xfs_growfs_rt(
 	 * successfully updated one or more RTGs and incremented sb_rgcount.
 	 */
 	if (!xfs_is_shutdown(mp)) {
-		int error2 = xfs_update_secondary_sbs(mp);
+		int error2;
 
+		/*
+		 * Recovery updates the primary superblock only if the new size
+		 * is in the log. The secondary ones must not get ahead of it.
+		 */
+		error2 = xfs_log_force(mp, XFS_LOG_SYNC);
+		if (!error2)
+			error2 = xfs_update_secondary_sbs(mp);
 		if (!error)
 			error = error2;
 
