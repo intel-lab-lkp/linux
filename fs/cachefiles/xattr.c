@@ -13,6 +13,7 @@
 #include <linux/quotaops.h>
 #include <linux/xattr.h>
 #include <linux/slab.h>
+#include <linux/sched/mm.h>
 #include <linux/unaligned.h>
 #include "internal.h"
 
@@ -264,14 +265,20 @@ void cachefiles_prepare_to_write(struct fscache_cookie *cookie)
 	const struct cred *saved_cred;
 	struct cachefiles_object *object = cookie->cache_priv;
 	struct cachefiles_cache *cache = object->volume->cache;
+	unsigned int nofs_flags;
 
 	_enter("c=%08x", object->cookie->debug_id);
 
+	/* Don't let cachefiles_note_hole() replace the marker. */
+	nofs_flags = memalloc_nofs_save();
+	mutex_lock(&object->size_lock);
 	if (!test_bit(CACHEFILES_OBJECT_USING_TMPFILE, &object->flags)) {
 		cachefiles_begin_secure(cache, &saved_cred);
 		cachefiles_set_object_xattr(object);
 		cachefiles_end_secure(cache, saved_cred);
 	}
+	mutex_unlock(&object->size_lock);
+	memalloc_nofs_restore(nofs_flags);
 }
 
 /*

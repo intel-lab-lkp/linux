@@ -641,6 +641,26 @@ static void cachefiles_issue_write(struct netfs_io_subrequest *subreq)
 }
 
 /*
+ * Record on disk that the backing file has got a hole.  If the cookie is in use
+ * for writing, the object is marked dirty and gets committed later on, but data
+ * that was read is cached without that.
+ */
+static void cachefiles_note_hole(struct cachefiles_object *object)
+{
+	struct cachefiles_cache *cache = object->volume->cache;
+	const struct cred *saved_cred;
+
+	if (test_bit(CACHEFILES_OBJECT_USING_TMPFILE, &object->flags) ||
+	    test_bit(FSCACHE_COOKIE_LOCAL_WRITE, &object->cookie->flags))
+		return;
+
+	cachefiles_begin_secure(cache, &saved_cred);
+	if (cachefiles_set_object_xattr(object) < 0)
+		set_bit(FSCACHE_COOKIE_NEEDS_UPDATE, &object->cookie->flags);
+	cachefiles_end_secure(cache, saved_cred);
+}
+
+/*
  * Collect the result of buffered writeback to the cache.  This includes
  * copying a read to the cache.  Netfslib collates the results, which might
  * occur out of order, and delivers them to the cache so that it can update its
@@ -685,6 +705,7 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 	uoff_t end = start + len;
 	uoff_t pad_end;
 	bool copy = wreq->origin == NETFS_PGPRIV2_COPY_TO_CACHE;
+	enum cachefiles_content old_content;
 	unsigned int nofs_flags;
 	int ret;
 
@@ -701,6 +722,7 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 	if (file != READ_ONCE(object->file))
 		goto out_unlock;
 
+	old_content = object->content_info;
 	data_to = object->object_size;
 	uncollected = test_bit(CACHEFILES_OBJECT_UNCOLLECTED, &object->flags);
 	inode = file_inode(file);
@@ -869,6 +891,10 @@ update_sizes_2:
 	 */
 	if (uncollected || copy)
 		object->object_size = umax(object->object_size, data_to);
+
+	if (object->content_info != old_content &&
+	    object->content_info == CACHEFILES_CONTENT_BACKFS_MAP)
+		cachefiles_note_hole(object);
 
 	/* Raise the limit at which reads can access the file. */
 	/* Update read_limit after content_info */
