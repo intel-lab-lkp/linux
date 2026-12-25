@@ -1235,6 +1235,13 @@ static noinline int __btrfs_ioctl_snap_create(struct file *file,
 			btrfs_info(BTRFS_I(file_inode(file))->root->fs_info,
 				   "Snapshot src from another FS");
 			ret = -EXDEV;
+		} else if (!mnt_idmap_equal(file_mnt_idmap(fd_file(src)), idmap) &&
+			   !capable(CAP_SYS_ADMIN)) {
+			/*
+			 * The files in a snapshot keep their on-disk owners,
+			 * which are different users under a different idmapping.
+			 */
+			ret = -EXDEV;
 		} else if (!inode_owner_or_capable(idmap, src_inode)) {
 			/*
 			 * Subvolume creation is not restricted, but snapshots
