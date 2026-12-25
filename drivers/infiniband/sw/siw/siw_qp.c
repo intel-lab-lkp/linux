@@ -686,7 +686,9 @@ static int siw_qp_nextstate_from_rts(struct siw_qp *qp,
 		 * and wait for the socket state change upcall to
 		 * come back closed.
 		 */
-		if (tx_wqe(qp)->wr_status == SIW_WR_IDLE) {
+		if (tx_wqe(qp)->wr_status == SIW_WR_IDLE &&
+		    (!qp->attrs.sq_size || siw_sq_empty(qp)) &&
+		    (!qp->attrs.orq_size || siw_orq_empty(qp))) {
 			qp->attrs.state = SIW_QP_STATE_CLOSING;
 		} else {
 			qp->attrs.state = SIW_QP_STATE_ERROR;
