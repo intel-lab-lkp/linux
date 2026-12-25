@@ -925,6 +925,8 @@ struct nxpwifi_adapter {
 	struct completion *fw_done; /* FW init completion */
 	bool is_up;
 	bool ext_scan;
+	bool mfg_mode;
+	bool mfg_mode_req;
 	u8 fw_api_ver;
 	u8 fw_hotfix_ver;
 	u8 key_api_major_ver, key_api_minor_ver;

@@ -437,17 +437,19 @@ int nxpwifi_init_fw(struct nxpwifi_adapter *adapter)
 			return ret;
 	}
 
-	for (i = 0; i < adapter->priv_num; i++) {
-		ret = nxpwifi_sta_init_cmd(adapter->priv[i],
-					   first_sta, true);
-		if (ret)
-			return ret;
+	if (!adapter->mfg_mode) {
+		for (i = 0; i < adapter->priv_num; i++) {
+			ret = nxpwifi_sta_init_cmd(adapter->priv[i],
+						   first_sta, true);
+			if (ret)
+				return ret;
 
-		first_sta = false;
+			first_sta = false;
+		}
+		spin_lock_bh(&adapter->cmd_pending_q_lock);
+		WARN_ON(!list_empty(&adapter->cmd_pending_q));
+		spin_unlock_bh(&adapter->cmd_pending_q_lock);
 	}
-	spin_lock_bh(&adapter->cmd_pending_q_lock);
-	WARN_ON(!list_empty(&adapter->cmd_pending_q));
-	spin_unlock_bh(&adapter->cmd_pending_q_lock);
 	adapter->hw_status = NXPWIFI_HW_STATUS_READY;
 
 	return 0;

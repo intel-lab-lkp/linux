@@ -601,7 +601,8 @@ static int _nxpwifi_fw_dpc(const struct firmware *firmware, void *context)
 	if (ret)
 		goto err_init_fw;
 
-	maybe_quirk_fw_disable_ds(adapter);
+	if (!adapter->mfg_mode)
+		maybe_quirk_fw_disable_ds(adapter);
 
 	if (!adapter->wiphy) {
 		ret = nxpwifi_register_cfg80211(adapter);
@@ -1414,9 +1415,11 @@ void nxpwifi_shutdown_sw(struct nxpwifi_adapter *adapter)
 	reinit_completion(adapter->fw_done);
 
 	priv = nxpwifi_get_priv(adapter, NXPWIFI_BSS_ROLE_ANY);
-	nxpwifi_deauthenticate(priv, NULL);
+	if (!adapter->mfg_mode) {
+		nxpwifi_deauthenticate(priv, NULL);
 
-	nxpwifi_init_shutdown_fw(priv, NXPWIFI_FUNC_SHUTDOWN);
+		nxpwifi_init_shutdown_fw(priv, NXPWIFI_FUNC_SHUTDOWN);
+	}
 
 	nxpwifi_uninit_sw(adapter);
 	adapter->is_up = false;
@@ -1429,6 +1432,7 @@ nxpwifi_reinit_sw(struct nxpwifi_adapter *adapter)
 {
 	int ret = 0;
 
+	adapter->mfg_mode = adapter->mfg_mode_req;
 	nxpwifi_init_lock_list(adapter);
 	if (adapter->if_ops.up_dev)
 		adapter->if_ops.up_dev(adapter);

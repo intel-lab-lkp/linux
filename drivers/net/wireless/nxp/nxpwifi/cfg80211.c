@@ -5,6 +5,8 @@
  * Copyright 2011-2024 NXP
  */
 
+#include <linux/string_choices.h>
+
 #include "cfg80211.h"
 #include "main.h"
 #include "cmdevt.h"
@@ -2758,21 +2760,23 @@ struct wireless_dev *nxpwifi_add_virtual_intf(struct wiphy *wiphy,
 
 	priv->netdev = dev;
 
-	nxpwifi_set_mac_address(priv, dev, false, NULL);
+	if (!adapter->mfg_mode) {
+		nxpwifi_set_mac_address(priv, dev, false, NULL);
 
-	if (type != NL80211_IFTYPE_MONITOR) {
-		ret = nxpwifi_set_bss_mode(priv);
+		if (type != NL80211_IFTYPE_MONITOR) {
+			ret = nxpwifi_set_bss_mode(priv);
 
-		if (ret) {
-			nxpwifi_dbg(adapter, ERROR,
-				    "%s: err_set_bss_mode\n", __func__);
-			goto err_set_bss_mode;
+			if (ret) {
+				nxpwifi_dbg(adapter, ERROR,
+					    "%s: err_set_bss_mode\n", __func__);
+				goto err_set_bss_mode;
+			}
 		}
-	}
 
-	ret = nxpwifi_sta_init_cmd(priv, false, false);
-	if (ret)
-		goto err_sta_init;
+		ret = nxpwifi_sta_init_cmd(priv, false, false);
+		if (ret)
+			goto err_sta_init;
+	}
 
 	dev_net_set(dev, wiphy_net(wiphy));
 	dev->ieee80211_ptr = &priv->wdev;
@@ -3549,8 +3553,27 @@ static const struct nla_policy nxpwifi_tm_policy[NXPWIFI_TM_ATTR_MAX + 1] = {
 };
 
 enum nxpwifi_tm_command {
-	NXPWIFI_TM_CMD_HOSTCMD	= 0,
+	NXPWIFI_TM_CMD_HOSTCMD		= 0,
+	NXPWIFI_TM_CMD_MFG_START	= 1,
+	NXPWIFI_TM_CMD_MFG_STOP		= 2,
 };
+
+static int nxpwifi_tm_cmd_mfg(struct nxpwifi_adapter *adapter, bool enable)
+{
+	if (adapter->mfg_mode == enable && adapter->mfg_mode_req == enable) {
+		nxpwifi_dbg(adapter, INFO, "MFG mode is already %s\n",
+			    str_enabled_disabled(enable));
+		return 0;
+	}
+
+	if (!adapter->if_ops.card_reset)
+		return -EOPNOTSUPP;
+
+	adapter->mfg_mode_req = enable;
+	adapter->if_ops.card_reset(adapter);
+
+	return 0;
+}
 
 static int nxpwifi_tm_cmd(struct wiphy *wiphy, struct wireless_dev *wdev,
 			  void *data, int len)
@@ -3608,6 +3631,10 @@ static int nxpwifi_tm_cmd(struct wiphy *wiphy, struct wireless_dev *wdev,
 		err = cfg80211_testmode_reply(skb);
 		kfree(hostcmd);
 		return err;
+	case NXPWIFI_TM_CMD_MFG_START:
+		return nxpwifi_tm_cmd_mfg(priv->adapter, true);
+	case NXPWIFI_TM_CMD_MFG_STOP:
+		return nxpwifi_tm_cmd_mfg(priv->adapter, false);
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -4284,14 +4311,16 @@ int nxpwifi_register_cfg80211(struct nxpwifi_adapter *adapter)
 		}
 	}
 
-	nxpwifi_get_802_11_snmp_mib(priv, FRAG_THRESH_I, &thr);
-	wiphy->frag_threshold = thr;
-	nxpwifi_get_802_11_snmp_mib(priv, RTS_THRESH_I, &thr);
-	wiphy->rts_threshold = thr;
-	nxpwifi_get_802_11_snmp_mib(priv, SHORT_RETRY_LIM_I, &retry);
-	wiphy->retry_short = (u8)retry;
-	nxpwifi_get_802_11_snmp_mib(priv, LONG_RETRY_LIM_I, &retry);
-	wiphy->retry_long = (u8)retry;
+	if (!adapter->mfg_mode) {
+		nxpwifi_get_802_11_snmp_mib(priv, FRAG_THRESH_I, &thr);
+		wiphy->frag_threshold = thr;
+		nxpwifi_get_802_11_snmp_mib(priv, RTS_THRESH_I, &thr);
+		wiphy->rts_threshold = thr;
+		nxpwifi_get_802_11_snmp_mib(priv, SHORT_RETRY_LIM_I, &retry);
+		wiphy->retry_short = (u8)retry;
+		nxpwifi_get_802_11_snmp_mib(priv, LONG_RETRY_LIM_I, &retry);
+		wiphy->retry_long = (u8)retry;
+	}
 
 	adapter->wiphy = wiphy;
 	return ret;

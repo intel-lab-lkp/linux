@@ -470,6 +470,15 @@ int nxpwifi_send_cmd(struct nxpwifi_private *priv, u16 cmd_no,
 		}
 	}
 
+	/* We don't expect commands in manufacturing mode. They are cooked
+	 * in application and ready to download buffer is passed to the driver
+	 */
+	if (adapter->mfg_mode && cmd_no) {
+		nxpwifi_dbg(adapter, CMD,
+			    "Ignoring commands in manufacturing mode\n");
+		return -EPERM;
+	}
+
 	if (priv->adapter->hs_activated_manually &&
 	    cmd_no != HOST_CMD_802_11_HS_CFG_ENH) {
 		nxpwifi_cancel_hs(priv, NXPWIFI_ASYNC_CMD);
