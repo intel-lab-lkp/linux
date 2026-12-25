@@ -1018,7 +1018,7 @@ xfs_growfs_rt_bmblock(
 	 * the incore size so that inode inactivation won't punch what it thinks
 	 * are "posteof" blocks.
 	 */
-	rbmip->i_disk_size = nmp->m_sb.sb_rbmblocks * nmp->m_sb.sb_blocksize;
+	rbmip->i_disk_size = XFS_FSB_TO_B(mp, nmp->m_sb.sb_rbmblocks);
 	i_size_write(VFS_I(rbmip), rbmip->i_disk_size);
 	xfs_trans_log_inode(args.tp, rbmip, XFS_ILOG_CORE);
 
@@ -1171,7 +1171,6 @@ xfs_growfs_rt_alloc_blocks(
 	xfs_extlen_t		*nrbmblocks)
 {
 	struct xfs_mount	*mp = rtg_mount(rtg);
-	struct xfs_inode	*rbmip = rtg_bitmap(rtg);
 	struct xfs_inode	*rsumip = rtg_summary(rtg);
 	xfs_extlen_t		orbmblocks = 0;
 	xfs_extlen_t		orsumblocks = 0;
@@ -1203,8 +1202,10 @@ xfs_growfs_rt_alloc_blocks(
 		/*
 		 * Get the old block counts for bitmap and summary inodes.
 		 * These can't change since other growfs callers are locked out.
+		 * Older kernels and mkfs can leave a wrapped size in the bitmap
+		 * inode, so don't rely on it.
 		 */
-		orbmblocks = XFS_B_TO_FSB(mp, rbmip->i_disk_size);
+		orbmblocks = mp->m_sb.sb_rbmblocks;
 		orsumblocks = XFS_B_TO_FSB(mp, rsumip->i_disk_size);
 	}
 

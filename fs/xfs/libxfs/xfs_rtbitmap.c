@@ -1490,7 +1490,7 @@ xfs_rtbitmap_create(
 {
 	struct xfs_mount	*mp = rtg_mount(rtg);
 
-	ip->i_disk_size = mp->m_sb.sb_rbmblocks * mp->m_sb.sb_blocksize;
+	ip->i_disk_size = XFS_FSB_TO_B(mp, mp->m_sb.sb_rbmblocks);
 	if (init && !xfs_has_rtgroups(mp)) {
 		ip->i_diflags |= XFS_DIFLAG_NEWRTBM;
 		inode_set_atime(VFS_I(ip), 0, 0);
