@@ -429,30 +429,23 @@ bool rtl92ee_rx_query_desc(struct ieee80211_hw *hw,
 void rtl92ee_rx_check_dma_ok(struct ieee80211_hw *hw, u8 *header_desc8,
 			     u8 queue_index)
 {
-	u8 first_seg = 0;
-	u8 last_seg = 0;
-	u16 total_len = 0;
-	u16 read_cnt = 0;
 	__le32 *header_desc = (__le32 *)header_desc8;
+	__le32 desc;
 
-	if (header_desc == NULL)
+	if (!header_desc)
 		return;
 
-	total_len = (u16)get_rx_buffer_desc_total_length(header_desc);
+	/* LS, FS and the total length stay zero until the device is done. The
+	 * index register can be ahead of the descriptor in memory.
+	 */
+	if (read_poll_timeout_atomic(READ_ONCE, desc,
+				     desc & cpu_to_le32(GENMASK(30, 15)),
+				     1, 500, false, *header_desc))
+		rtl_dbg(rtl_priv(hw), COMP_RXDESC, DBG_DMESG,
+			"RX buffer descriptor is not completed\n");
 
-	first_seg = (u8)get_rx_buffer_desc_fs(header_desc);
-
-	last_seg = (u8)get_rx_buffer_desc_ls(header_desc);
-
-	while (total_len == 0 && first_seg == 0 && last_seg == 0) {
-		read_cnt++;
-		total_len = (u16)get_rx_buffer_desc_total_length(header_desc);
-		first_seg = (u8)get_rx_buffer_desc_fs(header_desc);
-		last_seg = (u8)get_rx_buffer_desc_ls(header_desc);
-
-		if (read_cnt > 20)
-			break;
-	}
+	/* Read the frame only after its descriptor */
+	dma_rmb();
 }
 
 u16 rtl92ee_rx_desc_buff_remained_cnt(struct ieee80211_hw *hw, u8 queue_index)
