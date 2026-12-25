@@ -2909,6 +2909,7 @@ static int lpc32xx_start(struct usb_gadget *gadget,
 static int lpc32xx_stop(struct usb_gadget *gadget)
 {
 	struct lpc32xx_udc *udc = to_udc(gadget);
+	unsigned long flags;
 
 	i2c_smbus_write_byte_data(udc->isp1301_i2c_client,
 		ISP1301_I2C_INTERRUPT_FALLING | ISP1301_I2C_REG_CLEAR_ADDR, ~0);
@@ -2916,9 +2917,9 @@ static int lpc32xx_stop(struct usb_gadget *gadget)
 		ISP1301_I2C_INTERRUPT_RISING | ISP1301_I2C_REG_CLEAR_ADDR, ~0);
 
 	if (udc->clocked) {
-		spin_lock(&udc->lock);
+		spin_lock_irqsave(&udc->lock, flags);
 		stop_activity(udc);
-		spin_unlock(&udc->lock);
+		spin_unlock_irqrestore(&udc->lock, flags);
 
 		/*
 		 *  Wait for all the endpoints to disable,
@@ -2929,9 +2930,9 @@ static int lpc32xx_stop(struct usb_gadget *gadget)
 			wait_event_interruptible(udc->ep_disable_wait_queue,
 				(atomic_read(&udc->enabled_ep_cnt) == 0));
 
-		spin_lock(&udc->lock);
+		spin_lock_irqsave(&udc->lock, flags);
 		udc_clk_set(udc, 0);
-		spin_unlock(&udc->lock);
+		spin_unlock_irqrestore(&udc->lock, flags);
 	}
 
 	udc->enabled = 0;
