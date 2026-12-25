@@ -7,6 +7,7 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/host1x.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -15,6 +16,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/tegra-mipi-cal.h>
+#include <linux/units.h>
 
 #include <video/mipi_display.h>
 
@@ -1013,7 +1015,7 @@ tegra_dsi_encoder_atomic_check(struct drm_encoder *encoder,
 	 * Compute bit clock and round up to the next MHz.
 	 */
 	plld = DIV_ROUND_UP(state->bclk * 8, USEC_PER_SEC) * USEC_PER_SEC;
-	state->period = DIV_ROUND_CLOSEST(NSEC_PER_SEC, plld);
+	state->period = DIV64_U64_ROUND_CLOSEST(PICO, plld);
 
 	err = mipi_dphy_timing_get_default(&state->timing, state->period);
 	if (err < 0)
