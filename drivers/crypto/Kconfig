@@ -470,9 +470,14 @@ config CRYPTO_DEV_MXS_DCP
 	select CRYPTO_ECB
 	select CRYPTO_AES
 	select CRYPTO_SKCIPHER
+	select CRYPTO_HASH
 	help
 	  The Freescale i.MX23/i.MX28 has SHA1/SHA256 and AES128 CBC/ECB
 	  co-processor on the die.
+
+	  The hashes are not supported on i.MX23 and need their software
+	  implementations (CRYPTO_SHA1 and CRYPTO_SHA256) to be enabled as
+	  well.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called mxs-dcp.
