@@ -629,10 +629,9 @@ static int imgu_pci_probe(struct pci_dev *pci_dev,
 	imgu->pci_dev = pci_dev;
 
 	r = pcim_enable_device(pci_dev);
-	if (r) {
-		dev_err(&pci_dev->dev, "failed to enable device (%d)\n", r);
-		return r;
-	}
+	if (r)
+		return dev_err_probe(&pci_dev->dev, r,
+				     "failed to enable device");
 
 	dev_info(&pci_dev->dev, "device 0x%x (rev: 0x%x)\n",
 		 pci_dev->device, pci_dev->revision);
@@ -641,10 +640,10 @@ static int imgu_pci_probe(struct pci_dev *pci_dev,
 	phys_len = pci_resource_len(pci_dev, IMGU_PCI_BAR);
 
 	r = pcim_iomap_regions(pci_dev, 1 << IMGU_PCI_BAR, pci_name(pci_dev));
-	if (r) {
-		dev_err(&pci_dev->dev, "failed to remap I/O memory (%d)\n", r);
-		return r;
-	}
+	if (r)
+		return dev_err_probe(&pci_dev->dev, r,
+				     "failed to remap I/O memory");
+
 	dev_info(&pci_dev->dev, "physical base address %pap, %lu bytes\n",
 		 &phys, phys_len);
 
@@ -661,10 +660,9 @@ static int imgu_pci_probe(struct pci_dev *pci_dev,
 	pci_set_master(pci_dev);
 
 	r = dma_coerce_mask_and_coherent(&pci_dev->dev, IMGU_DMA_MASK);
-	if (r) {
-		dev_err(&pci_dev->dev, "failed to set DMA mask (%d)\n", r);
-		return -ENODEV;
-	}
+	if (r)
+		return dev_err_probe(&pci_dev->dev, r,
+				     "failed to set DMA mask");
 
 	r = imgu_pci_config_setup(pci_dev);
 	if (r)
@@ -677,37 +675,36 @@ static int imgu_pci_probe(struct pci_dev *pci_dev,
 
 	r = imgu_css_set_powerup(&pci_dev->dev, imgu->base, 200);
 	if (r) {
-		dev_err(&pci_dev->dev,
-			"failed to power up CSS (%d)\n", r);
+		dev_err_probe(&pci_dev->dev, r,
+			      "failed to power up CSS");
 		goto out_mutex_destroy;
 	}
 
 	imgu->mmu = imgu_mmu_init(&pci_dev->dev, imgu->base);
 	if (IS_ERR(imgu->mmu)) {
-		r = PTR_ERR(imgu->mmu);
-		dev_err(&pci_dev->dev, "failed to initialize MMU (%d)\n", r);
+		r = dev_err_probe(&pci_dev->dev, PTR_ERR(imgu->mmu),
+				  "failed to initialize MMU");
 		goto out_css_powerdown;
 	}
 
 	r = imgu_dmamap_init(imgu);
 	if (r) {
-		dev_err(&pci_dev->dev,
-			"failed to initialize DMA mapping (%d)\n", r);
+		dev_err_probe(&pci_dev->dev, r,
+			      "failed to initialize DMA mapping");
 		goto out_mmu_exit;
 	}
 
 	/* ISP programming */
 	r = imgu_css_init(&pci_dev->dev, &imgu->css, imgu->base, phys_len);
 	if (r) {
-		dev_err(&pci_dev->dev, "failed to initialize CSS (%d)\n", r);
+		dev_err_probe(&pci_dev->dev, r, "failed to initialize CSS");
 		goto out_dmamap_exit;
 	}
 
 	/* v4l2 sub-device registration */
 	r = imgu_video_nodes_init(imgu);
 	if (r) {
-		dev_err(&pci_dev->dev, "failed to create V4L2 devices (%d)\n",
-			r);
+		dev_err_probe(&pci_dev->dev, r, "failed to create V4L2 devices");
 		goto out_css_cleanup;
 	}
 
@@ -715,7 +712,7 @@ static int imgu_pci_probe(struct pci_dev *pci_dev,
 				      imgu_isr, imgu_isr_threaded,
 				      IRQF_SHARED, IMGU_NAME, imgu);
 	if (r) {
-		dev_err(&pci_dev->dev, "failed to request IRQ (%d)\n", r);
+		dev_err_probe(&pci_dev->dev, r, "failed to request IRQ");
 		goto out_video_exit;
 	}
 
