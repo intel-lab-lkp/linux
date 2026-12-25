@@ -212,7 +212,7 @@ bool __sched __rt_mutex_futex_unlock(struct rt_mutex_base *lock,
 	debug_rt_mutex_unlock(lock);
 
 	if (!rt_mutex_has_waiters(lock)) {
-		lock->owner = NULL;
+		WRITE_ONCE(lock->owner, NULL);
 		return false; /* done */
 	}
 
