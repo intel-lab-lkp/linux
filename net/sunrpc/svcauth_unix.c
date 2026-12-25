@@ -11,6 +11,8 @@
 #include <linux/err.h>
 #include <linux/seq_file.h>
 #include <linux/hash.h>
+#include <linux/random.h>
+#include <linux/siphash.h>
 #include <linux/string.h>
 #include <linux/slab.h>
 #include <net/sock.h>
@@ -117,9 +119,22 @@ static void ip_map_put(struct kref *kref)
 	kfree_rcu(im, m_rcu);
 }
 
-static inline int hash_ip6(const struct in6_addr *ip)
+/*
+ * Hash the full address with a per-net secret key so that a client
+ * controlling a /64 cannot choose addresses that all land in the same
+ * bucket, and so that the bucket order visible in one net namespace's
+ * content file says nothing about another namespace's table.
+ */
+static inline int hash_ip6(const struct cache_detail *cd,
+			   const struct in6_addr *ip)
 {
-	return hash_32(ipv6_addr_hash(ip), IP_HASHBITS);
+	struct sunrpc_net *sn = net_generic(cd->net, sunrpc_net_id);
+
+	return siphash_4u32((__force u32)ip->s6_addr32[0],
+			    (__force u32)ip->s6_addr32[1],
+			    (__force u32)ip->s6_addr32[2],
+			    (__force u32)ip->s6_addr32[3],
+			    &sn->ip_map_hash_key) & (IP_HASHMAX - 1);
 }
 static int ip_map_match(struct cache_head *corig, struct cache_head *cnew)
 {
@@ -300,7 +315,7 @@ static struct ip_map *__ip_map_lookup(struct cache_detail *cd, char *class,
 	ip.m_addr = *addr;
 	ch = sunrpc_cache_lookup_rcu(cd, &ip.h,
 				     hash_str(class, IP_HASHBITS) ^
-				     hash_ip6(addr));
+				     hash_ip6(cd, addr));
 
 	if (ch)
 		return container_of(ch, struct ip_map, h);
@@ -321,7 +336,7 @@ static int __ip_map_update(struct cache_detail *cd, struct ip_map *ipm,
 	ip.h.expiry_time = expiry;
 	ch = sunrpc_cache_update(cd, &ip.h, &ipm->h,
 				 hash_str(ipm->m_class, IP_HASHBITS) ^
-				 hash_ip6(&ipm->m_addr));
+				 hash_ip6(cd, &ipm->m_addr));
 	if (!ch)
 		return -ENOMEM;
 	cache_put(ch, cd);
@@ -1559,6 +1574,7 @@ int ip_map_cache_create(struct net *net)
 	struct cache_detail *cd;
 	int err;
 
+	get_random_bytes(&sn->ip_map_hash_key, sizeof(sn->ip_map_hash_key));
 	cd = cache_create_net(&ip_map_cache_template, net);
 	if (IS_ERR(cd))
 		return PTR_ERR(cd);
