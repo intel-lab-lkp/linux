@@ -1508,6 +1508,13 @@ xfs_growfs_rt(
 		if (error) {
 			struct xfs_rtgroup	*rtg;
 
+			/*
+			 * If the superblock already counts the group, it is in
+			 * use and unmount will free it.
+			 */
+			if (rgno < mp->m_sb.sb_rgcount)
+				break;
+
 			rtg = xfs_rtgroup_grab(mp, rgno);
 			if (!WARN_ON_ONCE(!rtg)) {
 				xfs_rtunmount_rtg(rtg);
