@@ -1790,6 +1790,8 @@ struct rt5677_priv {
 	bool dsp_vad_en_request; /* DSP VAD enable/disable request */
 	bool dsp_vad_en; /* dsp_work parameter */
 	bool cache_restore_pending;
+	bool component_reset;
+	bool yoga_book;
 	bool is_dsp_mode;
 	bool is_vref_slow;
 	struct delayed_work dsp_work;
