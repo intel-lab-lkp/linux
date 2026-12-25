@@ -299,6 +299,7 @@ static void pseries_remove_processor(struct device_node *np)
 	int len, nthreads, i;
 	const __be32 *intserv;
 	u32 thread;
+	int start_cpu = 0;
 
 	intserv = of_get_property(np, "ibm,ppc-interrupt-server#s", &len);
 	if (!intserv)
@@ -309,9 +310,11 @@ static void pseries_remove_processor(struct device_node *np)
 	cpu_maps_update_begin();
 	for (i = 0; i < nthreads; i++) {
 		thread = be32_to_cpu(intserv[i]);
-		for_each_present_cpu(cpu) {
+		for_each_cpu_wrap(cpu, cpu_present_mask, start_cpu) {
 			if (get_hard_smp_processor_id(cpu) != thread)
 				continue;
+
+			start_cpu = cpu + 1;
 			BUG_ON(cpu_online(cpu));
 			set_cpu_present(cpu, false);
 			set_hard_smp_processor_id(cpu, -1);
@@ -319,7 +322,7 @@ static void pseries_remove_processor(struct device_node *np)
 			break;
 		}
 		if (cpu >= nr_cpu_ids)
-			printk(KERN_WARNING "Could not find cpu to remove "
+			pr_warn("Could not find cpu to remove "
 			       "with physical id 0x%x\n", thread);
 	}
 	cpu_maps_update_done();
@@ -332,6 +335,7 @@ static int dlpar_offline_cpu(struct device_node *dn)
 	int len, nthreads, i;
 	const __be32 *intserv;
 	u32 thread;
+	int start_cpu = 0;
 
 	intserv = of_get_property(dn, "ibm,ppc-interrupt-server#s", &len);
 	if (!intserv)
@@ -342,10 +346,11 @@ static int dlpar_offline_cpu(struct device_node *dn)
 	cpu_maps_update_begin();
 	for (i = 0; i < nthreads; i++) {
 		thread = be32_to_cpu(intserv[i]);
-		for_each_present_cpu(cpu) {
+		for_each_cpu_wrap(cpu, cpu_present_mask, start_cpu) {
 			if (get_hard_smp_processor_id(cpu) != thread)
 				continue;
 
+			start_cpu = cpu + 1;
 			if (!cpu_online(cpu))
 				break;
 
@@ -369,7 +374,7 @@ static int dlpar_offline_cpu(struct device_node *dn)
 			cpu_maps_update_begin();
 			break;
 		}
-		if (cpu == num_possible_cpus()) {
+		if (cpu >= nr_cpu_ids) {
 			pr_warn("Could not find cpu to offline with physical id 0x%x\n",
 				thread);
 		}
@@ -388,6 +393,7 @@ static int dlpar_online_cpu(struct device_node *dn)
 	int len, nthreads, i;
 	const __be32 *intserv;
 	u32 thread;
+	int start_cpu = 0;
 
 	intserv = of_get_property(dn, "ibm,ppc-interrupt-server#s", &len);
 	if (!intserv)
@@ -398,10 +404,11 @@ static int dlpar_online_cpu(struct device_node *dn)
 	cpu_maps_update_begin();
 	for (i = 0; i < nthreads; i++) {
 		thread = be32_to_cpu(intserv[i]);
-		for_each_present_cpu(cpu) {
+		for_each_cpu_wrap(cpu, cpu_present_mask, start_cpu) {
 			if (get_hard_smp_processor_id(cpu) != thread)
 				continue;
 
+			start_cpu = cpu + 1;
 			if (!topology_is_primary_thread(cpu)) {
 				if (cpu_smt_control != CPU_SMT_ENABLED)
 					break;
@@ -420,8 +427,8 @@ static int dlpar_online_cpu(struct device_node *dn)
 
 			break;
 		}
-		if (cpu == num_possible_cpus())
-			printk(KERN_WARNING "Could not find cpu to online "
+		if (cpu >= nr_cpu_ids)
+			pr_warn("Could not find cpu to online "
 			       "with physical id 0x%x\n", thread);
 	}
 	cpu_maps_update_done();
