@@ -1473,6 +1473,7 @@ static void ast_udc_remove(struct platform_device *pdev)
 	}
 
 	devm_free_irq(&pdev->dev, udc->irq, udc);
+	cancel_work_sync(&udc->wake_work);
 	ast_udc_cleanup(pdev);
 }
 
