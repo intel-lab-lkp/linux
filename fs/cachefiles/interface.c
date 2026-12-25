@@ -198,6 +198,9 @@ static bool cachefiles_shorten_object(struct cachefiles_object *object,
 		}
 	}
 
+	/* What was cut off isn't cached any more, even if the file grows. */
+	if (atomic64_read(&object->read_limit) > dio_size)
+		atomic64_set(&object->read_limit, dio_size);
 	object->object_size = new_size;
 	return true;
 }
