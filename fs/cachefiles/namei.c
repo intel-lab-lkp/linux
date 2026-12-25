@@ -473,7 +473,6 @@ struct file *cachefiles_create_tmpfile(struct cachefiles_object *object)
 		goto err_unuse;
 out:
 	cachefiles_end_secure(cache, saved_cred);
-	object->content_info = CACHEFILES_CONTENT_ALL;
 	return file;
 
 err_unuse:
@@ -507,6 +506,7 @@ static bool cachefiles_create_file(struct cachefiles_object *object)
 	set_bit(FSCACHE_COOKIE_NEEDS_UPDATE, &object->cookie->flags);
 	set_bit(CACHEFILES_OBJECT_USING_TMPFILE, &object->flags);
 	_debug("create -> %pD{ino=%llu}", file, file_inode(file)->i_ino);
+	object->content_info = CACHEFILES_CONTENT_ALL;
 	object->file = file;
 	return true;
 }

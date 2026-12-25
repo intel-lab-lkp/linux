@@ -227,6 +227,12 @@ static void cachefiles_resize_cookie(struct netfs_cache_resources *cres,
 	nofs_flags = memalloc_nofs_save();
 	mutex_lock(&object->size_lock);
 
+	/* The file was replaced by an invalidation: it has no old data. */
+	if (file != READ_ONCE(object->file)) {
+		cookie->object_size = new_size;
+		goto out_unlock;
+	}
+
 	i_size = i_size_read(file_inode(file));
 
 	/* If the file shrank, we need to downsize the backing file and clear
@@ -362,15 +368,20 @@ static bool cachefiles_invalidate_cookie(struct fscache_cookie *cookie)
 
 	/* Substitute the VFS target */
 	_debug("sub");
+	mutex_lock(&object->size_lock);
 	spin_lock(&object->lock);
 
 	old_file = object->file;
 	object->file = new_file;
+	object->object_size = 0;
+	atomic64_set(&object->read_limit, 0);
 	object->content_info = CACHEFILES_CONTENT_NO_DATA;
+	clear_bit(CACHEFILES_OBJECT_UNCOLLECTED, &object->flags);
 	set_bit(CACHEFILES_OBJECT_USING_TMPFILE, &object->flags);
 	set_bit(FSCACHE_COOKIE_NEEDS_UPDATE, &object->cookie->flags);
 
 	spin_unlock(&object->lock);
+	mutex_unlock(&object->size_lock);
 	_debug("subbed");
 
 	/* Allow I/O to take place again */

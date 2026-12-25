@@ -503,12 +503,16 @@ check_space:
  * after the EOF.
  */
 static void cachefiles_note_uncollected_write(struct cachefiles_object *object,
+					      struct file *file,
 					      uoff_t end, uoff_t i_size)
 {
 	mutex_lock(&object->size_lock);
-	set_bit(CACHEFILES_OBJECT_UNCOLLECTED, &object->flags);
-	object->content_info = CACHEFILES_CONTENT_BACKFS_MAP;
-	object->object_size = umax(object->object_size, umin(end, i_size));
+	/* Nothing to note if an invalidation has replaced the file. */
+	if (file == READ_ONCE(object->file)) {
+		set_bit(CACHEFILES_OBJECT_UNCOLLECTED, &object->flags);
+		object->content_info = CACHEFILES_CONTENT_BACKFS_MAP;
+		object->object_size = umax(object->object_size, umin(end, i_size));
+	}
 	mutex_unlock(&object->size_lock);
 }
 
@@ -537,7 +541,8 @@ static int cachefiles_prepare_write(struct netfs_cache_resources *cres,
 					 no_space_allocated_yet);
 	cachefiles_end_secure(cache, saved_cred);
 	if (ret == 0)
-		cachefiles_note_uncollected_write(object, *_start + *_len, i_size);
+		cachefiles_note_uncollected_write(object, cachefiles_cres_file(cres),
+						  *_start + *_len, i_size);
 	return ret;
 }
 
@@ -689,6 +694,10 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 	 */
 	nofs_flags = memalloc_nofs_save();
 	mutex_lock(&object->size_lock);
+
+	/* What went to a file that was replaced by an invalidation is lost. */
+	if (file != READ_ONCE(object->file))
+		goto out_unlock;
 
 	data_to = object->object_size;
 	uncollected = test_bit(CACHEFILES_OBJECT_UNCOLLECTED, &object->flags);
