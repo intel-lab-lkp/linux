@@ -106,15 +106,8 @@ char *ksmbd_work_group(void)
  */
 static inline int check_conn_state(struct ksmbd_work *work)
 {
-	struct smb_hdr *rsp_hdr;
-
-	if (ksmbd_conn_exiting(work->conn) ||
-	    ksmbd_conn_need_reconnect(work->conn)) {
-		rsp_hdr = smb_get_msg(work->response_buf);
-		rsp_hdr->Status.CifsError = STATUS_CONNECTION_DISCONNECTED;
-		return 1;
-	}
-	return 0;
+	return ksmbd_conn_exiting(work->conn) ||
+	       ksmbd_conn_need_reconnect(work->conn);
 }
 
 /*
@@ -177,6 +170,128 @@ static int ksmbd_set_failed_rsp_credits(struct ksmbd_work *work)
 	return 0;
 }
 
+/*
+ * A request that was validated has used its MessageId. If it is not
+ * answered through smb2_set_rsp_credits(), take its credits off the total
+ * here, so that the total stays in step with the sequence window. As there,
+ * the charge stops being outstanding under the same lock.
+ */
+static void ksmbd_charge_req_credits(struct ksmbd_work *work)
+{
+	struct smb2_hdr *hdr = ksmbd_req_buf_next(work);
+	struct ksmbd_conn *conn = work->conn;
+	unsigned short charge;
+
+	if (hdr->Command == SMB2_CANCEL)
+		return;
+
+	charge = max_t(unsigned short, le16_to_cpu(hdr->CreditCharge), 1);
+	spin_lock(&conn->credits_lock);
+	if (charge <= conn->total_credits)
+		conn->total_credits -= charge;
+	conn->outstanding_credits -= work->credit_charge;
+	work->credit_charge = 0;
+	spin_unlock(&conn->credits_lock);
+}
+
+/*
+ * The connection state stops this request before it is validated. Answer
+ * it with STATUS_CONNECTION_DISCONNECTED.
+ *
+ * A request that is signed or encrypted is validated, and a signed one has
+ * its signature checked, against its session, which must be valid and the
+ * one named in the request. Then the request has used its MessageId, so it
+ * is charged and granted credits like any other request, and the response
+ * is signed, or encrypted by the caller.
+ *
+ * Any other request is not validated and not charged, and its response is
+ * not signed. The response ends the work, so it carries the credits that
+ * the earlier commands of a compound were granted.
+ *
+ * A single request that is signed or encrypted, or whose session requires
+ * signing or encryption, gets no response if it could not be verified.
+ * This includes a SESSION_SETUP, which has no session here. A later
+ * command of a compound is still answered: the previous response already
+ * points to a next one, and dropping the message would also drop the
+ * responses to the commands before it.
+ *
+ * If the server requires encryption, a request on a session that was not
+ * encrypted gets no response, also as a later command of a compound, as
+ * the response would go out in plaintext.
+ *
+ * A single SMB2 CANCEL gets no response, as in smb2_cancel(). It consumes
+ * no sequence number and no credit, so there is nothing to charge.
+ */
+static void ksmbd_conn_state_rsp(struct ksmbd_work *work)
+{
+	struct ksmbd_conn *conn = work->conn;
+	struct ksmbd_session *sess = work->sess;
+	bool signed_req = false, charged = false, verified = false;
+	struct smb2_hdr *hdr;
+
+	if (!work->next_smb2_rcv_hdr_off &&
+	    conn->ops->get_cmd_val(work) == SMB2_CANCEL_HE) {
+		work->send_no_response = 1;
+		return;
+	}
+
+	if (sess && sess->enc && !work->encrypted &&
+	    (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION)) {
+		work->send_no_response = 1;
+		return;
+	}
+
+	if (conn->ops->is_sign_req)
+		signed_req = conn->ops->is_sign_req(work,
+						    conn->ops->get_cmd_val(work));
+
+	/*
+	 * Pairs with smp_store_release() in smb2_sess_setup(): the keys are
+	 * set before the session becomes valid.
+	 */
+	if (sess && smp_load_acquire(&sess->state) == SMB2_SESSION_VALID &&
+	    (work->encrypted ? sess->enc : signed_req)) {
+		u64 sess_id;
+
+		hdr = ksmbd_req_buf_next(work);
+		sess_id = le64_to_cpu(hdr->SessionId);
+		if ((sess_id == sess->id || sess_id == ULLONG_MAX) &&
+		    !ksmbd_verify_smb_message(work)) {
+			charged = true;
+			verified = work->encrypted ||
+				   conn->ops->check_sign_req(work);
+		}
+	}
+
+	if (!verified && !work->next_smb2_rcv_hdr_off &&
+	    (signed_req || work->encrypted ||
+	     (sess && smb2_sess_needs_protection(sess))))
+		work->send_no_response = 1;
+	else
+		conn->ops->set_rsp_status(work, STATUS_CONNECTION_DISCONNECTED);
+
+	if (verified && !work->send_no_response) {
+		if (!ksmbd_set_failed_rsp_credits(work)) {
+			charged = false;
+		} else {
+			verified = false;
+			if (!work->next_smb2_rcv_hdr_off)
+				work->send_no_response = 1;
+		}
+	}
+	if (charged)
+		ksmbd_charge_req_credits(work);
+
+	if (work->send_no_response || !conn->ops->set_rsp_credits)
+		return;
+
+	smb2_end_compound_rsp(work);
+	hdr = ksmbd_resp_buf_curr(work);
+	hdr->CreditRequest = cpu_to_le16(work->credits_granted);
+	if (verified && !work->encrypted)
+		conn->ops->set_sign_rsp(work);
+}
+
 #define SERVER_HANDLER_CONTINUE		0
 #define SERVER_HANDLER_ABORT		1
 
@@ -188,8 +303,10 @@ static int __process_request(struct ksmbd_work *work, struct ksmbd_conn *conn,
 	bool signed_req;
 	int ret;
 
-	if (check_conn_state(work))
-		return SERVER_HANDLER_CONTINUE;
+	if (check_conn_state(work)) {
+		ksmbd_conn_state_rsp(work);
+		return SERVER_HANDLER_ABORT;
+	}
 
 	if (ksmbd_verify_smb_message(work)) {
 		conn->ops->set_rsp_status(work, STATUS_INVALID_PARAMETER);
