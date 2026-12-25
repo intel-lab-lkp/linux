@@ -158,14 +158,17 @@ struct fuse_iqueue {
 	/** Connection established */
 	unsigned connected;
 
-	/** Lock protecting accesses to members of this structure */
+	/**
+	 * Lock protecting accesses to members of this structure,
+	 * except @reqctr, which is accessed atomically
+	 */
 	spinlock_t lock;
 
 	/** Readers of the connection are waiting on this */
 	wait_queue_head_t waitq;
 
 	/** The next unique request id */
-	u64 reqctr;
+	atomic64_t reqctr;
 
 	/** The list of pending requests */
 	struct list_head pending;

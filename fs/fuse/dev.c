@@ -194,21 +194,9 @@ unsigned int fuse_len_args(unsigned int numargs, struct fuse_arg *args)
 }
 EXPORT_SYMBOL_GPL(fuse_len_args);
 
-static u64 fuse_get_unique_locked(struct fuse_iqueue *fiq)
-{
-	fiq->reqctr += FUSE_REQ_ID_STEP;
-	return fiq->reqctr;
-}
-
 u64 fuse_get_unique(struct fuse_iqueue *fiq)
 {
-	u64 ret;
-
-	spin_lock(&fiq->lock);
-	ret = fuse_get_unique_locked(fiq);
-	spin_unlock(&fiq->lock);
-
-	return ret;
+	return atomic64_fetch_add(FUSE_REQ_ID_STEP, &fiq->reqctr);
 }
 EXPORT_SYMBOL_GPL(fuse_get_unique);
 
@@ -273,18 +261,8 @@ void fuse_dev_queue_interrupt(struct fuse_iqueue *fiq, struct fuse_req *req)
 	}
 }
 
-static inline void fuse_request_assign_unique_locked(struct fuse_iqueue *fiq,
-						     struct fuse_req *req)
-{
-	if (req->in.h.opcode != FUSE_NOTIFY_REPLY)
-		req->in.h.unique = fuse_get_unique_locked(fiq);
-
-	/* tracepoint captures in.h.unique and in.h.len */
-	trace_fuse_request_send(req);
-}
-
-inline void fuse_request_assign_unique(struct fuse_iqueue *fiq,
-				       struct fuse_req *req)
+void fuse_request_assign_unique(struct fuse_iqueue *fiq,
+				struct fuse_req *req)
 {
 	if (req->in.h.opcode != FUSE_NOTIFY_REPLY)
 		req->in.h.unique = fuse_get_unique(fiq);
@@ -300,7 +278,7 @@ static void fuse_dev_queue_req(struct fuse_iqueue *fiq, struct fuse_req *req)
 
 	spin_lock(&fiq->lock);
 	if (fiq->connected) {
-		fuse_request_assign_unique_locked(fiq, req);
+		fuse_request_assign_unique(fiq, req);
 		list_add_tail(&req->list, &fiq->pending);
 		fuse_dev_wake_and_unlock(fiq, sync);
 	} else {
@@ -327,6 +305,8 @@ void fuse_iqueue_init(struct fuse_iqueue *fiq, const struct fuse_iqueue_ops *ops
 	fiq->connected = 1;
 	fiq->ops = ops;
 	fiq->priv = priv;
+	/* The first valid id is FUSE_REQ_ID_STEP */
+	atomic64_set(&fiq->reqctr, FUSE_REQ_ID_STEP);
 }
 EXPORT_SYMBOL_GPL(fuse_iqueue_init);
 
@@ -1340,7 +1320,7 @@ __releases(fiq->lock)
 	struct fuse_in_header ih = {
 		.opcode = FUSE_FORGET,
 		.nodeid = forget->forget_one.nodeid,
-		.unique = fuse_get_unique_locked(fiq),
+		.unique = fuse_get_unique(fiq),
 		.len = sizeof(ih) + sizeof(arg),
 	};
 
@@ -1369,7 +1349,7 @@ __releases(fiq->lock)
 	struct fuse_batch_forget_in arg = { .count = 0 };
 	struct fuse_in_header ih = {
 		.opcode = FUSE_BATCH_FORGET,
-		.unique = fuse_get_unique_locked(fiq),
+		.unique = fuse_get_unique(fiq),
 		.len = sizeof(ih) + sizeof(arg),
 	};
 
