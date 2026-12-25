@@ -595,8 +595,10 @@ again:
 
 	case FSCACHE_COOKIE_STATE_LOOKING_UP:
 	case FSCACHE_COOKIE_STATE_CREATING:
-		if (will_modify)
-			set_bit(FSCACHE_COOKIE_LOCAL_WRITE, &cookie->flags);
+		/* The lookup prepares the object for writing when it's done. */
+		if (will_modify &&
+		    !test_and_set_bit(FSCACHE_COOKIE_LOCAL_WRITE, &cookie->flags))
+			set_bit(FSCACHE_COOKIE_DO_PREP_TO_WRITE, &cookie->flags);
 		break;
 	case FSCACHE_COOKIE_STATE_ACTIVE:
 	case FSCACHE_COOKIE_STATE_INVALIDATING:
