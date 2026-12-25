@@ -1428,13 +1428,7 @@ static int topology_inited;
 
 int find_hwid_nid(int hwid)
 {
-	int new_nid = vphn_get_nid(hwid, true);
-
-	if (new_nid < 0 || !node_possible(new_nid))
-		new_nid = first_online_node;
-
-	pr_debug("%s:%d hwid %d nid %d\n", __func__, __LINE__, hwid, new_nid);
-	return new_nid;
+	return vphn_get_nid(hwid, true);
 }
 
 static int topology_update_init(void)
