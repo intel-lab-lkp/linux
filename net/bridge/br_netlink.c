@@ -1043,8 +1043,11 @@ static int br_setport(struct net_bridge_port *p, struct nlattr *tb[],
 			return err;
 	}
 
-	if (tb[IFLA_BRPORT_FLUSH])
-		br_fdb_cleanup_by_dst(p->br, br_port_to_dst(p), 0, 0);
+	if (tb[IFLA_BRPORT_FLUSH]) {
+		err = br_fdb_flush_port(p, extack);
+		if (err)
+			return err;
+	}
 
 #ifdef CONFIG_BRIDGE_IGMP_SNOOPING
 	if (tb[IFLA_BRPORT_MULTICAST_ROUTER]) {

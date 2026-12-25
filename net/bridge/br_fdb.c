@@ -869,6 +869,23 @@ int br_fdb_delete_bulk(struct nlmsghdr *nlh, struct net_device *dev,
 	return 0;
 }
 
+/* Notify switchdev only for explicit port flushes. A flush reported
+ * by the switch must not be sent back to the switch.
+ */
+int br_fdb_flush_port(struct net_bridge_port *p, struct netlink_ext_ack *extack)
+{
+	struct switchdev_attr attr = {
+		.orig_dev = p->dev,
+		.id = SWITCHDEV_ATTR_ID_PORT_FDB_FLUSH,
+	};
+	int err;
+
+	err = switchdev_port_attr_set(p->dev, &attr, extack);
+	br_fdb_cleanup_by_dst(p->br, br_port_to_dst(p), 0, 0);
+
+	return err == -EOPNOTSUPP ? 0 : err;
+}
+
 /* Clean up entries referring to cleanup_dst's port.
  * If do_all is set ignore vid and entry flags. Otherwise vid selects
  * the VLAN (0 means all), keeping static and non-offloaded ext learned entries.
