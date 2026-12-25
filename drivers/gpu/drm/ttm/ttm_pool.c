@@ -42,6 +42,7 @@
 #include <asm/set_memory.h>
 #endif
 
+#include <drm/drm_cache.h>
 #include <drm/ttm/ttm_backup.h>
 #include <drm/ttm/ttm_pool.h>
 #include <drm/ttm/ttm_tt.h>
@@ -780,6 +781,28 @@ static unsigned int ttm_pool_alloc_find_order(unsigned int highest,
 	return min_t(unsigned int, highest, __fls(alloc->remaining_pages));
 }
 
+/*
+ * Highmem pages have no linear mapping, so nothing has flushed the CPU cache
+ * for them, neither after zeroing nor when changing the caching attributes.
+ * Flush before they are used write-combined or uncached, or the dirty lines
+ * are written back over newer data.
+ */
+static void ttm_pool_flush_highmem(struct ttm_tt *tt)
+{
+	pgoff_t i;
+
+	if (!IS_ENABLED(CONFIG_X86) || !IS_ENABLED(CONFIG_HIGHMEM) ||
+	    tt->caching == ttm_cached)
+		return;
+
+	for (i = 0; i < tt->num_pages; ++i) {
+		if (PageHighMem(tt->pages[i])) {
+			drm_clflush_pages(tt->pages, tt->num_pages);
+			return;
+		}
+	}
+}
+
 static int __ttm_pool_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 			    const struct ttm_operation_ctx *ctx,
 			    struct ttm_pool_alloc_state *alloc,
@@ -857,6 +880,8 @@ static int __ttm_pool_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 	r = ttm_pool_apply_caching(alloc);
 	if (r)
 		goto error_free_all;
+
+	ttm_pool_flush_highmem(tt);
 
 	kfree(tt->restore);
 	tt->restore = NULL;
