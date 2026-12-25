@@ -53,7 +53,7 @@ properties:
       - const: bus
       - const: timer
 
-  snps,pwm-number:
+  npwm:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: The number of PWM channels configured for this instance
     enum: [1, 2, 3, 4, 5, 6, 7, 8]
