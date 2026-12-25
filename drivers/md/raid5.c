@@ -8127,6 +8127,33 @@ static int raid5_set_limits(struct mddev *mddev)
 	return queue_limits_set(mddev->gendisk->queue, &lim);
 }
 
+/*
+ * How far the data moves on each device in a reshape.  The devices can differ,
+ * so take the least favourable one: the one where the writes to the new layout
+ * are nearest to the reads from the old one.
+ */
+static long long raid5_min_offset_diff(struct mddev *mddev)
+{
+	struct md_rdev *rdev;
+	long long min_offset_diff = 0;
+	int first = 1;
+
+	rdev_for_each(rdev, mddev) {
+		long long diff;
+
+		if (test_bit(Journal, &rdev->flags) || rdev->raid_disk < 0)
+			continue;
+
+		diff = rdev->new_data_offset - rdev->data_offset;
+		if (first ||
+		    (mddev->reshape_backwards ? diff < min_offset_diff :
+						diff > min_offset_diff))
+			min_offset_diff = diff;
+		first = 0;
+	}
+	return min_offset_diff;
+}
+
 static int raid5_run(struct mddev *mddev)
 {
 	struct r5conf *conf;
@@ -8135,8 +8162,7 @@ static int raid5_run(struct mddev *mddev)
 	struct md_rdev *journal_dev = NULL;
 	sector_t reshape_offset = 0;
 	int i;
-	long long min_offset_diff = 0;
-	int first = 1;
+	long long min_offset_diff;
 	int ret = -EIO;
 
 	if (mddev->resync_offset != MaxSector)
@@ -8144,25 +8170,10 @@ static int raid5_run(struct mddev *mddev)
 			  mdname(mddev));
 
 	rdev_for_each(rdev, mddev) {
-		long long diff;
-
-		if (test_bit(Journal, &rdev->flags)) {
+		if (test_bit(Journal, &rdev->flags))
 			journal_dev = rdev;
-			continue;
-		}
-		if (rdev->raid_disk < 0)
-			continue;
-		diff = (rdev->new_data_offset - rdev->data_offset);
-		if (first) {
-			min_offset_diff = diff;
-			first = 0;
-		} else if (mddev->reshape_backwards &&
-			 diff < min_offset_diff)
-			min_offset_diff = diff;
-		else if (!mddev->reshape_backwards &&
-			 diff > min_offset_diff)
-			min_offset_diff = diff;
 	}
+	min_offset_diff = raid5_min_offset_diff(mddev);
 
 	if ((test_bit(MD_HAS_JOURNAL, &mddev->flags) || journal_dev) &&
 	    (mddev->bitmap_info.offset || mddev->bitmap_info.file)) {
@@ -8863,6 +8874,7 @@ static int raid5_start_reshape(struct mddev *mddev)
 			return i;
 	}
 
+	conf->min_offset_diff = raid5_min_offset_diff(mddev);
 	atomic_set(&conf->reshape_stripes, 0);
 	spin_lock_irq(&conf->device_lock);
 	write_seqcount_begin(&conf->gen_lock);
