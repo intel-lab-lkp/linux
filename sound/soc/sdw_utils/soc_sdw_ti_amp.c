@@ -233,3 +233,22 @@ int asoc_sdw_ti_sdca_jack_rtd_init(struct snd_soc_pcm_runtime *rtd, struct snd_s
 	return ret;
 }
 EXPORT_SYMBOL_NS(asoc_sdw_ti_sdca_jack_rtd_init, "SND_SOC_SDW_UTILS");
+
+int asoc_sdw_ti_sdca_jack_exit(struct snd_soc_card *card,
+			       struct snd_soc_dai_link *dai_link)
+{
+	struct snd_soc_pcm_runtime *rtd;
+	struct snd_soc_dai *codec_dai;
+	int i;
+
+	rtd = snd_soc_get_pcm_runtime(card, dai_link);
+	if (!rtd)
+		return 0;
+
+	/* The jack lives in the machine context, tell the codecs to drop it */
+	for_each_rtd_codec_dais(rtd, i, codec_dai)
+		snd_soc_component_set_jack(codec_dai->component, NULL, NULL);
+
+	return 0;
+}
+EXPORT_SYMBOL_NS(asoc_sdw_ti_sdca_jack_exit, "SND_SOC_SDW_UTILS");
