@@ -220,7 +220,7 @@ int main(int argc, char *argv[])
 	 * Not per-VM as the array is populated, used, and invalidated within a
 	 * single for-loop iteration.
 	 */
-	vcpu_stats_fds = calloc(max_vm, sizeof(*vcpu_stats_fds));
+	vcpu_stats_fds = calloc(max_vcpu, sizeof(*vcpu_stats_fds));
 	TEST_ASSERT(vcpu_stats_fds, "Allocate memory for VM stats fds");
 
 	for (i = 0; i < max_vm; ++i) {
