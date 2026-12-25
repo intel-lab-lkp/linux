@@ -71,5 +71,5 @@ when necessary.
 Device to Device Communications
 ===============================
 
-Devices communicate via a protocol implemented in firmware.  Mesages sent to a
+Devices communicate via a protocol implemented in firmware.  Messages sent to a
 remote node generate an interrupt on that node for servicing.
