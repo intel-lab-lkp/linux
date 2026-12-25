@@ -150,6 +150,19 @@ static int linear_report_zones(struct dm_target *ti,
 #define linear_report_zones NULL
 #endif
 
+static loff_t linear_seek_hole_data(struct dm_target *ti, loff_t offset,
+				    int whence)
+{
+	struct linear_c *lc = ti->private;
+	loff_t start = (loff_t)lc->start << SECTOR_SHIFT;
+	loff_t ret;
+
+	ret = dm_bdev_seek_hole_data(lc->dev->bdev, start + offset, whence);
+	if (ret < 0 || ret == LLONG_MAX)
+		return ret;
+	return ret - start;
+}
+
 static int linear_iterate_devices(struct dm_target *ti,
 				  iterate_devices_callout_fn fn, void *data)
 {
@@ -201,11 +214,12 @@ static size_t linear_dax_recovery_write(struct dm_target *ti, pgoff_t pgoff,
 
 static struct target_type linear_target = {
 	.name   = "linear",
-	.version = {1, 5, 0},
+	.version = {1, 6, 0},
 	.features = DM_TARGET_PASSES_INTEGRITY | DM_TARGET_NOWAIT |
 		    DM_TARGET_ZONED_HM | DM_TARGET_PASSES_CRYPTO |
 		    DM_TARGET_ATOMIC_WRITES,
 	.report_zones = linear_report_zones,
+	.seek_hole_data = linear_seek_hole_data,
 	.module = THIS_MODULE,
 	.ctr    = linear_ctr,
 	.dtr    = linear_dtr,
