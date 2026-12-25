@@ -2582,6 +2582,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
 	if (ret)
 		return ret;
 
+	update_used_max(zram);
 	slot_free(zram, index);
 	zs_rebind_handle(zram->mem_pool, &zram->table[index].handle,
 			 &zram->recomp_handle);
