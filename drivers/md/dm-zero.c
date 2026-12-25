@@ -59,6 +59,13 @@ static int zero_map(struct dm_target *ti, struct bio *bio)
 	return DM_MAPIO_SUBMITTED;
 }
 
+/* Reads return zeroes and nothing is stored: the whole target is a hole. */
+static loff_t zero_seek_hole_data(struct dm_target *ti, loff_t offset,
+				  int whence)
+{
+	return whence == SEEK_DATA ? LLONG_MAX : offset;
+}
+
 static void zero_io_hints(struct dm_target *ti, struct queue_limits *limits)
 {
 	limits->max_hw_discard_sectors = UINT_MAX;
@@ -67,12 +74,13 @@ static void zero_io_hints(struct dm_target *ti, struct queue_limits *limits)
 
 static struct target_type zero_target = {
 	.name   = "zero",
-	.version = {1, 2, 0},
+	.version = {1, 3, 0},
 	.features = DM_TARGET_NOWAIT,
 	.module = THIS_MODULE,
 	.ctr    = zero_ctr,
 	.map    = zero_map,
 	.io_hints = zero_io_hints,
+	.seek_hole_data = zero_seek_hole_data,
 };
 module_dm(zero);
 
