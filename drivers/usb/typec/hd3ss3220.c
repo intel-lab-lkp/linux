@@ -453,7 +453,7 @@ static int hd3ss3220_probe(struct i2c_client *client)
 	if (IS_ERR(vbus) && vbus != ERR_PTR(-ENODEV)) {
 		ret = PTR_ERR(vbus);
 		dev_err(hd3ss3220->dev, "failed to get vbus: %d", ret);
-		goto err_put_fwnode;
+		goto err_put_role;
 	}
 
 	hd3ss3220->vbus = (vbus == ERR_PTR(-ENODEV) ? NULL : vbus);
@@ -464,7 +464,7 @@ static int hd3ss3220_probe(struct i2c_client *client)
 							      GPIOD_IN);
 		if (IS_ERR(hd3ss3220->id_gpiod)) {
 			ret = PTR_ERR(hd3ss3220->id_gpiod);
-			goto err_put_fwnode;
+			goto err_put_role;
 		}
 	}
 
@@ -475,7 +475,7 @@ static int hd3ss3220_probe(struct i2c_client *client)
 			dev_err(hd3ss3220->dev,
 				"failed to get ID gpio: %d\n",
 				hd3ss3220->id_irq);
-			goto err_put_fwnode;
+			goto err_put_role;
 		}
 
 		ret = devm_request_threaded_irq(hd3ss3220->dev,
@@ -485,7 +485,7 @@ static int hd3ss3220_probe(struct i2c_client *client)
 						IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
 						dev_name(hd3ss3220->dev), hd3ss3220);
 		if (ret < 0)
-			goto err_put_fwnode;
+			goto err_put_role;
 	}
 
 	typec_cap.prefer_role = TYPEC_NO_PREFERRED_ROLE;
