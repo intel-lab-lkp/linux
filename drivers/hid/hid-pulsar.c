@@ -12,10 +12,13 @@
  *		-M600
  *	- ATK
  *		- VXE R1 SE+
+ *		- A9 Mini+
  *	- VXE
  *		- Dragonfly R1 Pro
  *	- Akko
  *		- Gaming Mouse
+ *	- Compx
+ *		- 8K wireless dongle
  *
  * Copyright (c) 2026 Nikolas Koesling
  */
@@ -41,6 +44,7 @@
 #define CON_1K 0x00
 #define CON_4K 0x01
 #define CON_WIRED 0x02
+#define CON_WIRED_ALT 0x03
 
 /* ----- device commands ----- */
 enum pulsar_cmd {
@@ -62,6 +66,7 @@ enum dev_type {
 	TYPE_ATK,
 	TYPE_VXE,
 	TYPE_AKKO,
+	TYPE_COMPX,
 };
 
 /* ----- structs ----- */
@@ -556,6 +561,7 @@ static void model_atk(u8 *device_id, struct pulsar_data *drvdata)
 		con_type = "4kHz";
 		break;
 	case CON_WIRED:
+	case CON_WIRED_ALT:
 		con_type = "wired";
 		break;
 	}
@@ -564,6 +570,10 @@ static void model_atk(u8 *device_id, struct pulsar_data *drvdata)
 	case 0x0220:
 		snprintf(drvdata->battery.model, sizeof(drvdata->battery.model),
 			 "ATK VXE R1 SE+ (%s)", con_type);
+		break;
+	case 0x0134:
+		snprintf(drvdata->battery.model, sizeof(drvdata->battery.model),
+			 "ATK A9 Mini+ (%s)", con_type);
 		break;
 	default:
 		snprintf(drvdata->battery.model, sizeof(drvdata->battery.model),
@@ -758,6 +768,8 @@ static const struct hid_device_id pulsar_table[] = {
 	  .driver_data = TYPE_ATK },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_ATK_ALT, USB_DEVICE_ID_ATK_VXE_R1_SE_DONGLE),
 	  .driver_data = TYPE_ATK },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_ATK_ALT, USB_DEVICE_ID_ATK_A9_MINI_PLUS_WIRED),
+	  .driver_data = TYPE_ATK },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_VXE, USB_DEVICE_ID_VXE_DRAGONFLY_R1_PRO_DONGLE),
 	  .driver_data = TYPE_VXE },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_VXE, USB_DEVICE_ID_VXE_DRAGONFLY_R1_PRO_WIRED),
@@ -766,6 +778,8 @@ static const struct hid_device_id pulsar_table[] = {
 	  .driver_data = TYPE_AKKO },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_AKKO, USB_DEVICE_ID_AKKO_8K_DONGLE),
 	  .driver_data = TYPE_AKKO },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_COMPX, USB_DEVICE_ID_COMPX_8K_DONGLE),
+	  .driver_data = TYPE_COMPX },
 	{ }
 };
 
