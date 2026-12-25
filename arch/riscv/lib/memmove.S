@@ -5,6 +5,7 @@
 
 #include <linux/linkage.h>
 #include <asm/asm.h>
+#include <asm/cache.h>
 
 SYM_FUNC_START(__memmove)
 	/*
@@ -129,6 +130,9 @@ SYM_FUNC_START(__memmove)
 	 * store_ptr = store_ptr_end;
 	 */
 
+	j	.Lmisaligned_load_forward
+	.balign L1_CACHE_BYTES
+.Lmisaligned_load_forward:
 	REG_L t0, (0 * SZREG)(a1)
 	1:
 	REG_L t1, (1 * SZREG)(a1)
@@ -191,6 +195,9 @@ SYM_FUNC_START(__memmove)
 	 * store_ptr = store_ptr_end;
 	 */
 
+	j	.Lmisaligned_load_reverse
+	.balign L1_CACHE_BYTES
+.Lmisaligned_load_reverse:
 	REG_L t1, ( 0 * SZREG)(a4)
 	1:
 	REG_L t0, (-1 * SZREG)(a4)
@@ -222,11 +229,18 @@ SYM_FUNC_START(__memmove)
  * data at their terminations.
  */
 .Lcoaligned_copy:
+	/* Save the four-word setup for copies of at least 128 bytes. */
+	srli t0, a2, 7
+	bnez t0, .Lcoaligned_bulk_copy
 	bltu a1, a0, .Lcoaligned_copy_reverse
 
 .Lcoaligned_copy_forward:
-	jal t0, .Lbyte_copy_until_aligned_forward
+	beq t3, t5, .Lcoaligned_word_forward
+	jal t0, .Lalign_bytes_forward
+	j .Lcoaligned_word_forward
 
+	.balign (L1_CACHE_BYTES / 2)
+.Lcoaligned_word_forward:
 	1:
 	REG_L t1, ( 0 * SZREG)(a1)
 	addi  a1, a1, SZREG
@@ -237,8 +251,12 @@ SYM_FUNC_START(__memmove)
 	j .Lbyte_copy_forward /* Copy any remaining bytes */
 
 .Lcoaligned_copy_reverse:
-	jal t0, .Lbyte_copy_until_aligned_reverse
+	beq t4, t6, .Lcoaligned_word_reverse
+	jal t0, .Lalign_bytes_reverse
+	j .Lcoaligned_word_reverse
 
+	.balign (L1_CACHE_BYTES / 2)
+.Lcoaligned_word_reverse:
 	1:
 	REG_L t1, (-1 * SZREG)(a4)
 	addi  a4, a4, -SZREG
@@ -259,6 +277,7 @@ SYM_FUNC_START(__memmove)
  */
 .Lbyte_copy_until_aligned_forward:
 	beq  t3, t5, 2f
+.Lalign_bytes_forward:
 	1:
 	lb   t1,  0(a1)
 	addi a1, a1, 1
@@ -270,6 +289,7 @@ SYM_FUNC_START(__memmove)
 
 .Lbyte_copy_until_aligned_reverse:
 	beq  t4, t6, 2f
+.Lalign_bytes_reverse:
 	1:
 	lb   t1, -1(a4)
 	addi a4, a4, -1
@@ -298,6 +318,7 @@ SYM_FUNC_START(__memmove)
 	2:
 	ret
 
+	.balign (L1_CACHE_BYTES / 2)
 .Lbyte_copy_reverse:
 	beq  t4, t3, 2f
 	1:
@@ -310,6 +331,63 @@ SYM_FUNC_START(__memmove)
 
 .Lreturn_from_memmove:
 	ret
+
+/*
+ * Long co-aligned copies load a whole group before storing it.
+ * Keep this path out of the short-copy loops.
+ */
+.Lcoaligned_bulk_copy:
+	bltu a1, a0, .Lcoaligned_bulk_copy_reverse
+
+.Lcoaligned_bulk_copy_forward:
+	beq t3, t5, .Lcoaligned_bulk_ready_forward
+	jal t0, .Lalign_bytes_forward
+
+.Lcoaligned_bulk_ready_forward:
+	sub   a2, t6, t3
+	andi  a2, a2, -(4 * SZREG)
+	add   a2, t3, a2
+	j	.Lcoaligned_bulk_forward
+	.balign L1_CACHE_BYTES
+.Lcoaligned_bulk_forward:
+	REG_L t1, (0 * SZREG)(a1)
+	REG_L a5, (1 * SZREG)(a1)
+	REG_L a6, (2 * SZREG)(a1)
+	REG_L a7, (3 * SZREG)(a1)
+	REG_S t1, (0 * SZREG)(t3)
+	REG_S a5, (1 * SZREG)(t3)
+	REG_S a6, (2 * SZREG)(t3)
+	REG_S a7, (3 * SZREG)(t3)
+	addi  a1, a1, 4 * SZREG
+	addi  t3, t3, 4 * SZREG
+	bne   t3, a2, .Lcoaligned_bulk_forward
+	beq   t3, t6, .Lbyte_copy_forward
+	j	.Lcoaligned_word_forward
+
+.Lcoaligned_bulk_copy_reverse:
+	beq t4, t6, .Lcoaligned_bulk_ready_reverse
+	jal t0, .Lalign_bytes_reverse
+
+.Lcoaligned_bulk_ready_reverse:
+	sub   a2, t4, t5
+	andi  a2, a2, -(4 * SZREG)
+	sub   a2, t4, a2
+	j	.Lcoaligned_bulk_reverse
+	.balign L1_CACHE_BYTES
+.Lcoaligned_bulk_reverse:
+	REG_L t1, (-1 * SZREG)(a4)
+	REG_L a5, (-2 * SZREG)(a4)
+	REG_L a6, (-3 * SZREG)(a4)
+	REG_L a7, (-4 * SZREG)(a4)
+	REG_S t1, (-1 * SZREG)(t4)
+	REG_S a5, (-2 * SZREG)(t4)
+	REG_S a6, (-3 * SZREG)(t4)
+	REG_S a7, (-4 * SZREG)(t4)
+	addi  a4, a4, -4 * SZREG
+	addi  t4, t4, -4 * SZREG
+	bne   t4, a2, .Lcoaligned_bulk_reverse
+	beq   t4, t5, .Lbyte_copy_reverse
+	j	.Lcoaligned_word_reverse
 
 SYM_FUNC_END(__memmove)
 SYM_FUNC_ALIAS_WEAK(memmove, __memmove)
