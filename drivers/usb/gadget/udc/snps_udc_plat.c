@@ -165,6 +165,7 @@ static int udc_plat_probe(struct platform_device *pdev)
 			goto exit_phy;
 		}
 
+		INIT_DELAYED_WORK(&udc->drd_work, udc_drd_work);
 		udc->nb.notifier_call = usbd_connect_notify;
 		ret = extcon_register_notifier(udc->edev, EXTCON_USB,
 					       &udc->nb);
@@ -180,7 +181,6 @@ static int udc_plat_probe(struct platform_device *pdev)
 		} else if (ret) {
 			udc->conn_type = ret;
 		}
-		INIT_DELAYED_WORK(&udc->drd_work, udc_drd_work);
 	}
 
 	/* init dma pools */
@@ -200,18 +200,22 @@ static int udc_plat_probe(struct platform_device *pdev)
 
 	if (udc_probe(udc)) {
 		ret = -ENODEV;
-		goto exit_dma;
+		goto exit_irq;
 	}
 	dev_info(dev, "Synopsys UDC platform driver probe successful\n");
 
 	return 0;
 
+exit_irq:
+	devm_free_irq(dev, udc->irq, udc);
 exit_dma:
 	if (use_dma)
 		free_dma_pools(udc);
 exit_extcon:
-	if (udc->edev)
+	if (udc->edev) {
 		extcon_unregister_notifier(udc->edev, EXTCON_USB, &udc->nb);
+		cancel_delayed_work_sync(&udc->drd_work);
+	}
 exit_phy:
 	if (udc->udc_phy) {
 		phy_power_off(udc->udc_phy);
@@ -226,10 +230,17 @@ static void udc_plat_remove(struct platform_device *pdev)
 
 	dev = platform_get_drvdata(pdev);
 
+	if (dev->edev) {
+		extcon_unregister_notifier(dev->edev, EXTCON_USB, &dev->nb);
+		cancel_delayed_work_sync(&dev->drd_work);
+	}
+
 	usb_del_gadget_udc(&dev->gadget);
 	/* gadget driver must not be registered */
 	if (WARN_ON(dev->driver))
 		return;
+
+	devm_free_irq(&pdev->dev, dev->irq, dev);
 
 	/* dma pool cleanup */
 	free_dma_pools(dev);
@@ -240,7 +251,6 @@ static void udc_plat_remove(struct platform_device *pdev)
 
 	phy_power_off(dev->udc_phy);
 	phy_exit(dev->udc_phy);
-	extcon_unregister_notifier(dev->edev, EXTCON_USB, &dev->nb);
 
 	dev_info(&pdev->dev, "Synopsys UDC platform driver removed\n");
 }
