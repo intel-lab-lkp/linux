@@ -139,6 +139,9 @@ struct scrub_stripe {
 
 	u16 mirror_num;
 
+	/* The mirror used by the initial read, see scrub_submit_initial_read(). */
+	u16 initial_read_mirror;
+
 	/* Should be stripe_len / sectorsize. */
 	u16 nr_sectors;
 
@@ -330,6 +333,7 @@ struct scrub_error_records {
 	unsigned int nr_csum_errors;
 	unsigned int nr_meta_errors;
 	unsigned int nr_meta_gen_errors;
+	unsigned int nr_unverified_errors;
 };
 
 static void release_scrub_stripe(struct scrub_stripe *stripe)
@@ -1186,6 +1190,7 @@ skip:
 	sctx->stat.uncorrectable_errors +=
 		bitmap_weight(&error_bitmap, stripe->nr_sectors);
 	sctx->stat.corrected_errors += nr_repaired_sectors;
+	sctx->stat.unverified_errors += errors->nr_unverified_errors;
 	spin_unlock(&sctx->stat_lock);
 }
 
@@ -1193,9 +1198,53 @@ static void scrub_write_sectors(struct scrub_ctx *sctx, struct scrub_stripe *str
 				unsigned long write_bitmap, bool dev_replace);
 
 /*
+ * Re-read the failed sectors which have no checksum, sector-by-sector and from
+ * the same mirror.
+ *
+ * One bad sector fails the whole read, thus most of the failed sectors may be
+ * fine.  Without a checksum a bad copy or rebuild from another mirror would be
+ * accepted, and overwrite the good sector.  So only use other mirrors for the
+ * sectors which cannot be read.
+ *
+ * This includes sectors without an extent.  RAID56 needs them to calculate P/Q.
+ *
+ * Return the number of sectors with an extent which can be read this time.
+ */
+static unsigned int scrub_reread_nocsum_sectors(struct scrub_stripe *stripe)
+{
+	struct btrfs_fs_info *fs_info = stripe->bg->fs_info;
+	const unsigned long io_error_bitmap = scrub_bitmap_read_io_error(stripe);
+	unsigned int nr_good = 0;
+	int i;
+
+	for_each_set_bit(i, &io_error_bitmap, stripe->nr_sectors) {
+		struct btrfs_bio *bbio;
+
+		if (scrub_bitmap_test_bit_is_metadata(stripe, i) ||
+		    stripe->sectors[i].csum)
+			continue;
+
+		bbio = alloc_scrub_bbio(fs_info, REQ_OP_READ,
+					stripe->logical +
+					(i << fs_info->sectorsize_bits),
+					scrub_repair_read_endio, stripe);
+		scrub_bio_add_sector(bbio, stripe, i);
+		scrub_submit_repair_read_bio(stripe, bbio,
+					     stripe->initial_read_mirror, true);
+		if (scrub_bitmap_test_bit_io_error(stripe, i))
+			continue;
+		scrub_bitmap_clear_bit_error(stripe, i);
+		if (scrub_bitmap_test_bit_has_extent(stripe, i))
+			nr_good++;
+	}
+	return nr_good;
+}
+
+/*
  * The main entrance for all read related scrub work, including:
  *
  * - Wait for the initial read to finish
+ * - Re-read failed sectors without a checksum, sector-by-sector
  * - Verify and locate any bad sectors
  * - Go through the remaining mirrors and try to read as large blocksize as
  *   possible
@@ -1221,6 +1270,7 @@ static void scrub_stripe_read_repair_worker(struct work_struct *work)
 	ASSERT(stripe->mirror_num >= 1, "stripe->mirror_num=%d", stripe->mirror_num);
 
 	wait_scrub_stripe_io(stripe);
+	errors.nr_unverified_errors = scrub_reread_nocsum_sectors(stripe);
 	scrub_verify_one_stripe(stripe, scrub_bitmap_read_has_extent(stripe));
 	/* Save the initial failed bitmap for later repair and report usage. */
 	errors.init_error_bitmap = scrub_bitmap_read_error(stripe);
@@ -1825,6 +1875,7 @@ static void scrub_submit_extent_sector_read(struct scrub_stripe *stripe)
 	int mirror = stripe->mirror_num;
 	int i;
 
+	stripe->initial_read_mirror = mirror;
 	/* The extra ref is dropped after all bios are submitted. */
 	scrub_stripe_get_io(stripe);
 
@@ -1931,6 +1982,7 @@ static void scrub_submit_initial_read(struct scrub_ctx *sctx,
 
 		mirror = calc_next_mirror(mirror, num_copies);
 	}
+	stripe->initial_read_mirror = mirror;
 	btrfs_submit_bbio(bbio, mirror);
 }
 
