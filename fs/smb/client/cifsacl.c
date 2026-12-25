@@ -712,7 +712,10 @@ static void access_flags_to_mode(__le32 ace_flags, int type, umode_t *pmode,
 			!(*pdenied & mask & 0111))
 		*pmode |= mask & 0111;
 
-	/* If DELETE_CHILD is set only on an owner ACE, set sticky bit */
+	/*
+	 * If DELETE_CHILD is set only on an owner ACE, set sticky bit.
+	 * parse_dacl() clears it again if nobody else can write.
+	 */
 	if (flags & FILE_DELETE_CHILD) {
 		if (mask == ACL_OWNER_MASK) {
 			if (!(*pdenied & 01000))
@@ -794,8 +797,7 @@ static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
 		access_req &= ~FILE_READ_EA;
 	if (!(mode & 0222))
 		access_req &= ~(FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES);
-	/* parse_dacl() takes a DACL without this one for a sticky bit */
-	if (allow_delete_child)
+	else if (allow_delete_child)
 		access_req |= FILE_DELETE_CHILD;
 
 	return access_req ? access_req : READ_CONTROL | SYNCHRONIZE;
@@ -806,9 +808,9 @@ static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
  * later ACE. This must not take away what the class itself is allowed.
  */
 static __u32 denied_access_flags(umode_t deny_mode, umode_t bits_to_use,
-				 __u32 allowed)
+				 bool deny_delete_child, __u32 allowed)
 {
-	return class_access_flags(deny_mode, bits_to_use, false) &
+	return class_access_flags(deny_mode, bits_to_use, deny_delete_child) &
 	       ~(allowed | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE);
 }
 
@@ -981,6 +983,8 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 	num_aces = le16_to_cpu(pdacl->num_aces);
 	if (num_aces > 0) {
 		umode_t denied_mode = 0;
+		umode_t mount_sticky = fattr->cf_mode & 01000;
+		bool exact_mode = false;
 
 		ppace = kmalloc_objs(struct smb_ace *, num_aces);
 		if (!ppace)
@@ -1005,6 +1009,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 				fattr->cf_mode &= ~07777;
 				fattr->cf_mode |=
 					le32_to_cpu(ppace[i]->sid.sub_auth[2]) & 07777;
+				exact_mode = true;
 				break;
 			} else {
 				if (compare_sids(&(ppace[i]->sid), pownersid) == 0) {
@@ -1039,6 +1044,14 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
 		}
 
 		kfree(ppace);
+
+		/*
+		 * The group and others have no FILE_DELETE_CHILD if they cannot
+		 * write. That does not make a sticky bit. Keep one that comes
+		 * from file_mode or dir_mode.
+		 */
+		if (!exact_mode && !(fattr->cf_mode & 0022))
+			fattr->cf_mode &= ~01000 | mount_sticky;
 	}
 
 	return;
@@ -1189,13 +1202,17 @@ static void populate_new_aces(char *nacl_base,
 		sticky_set = true;
 
 	mode_to_access_flags(user_mode, 0700, &user_access);
-	user_access |= FILE_DELETE_CHILD;
+	/* A sticky bit is a FILE_DELETE_CHILD that only the owner has */
+	if ((user_mode & 0200) || (sticky_set && (nmode & 0022)))
+		user_access |= FILE_DELETE_CHILD;
+	if (!user_access)
+		user_access = READ_CONTROL | SYNCHRONIZE;
 	group_access = class_access_flags(group_mode, 0070, !sticky_set);
 	other_access = class_access_flags(other_mode, 0007, !sticky_set);
 	deny_user_access = denied_access_flags(deny_user_mode, 0700,
-					       user_access);
+					       !sticky_set, user_access);
 	deny_group_access = denied_access_flags(deny_group_mode, 0070,
-						group_access);
+						!sticky_set, group_access);
 
 	if (deny_user_mode) {
 		pnntace = (struct smb_ace *) (nacl_base + nsize);
@@ -1938,6 +1955,17 @@ id_mode_to_cifs_acl(struct inode *inode, const char *path, __u64 *pnmode,
 	/* Set the security descriptor */
 	rc = ops->set_acl(pnntsd, nsecdesclen, inode, path, aclflag);
 	cifs_dbg(NOISY, "set_cifs_acl rc: %d\n", rc);
+
+	/*
+	 * If only the owner can write, the ACL is the same with and without a
+	 * sticky bit. Return the one that parse_dacl() will show.
+	 */
+	if (rc == 0 && pnmode && *pnmode != NO_CHANGE_64 &&
+	    !mode_from_sid && !posix && !(*pnmode & 0022)) {
+		*pnmode &= ~01000;
+		*pnmode |= 01000 & (S_ISDIR(inode->i_mode) ?
+				cifs_sb->ctx->dir_mode : cifs_sb->ctx->file_mode);
+	}
 
 id_mode_to_cifs_acl_exit:
 	cifs_put_tlink(tlink);
