@@ -65,6 +65,7 @@ extern const int phy_basic_ports_array[3];
 #define PHY_POLL_CABLE_TEST	0x00000004
 #define PHY_ALWAYS_CALL_SUSPEND	0x00000008
 #define PHY_BROKEN_FORCED	0x00000010
+#define PHY_HAS_C45_REGS	0x00000020
 #define MDIO_DEVICE_IS_PHY	0x80000000
 
 /**

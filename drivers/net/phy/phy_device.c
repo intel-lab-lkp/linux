@@ -3826,6 +3826,46 @@ struct fwnode_handle *fwnode_get_phy_node(const struct fwnode_handle *fwnode)
 EXPORT_SYMBOL_GPL(fwnode_get_phy_node);
 
 /**
+ * phy_probe_c45_regs - find the MMDs of a PHY found via Clause 22
+ * @phydev: phy_device structure whose driver sets %PHY_HAS_C45_REGS
+ *
+ * A PHY with Clause 45 registers found via Clause 22 has no devices in
+ * package read at discovery. Read them from the PMA/PMD through the MMD
+ * accessors, which work over Clause 22, and if the PHY reports a PMA/PMD,
+ * set has_c45_regs so that the core uses the Clause 45 helpers.
+ *
+ * Return: 0 on success, or a negative error code from a failed bus access.
+ */
+static int phy_probe_c45_regs(struct phy_device *phydev)
+{
+	u32 devs_in_pkg;
+	int val;
+
+	val = phy_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_DEVS2);
+	if (val < 0)
+		return val;
+	devs_in_pkg = (u32)val << 16;
+
+	val = phy_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_DEVS1);
+	if (val < 0)
+		return val;
+	devs_in_pkg |= val;
+
+	if (!(devs_in_pkg & MDIO_DEVS_PMAPMD) ||
+	    (devs_in_pkg & 0x1fffffff) == 0x1fffffff) {
+		phydev_warn(phydev, "no Clause 45 PMA/PMD found, using Clause 22\n");
+		return 0;
+	}
+
+	phydev->c45_ids.devices_in_package = devs_in_pkg;
+	/* Bit 0 doesn't represent a device, it indicates c22 regs presence */
+	phydev->c45_ids.mmds_present = devs_in_pkg & ~BIT(0);
+	phydev->has_c45_regs = 1;
+
+	return 0;
+}
+
+/**
  * phy_probe - probe and init a PHY device
  * @dev: device to probe and init
  *
@@ -3851,6 +3891,13 @@ static int phy_probe(struct device *dev)
 
 	/* Deassert the reset signal */
 	phy_device_reset(phydev, 0);
+
+	phydev->has_c45_regs = phydev->is_c45;
+	if (!phydev->is_c45 && (phydrv->flags & PHY_HAS_C45_REGS)) {
+		err = phy_probe_c45_regs(phydev);
+		if (err)
+			goto out_reset;
+	}
 
 	if (phydev->drv->probe) {
 		err = phydev->drv->probe(phydev);
