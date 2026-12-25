@@ -9,6 +9,13 @@ title: Samsung Exynos and S5P SoC based boards
 maintainers:
   - Krzysztof Kozlowski <krzk@kernel.org>
 
+description:
+  Samsung changed naming of Exynos chips around 2020 and SoCs released after
+  that have marketing name which does not match product ID register in ChipID.
+  A few chipsets were accepted with such marketing name for the compatible,
+  however preference for new devices being upstreamed is to use compatible
+  derived from the product ID.
+
 properties:
   $nodename:
     const: '/'
