@@ -58,6 +58,8 @@ struct loop_device {
 	char		lo_file_name[LO_NAME_SIZE];
 
 	struct file	*lo_backing_file;
+	/* second open of the backing file, so lseek() leaves the user's f_pos */
+	struct file	*lo_seek_file;
 	unsigned int	lo_min_dio_size;
 	unsigned int	lo_dio_mem_align;
 	struct block_device *lo_device;
@@ -985,6 +987,7 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
 			  const struct loop_config *config)
 {
 	struct file *file = fget(config->fd);
+	struct file *seek_file;
 	struct queue_limits lim;
 	int error;
 	loff_t size;
@@ -1001,6 +1004,12 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
 	}
 
 	is_loop = is_loop_device(file);
+
+	/* Without it, SEEK_DATA and SEEK_HOLE are not supported. */
+	seek_file = kernel_file_open(&file->f_path, O_RDONLY | O_LARGEFILE,
+				     file->f_cred);
+	if (IS_ERR(seek_file))
+		seek_file = NULL;
 
 	/* This is safe, since we have a reference from open(). */
 	__module_get(THIS_MODULE);
@@ -1060,6 +1069,7 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
 
 	lo->lo_device = bdev;
 	loop_assign_backing_file(lo, file);
+	lo->lo_seek_file = seek_file;
 
 	lim = queue_limits_start_update(lo->lo_queue);
 	loop_update_limits(lo, &lim, config->block_size);
@@ -1111,6 +1121,8 @@ out_bdev:
 	if (!(mode & BLK_OPEN_EXCL))
 		bd_abort_claiming(bdev, loop_configure);
 out_putf:
+	if (seek_file)
+		fput(seek_file);
 	fput(file);
 	/* This is safe: open() is still holding a reference. */
 	module_put(THIS_MODULE);
@@ -1120,13 +1132,15 @@ out_putf:
 static void __loop_clr_fd(struct loop_device *lo)
 {
 	struct queue_limits lim;
-	struct file *filp;
+	struct file *filp, *seek_file;
 	gfp_t gfp = lo->old_gfp_mask;
 	int err;
 
 	spin_lock_irq(&lo->lo_lock);
 	filp = lo->lo_backing_file;
 	lo->lo_backing_file = NULL;
+	seek_file = lo->lo_seek_file;
+	lo->lo_seek_file = NULL;
 	spin_unlock_irq(&lo->lo_lock);
 	lo->clear_limits_reported = 0;
 
@@ -1188,6 +1202,8 @@ static void __loop_clr_fd(struct loop_device *lo)
 	 * lo_mutex triggers a circular lock dependency possibility warning as
 	 * fput can take open_mutex which is usually taken before lo_mutex.
 	 */
+	if (seek_file)
+		fput(seek_file);
 	fput(filp);
 }
 
@@ -1786,6 +1802,39 @@ static void lo_release(struct gendisk *disk)
 		__loop_clr_fd(lo);
 }
 
+/* Reads past the end of the backing file fail: report that range as data. */
+static loff_t lo_seek_hole_data(struct gendisk *disk, loff_t pos, int whence)
+{
+	struct loop_device *lo = disk->private_data;
+	loff_t offset = lo->lo_offset;
+	struct file *file;
+	loff_t ret, size;
+
+	if (READ_ONCE(lo->lo_state) != Lo_bound)
+		return -ENXIO;
+	/* Pairs with the wmb() before setting Lo_bound in loop_configure(). */
+	smp_rmb();
+	file = lo->lo_seek_file;
+	if (!file)
+		return -EOPNOTSUPP;
+
+	pos += offset;
+	ret = vfs_llseek(file, pos, whence);
+	if (ret == -EINVAL || ret == -EOPNOTSUPP)	/* no hole support */
+		ret = whence == SEEK_DATA ? pos : LLONG_MAX;
+	else if (ret == -ENXIO)
+		ret = LLONG_MAX;
+	else if (ret < 0)
+		return ret;
+
+	size = i_size_read(file->f_mapping->host);
+	if (whence == SEEK_DATA)
+		ret = max(min(ret, size), pos);
+	else if (ret >= size)
+		ret = LLONG_MAX;
+	return ret - offset;
+}
+
 static void lo_free_disk(struct gendisk *disk)
 {
 	struct loop_device *lo = disk->private_data;
@@ -1803,6 +1852,7 @@ static const struct block_device_operations lo_fops = {
 	.open =         lo_open,
 	.release =	lo_release,
 	.ioctl =	lo_ioctl,
+	.seek_hole_data = lo_seek_hole_data,
 #ifdef CONFIG_COMPAT
 	.compat_ioctl =	lo_compat_ioctl,
 #endif
