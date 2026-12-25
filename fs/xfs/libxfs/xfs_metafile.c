@@ -266,16 +266,13 @@ xfs_metafile_resv_init(
 	xfs_filblks_t		used = 0, target = 0;
 	xfs_filblks_t		hidden_space;
 	xfs_rfsblock_t		dblocks_avail = mp->m_sb.sb_dblocks / 4;
+	int64_t			delta;
 	int			error = 0;
 
 	if (!xfs_has_metadir(mp))
 		return 0;
 
-	/*
-	 * Free any previous reservation to have a clean slate.
-	 */
 	mutex_lock(&mp->m_metafile_resv_lock);
-	__xfs_metafile_resv_free(mp);
 
 	/*
 	 * Currently the only btree metafiles that require reservations are the
@@ -307,13 +304,21 @@ xfs_metafile_resv_init(
 		target = max(dblocks_avail, used);
 	hidden_space = target - used;
 
-	error = xfs_dec_fdblocks(mp, hidden_space, true);
+	/*
+	 * Only take or return the difference to a previous reservation. If
+	 * there is no space for a larger one, keep the previous one.
+	 */
+	delta = hidden_space - mp->m_metafile_resv_avail;
+	if (delta > 0)
+		error = xfs_dec_fdblocks(mp, delta, true);
+	else if (delta < 0)
+		xfs_add_fdblocks(mp, -delta);
 	if (error) {
 		trace_xfs_metafile_resv_init_error(mp, 0);
 		goto out_unlock;
 	}
 
-	xfs_mod_sb_delalloc(mp, hidden_space);
+	xfs_mod_sb_delalloc(mp, delta);
 
 	mp->m_metafile_resv_target = target;
 	mp->m_metafile_resv_used = used;
