@@ -507,8 +507,7 @@ where
 
             match key.cmp(this_key) {
                 Ordering::Equal => {
-                    // SAFETY: `this` is a non-null node so it is valid by the type invariants.
-                    best_links = Some(unsafe { NonNull::new_unchecked(&mut (*this).links) });
+                    best_links = NonNull::new(node);
                     break;
                 }
                 Ordering::Greater => {
@@ -521,8 +520,7 @@ where
                     };
                     if is_better_match {
                         best_key = Some(this_key);
-                        // SAFETY: `this` is a non-null node so it is valid by the type invariants.
-                        best_links = Some(unsafe { NonNull::new_unchecked(&mut (*this).links) });
+                        best_links = NonNull::new(node);
                     }
                     node = node_ref.rb_left;
                 }
