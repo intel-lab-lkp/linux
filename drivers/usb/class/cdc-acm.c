@@ -1804,6 +1804,11 @@ static const struct usb_device_id acm_ids[] = {
 	/* quirky and broken devices */
 	{ USB_DEVICE(0x0424, 0x274e), /* Microchip Technology, Inc. (formerly SMSC) */
 	  .driver_info = DISABLE_ECHO, }, /* DISABLE ECHO in termios flag */
+	/* Cypress CY7C65215, TX hangs if line coding changes right after output */
+	{ USB_DEVICE_INTERFACE_CLASS(0x04b4, 0x0005, USB_CLASS_COMM),
+	  .driver_info = DISABLE_ECHO, },
+	{ USB_DEVICE_INTERFACE_CLASS(0x04b4, 0x0007, USB_CLASS_COMM),
+	  .driver_info = DISABLE_ECHO, },
 	{ USB_DEVICE(0x076d, 0x0006), /* Denso Cradle CU-321 */
 	.driver_info = NO_UNION_NORMAL, },/* has no union descriptor */
 	{ USB_DEVICE(0x17ef, 0x7000), /* Lenovo USB modem */
