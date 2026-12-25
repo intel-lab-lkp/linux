@@ -157,6 +157,8 @@ struct fsl_asoc_card_pdata {
  * @dai_link: DAI link structure including normal one and DPCM link
  * @hp_jack: Headphone Jack structure
  * @mic_jack: Microphone Jack structure
+ * @hp_jack_nb: Headphone jack notifier
+ * @mic_jack_nb: Microphone jack notifier
  * @pdev: platform device pointer
  * @pdata: pointer to the per-compatible card platform data
  * @codec_priv: CODEC private data
@@ -178,6 +180,8 @@ struct fsl_asoc_card_priv {
 	struct snd_soc_dai_link dai_link[3];
 	struct simple_util_jack hp_jack;
 	struct simple_util_jack mic_jack;
+	struct notifier_block hp_jack_nb;
+	struct notifier_block mic_jack_nb;
 	struct platform_device *pdev;
 	const struct fsl_asoc_card_pdata *pdata;
 	struct codec_priv codec_priv[2];
@@ -869,10 +873,6 @@ static int hp_jack_event(struct notifier_block *nb, unsigned long event,
 		return snd_soc_dapm_enable_pin(dapm, "Ext Spk");
 }
 
-static struct notifier_block hp_jack_nb = {
-	.notifier_call = hp_jack_event,
-};
-
 static int mic_jack_event(struct notifier_block *nb, unsigned long event,
 			  void *data)
 {
@@ -885,10 +885,6 @@ static int mic_jack_event(struct notifier_block *nb, unsigned long event,
 	else
 		return snd_soc_dapm_enable_pin(dapm, "DMIC");
 }
-
-static struct notifier_block mic_jack_nb = {
-	.notifier_call = mic_jack_event,
-};
 
 /*
  * fsl_asoc_card_init_cpu - configure CPU DAI-specific settings.
@@ -983,21 +979,26 @@ static int fsl_asoc_card_init_codecs(struct snd_soc_card *card,
 	return 0;
 }
 
-static void fsl_asoc_card_free_jack(struct snd_soc_card *card)
+static int fsl_asoc_card_remove_pre(struct snd_soc_card *card)
 {
 	struct fsl_asoc_card_priv *priv = snd_soc_card_get_drvdata(card);
 
-	if (priv->hp_jack.gpio.desc) {
-		snd_soc_jack_notifier_unregister(&priv->hp_jack.jack, &hp_jack_nb);
-		snd_soc_jack_free_gpios(&priv->hp_jack.jack, 1, &priv->hp_jack.gpio);
-		priv->hp_jack.gpio.desc = NULL;
+	simple_util_remove_jack(&priv->hp_jack);
+	simple_util_remove_jack(&priv->mic_jack);
+
+	if (priv->hp_jack_nb.notifier_call) {
+		snd_soc_jack_notifier_unregister(&priv->hp_jack.jack,
+						 &priv->hp_jack_nb);
+		priv->hp_jack_nb.notifier_call = NULL;
 	}
 
-	if (priv->mic_jack.gpio.desc) {
-		snd_soc_jack_notifier_unregister(&priv->mic_jack.jack, &mic_jack_nb);
-		snd_soc_jack_free_gpios(&priv->mic_jack.jack, 1, &priv->mic_jack.gpio);
-		priv->mic_jack.gpio.desc = NULL;
+	if (priv->mic_jack_nb.notifier_call) {
+		snd_soc_jack_notifier_unregister(&priv->mic_jack.jack,
+						 &priv->mic_jack_nb);
+		priv->mic_jack_nb.notifier_call = NULL;
 	}
+
+	return 0;
 }
 
 /*
@@ -1008,32 +1009,26 @@ static void fsl_asoc_card_free_jack(struct snd_soc_card *card)
 static int fsl_asoc_card_init_jack(struct snd_soc_card *card)
 {
 	struct fsl_asoc_card_priv *priv = snd_soc_card_get_drvdata(card);
-	struct device_node *np = priv->pdev->dev.of_node;
 	int ret;
 
-	/*
-	 * Properties "hp-det-gpios" and "mic-det-gpios" are optional.
-	 * simple_util_init_jack() checks for the GPIO property and
-	 * does nothing if it is absent.
-	 */
-	if (of_property_present(np, "hp-det-gpios") ||
-	    of_property_present(np, "hp-det-gpio") /* deprecated */) {
-		ret = simple_util_init_jack(card, &priv->hp_jack,
-					    1, NULL, "Headphone Jack");
-		if (ret)
-			return ret;
+	ret = simple_util_attach_jack_gpio(card, &priv->hp_jack, true, "Headphone Jack");
+	if (ret)
+		return ret;
 
-		snd_soc_jack_notifier_register(&priv->hp_jack.jack, &hp_jack_nb);
+	if (priv->hp_jack.gpio.jack) {
+		priv->hp_jack_nb.notifier_call = hp_jack_event;
+		snd_soc_jack_notifier_register(&priv->hp_jack.jack,
+					       &priv->hp_jack_nb);
 	}
 
-	if (of_property_present(np, "mic-det-gpios") ||
-	    of_property_present(np, "mic-det-gpio") /* deprecated */) {
-		ret = simple_util_init_jack(card, &priv->mic_jack,
-					    0, NULL, "Mic Jack");
-		if (ret)
-			return ret;
+	ret = simple_util_attach_jack_gpio(card, &priv->mic_jack, false, "Mic Jack");
+	if (ret)
+		return ret;
 
-		snd_soc_jack_notifier_register(&priv->mic_jack.jack, &mic_jack_nb);
+	if (priv->mic_jack.gpio.jack) {
+		priv->mic_jack_nb.notifier_call = mic_jack_event;
+		snd_soc_jack_notifier_register(&priv->mic_jack.jack,
+					       &priv->mic_jack_nb);
 	}
 
 	return 0;
@@ -1051,11 +1046,11 @@ static int fsl_asoc_card_late_probe(struct snd_soc_card *card)
 
 	ret = fsl_asoc_card_init_jack(card);
 	if (ret)
-		goto jack_fail;
+		return ret;
 
 	ret = fsl_asoc_card_init_cpu(card, rtd);
 	if (ret)
-		goto jack_fail;
+		return ret;
 
 	if (fsl_asoc_card_is_ac97(priv)) {
 #if IS_ENABLED(CONFIG_SND_AC97_CODEC)
@@ -1074,22 +1069,7 @@ static int fsl_asoc_card_late_probe(struct snd_soc_card *card)
 		return 0;
 	}
 
-	ret = fsl_asoc_card_init_codecs(card, rtd);
-	if (ret)
-		goto jack_fail;
-
-	return 0;
-
-jack_fail:
-	fsl_asoc_card_free_jack(card);
-	return ret;
-}
-
-static int fsl_asoc_card_card_remove(struct snd_soc_card *card)
-{
-	fsl_asoc_card_free_jack(card);
-
-	return 0;
+	return fsl_asoc_card_init_codecs(card, rtd);
 }
 
 static int fsl_asoc_card_probe(struct platform_device *pdev)
@@ -1286,7 +1266,7 @@ static int fsl_asoc_card_probe(struct platform_device *pdev)
 	}
 	priv->card.dai_link = priv->dai_link;
 	priv->card.late_probe = fsl_asoc_card_late_probe;
-	priv->card.remove = fsl_asoc_card_card_remove;
+	priv->card.remove_pre = fsl_asoc_card_remove_pre;
 	priv->card.dapm_widgets = fsl_asoc_card_dapm_widgets;
 	priv->card.num_dapm_widgets = ARRAY_SIZE(fsl_asoc_card_dapm_widgets);
 
@@ -1381,6 +1361,20 @@ static int fsl_asoc_card_probe(struct platform_device *pdev)
 			else
 				priv->asrc_format = SNDRV_PCM_FORMAT_S16_LE;
 		}
+	}
+
+	if (of_property_present(np, "hp-det-gpios") ||
+	    of_property_present(np, "hp-det-gpio") /* deprecated */) {
+		ret = simple_util_get_jack_gpio(&pdev->dev, &priv->hp_jack, true, NULL);
+		if (ret)
+			goto asrc_fail;
+	}
+
+	if (of_property_present(np, "mic-det-gpios") ||
+	    of_property_present(np, "mic-det-gpio") /* deprecated */) {
+		ret = simple_util_get_jack_gpio(&pdev->dev, &priv->mic_jack, false, NULL);
+		if (ret)
+			goto asrc_fail;
 	}
 
 	/* Finish card registering */
