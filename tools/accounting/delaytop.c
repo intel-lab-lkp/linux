@@ -687,26 +687,39 @@ static int read_psi_stats(void)
 static int read_comm(int pid, char *comm_buf, size_t buf_size)
 {
 	char path[64];
+	size_t used = 0;
 	int ret = -1;
-	size_t len;
-	FILE *fp;
+	int fd;
 
 	snprintf(path, sizeof(path), "/proc/%d/comm", pid);
-	fp = fopen(path, "r");
-	if (!fp) {
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
 		fprintf(stderr, "Failed to open comm file /proc/%d/comm\n", pid);
-		return ret;
+		return -1;
 	}
 
-	if (fgets(comm_buf, buf_size, fp)) {
-		len = strlen(comm_buf);
-		if (len > 0 && comm_buf[len - 1] == '\n')
-			comm_buf[len - 1] = '\0';
+	while (used < buf_size - 1) {
+		ssize_t n = read(fd, comm_buf + used, buf_size - 1 - used);
+		char *newline;
+
+		if (n < 0)
+			goto out;
+		if (!n)
+			break;
+		newline = memchr(comm_buf + used, '\n', n);
+		if (newline) {
+			*newline = '\0';
+			ret = 0;
+			goto out;
+		}
+		used += n;
+	}
+	if (used) {
+		comm_buf[used] = '\0';
 		ret = 0;
 	}
-
-	fclose(fp);
-
+out:
+	close(fd);
 	return ret;
 }
 
