@@ -2672,8 +2672,11 @@ static void rs_get_rate(void *priv_r, struct ieee80211_sta *sta, void *priv_sta,
 
 	IWL_DEBUG_RATE_LIMIT(priv, "rate scale calculate new rate for skb\n");
 
-	/* Get max rate if user set max rate */
-	lq_sta->max_rate_idx = fls(txrc->rate_idx_mask) - 1;
+	/* Get max rate if user set max rate, the full mask is no limit */
+	if (txrc->rate_idx_mask == (1 << sband->n_bitrates) - 1)
+		lq_sta->max_rate_idx = -1;
+	else
+		lq_sta->max_rate_idx = fls(txrc->rate_idx_mask) - 1;
 	if (sband->band == NL80211_BAND_5GHZ && lq_sta->max_rate_idx != -1)
 		lq_sta->max_rate_idx += IWL_FIRST_OFDM_RATE;
 	if (lq_sta->max_rate_idx < 0 || lq_sta->max_rate_idx >= IWL_RATE_COUNT)
