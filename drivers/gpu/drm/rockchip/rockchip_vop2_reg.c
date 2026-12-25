@@ -2142,6 +2142,7 @@ static void rk3568_vop2_setup_layer_mixer(struct vop2_video_port *vp)
 	unsigned int ofs;
 	u32 ovl_ctrl;
 	u32 cfg_done;
+	bool ovl_sel_changed;
 	int i;
 	struct vop2_video_port *vp0 = &vop2->vps[0];
 	struct vop2_video_port *vp1 = &vop2->vps[1];
@@ -2151,7 +2152,6 @@ static void rk3568_vop2_setup_layer_mixer(struct vop2_video_port *vp)
 	mutex_lock(&vop2->ovl_lock);
 	ovl_ctrl = vop2_readl(vop2, RK3568_OVL_CTRL);
 	ovl_ctrl &= ~RK3568_OVL_CTRL__LAYERSEL_REGDONE_IMD;
-	ovl_ctrl &= ~RK3568_OVL_CTRL__LAYERSEL_REGDONE_SEL;
 
 	if (vcstate->yuv_overlay)
 		ovl_ctrl |= RK3568_OVL_CTRL__YUV_MODE(vp->id);
@@ -2283,7 +2283,10 @@ static void rk3568_vop2_setup_layer_mixer(struct vop2_video_port *vp)
 	 *    of the new VP.
 	 */
 
-	if (layer_sel != vop2->old_layer_sel && atv_layer_sel != vop2->old_layer_sel) {
+	ovl_sel_changed = layer_sel != vop2->old_layer_sel ||
+			  port_sel != vop2->old_port_sel;
+
+	if (ovl_sel_changed && atv_layer_sel != vop2->old_layer_sel) {
 		cfg_done = vop2_readl(vop2, RK3568_REG_CFG_DONE);
 		cfg_done &= (BIT(vop2->data->nr_vps) - 1);
 		cfg_done &= ~BIT(vp->id);
@@ -2294,8 +2297,10 @@ static void rk3568_vop2_setup_layer_mixer(struct vop2_video_port *vp)
 			rk3568_vop2_wait_for_layer_cfg_done(vop2);
 	}
 
-	if (layer_sel != vop2->old_layer_sel || port_sel != vop2->old_port_sel)
+	if (ovl_sel_changed) {
+		ovl_ctrl &= ~RK3568_OVL_CTRL__LAYERSEL_REGDONE_SEL;
 		ovl_ctrl |= FIELD_PREP(RK3568_OVL_CTRL__LAYERSEL_REGDONE_SEL, vp->id);
+	}
 	vop2_writel(vop2, RK3568_OVL_CTRL, ovl_ctrl);
 
 	if (port_sel != vop2->old_port_sel) {
@@ -2305,8 +2310,10 @@ static void rk3568_vop2_setup_layer_mixer(struct vop2_video_port *vp)
 		rk3568_vop2_wait_for_port_mux_done(vop2);
 	}
 
-	vop2->old_layer_sel = layer_sel;
-	vop2_writel(vop2, RK3568_OVL_LAYER_SEL, layer_sel);
+	if (layer_sel != vop2->old_layer_sel) {
+		vop2->old_layer_sel = layer_sel;
+		vop2_writel(vop2, RK3568_OVL_LAYER_SEL, layer_sel);
+	}
 
 	mutex_unlock(&vop2->ovl_lock);
 }
