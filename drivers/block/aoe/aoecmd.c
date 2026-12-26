@@ -303,6 +303,28 @@ skb_fillup(struct sk_buff *skb, struct bio *bio, struct bvec_iter iter)
 				   bv.bv_offset, bv.bv_len);
 }
 
+/*
+ * The number of bytes at @iter that skb_fillup() can attach to one skb.
+ * The segments of a bio are multiples of 512 bytes, because the queue
+ * keeps the default dma_alignment, so this is not zero unless @iter is
+ * empty, and it never exceeds iter.bi_size.
+ */
+static unsigned int
+skb_fillup_room(struct bio *bio, struct bvec_iter iter)
+{
+	struct bio_vec bv;
+	unsigned int bytes = 0;
+	int frag = 0;
+
+	__bio_for_each_segment(bv, bio, iter, iter) {
+		if (frag++ == MAX_SKB_FRAGS)
+			break;
+		bytes += bv.bv_len;
+	}
+
+	return round_down(bytes, 512);
+}
+
 static void
 fhash(struct frame *f)
 {
@@ -386,6 +408,8 @@ aoecmd_ata_rw(struct aoedev *d)
 	f->iter.bi_size = min_t(unsigned long,
 				d->maxbcnt ?: DEFAULTBCNT,
 				f->iter.bi_size);
+	if (bio_data_dir(buf->bio) == WRITE)
+		f->iter.bi_size = skb_fillup_room(buf->bio, f->iter);
 	bio_advance_iter(buf->bio, &buf->iter, f->iter.bi_size);
 
 	if (!buf->iter.bi_size)
