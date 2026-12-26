@@ -442,7 +442,12 @@ int copy_data(
 	if (sge->length && (offset < sge->length)) {
 		mr = lookup_mr(pd, access, sge->lkey, RXE_LOOKUP_LOCAL);
 		if (!mr) {
-			err = -EINVAL;
+			/* IBTA spec 11.6.2: an lkey that does not reference a
+			 * memory region valid for the operation is a local
+			 * protection error; rxe_requester() maps -EFAULT to
+			 * IB_WC_LOC_PROT_ERR.
+			 */
+			err = -EFAULT;
 			goto err1;
 		}
 	}
@@ -468,7 +473,7 @@ int copy_data(
 				mr = lookup_mr(pd, access, sge->lkey,
 					       RXE_LOOKUP_LOCAL);
 				if (!mr) {
-					err = -EINVAL;
+					err = -EFAULT;
 					goto err1;
 				}
 			} else {
