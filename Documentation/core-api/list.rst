@@ -775,6 +775,15 @@ Full List API
 .. kernel-doc:: include/linux/list.h
    :internal:
 
+Compact List API
+================
+
+.. kernel-doc:: include/linux/clist.h
+   :doc: Compact lists
+
+.. kernel-doc:: include/linux/clist.h
+   :internal:
+
 Private List API
 ================
 
