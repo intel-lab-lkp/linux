@@ -2036,7 +2036,7 @@ static void cdns2_quiesce(struct cdns2_device *pdev)
 	/* Disable interrupt. */
 	writeb(0, &pdev->interrupt_regs->extien);
 	writeb(0, &pdev->interrupt_regs->usbien);
-	writew(0, &pdev->adma_regs->ep_ien);
+	writel(0, &pdev->adma_regs->ep_ien);
 
 	/* Clear interrupt line. */
 	writeb(0x0, &pdev->interrupt_regs->usbirq);
