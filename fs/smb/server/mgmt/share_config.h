@@ -8,8 +8,11 @@
 
 #include <linux/workqueue.h>
 #include <linux/hashtable.h>
+#include <linux/mutex.h>
 #include <linux/path.h>
+#include <linux/seqlock.h>
 #include <linux/unicode.h>
+#include <linux/wait.h>
 
 struct ksmbd_work;
 
@@ -24,6 +27,16 @@ struct ksmbd_share_config {
 	struct list_head	veto_list;
 
 	struct path		vfs_path;
+
+	struct mutex		quota_probe_lock;
+	wait_queue_head_t	quota_probe_wait;
+	unsigned long		quota_probe_expires;
+	seqcount_mutex_t	quota_probe_seq;
+	u64			quota_probe_generation;
+	u64			quota_probe_session_id;
+	int			quota_probe_tree_id;
+	int			quota_probe_status;
+	bool			quota_probe_inflight;
 
 	atomic_t		refcount;
 #ifdef CONFIG_PROC_FS

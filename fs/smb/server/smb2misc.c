@@ -560,6 +560,7 @@ validate_credit:
 	 */
 	if (smb2_check_sequence_number(work, hdr)) {
 		ksmbd_conn_set_exiting(work->conn);
+		ksmbd_conn_wake_ipc(work->conn);
 		return 1;
 	}
 

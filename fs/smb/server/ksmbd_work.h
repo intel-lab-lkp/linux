@@ -108,6 +108,7 @@ struct ksmbd_work {
 	bool				session_setup_reauth:1;
 	/* Retain the binding decision for response signing and preauth hashing. */
 	bool				session_setup_binding:1;
+	bool				ipc_waiting;
 
 	unsigned int                    remote_key;
 	/* cancel works */
@@ -156,6 +157,12 @@ static inline void *ksmbd_resp_buf_curr(struct ksmbd_work *work)
 static inline void *ksmbd_req_buf_next(struct ksmbd_work *work)
 {
 	return work->request_buf + work->next_smb2_rcv_hdr_off + 4;
+}
+
+static inline void ksmbd_work_start_ipc_wait(struct ksmbd_work *work)
+{
+	/* Publish the waiter before checking state. Pairs with cmpxchg() in smb2_cancel(). */
+	smp_store_mb(work->ipc_waiting, true);
 }
 
 int ksmbd_work_status(const struct ksmbd_work *work);

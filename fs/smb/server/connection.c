@@ -320,6 +320,7 @@ struct ksmbd_conn *ksmbd_conn_alloc(void)
 
 	init_waitqueue_head(&conn->req_running_q);
 	init_waitqueue_head(&conn->r_count_q);
+	init_waitqueue_head(&conn->ipc_wait_q);
 	INIT_LIST_HEAD(&conn->requests);
 	INIT_LIST_HEAD(&conn->async_requests);
 	INIT_LIST_HEAD(&conn->preauth_sess_table);
@@ -481,6 +482,8 @@ void ksmbd_all_conn_set_status(struct ksmbd_session *sess, u32 status)
 			    !ksmbd_conn_releasing(conn))
 				WRITE_ONCE(conn->status, status);
 			spin_unlock(&conn->request_lock);
+			if (status == KSMBD_SESS_NEED_RECONNECT)
+				ksmbd_conn_wake_ipc(conn);
 		}
 	}
 	up_read(&conn_list_lock);
@@ -492,6 +495,7 @@ void ksmbd_conn_abort(struct ksmbd_conn *conn)
 	if (!ksmbd_conn_exiting(conn) && !ksmbd_conn_releasing(conn))
 		ksmbd_conn_set_exiting(conn);
 	spin_unlock(&conn->request_lock);
+	ksmbd_conn_wake_ipc(conn);
 	wake_up_all(&conn->req_running_q);
 
 	if (conn->transport->ops->shutdown)
@@ -876,6 +880,7 @@ recheck:
 	spin_lock(&conn->request_lock);
 	ksmbd_conn_set_releasing(conn);
 	spin_unlock(&conn->request_lock);
+	ksmbd_conn_wake_ipc(conn);
 	/* TCP writers waiting for queue space must release their work references. */
 	wake_up_all(&conn->req_running_q);
 	ksmbd_conn_cancel_async_requests(conn);
@@ -995,6 +1000,7 @@ again:
 	up_read(&conn_list_lock);
 
 	if (target) {
+		ksmbd_conn_wake_ipc(target);
 		t = target->transport;
 		if (t->ops->shutdown)
 			t->ops->shutdown(t);

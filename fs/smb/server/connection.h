@@ -103,6 +103,8 @@ struct ksmbd_conn {
 	DECLARE_BITMAP(seq_bitmap, KSMBD_CMD_SEQ_WINDOW);
 	wait_queue_head_t		req_running_q;
 	wait_queue_head_t		r_count_q;
+	/* Wake synchronous IPC waits on CANCEL or a connection state change. */
+	wait_queue_head_t		ipc_wait_q;
 	/* Lock to protect requests list*/
 	spinlock_t			request_lock;
 	/* Set under request_lock at teardown start and kept set thereafter. */
@@ -342,6 +344,13 @@ static inline void ksmbd_conn_set_releasing(struct ksmbd_conn *conn)
 {
 	WRITE_ONCE(conn->releasing, true);
 	WRITE_ONCE(conn->status, KSMBD_SESS_RELEASING);
+}
+
+/* Call after publishing cancellation or connection state and dropping request_lock. */
+static inline void ksmbd_conn_wake_ipc(struct ksmbd_conn *conn)
+{
+	if (wq_has_sleeper(&conn->ipc_wait_q))
+		wake_up_interruptible_all(&conn->ipc_wait_q);
 }
 
 void ksmbd_all_conn_set_status(struct ksmbd_session *sess, u32 status);
