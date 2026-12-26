@@ -72,10 +72,10 @@ f_mac_test()
 	virtio_filter_feature_add $h2 $VIRTIO_NET_F_MAC
 	setup_prepare
 
-	grep -q 0 /sys/class/net/$h1/addr_assign_type
-	check_fail $? "Permanent address assign type for $h1 is set when F_MAC feature is filtered"
-	grep -q 0 /sys/class/net/$h2/addr_assign_type
-	check_fail $? "Permanent address assign type for $h2 is set when F_MAC feature is filtered"
+	grep -qx 1 /sys/class/net/$h1/addr_assign_type
+	check_err $? "Random address assign type for $h1 is not set when F_MAC feature is filtered"
+	grep -qx 1 /sys/class/net/$h2/addr_assign_type
+	check_err $? "Random address assign type for $h2 is not set when F_MAC feature is filtered"
 
 	ping_do $h1 $H2_IPV4
 	check_err $? "Ping failed"
