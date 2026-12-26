@@ -3105,38 +3105,38 @@ static int lpc32xx_udc_probe(struct platform_device *pdev)
 
 	/* Request IRQs - low and high priority USB device IRQs are routed to
 	 * the same handler, while the DMA interrupt is routed elsewhere */
-	retval = devm_request_irq(dev, udc->udp_irq[IRQ_USB_LP],
-				  lpc32xx_usb_lp_irq, 0, "udc_lp", udc);
+	retval = request_irq(udc->udp_irq[IRQ_USB_LP],
+			     lpc32xx_usb_lp_irq, 0, "udc_lp", udc);
 	if (retval < 0) {
 		dev_err(udc->dev, "LP request irq %d failed\n",
 			udc->udp_irq[IRQ_USB_LP]);
 		goto err_destroy_pool;
 	}
-	retval = devm_request_irq(dev, udc->udp_irq[IRQ_USB_HP],
-				  lpc32xx_usb_hp_irq, 0, "udc_hp", udc);
+	retval = request_irq(udc->udp_irq[IRQ_USB_HP],
+			     lpc32xx_usb_hp_irq, 0, "udc_hp", udc);
 	if (retval < 0) {
 		dev_err(udc->dev, "HP request irq %d failed\n",
 			udc->udp_irq[IRQ_USB_HP]);
-		goto err_destroy_pool;
+		goto err_free_lp_irq;
 	}
 
-	retval = devm_request_irq(dev, udc->udp_irq[IRQ_USB_DEVDMA],
-				  lpc32xx_usb_devdma_irq, 0, "udc_dma", udc);
+	retval = request_irq(udc->udp_irq[IRQ_USB_DEVDMA],
+			     lpc32xx_usb_devdma_irq, 0, "udc_dma", udc);
 	if (retval < 0) {
 		dev_err(udc->dev, "DEV request irq %d failed\n",
 			udc->udp_irq[IRQ_USB_DEVDMA]);
-		goto err_destroy_pool;
+		goto err_free_hp_irq;
 	}
 
 	/* The transceiver interrupt is used for VBUS detection and will
 	   kick off the VBUS handler function */
-	retval = devm_request_threaded_irq(dev, udc->udp_irq[IRQ_USB_ATX], NULL,
-					   lpc32xx_usb_vbus_irq, IRQF_ONESHOT,
-					   "udc_otg", udc);
+	retval = request_threaded_irq(udc->udp_irq[IRQ_USB_ATX], NULL,
+				      lpc32xx_usb_vbus_irq, IRQF_ONESHOT,
+				      "udc_otg", udc);
 	if (retval < 0) {
 		dev_err(udc->dev, "VBUS request irq %d failed\n",
 			udc->udp_irq[IRQ_USB_ATX]);
-		goto err_destroy_pool;
+		goto err_free_dma_irq;
 	}
 
 	/* Initialize wait queue */
@@ -3145,7 +3145,7 @@ static int lpc32xx_udc_probe(struct platform_device *pdev)
 
 	retval = usb_add_gadget_udc(dev, &udc->gadget);
 	if (retval < 0)
-		goto err_destroy_pool;
+		goto err_free_atx_irq;
 
 	dev_set_drvdata(dev, udc);
 	device_init_wakeup(dev, 1);
@@ -3157,6 +3157,16 @@ static int lpc32xx_udc_probe(struct platform_device *pdev)
 	dev_info(udc->dev, "%s version %s\n", driver_name, DRIVER_VERSION);
 	return 0;
 
+err_free_atx_irq:
+	free_irq(udc->udp_irq[IRQ_USB_ATX], udc);
+err_free_dma_irq:
+	free_irq(udc->udp_irq[IRQ_USB_DEVDMA], udc);
+err_free_hp_irq:
+	free_irq(udc->udp_irq[IRQ_USB_HP], udc);
+err_free_lp_irq:
+	free_irq(udc->udp_irq[IRQ_USB_LP], udc);
+	pullup(udc, 0);
+	flush_work(&udc->pullup_job);
 err_destroy_pool:
 	dma_pool_destroy(udc->dd_cache);
 err_free_dma:
@@ -3183,9 +3193,15 @@ static void lpc32xx_udc_remove(struct platform_device *pdev)
 		return;
 	}
 
+	free_irq(udc->udp_irq[IRQ_USB_ATX], udc);
+	free_irq(udc->udp_irq[IRQ_USB_DEVDMA], udc);
+	free_irq(udc->udp_irq[IRQ_USB_HP], udc);
+	free_irq(udc->udp_irq[IRQ_USB_LP], udc);
+
 	udc_clk_set(udc, 1);
 	udc_disable(udc);
 	pullup(udc, 0);
+	flush_work(&udc->pullup_job);
 
 	device_init_wakeup(&pdev->dev, 0);
 	remove_debug_file(udc);
