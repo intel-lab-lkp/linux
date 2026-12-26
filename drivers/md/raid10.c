@@ -3717,6 +3717,16 @@ static void calc_sectors(struct r10conf *conf, sector_t size)
 	}
 }
 
+/* calc_sectors() does this for an array that is not being reshaped. */
+static void set_reshape_stride(struct r10conf *conf, struct geom *geo)
+{
+	if (geo->far_offset)
+		geo->stride = 1 << geo->chunk_shift;
+	else
+		/* far_copies must be 1 */
+		geo->stride = conf->dev_sectors;
+}
+
 enum geo_type {geo_new, geo_old, geo_start};
 static int setup_geo(struct geom *geo, struct mddev *mddev, enum geo_type new)
 {
@@ -3846,11 +3856,7 @@ static struct r10conf *setup_conf(struct mddev *mddev)
 			goto out;
 		}
 		conf->reshape_progress = mddev->reshape_position;
-		if (conf->prev.far_offset)
-			conf->prev.stride = 1 << conf->prev.chunk_shift;
-		else
-			/* far_copies must be 1 */
-			conf->prev.stride = conf->dev_sectors;
+		set_reshape_stride(conf, &conf->prev);
 	}
 	conf->reshape_safe = conf->reshape_progress;
 	spin_lock_init(&conf->device_lock);
@@ -4390,6 +4396,7 @@ static int raid10_start_reshape(struct mddev *mddev)
 		conf->mirrors_new = NULL;
 	}
 	setup_geo(&conf->geo, mddev, geo_start);
+	set_reshape_stride(conf, &conf->geo);
 	smp_mb();
 	if (mddev->reshape_backwards) {
 		sector_t size = raid10_size(mddev, 0, 0);
