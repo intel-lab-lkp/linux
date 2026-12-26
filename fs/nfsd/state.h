@@ -280,6 +280,7 @@ struct nfsd4_cb_notify {
 	struct notify4			*ncn_nf;	// array of notify4's to be sent
 	u32				*ncn_masks;	// host-order notify_mask backing for ncn_nf[]
 	bool				ncn_encode_err;	// did encoding fail?
+	bool				ncn_undelivered; // events dequeued, not yet delivered
 	struct nfsd4_callback		ncn_cb;		// notify4 callback
 };
 
@@ -606,6 +607,8 @@ struct nfs4_client {
 #define NFSD4_CLIENT_CONFIRMED		(4)	/* client is confirmed */
 #define NFSD4_CLIENT_CB_FLAG_MASK	(1 << NFSD4_CLIENT_CB_UPDATE | \
 					 1 << NFSD4_CLIENT_CB_KILL)
+/* nfsd4_retry_probe() resends a CB_NULL probe that got no rpc_task */
+#define NFSD4_CLIENT_CB_REPROBE		(6)
 	unsigned long		cl_flags;
 
 	struct workqueue_struct *cl_callback_wq;
@@ -966,6 +969,7 @@ extern struct nfs4_client_reclaim *nfsd4_find_reclaim_client(struct xdr_netobj n
 							struct nfsd_net *nn);
 extern __be32 nfs4_check_open_reclaim(struct nfs4_client *);
 extern void nfsd4_probe_callback(struct nfs4_client *clp);
+extern void nfsd4_retry_probe(struct nfs4_client *clp);
 extern void nfsd4_probe_callback_sync(struct nfs4_client *clp);
 extern void nfsd4_change_callback(struct nfs4_client *clp, struct nfs4_cb_conn *);
 extern void nfsd41_cb_referring_call(struct nfsd4_callback *cb,

@@ -1332,13 +1332,21 @@ static void nfsd4_cb_probe_release(void *calldata)
 {
 	struct nfs4_client *clp = container_of(calldata, struct nfs4_client, cl_cb_null);
 
+	/*
+	 * nfsd4_cb_probe_done() does not run when rpc_call_async()
+	 * fails. Outside the probe's own work item, a later probe can already
+	 * have reset cl_cb_state.
+	 */
+	if (current_work() == &clp->cl_cb_null.cb_work &&
+	    clp->cl_cb_state == NFSD4_CB_UNKNOWN) {
+		nfsd4_mark_cb_down(clp);
+		set_bit(NFSD4_CLIENT_CB_REPROBE, &clp->cl_flags);
+	}
 	nfsd41_cb_inflight_end(clp);
 
 }
 
 static const struct rpc_call_ops nfsd4_cb_probe_ops = {
-	/* XXX: release method to ensure we set the cb channel down if
-	 * necessary on early failure? */
 	.rpc_call_done = nfsd4_cb_probe_done,
 	.rpc_release = nfsd4_cb_probe_release,
 };
@@ -1352,6 +1360,24 @@ void nfsd4_probe_callback(struct nfs4_client *clp)
 	trace_nfsd_cb_probe(clp);
 	nfsd4_mark_cb_state(clp, NFSD4_CB_UNKNOWN);
 	set_bit(NFSD4_CLIENT_CB_UPDATE, &clp->cl_flags);
+	nfsd4_run_cb(&clp->cl_cb_null);
+}
+
+/**
+ * nfsd4_retry_probe - send a CB_NULL probe that rpc_call_async() did not send
+ * @clp: client whose callback channel is to be probed
+ *
+ * Does nothing unless an earlier probe of @clp ended without an rpc_task.
+ *
+ * Context: does not sleep.
+ */
+void nfsd4_retry_probe(struct nfs4_client *clp)
+{
+	if (!test_and_clear_bit(NFSD4_CLIENT_CB_REPROBE, &clp->cl_flags))
+		return;
+	if (clp->cl_cb_state != NFSD4_CB_DOWN)
+		return;
+	nfsd4_mark_cb_state(clp, NFSD4_CB_UNKNOWN);
 	nfsd4_run_cb(&clp->cl_cb_null);
 }
 
@@ -1865,7 +1891,7 @@ nfsd4_run_cb_work(struct work_struct *work)
 		container_of(work, struct nfsd4_callback, cb_work);
 	struct nfs4_client *clp = cb->cb_clp;
 	struct rpc_clnt *clnt;
-	int flags, ret;
+	int flags;
 
 	trace_nfsd_cb_start(clp);
 
@@ -1906,12 +1932,9 @@ nfsd4_run_cb_work(struct work_struct *work)
 
 	cb->cb_msg.rpc_cred = clp->cl_cb_cred;
 	flags = clp->cl_minorversion ? RPC_TASK_NOCONNECT : RPC_TASK_SOFTCONN;
-	ret = rpc_call_async(clnt, &cb->cb_msg, RPC_TASK_SOFT | flags,
-			     cb->cb_ops ? &nfsd4_cb_ops : &nfsd4_cb_probe_ops, cb);
-	if (ret != 0) {
-		set_bit(NFSD4_CALLBACK_REQUEUE, &cb->cb_flags);
-		nfsd4_queue_cb(cb);
-	}
+	/* On failure, the release callback has already disposed of cb. */
+	rpc_call_async(clnt, &cb->cb_msg, RPC_TASK_SOFT | flags,
+		       cb->cb_ops ? &nfsd4_cb_ops : &nfsd4_cb_probe_ops, cb);
 }
 
 void nfsd4_init_cb(struct nfsd4_callback *cb, struct nfs4_client *clp,

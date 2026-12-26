@@ -3933,6 +3933,7 @@ put_event:
 	}
 	if (!error) {
 		ncn->ncn_nf_cnt = count;
+		ncn->ncn_undelivered = true;
 		nfsd_file_put(nf);
 		return true;
 	}
@@ -3949,6 +3950,8 @@ nfsd4_cb_notify_done(struct nfsd4_callback *cb,
 	struct nfsd4_cb_notify *ncn = container_of(cb, struct nfsd4_cb_notify, ncn_cb);
 	struct nfs4_delegation *dp = container_of(ncn, struct nfs4_delegation, dl_cb_notify);
 
+	ncn->ncn_undelivered = false;
+
 	if (dp->dl_stid.sc_status)
 		return 1;
 
@@ -3964,6 +3967,8 @@ nfsd4_cb_notify_done(struct nfsd4_callback *cb,
 
 	switch (task->tk_status) {
 	case -NFS4ERR_DELAY:
+		/* The restarted call carries the same events. */
+		ncn->ncn_undelivered = true;
 		rpc_delay(task, 2 * HZ);
 		return 0;
 	default:
@@ -3984,6 +3989,17 @@ nfsd4_cb_notify_release(struct nfsd4_callback *cb)
 			container_of(cb, struct nfsd4_cb_notify, ncn_cb);
 	struct nfs4_delegation *dp =
 			container_of(ncn, struct nfs4_delegation, dl_cb_notify);
+
+	/*
+	 * The events ->prepare dequeued are lost, so recall the delegation as
+	 * ->done does. Outside the callback's own work item, ->prepare for a
+	 * later batch can already have set ncn_undelivered.
+	 */
+	if (current_work() == &cb->cb_work && ncn->ncn_undelivered) {
+		ncn->ncn_undelivered = false;
+		if (!dp->dl_stid.sc_status)
+			nfsd_break_one_deleg(dp);
+	}
 
 	/*
 	 * Drain events that arrived while this callback was in flight, but
@@ -7456,6 +7472,7 @@ nfs4_open_delegation(struct svc_rqst *rqstp, struct nfsd4_open *open,
 	int status = 0;
 	int cb_up;
 
+	nfsd4_retry_probe(clp);
 	cb_up = nfsd4_cb_channel_good(oo->oo_owner.so_client);
 	open->op_recall = false;
 	switch (open->op_claim_type) {
