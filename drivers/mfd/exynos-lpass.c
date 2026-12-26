@@ -11,14 +11,18 @@
  * devices for IP blocks like DMAC, I2S, UART.
  */
 
+#include <linux/array_size.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/dev_printk.h>
+#include <linux/err.h>
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/soc/samsung/exynos-regs-pmu.h>
 #include <linux/types.h>
@@ -48,43 +52,51 @@
 #define  LPASS_INTR_UART		BIT(1)
 #define  LPASS_INTR_SFR			BIT(0)
 
-struct exynos_lpass {
-	/* pointer to the LPASS TOP regmap */
-	struct regmap *top;
-	struct clk *sfr0_clk;
+struct exynos_lpass_data {
+	const char *clk_name;
+	const char *dma_reset_clk_name;
+	u32 intr_ca5_mask;
+	u32 intr_cpu_mask;
+	u32 resets[4];
 };
 
-static void exynos_lpass_core_sw_reset(struct exynos_lpass *lpass, int mask)
+static const struct exynos_lpass_data exynos5433_lpass_data = {
+	.clk_name = "sfr0_ctrl",
+	.intr_ca5_mask = LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S,
+	.intr_cpu_mask = LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S |
+			 LPASS_INTR_UART,
+	.resets = { LPASS_I2S_SW_RESET, LPASS_DMA_SW_RESET, LPASS_MEM_SW_RESET,
+		    LPASS_UART_SW_RESET },
+};
+
+static const struct exynos_lpass_data exynos7420_lpass_data = {
+	.clk_name = "sramc",
+	.dma_reset_clk_name = "dmac",
+	.intr_ca5_mask = LPASS_INTR_SFR,
+	.intr_cpu_mask = LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S |
+			 LPASS_INTR_PCM | LPASS_INTR_SLIMBUS | LPASS_INTR_UART,
+	/* Release SRAM before the DMA controller can access it. */
+	.resets = { LPASS_MEM_SW_RESET, LPASS_I2S_SW_RESET, LPASS_DMA_SW_RESET },
+};
+
+struct exynos_lpass {
+	struct regmap *top;
+	struct clk *clk;
+	struct clk *dma_reset_clk;
+	const struct exynos_lpass_data *data;
+};
+
+static int exynos_lpass_core_sw_reset(struct exynos_lpass *lpass, u32 mask)
 {
-	unsigned int val = 0;
+	int ret;
 
-	regmap_read(lpass->top, SFR_LPASS_CORE_SW_RESET, &val);
-
-	val &= ~mask;
-	regmap_write(lpass->top, SFR_LPASS_CORE_SW_RESET, val);
+	ret = regmap_clear_bits(lpass->top, SFR_LPASS_CORE_SW_RESET, mask);
+	if (ret)
+		return ret;
 
 	usleep_range(100, 150);
 
-	val |= mask;
-	regmap_write(lpass->top, SFR_LPASS_CORE_SW_RESET, val);
-}
-
-static void exynos_lpass_enable(struct exynos_lpass *lpass)
-{
-	clk_prepare_enable(lpass->sfr0_clk);
-
-	/* Unmask SFR, DMA and I2S interrupt */
-	regmap_write(lpass->top, SFR_LPASS_INTR_CA5_MASK,
-		     LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S);
-
-	regmap_write(lpass->top, SFR_LPASS_INTR_CPU_MASK,
-		     LPASS_INTR_SFR | LPASS_INTR_DMA | LPASS_INTR_I2S |
-		     LPASS_INTR_UART);
-
-	exynos_lpass_core_sw_reset(lpass, LPASS_I2S_SW_RESET);
-	exynos_lpass_core_sw_reset(lpass, LPASS_DMA_SW_RESET);
-	exynos_lpass_core_sw_reset(lpass, LPASS_MEM_SW_RESET);
-	exynos_lpass_core_sw_reset(lpass, LPASS_UART_SW_RESET);
+	return regmap_set_bits(lpass->top, SFR_LPASS_CORE_SW_RESET, mask);
 }
 
 static void exynos_lpass_disable(struct exynos_lpass *lpass)
@@ -93,7 +105,55 @@ static void exynos_lpass_disable(struct exynos_lpass *lpass)
 	regmap_write(lpass->top, SFR_LPASS_INTR_CPU_MASK, 0);
 	regmap_write(lpass->top, SFR_LPASS_INTR_CA5_MASK, 0);
 
-	clk_disable_unprepare(lpass->sfr0_clk);
+	clk_disable_unprepare(lpass->clk);
+}
+
+static int exynos_lpass_enable(struct exynos_lpass *lpass)
+{
+	const struct exynos_lpass_data *data = lpass->data;
+	unsigned int i;
+	int ret;
+
+	ret = clk_prepare_enable(lpass->clk);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(lpass->top, SFR_LPASS_INTR_CA5_MASK,
+			   data->intr_ca5_mask);
+	if (ret)
+		goto err_disable;
+
+	ret = regmap_write(lpass->top, SFR_LPASS_INTR_CPU_MASK,
+			   data->intr_cpu_mask);
+	if (ret)
+		goto err_disable;
+
+	for (i = 0; i < ARRAY_SIZE(data->resets) && data->resets[i]; i++) {
+		bool wrap_dmac = lpass->dma_reset_clk &&
+				 (data->resets[i] & LPASS_DMA_SW_RESET);
+
+		/*
+		 * Tighten Samsung's universal7420 lpass.c (which wraps
+		 * MEM/I2S/DMA resets): enable dmac only around the DMA
+		 * software reset pulse, then release it immediately.
+		 */
+		if (wrap_dmac) {
+			ret = clk_prepare_enable(lpass->dma_reset_clk);
+			if (ret)
+				goto err_disable;
+		}
+		ret = exynos_lpass_core_sw_reset(lpass, data->resets[i]);
+		if (wrap_dmac)
+			clk_disable_unprepare(lpass->dma_reset_clk);
+		if (ret)
+			goto err_disable;
+	}
+
+	return 0;
+
+err_disable:
+	exynos_lpass_disable(lpass);
+	return ret;
 }
 
 static const struct regmap_config exynos_lpass_reg_conf = {
@@ -124,13 +184,28 @@ static int exynos_lpass_probe(struct platform_device *pdev)
 	if (!lpass)
 		return -ENOMEM;
 
+	lpass->data = device_get_match_data(dev);
+	if (!lpass->data)
+		return -EINVAL;
+
 	base_top = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base_top))
 		return PTR_ERR(base_top);
 
-	lpass->sfr0_clk = devm_clk_get(dev, "sfr0_ctrl");
-	if (IS_ERR(lpass->sfr0_clk))
-		return PTR_ERR(lpass->sfr0_clk);
+	lpass->clk = devm_clk_get(dev, lpass->data->clk_name);
+	if (IS_ERR(lpass->clk))
+		return dev_err_probe(dev, PTR_ERR(lpass->clk),
+				     "Failed to get LPASS clock %s\n",
+				     lpass->data->clk_name);
+
+	if (lpass->data->dma_reset_clk_name) {
+		lpass->dma_reset_clk = devm_clk_get(dev,
+						    lpass->data->dma_reset_clk_name);
+		if (IS_ERR(lpass->dma_reset_clk))
+			return dev_err_probe(dev, PTR_ERR(lpass->dma_reset_clk),
+					     "Failed to get LPASS clock %s\n",
+					     lpass->data->dma_reset_clk_name);
+	}
 
 	lpass->top = devm_regmap_init_mmio(dev, base_top,
 					   &exynos_lpass_reg_conf);
@@ -140,9 +215,16 @@ static int exynos_lpass_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, lpass);
-	pm_runtime_set_active(dev);
+	ret = exynos_lpass_enable(lpass);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_set_active(dev);
+	if (ret) {
+		exynos_lpass_disable(lpass);
+		return ret;
+	}
 	pm_runtime_enable(dev);
-	exynos_lpass_enable(lpass);
 
 	ret = devm_add_action_or_reset(dev, exynos_lpass_disable_lpass, pdev);
 	if (ret)
@@ -164,9 +246,7 @@ static int __maybe_unused exynos_lpass_resume(struct device *dev)
 {
 	struct exynos_lpass *lpass = dev_get_drvdata(dev);
 
-	exynos_lpass_enable(lpass);
-
-	return 0;
+	return exynos_lpass_enable(lpass);
 }
 
 static const struct dev_pm_ops lpass_pm_ops = {
@@ -176,7 +256,14 @@ static const struct dev_pm_ops lpass_pm_ops = {
 };
 
 static const struct of_device_id exynos_lpass_of_match[] = {
-	{ .compatible = "samsung,exynos5433-lpass" },
+	{
+		.compatible = "samsung,exynos7420-lpass",
+		.data = &exynos7420_lpass_data,
+	},
+	{
+		.compatible = "samsung,exynos5433-lpass",
+		.data = &exynos5433_lpass_data,
+	},
 	{ },
 };
 MODULE_DEVICE_TABLE(of, exynos_lpass_of_match);
