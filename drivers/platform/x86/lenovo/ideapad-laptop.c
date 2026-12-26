@@ -1354,8 +1354,10 @@ static int ideapad_register_rfkill(struct ideapad_private *priv, int dev)
 	rfkill_init_sw_state(priv->rfk[dev], !rf_enabled);
 
 	err = rfkill_register(priv->rfk[dev]);
-	if (err)
+	if (err) {
 		rfkill_destroy(priv->rfk[dev]);
+		priv->rfk[dev] = NULL;
+	}
 
 	return err;
 }
@@ -1367,6 +1369,7 @@ static void ideapad_unregister_rfkill(struct ideapad_private *priv, int dev)
 
 	rfkill_unregister(priv->rfk[dev]);
 	rfkill_destroy(priv->rfk[dev]);
+	priv->rfk[dev] = NULL;
 }
 
 /*
