@@ -101,6 +101,18 @@ static const struct software_node ssam_node_fan_speed = {
 	.parent = &ssam_node_root,
 };
 
+/* Fan speed function with the FAN 0x0b minimum-speed command. */
+static const struct property_entry ssam_node_fan_speed_has_min[] = {
+	PROPERTY_ENTRY_BOOL("has_fan_min"),
+	{ }
+};
+
+static const struct software_node ssam_node_fan_speed_with_min = {
+	.name = "ssam:01:05:01:01:01",
+	.parent = &ssam_node_root,
+	.properties = ssam_node_fan_speed_has_min,
+};
+
 /* Tablet-mode switch via KIP subsystem. */
 static const struct software_node ssam_node_kip_tablet_switch = {
 	.name = "ssam:01:0e:01:00:01",
@@ -360,7 +372,7 @@ static const struct software_node *ssam_node_group_sp8[] = {
 	&ssam_node_bat_main,
 	&ssam_node_tmp_perf_profile,
 	&ssam_node_tmp_sensors,
-	&ssam_node_fan_speed,
+	&ssam_node_fan_speed_with_min,
 	&ssam_node_kip_tablet_switch,
 	&ssam_node_hid_kip_keyboard,
 	&ssam_node_hid_kip_penstash,
@@ -379,7 +391,7 @@ static const struct software_node *ssam_node_group_sp9[] = {
 	&ssam_node_bat_main,
 	&ssam_node_tmp_perf_profile_with_fan,
 	&ssam_node_tmp_sensors,
-	&ssam_node_fan_speed,
+	&ssam_node_fan_speed_with_min,
 	&ssam_node_pos_tablet_switch,
 	&ssam_node_hid_kip_keyboard,
 	&ssam_node_hid_kip_penstash,
@@ -414,7 +426,7 @@ static const struct software_node *ssam_node_group_sp11[] = {
 	&ssam_node_bat_main,
 	&ssam_node_tmp_perf_profile_with_fan,
 	&ssam_node_tmp_sensors,
-	&ssam_node_fan_speed,
+	&ssam_node_fan_speed_with_min,
 	&ssam_node_hid_kip_keyboard,
 	&ssam_node_hid_kip_penstash,
 	&ssam_node_hid_kip_touchpad,
