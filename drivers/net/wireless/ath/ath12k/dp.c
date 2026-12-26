@@ -1537,10 +1537,7 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 	spin_lock_init(&dp->reo_cmd_lock);
 	spin_lock_init(&dp->reo_rxq_flush_lock);
 
-	spin_lock_init(&dp->dp_lock);
 	INIT_LIST_HEAD(&dp->peers);
-
-	mutex_init(&dp->link_peer_rhash_tbl_lock);
 
 	dp->reo_cmd_cache_flush_count = 0;
 	dp->idle_link_rbm =

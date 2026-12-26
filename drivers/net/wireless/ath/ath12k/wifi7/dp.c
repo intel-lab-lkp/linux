@@ -176,6 +176,12 @@ struct ath12k_dp *ath12k_wifi7_dp_device_alloc(struct ath12k_base *ab)
 	dp->ops = &ath12k_wifi7_dp_arch_ops;
 	dp->global_peer_id_supported = false;
 
+	/* Not in ath12k_dp_setup(): that runs again in a firmware recovery,
+	 * when the locks can be in use.
+	 */
+	spin_lock_init(&dp->dp_lock);
+	mutex_init(&dp->link_peer_rhash_tbl_lock);
+
 	return dp;
 }
 
