@@ -422,6 +422,13 @@ int snd_soc_component_close(struct snd_soc_component *component,
 void snd_soc_component_suspend(struct snd_soc_component *component);
 void snd_soc_component_resume(struct snd_soc_component *component);
 int snd_soc_component_is_suspended(struct snd_soc_component *component);
+
+/* For a probe that completed resume before publishing the component. */
+static inline void snd_soc_component_mark_resumed(struct snd_soc_component *component)
+{
+	component->suspended = 0;
+}
+
 int snd_soc_component_of_xlate_dai_id(struct snd_soc_component *component,
 				      struct device_node *ep);
 int snd_soc_component_of_xlate_dai_name(struct snd_soc_component *component,
