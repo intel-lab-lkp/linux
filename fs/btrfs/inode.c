@@ -6315,13 +6315,14 @@ again:
 		name_len = btrfs_dir_name_len(leaf, di);
 		/* An actor that doesn't sleep is fine with the path held. */
 		if (ctx->atomic) {
-			name_ptr = private->filldir_buf;
-			read_extent_buffer(leaf, name_ptr,
-					   (unsigned long)(di + 1), name_len);
+			const char *name;
+
+			name = read_extent_buffer_view(leaf, private->filldir_buf,
+						       (unsigned long)(di + 1), name_len);
 			ftype = btrfs_dir_flags_to_ftype(btrfs_dir_flags(leaf, di));
 			btrfs_dir_item_key_to_cpu(leaf, di, &location);
 			ctx->pos = found_key.offset;
-			if (!dir_emit(ctx, name_ptr, name_len, location.objectid,
+			if (!dir_emit(ctx, name, name_len, location.objectid,
 				      fs_ftype_to_dtype(ftype))) {
 				btrfs_release_path(path);
 				goto nopos;

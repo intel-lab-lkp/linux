@@ -4467,6 +4467,41 @@ void read_extent_buffer(const struct extent_buffer *eb, void *dstv,
 	}
 }
 
+/**
+ * read_extent_buffer_view - access a range without copying if contiguous
+ * @eb:    extent buffer containing the range
+ * @dst:   scratch space of at least @len bytes
+ * @start: byte offset within @eb
+ * @len:   number of bytes to read
+ *
+ * Return a pointer into the extent buffer or copy the range into @dst
+ * and return @dst. The pointer may be unaligned. The caller must keep
+ * the extent buffer and its contents stable until done with the data.
+ */
+const void *read_extent_buffer_view(const struct extent_buffer *eb, void *dst,
+				    unsigned long start, unsigned long len)
+{
+	size_t offset;
+
+	if (check_eb_range(eb, start, len)) {
+		memset(dst, 0, len);
+		return dst;
+	}
+
+	if (eb->addr)
+		return eb->addr + start;
+
+	offset = get_eb_offset_in_folio(eb, start);
+	if (len && len <= eb->folio_size - offset) {
+		unsigned long i = get_eb_folio_index(eb, start);
+
+		return folio_address(eb->folios[i]) + offset;
+	}
+
+	read_extent_buffer(eb, dst, start, len);
+	return dst;
+}
+
 int read_extent_buffer_to_user_nofault(const struct extent_buffer *eb,
 				       void __user *dstv,
 				       unsigned long start, unsigned long len)
