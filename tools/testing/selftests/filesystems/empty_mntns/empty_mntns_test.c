@@ -8,10 +8,12 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <linux/mount.h>
+#include <linux/nsfs.h>
 #include <linux/stat.h>
 #include <sched.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -453,6 +455,45 @@ TEST_F(empty_mntns, listmount_single_entry)
 	}
 
 	ASSERT_EQ(wait_for_pid(pid), 0);
+}
+
+/* A foreign namespace may have no mount covering its root. */
+TEST_F(empty_mntns, foreign_root)
+{
+	uint64_t mask = STATMOUNT_MNT_BASIC | STATMOUNT_MNT_NS_ID;
+	uint64_t root_id, ns_id, list[2];
+	struct statmount sm;
+	int procfd, nsfd;
+	ssize_t nr;
+
+	ASSERT_EQ(enter_userns(), 0);
+	procfd = open("/proc/self/ns", O_PATH | O_DIRECTORY);
+	ASSERT_GE(procfd, 0);
+	ASSERT_EQ(unshare(UNSHARE_EMPTY_MNTNS), 0);
+	root_id = get_unique_mnt_id("/");
+	ASSERT_NE(root_id, 0);
+
+	/* Pin the empty namespace while switching to another one. */
+	nsfd = openat(procfd, "mnt", O_RDONLY);
+	close(procfd);
+	ASSERT_GE(nsfd, 0);
+	ASSERT_EQ(ioctl(nsfd, NS_GET_MNTNS_ID, &ns_id), 0);
+	ASSERT_NE(ns_id, 0);
+	ASSERT_EQ(unshare(UNSHARE_EMPTY_MNTNS), 0);
+
+	nr = listmount(LSMT_ROOT, ns_id, 0, list, 2, 0);
+	EXPECT_EQ(nr, 1) {
+		if (nr < 0)
+			TH_LOG("listmount: %m");
+	}
+	if (nr == 1)
+		EXPECT_EQ(list[0], root_id);
+	ASSERT_EQ(statmount(root_id, ns_id, 0, mask, &sm, sizeof(sm), 0), 0)
+		TH_LOG("statmount: %m");
+	EXPECT_EQ(sm.mask & mask, mask);
+	EXPECT_EQ(sm.mnt_id, root_id);
+	EXPECT_EQ(sm.mnt_ns_id, ns_id);
+	close(nsfd);
 }
 
 /*
