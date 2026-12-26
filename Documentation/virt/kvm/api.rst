@@ -9221,6 +9221,31 @@ enabled, cmma can't be enabled anymore and pfmfi and the storage key
 interpretation are disabled. If cmma has already been enabled or the
 hpage_2g module parameter is not set to 1, -EINVAL is returned.
 
+7.48 KVM_CAP_ARM_HDBSS_BUFFER_SIZE
+-----------------------------------
+
+:Architectures: arm64
+:Target: VM
+:Parameters: args[0] is the per-vCPU HDBSS buffer size in bytes
+:Returns: 0 on success; -EINVAL if the size is invalid; -EBUSY if any
+          vCPU still holds an allocated buffer (including briefly
+          after a disable).  Setting the already-configured size is
+          always allowed.
+
+This capability configures the per-vCPU HDBSS buffer size for
+hardware-assisted dirty tracking in dirty-bitmap mode.  The size
+must be a power of two in [``SZ_4K``, ``SZ_2M``], and defaults to
+one page per vCPU when not configured.
+
+It can be set any time HDBSS is off and takes effect at the next
+enable.  Dirty-ring mode rejects it, as the size there is derived
+from the ring size.
+
+KVM_CHECK_EXTENSION returns the maximum supported size (``SZ_2M``)
+when queried without a VM, or the per-VM buffer size when queried
+with a VM.  A return value of 0 means the system does not support
+HDBSS.
+
 8. Other capabilities.
 ======================
 
