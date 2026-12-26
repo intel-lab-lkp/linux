@@ -159,6 +159,13 @@
 #define  MSI_INT_MASK_SET		0x10
 #define  MSI_INT_MASK_CLR		0x14
 
+/*
+ * BCM4908: level-1 interrupt controller between the interrupt blocks of
+ * the PCIe core and the GIC. Everything in it is masked after a reset.
+ */
+#define PCIE_CPU_INTR1_MASK_CLR				0x940c
+#define  PCIE_CPU_INTR1_MSI				BIT(9)
+
 /* Error report registers */
 #define PCIE_OUTB_ERR_TREAT				0x6000
 #define  PCIE_OUTB_ERR_TREAT_CONFIG		0x1
@@ -942,6 +949,14 @@ static int brcm_pcie_post_setup_bcm2712(struct brcm_pcie *pcie)
 	tmp &= ~PCIE_RC_PL_PHY_CTL_15_PM_CLK_PERIOD_MASK;
 	tmp |= 0x12;
 	writel(tmp, pcie->base + PCIE_RC_PL_PHY_CTL_15);
+
+	return 0;
+}
+
+static int brcm_pcie_post_setup_bcm4908(struct brcm_pcie *pcie)
+{
+	/* INTx stays masked: the MSI handler on the same GIC line ignores it */
+	writel(PCIE_CPU_INTR1_MSI, pcie->base + PCIE_CPU_INTR1_MASK_CLR);
 
 	return 0;
 }
@@ -1991,6 +2006,7 @@ static const struct pcie_cfg_data bcm4908_cfg = {
 	.soc_base	= BCM4908,
 	.perst_set	= brcm_pcie_perst_set_4908,
 	.bridge_sw_init_set = brcm_pcie_bridge_sw_init_set_generic,
+	.post_setup	= brcm_pcie_post_setup_bcm4908,
 	.num_inbound_wins = 3,
 	.quirks		= CFG_QUIRK_PERST_PCIE_REV_CUTOFF,
 	.flags		= CFG_FLG_HAS_UBUS_REMAP,
