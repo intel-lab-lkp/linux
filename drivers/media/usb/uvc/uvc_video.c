@@ -2214,13 +2214,68 @@ int uvc_video_resume(struct uvc_streaming *stream, int reset)
  *
  * This function is called before registering the device with V4L.
  */
+static int uvc_video_clamp_probe_ctrl(struct uvc_streaming *stream,
+				      struct uvc_streaming_control *probe,
+				      const struct uvc_format **out_format,
+				      const struct uvc_frame **out_frame)
+{
+	const struct uvc_format *format = NULL;
+	const struct uvc_frame *frame = NULL;
+	unsigned int i;
+	bool clamped = false;
+
+	/*
+	 * Check if the default format descriptor exists. Use the first
+	 * available format otherwise.
+	 */
+	for (i = stream->nformats; i > 0; --i) {
+		format = &stream->formats[i - 1];
+		if (format->index == probe->bFormatIndex)
+			break;
+	}
+
+	if (format->nframes == 0) {
+		dev_info(&stream->intf->dev,
+			 "No frame descriptor found for the default format.\n");
+		return -EINVAL;
+	}
+
+	/*
+	 * Zero bFrameIndex might be correct. Stream-based formats (including
+	 * MPEG-2 TS and DV) do not support frames but have a dummy frame
+	 * descriptor with bFrameIndex set to zero. If the default frame
+	 * descriptor is not found, use the first available frame.
+	 */
+	for (i = format->nframes; i > 0; --i) {
+		frame = &format->frames[i - 1];
+		if (frame->bFrameIndex == probe->bFrameIndex)
+			break;
+	}
+
+	if (probe->bFormatIndex != format->index ||
+	    probe->bFrameIndex != frame->bFrameIndex) {
+		probe->bFormatIndex = format->index;
+		probe->bFrameIndex = frame->bFrameIndex;
+		clamped = true;
+	}
+
+	if (clamped)
+		uvc_fixup_video_ctrl(stream, probe);
+
+	if (out_format)
+		*out_format = format;
+	if (out_frame)
+		*out_frame = frame;
+
+	return 0;
+}
+
 int uvc_video_init(struct uvc_streaming *stream)
 {
 	struct uvc_streaming_control *probe = &stream->ctrl;
 	const struct uvc_format *format = NULL;
 	const struct uvc_frame *frame = NULL;
 	struct uvc_urb *uvc_urb;
-	unsigned int i;
 	int ret;
 
 	if (stream->nformats == 0) {
@@ -2239,11 +2294,12 @@ int uvc_video_init(struct uvc_streaming *stream)
 
 	/*
 	 * Set the streaming probe control with default streaming parameters
-	 * retrieved from the device. Webcams that don't support GET_DEF
-	 * requests on the probe control will just keep their current streaming
-	 * parameters.
+	 * retrieved from the device. Clamp invalid format/frame indices (such
+	 * as bFormatIndex == 0 on cold boot) before SET_CUR so devices do not
+	 * stall on their own uninitialized defaults.
 	 */
-	if (uvc_get_video_ctrl(stream, probe, 1, UVC_GET_DEF) == 0)
+	if (uvc_get_video_ctrl(stream, probe, 1, UVC_GET_DEF) == 0 &&
+	    uvc_video_clamp_probe_ctrl(stream, probe, NULL, NULL) == 0)
 		uvc_set_video_ctrl(stream, probe, 1);
 
 	/*
@@ -2271,36 +2327,9 @@ int uvc_video_init(struct uvc_streaming *stream)
 	if (ret < 0)
 		return ret;
 
-	/*
-	 * Check if the default format descriptor exists. Use the first
-	 * available format otherwise.
-	 */
-	for (i = stream->nformats; i > 0; --i) {
-		format = &stream->formats[i-1];
-		if (format->index == probe->bFormatIndex)
-			break;
-	}
-
-	if (format->nframes == 0) {
-		dev_info(&stream->intf->dev,
-			 "No frame descriptor found for the default format.\n");
-		return -EINVAL;
-	}
-
-	/*
-	 * Zero bFrameIndex might be correct. Stream-based formats (including
-	 * MPEG-2 TS and DV) do not support frames but have a dummy frame
-	 * descriptor with bFrameIndex set to zero. If the default frame
-	 * descriptor is not found, use the first available frame.
-	 */
-	for (i = format->nframes; i > 0; --i) {
-		frame = &format->frames[i-1];
-		if (frame->bFrameIndex == probe->bFrameIndex)
-			break;
-	}
-
-	probe->bFormatIndex = format->index;
-	probe->bFrameIndex = frame->bFrameIndex;
+	ret = uvc_video_clamp_probe_ctrl(stream, probe, &format, &frame);
+	if (ret < 0)
+		return ret;
 
 	stream->def_format = format;
 	stream->cur_format = format;
