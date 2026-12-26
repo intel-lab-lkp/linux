@@ -21,6 +21,13 @@
 #include "iommu-bits.h"
 #include "iommu.h"
 
+static void riscv_iommu_free_msis(void *data)
+{
+	struct device *dev = data;
+
+	platform_device_msi_free_irqs_all(dev);
+}
+
 static void riscv_iommu_write_msi_msg(struct msi_desc *desc, struct msi_msg *msg)
 {
 	struct device *dev = msi_desc_to_dev(desc);
@@ -94,6 +101,11 @@ static int riscv_iommu_platform_probe(struct platform_device *pdev)
 			goto msi_fail;
 		}
 
+		ret = devm_add_action_or_reset(dev, riscv_iommu_free_msis, dev);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to register MSI cleanup\n");
+
 		for (vec = 0; vec < iommu->irqs_count; vec++)
 			iommu->irqs[vec] = msi_get_virq(dev, vec);
 
@@ -144,13 +156,7 @@ msi_fail:
 
 static void riscv_iommu_platform_remove(struct platform_device *pdev)
 {
-	struct riscv_iommu_device *iommu = dev_get_drvdata(&pdev->dev);
-	bool msi = !(iommu->fctl & RISCV_IOMMU_FCTL_WSI);
-
-	riscv_iommu_remove(iommu);
-
-	if (msi)
-		platform_device_msi_free_irqs_all(&pdev->dev);
+	riscv_iommu_remove(dev_get_drvdata(&pdev->dev));
 };
 
 static void riscv_iommu_platform_shutdown(struct platform_device *pdev)
