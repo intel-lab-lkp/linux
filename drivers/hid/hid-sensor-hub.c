@@ -545,6 +545,7 @@ static int sensor_hub_raw_event(struct hid_device *hdev,
 	int i;
 	u8 *ptr;
 	int sz;
+	u64 expected = 0;
 	struct sensor_hub_data *pdata = hid_get_drvdata(hdev);
 	unsigned long flags;
 	struct hid_sensor_hub_callbacks *callback = NULL;
@@ -560,9 +561,20 @@ static int sensor_hub_raw_event(struct hid_device *hdev,
 	if (report->type != HID_INPUT_REPORT)
 		return 1;
 
+	if (size <= 0)
+		return 1;
+
 	ptr = raw_data;
-	if (report->id)
+	if (report->id) {
 		ptr++; /* Skip report id */
+		expected++;
+	}
+
+	for (i = 0; i < report->maxfield; ++i)
+		expected += (u64)report->field[i]->report_size *
+			    report->field[i]->report_count / 8;
+	if (expected > size)
+		return 1;
 
 	spin_lock_irqsave(&pdata->lock, flags);
 
