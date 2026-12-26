@@ -568,7 +568,7 @@ struct dm_clone_metadata *dm_clone_metadata_open(struct block_device *bdev,
 	cmd->fail_io = false;
 	cmd->hydration_done = false;
 
-	cmd->region_map = kvmalloc(bitmap_size(cmd->nr_regions), GFP_KERNEL);
+	cmd->region_map = kvzalloc(bitmap_size(cmd->nr_regions), GFP_KERNEL);
 	if (!cmd->region_map) {
 		DMERR("Failed to allocate memory for region bitmap");
 		r = -ENOMEM;
