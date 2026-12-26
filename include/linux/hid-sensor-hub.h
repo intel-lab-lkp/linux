@@ -265,7 +265,9 @@ struct hid_sensor_common {
 /* Convert from hid unit expo to regular exponent */
 static inline int hid_sensor_convert_exponent(int unit_expo)
 {
-	if (unit_expo < 0x08)
+	if (unit_expo < -0x08)
+		return 0;
+	else if (unit_expo < 0x08)
 		return unit_expo;
 	else if (unit_expo <= 0x0f)
 		return -(0x0f-unit_expo+1);
