@@ -671,6 +671,11 @@ int qcomtee_user_object_submit(struct tee_context *ctx,
 	/* See comments for reqs_lock in qcomtee_user_object_select(). */
 	guard(mutex)(&ctxdata->reqs_lock);
 
+	/* RELEASE does not require any response. */
+	ureq = idr_find(&ctxdata->reqs_idr, req_id);
+	if (ureq && ureq->op == QCOMTEE_MSG_OBJECT_OP_RELEASE)
+		return -EINVAL;
+
 	ureq = ureq_dequeue(ctxdata, req_id);
 	if (!ureq)
 		return -EINVAL;
