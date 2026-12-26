@@ -1585,8 +1585,10 @@ static enum fw_upload_err pd692x0_fw_prepare(struct fw_upload *fwl,
 		c = msg;
 		do {
 			ret = i2c_master_send(client, c, 1);
-			if (ret < 0)
-				return FW_UPLOAD_ERR_RW_ERROR;
+			if (ret < 0) {
+				ret = FW_UPLOAD_ERR_RW_ERROR;
+				goto err_restore;
+			}
 			if (*(c + 1))
 				usleep_range(10000, 20000);
 		} while (*(++c));
@@ -1599,7 +1601,8 @@ static enum fw_upload_err pd692x0_fw_prepare(struct fw_upload *fwl,
 			dev_err(&client->dev,
 				"Failed to enter programming mode (%pe)\n",
 				ERR_PTR(ret));
-			return FW_UPLOAD_ERR_RW_ERROR;
+			ret = FW_UPLOAD_ERR_RW_ERROR;
+			goto err_restore;
 		}
 	}
 
@@ -1616,6 +1619,8 @@ static enum fw_upload_err pd692x0_fw_prepare(struct fw_upload *fwl,
 
 err_out:
 	pd692x0_fw_reset(priv->client);
+err_restore:
+	/* The core does not call cleanup after a failed prepare */
 	priv->fw_state = last_fw_state;
 	return ret;
 }
