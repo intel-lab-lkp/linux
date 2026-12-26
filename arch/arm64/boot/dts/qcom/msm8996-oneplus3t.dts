@@ -11,6 +11,7 @@
 	model = "OnePlus 3T";
 	compatible = "oneplus,oneplus3t", "qcom,msm8996";
 	chassis-type = "handset";
+	qcom,msm-id = <305 0x10000>;
 	qcom,board-id = <8 0 15811 26>,
 			<8 0 15811 27>,
 			<8 0 15811 28>;
