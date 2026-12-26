@@ -623,8 +623,9 @@ static void drain_resp_pkts(struct rxe_qp *qp)
 	}
 }
 
-/* complete send wqe with flush error */
-static int flush_send_wqe(struct rxe_qp *qp, struct rxe_send_wqe *wqe)
+/* complete a send wqe during the QP error flush with the given status */
+static int flush_send_wqe(struct rxe_qp *qp, struct rxe_send_wqe *wqe,
+			  enum ib_wc_status status)
 {
 	struct rxe_cqe cqe = {};
 	struct ib_wc *wc = &cqe.ibwc;
@@ -633,11 +634,11 @@ static int flush_send_wqe(struct rxe_qp *qp, struct rxe_send_wqe *wqe)
 
 	if (qp->is_user) {
 		uwc->wr_id = wqe->wr.wr_id;
-		uwc->status = IB_WC_WR_FLUSH_ERR;
+		uwc->status = status;
 		uwc->qp_num = qp->ibqp.qp_num;
 	} else {
 		wc->wr_id = wqe->wr.wr_id;
-		wc->status = IB_WC_WR_FLUSH_ERR;
+		wc->status = status;
 		wc->qp = &qp->ibqp;
 	}
 
@@ -657,6 +658,8 @@ static void flush_send_queue(struct rxe_qp *qp, bool notify)
 	struct rxe_send_wqe *wqe;
 	struct rxe_queue *q = qp->sq.queue;
 	int err;
+	bool seen_error = false;
+	u32 state;
 
 	/* send queue never got created. nothing to do. */
 	if (!qp->sq.queue)
@@ -664,7 +667,35 @@ static void flush_send_queue(struct rxe_qp *qp, bool notify)
 
 	while ((wqe = queue_head(q, q->type))) {
 		if (notify) {
-			err = flush_send_wqe(qp, wqe);
+			enum ib_wc_status status = IB_WC_WR_FLUSH_ERR;
+
+			/* The requester publishes the status before
+			 * releasing the state in
+			 * rxe_req_writeback_wqe(); acquiring on the
+			 * state makes that status visible here.
+			 */
+			state = smp_load_acquire(&wqe->state);
+
+			/* The first WQE in flush order in the error
+			 * state keeps the status the requester
+			 * assigned it; all other uncompleted WQEs
+			 * flush with IB_WC_WR_FLUSH_ERR (IBTA spec
+			 * C10-142, Table 95). This includes earlier
+			 * WQEs waiting for an ACK: they only have
+			 * to complete in-order and before the
+			 * errored WQE (C9-209).
+			 */
+			if (!seen_error && state == wqe_state_error) {
+				enum ib_wc_status wqe_status =
+					READ_ONCE(wqe->status);
+
+				if (wqe_status != IB_WC_SUCCESS) {
+					status = wqe_status;
+					seen_error = true;
+				}
+			}
+
+			err = flush_send_wqe(qp, wqe, status);
 			if (err)
 				notify = 0;
 		}
