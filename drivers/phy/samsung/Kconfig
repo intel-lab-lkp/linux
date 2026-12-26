@@ -67,6 +67,17 @@ config PHY_EXYNOS5250_USB2
 	depends on PHY_SAMSUNG_USB2
 	default SOC_EXYNOS5250 || SOC_EXYNOS5420
 
+config PHY_EXYNOS7420_USB2
+	bool "Support for Exynos7420"
+	depends on PHY_SAMSUNG_USB2
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	default ARCH_EXYNOS && ARM64
+	help
+	  Enable USB2 HSIC PHY support for Samsung Exynos7420. This option
+	  requires that the Samsung USB 2.0 PHY driver is enabled and builds
+	  support for the internal HSIC link into the driver, leaving other
+	  Exynos SoCs unchanged.
+
 config PHY_S5PV210_USB2
 	bool "Support for S5PV210"
 	depends on PHY_SAMSUNG_USB2
