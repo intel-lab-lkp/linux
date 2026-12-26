@@ -88,7 +88,13 @@ static inline bool io_is_timeout_noseq(struct io_kiocb *req)
 static inline void io_put_req(struct io_kiocb *req)
 {
 	if (req_ref_put_and_test(req)) {
-		io_queue_next(req);
+		/*
+		 * Only continue the link from here if the completion has been
+		 * posted. If not, io_free_req() completes the request, and the
+		 * next link follows after the CQE.
+		 */
+		if (req->flags & REQ_F_CQE_SKIP)
+			io_queue_next(req);
 		io_free_req(req);
 	}
 }
