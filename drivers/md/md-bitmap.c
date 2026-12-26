@@ -1322,6 +1322,8 @@ static int md_bitmap_init_from_disk(struct bitmap *bitmap, sector_t start)
 {
 	bool outofdate = test_bit(BITMAP_STALE, &bitmap->flags);
 	struct mddev *mddev = bitmap->mddev;
+	/* all bits of a new array's bitmap are set, written or not */
+	bool new = mddev->persistent && !mddev->events;
 	unsigned long chunks = bitmap->counts.chunks;
 	struct bitmap_storage *store = &bitmap->storage;
 	struct file *file = store->file;
@@ -1419,11 +1421,15 @@ static int md_bitmap_init_from_disk(struct bitmap *bitmap, sector_t start)
 
 		if (was_set) {
 			/* if the disk bit is set, set the memory bit */
+			sector_t sec = (sector_t)i << bitmap->counts.chunkshift;
 			int needed = ((sector_t)(i+1) << bitmap->counts.chunkshift
 				      >= start);
-			md_bitmap_set_memory_bits(bitmap,
-						  (sector_t)i << bitmap->counts.chunkshift,
-						  needed);
+
+			if (new && !needed) {
+				md_bitmap_file_clear_bit(bitmap, sec);
+				continue;
+			}
+			md_bitmap_set_memory_bits(bitmap, sec, needed);
 			bit_cnt++;
 		}
 	}
@@ -1582,7 +1588,13 @@ static void bitmap_daemon_work(struct mddev *mddev)
 			j |= PAGE_COUNTER_MASK;
 			continue;
 		}
-		if (*bmc == 1 && !bitmap->need_sync) {
+		/*
+		 * A chunk that was written or copied shortly before a member
+		 * failed is still counted, but not NEEDED. The member may have
+		 * lost the data with its write cache, so a degraded array
+		 * keeps the counters, and a recovery copies the chunks.
+		 */
+		if (*bmc == 1 && !bitmap->need_sync && !mddev->degraded) {
 			/* We can clear the bit */
 			*bmc = 0;
 			md_bitmap_count_page(counts, block, -1);
@@ -1795,9 +1807,17 @@ static bool __bitmap_start_sync(struct bitmap *bitmap, sector_t offset,
 		/* locked */
 		if (RESYNC(*bmc)) {
 			rv = true;
-		} else if (NEEDED(*bmc)) {
+		} else if (NEEDED(*bmc) ||
+			   (*bmc && bitmap->mddev->degraded)) {
 			rv = true;
 			if (!degraded) { /* don't set/clear bits if degraded */
+				/*
+				 * With a flag set the counter must be at least
+				 * 2: bitmap_start_write() raises only a plain
+				 * 0 or 1 to 2.
+				 */
+				if (*bmc == 1)
+					*bmc = 2;
 				*bmc |= RESYNC_MASK;
 				*bmc &= ~NEEDED_MASK;
 			}
@@ -2515,7 +2535,7 @@ static int __bitmap_resize(struct bitmap *bitmap, sector_t blocks,
 		int set;
 
 		bmc_old = md_bitmap_get_counter(&old_counts, block, &old_blocks, 0);
-		set = bmc_old && NEEDED(*bmc_old);
+		set = bmc_old && *bmc_old;
 
 		if (set) {
 			bmc_new = md_bitmap_get_counter(&bitmap->counts, block, &new_blocks, 1);
@@ -2534,7 +2554,7 @@ static int __bitmap_resize(struct bitmap *bitmap, sector_t blocks,
 					md_bitmap_count_page(&bitmap->counts, block, 1);
 					md_bitmap_set_pending(&bitmap->counts, block);
 				}
-				*bmc_new |= NEEDED_MASK;
+				*bmc_new |= NEEDED(*bmc_old);
 			}
 			if (new_blocks < old_blocks)
 				old_blocks = new_blocks;
