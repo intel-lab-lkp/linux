@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/platform_device.h>
+#include <linux/workqueue.h>
 
 #include "sbshc.h"
 #include "internal.h"
@@ -27,6 +28,7 @@ struct acpi_smb_hc {
 	smbus_alarm_callback callback;
 	void *context;
 	bool done;
+	struct work_struct alarm_work;
 };
 
 static int acpi_smbus_hc_probe(struct platform_device *pdev);
@@ -205,21 +207,17 @@ static inline void acpi_smbus_callback(void *context)
 		hc->callback(hc->context);
 }
 
-static int smbus_alarm(void *context)
+static void acpi_smbus_alarm_work(struct work_struct *work)
 {
-	struct acpi_smb_hc *hc = context;
+	struct acpi_smb_hc *hc = container_of(work, struct acpi_smb_hc,
+					      alarm_work);
 	union acpi_smb_status status;
 	u8 address;
-	if (smb_hc_read(hc, ACPI_SMB_STATUS, &status.raw))
-		return 0;
-	/* Check if it is only a completion notify */
-	if (status.fields.done && status.fields.status == SMBUS_OK) {
-		hc->done = true;
-		wake_up(&hc->wait);
-	}
-	if (!status.fields.alarm)
-		return 0;
+
 	mutex_lock(&hc->lock);
+	if (smb_hc_read(hc, ACPI_SMB_STATUS, &status.raw) ||
+	    !status.fields.alarm)
+		goto unlock;
 	smb_hc_read(hc, ACPI_SMB_ALARM_ADDRESS, &address);
 	status.fields.alarm = 0;
 	smb_hc_write(hc, ACPI_SMB_STATUS, status.raw);
@@ -231,7 +229,34 @@ static int smbus_alarm(void *context)
 			acpi_os_execute(OSL_NOTIFY_HANDLER,
 					acpi_smbus_callback, hc);
 	}
+unlock:
 	mutex_unlock(&hc->lock);
+}
+
+/*
+ * EC query handler, runs on the kec_query workqueue. It must not sleep on
+ * hc->lock: acpi_smbus_transaction() holds that lock while it waits for the
+ * completion notify, which is delivered by this very handler. If alarms come
+ * in faster than transactions complete, handlers blocked on hc->lock occupy
+ * all ec_max_queries slots, the completion can no longer be delivered, every
+ * transaction runs into its 1 s timeout and battery data stops updating.
+ *
+ * So only signal completion here and defer alarm handling to a work item.
+ */
+static int smbus_alarm(void *context)
+{
+	struct acpi_smb_hc *hc = context;
+	union acpi_smb_status status;
+
+	if (smb_hc_read(hc, ACPI_SMB_STATUS, &status.raw))
+		return 0;
+	/* Check if it is only a completion notify */
+	if (status.fields.done && status.fields.status == SMBUS_OK) {
+		hc->done = true;
+		wake_up(&hc->wait);
+	}
+	if (status.fields.alarm)
+		schedule_work(&hc->alarm_work);
 	return 0;
 }
 
@@ -256,6 +281,7 @@ static int acpi_smbus_hc_probe(struct platform_device *pdev)
 	if (!hc)
 		return -ENOMEM;
 	mutex_init(&hc->lock);
+	INIT_WORK(&hc->alarm_work, acpi_smbus_alarm_work);
 	init_waitqueue_head(&hc->wait);
 
 	platform_set_drvdata(pdev, hc);
@@ -276,6 +302,7 @@ static void acpi_smbus_hc_remove(struct platform_device *pdev)
 	struct acpi_smb_hc *hc = platform_get_drvdata(pdev);
 
 	acpi_ec_remove_query_handler(hc->ec, hc->query_bit);
+	cancel_work_sync(&hc->alarm_work);
 	acpi_os_wait_events_complete();
 	kfree(hc);
 }
