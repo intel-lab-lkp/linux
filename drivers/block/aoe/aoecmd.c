@@ -1599,6 +1599,9 @@ aoecmd_cfg_rsp(struct sk_buff *skb)
 	n /= 512;
 	if (n > ch->scnt)
 		n = ch->scnt;
+	/* skb_fillup() may need one frag per 512-byte segment of the bio */
+	if (n > MAX_SKB_FRAGS)
+		n = MAX_SKB_FRAGS;
 	n = n ? n * 512 : DEFAULTBCNT;
 	setifbcnt(t, skb->dev, n);
 
