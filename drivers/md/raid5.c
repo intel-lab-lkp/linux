@@ -4838,11 +4838,13 @@ static void analyse_stripe(struct stripe_head *sh, struct stripe_head_state *s)
 			    !test_bit(MD_RECOVERY_LAZY_RECOVER,
 				      &conf->mddev->recovery))
 				set_bit(R5_Insync, &dev->flags);
-		} else if (test_bit(R5_UPTODATE, &dev->flags) &&
-			 test_bit(R5_Expanded, &dev->flags))
+		} else if (!test_bit(STRIPE_SYNCING, &sh->state) &&
+			   test_bit(R5_UPTODATE, &dev->flags) &&
+			   test_bit(R5_Expanded, &dev->flags))
 			/* If we've reshaped into here, we assume it is Insync.
 			 * We will shortly update recovery_offset to make
-			 * it official.
+			 * it official.  When syncing, the flag is left over
+			 * from an earlier reshape and says nothing.
 			 */
 			set_bit(R5_Insync, &dev->flags);
 
