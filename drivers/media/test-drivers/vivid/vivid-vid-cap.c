@@ -932,6 +932,7 @@ int vivid_vid_cap_s_selection(struct file *file, void *priv, struct v4l2_selecti
 	struct v4l2_rect *crop = &dev->crop_cap;
 	struct v4l2_rect *compose = &dev->compose_cap;
 	unsigned factor = V4L2_FIELD_HAS_T_OR_B(dev->field_cap) ? 2 : 1;
+	unsigned int p;
 	int ret;
 
 	if (!dev->has_crop_cap && !dev->has_compose_cap)
@@ -978,7 +979,6 @@ int vivid_vid_cap_s_selection(struct file *file, void *priv, struct v4l2_selecti
 			}
 			v4l2_rect_map_inside(compose, &fmt);
 			dev->fmt_cap_rect = fmt;
-			tpg_s_buf_height(&dev->tpg, fmt.height);
 		} else if (dev->has_compose_cap) {
 			struct v4l2_rect fmt = dev->fmt_cap_rect;
 
@@ -987,7 +987,6 @@ int vivid_vid_cap_s_selection(struct file *file, void *priv, struct v4l2_selecti
 			    vb2_is_busy(&dev->vb_vid_cap_q))
 				return -EBUSY;
 			dev->fmt_cap_rect = fmt;
-			tpg_s_buf_height(&dev->tpg, fmt.height);
 			v4l2_rect_set_size_to(compose, &s->r);
 			v4l2_rect_map_inside(compose, &dev->fmt_cap_rect);
 		} else {
@@ -997,7 +996,15 @@ int vivid_vid_cap_s_selection(struct file *file, void *priv, struct v4l2_selecti
 			v4l2_rect_set_size_to(&dev->fmt_cap_rect, &s->r);
 			v4l2_rect_set_size_to(compose, &s->r);
 			v4l2_rect_map_inside(compose, &dev->fmt_cap_rect);
-			tpg_s_buf_height(&dev->tpg, dev->fmt_cap_rect.height);
+		}
+		tpg_s_buf_height(&dev->tpg, dev->fmt_cap_rect.height);
+		for (p = 0; p < tpg_g_buffers(&dev->tpg); p++) {
+			unsigned int min_bpl =
+				(dev->fmt_cap_rect.width *
+				 dev->fmt_cap->bit_depth[p]) >> 3;
+
+			if (tpg_g_bytesperline(&dev->tpg, p) < min_bpl)
+				tpg_s_bytesperline(&dev->tpg, p, min_bpl);
 		}
 		s->r.top *= factor;
 		s->r.height *= factor;
