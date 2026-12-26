@@ -1641,7 +1641,6 @@ void thermal_zone_device_unregister(struct thermal_zone_device *tz)
 
 	cancel_delayed_work_sync(&tz->poll_queue);
 
-	thermal_thresholds_exit(tz);
 	thermal_remove_hwmon_sysfs(tz);
 
 	device_del(&tz->device);
@@ -1650,6 +1649,9 @@ void thermal_zone_device_unregister(struct thermal_zone_device *tz)
 	thermal_notify_tz_delete(tz);
 
 	wait_for_completion(&tz->removal);
+
+	/* The last reference is gone, so nothing else can use the list now. */
+	thermal_thresholds_exit(tz);
 
 	ida_free(&thermal_tz_ida, tz->id);
 
