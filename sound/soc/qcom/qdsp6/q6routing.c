@@ -481,9 +481,15 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 	struct session_data *session;
 	int idx;
 
-	session = get_session_from_id(routing_data, fedai_id);
-	if (!session)
+	if (!routing_data)
 		return;
+
+	mutex_lock(&routing_data->lock);
+	session = get_session_from_id(routing_data, fedai_id);
+	if (!session) {
+		mutex_unlock(&routing_data->lock);
+		return;
+	}
 
 	for_each_set_bit(idx, &session->copp_map, MAX_COPPS_PER_PORT) {
 		if (session->copps[idx]) {
@@ -494,6 +500,7 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 
 	session->fedai_id = -1;
 	session->copp_map = 0;
+	mutex_unlock(&routing_data->lock);
 }
 EXPORT_SYMBOL_GPL(q6routing_stream_close);
 
