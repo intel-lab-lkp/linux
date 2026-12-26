@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Hardware-assisted stage-2 dirty tracking support.
+ *
+ * Copyright (C) 2026 Huawei Technologies Co., Ltd
+ * Author: Tian Zheng <zhengtian10@huawei.com>
+ */
+
+#include <asm/kvm_dirty_bit.h>
+#include <asm/kvm_mmu.h>
+#include <asm/sysreg.h>
+#include <linux/gfp.h>
+#include <linux/kconfig.h>
+#include <linux/log2.h>
+#include <linux/mm.h>
+
+int kvm_arm_vcpu_alloc_hdbss(struct kvm_vcpu *vcpu)
+{
+	struct page *hdbss_pg;
+	u32 size;
+	unsigned int buddy_order;
+	u32 sz_encoded;
+
+	if (vcpu->arch.hdbss.hdbss_pg || !system_supports_hdbss())
+		return 0;
+
+	size = vcpu->kvm->arch.hdbss_buffer_size;
+
+	buddy_order = get_order(size);
+	sz_encoded = ilog2(size) - 12;
+
+	hdbss_pg = alloc_pages(GFP_KERNEL_ACCOUNT | __GFP_ZERO, buddy_order);
+	if (!hdbss_pg)
+		return -ENOMEM;
+
+	vcpu->arch.hdbss.hdbssbr_el2 = HDBSSBR_EL2(page_to_phys(hdbss_pg), sz_encoded);
+	vcpu->arch.hdbss.hdbssprod_el2 = 0;
+	vcpu->arch.hdbss.buddy_order = buddy_order;
+	/* Publish the buffer last: lockless readers gate on hdbss_pg. */
+	WRITE_ONCE(vcpu->arch.hdbss.hdbss_pg, hdbss_pg);
+
+	return 0;
+}
+
+/*
+ * Free a vCPU's HDBSS buffer. The owning vCPU's reload path frees it on
+ * disable or after a failed enable; vCPU teardown is the only other caller,
+ * once the vCPU no longer runs. Must not be called while the vCPU may be
+ * running on another CPU.
+ */
+void kvm_arm_vcpu_free_hdbss(struct kvm_vcpu *vcpu)
+{
+	struct page *pg = READ_ONCE(vcpu->arch.hdbss.hdbss_pg);
+	unsigned int order = vcpu->arch.hdbss.buddy_order;
+
+	if (!pg)
+		return;
+
+	WRITE_ONCE(vcpu->arch.hdbss.hdbss_pg, NULL);
+	vcpu->arch.hdbss.hdbssbr_el2 = 0;
+	vcpu->arch.hdbss.hdbssprod_el2 = 0;
+	__free_pages(pg, order);
+}
+

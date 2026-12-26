@@ -37,6 +37,7 @@
 #include <asm/virt.h>
 #include <asm/kvm_arm.h>
 #include <asm/kvm_asm.h>
+#include <asm/kvm_dirty_bit.h>
 #include <asm/kvm_emulate.h>
 #include <asm/kvm_hyp.h>
 #include <asm/kvm_mmu.h>
@@ -244,6 +245,9 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 		return -EINVAL;
 
 	mutex_init(&kvm->arch.config_lock);
+
+	if (system_supports_hdbss())
+		kvm->arch.hdbss_buffer_size = KVM_ARM_HDBSS_DEFAULT_SIZE;
 
 #ifdef CONFIG_LOCKDEP
 	/* Clue in lockdep that the config_lock must be taken inside kvm->lock */
@@ -1867,6 +1871,17 @@ static int __kvm_vcpu_set_target(struct kvm_vcpu *vcpu,
 	if (test_bit(KVM_ARCH_FLAG_VCPU_FEATURES_CONFIGURED, &kvm->arch.flags) &&
 	    kvm_vcpu_init_changed(vcpu, init))
 		goto out_unlock;
+
+	/*
+	 * A vCPU created while HDBSS was being armed may have missed the
+	 * arm-side allocation. It is visible in the vcpu array by now, so
+	 * make sure it has a buffer before it can be run.
+	 */
+	if (kvm_hdbss_enabled(kvm)) {
+		ret = kvm_arm_vcpu_alloc_hdbss(vcpu);
+		if (ret)
+			goto out_unlock;
+	}
 
 	bitmap_copy(kvm->arch.vcpu_features, &features, KVM_VCPU_MAX_FEATURES);
 
