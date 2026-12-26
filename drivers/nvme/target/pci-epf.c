@@ -2529,15 +2529,19 @@ static ssize_t nvmet_pci_epf_subsysnqn_store(struct config_item *item,
 {
 	struct config_group *group = to_config_group(item);
 	struct nvmet_pci_epf *nvme_epf = to_nvme_epf(group);
+	size_t n = len;
 
 	/* Do not allow setting this when the function is already started. */
 	if (nvme_epf->ctrl.tctrl)
 		return -EBUSY;
 
-	if (!len)
+	if (n && page[n - 1] == '\n')
+		n--;
+
+	if (!n || n >= sizeof(nvme_epf->subsysnqn) || memchr(page, '\0', n))
 		return -EINVAL;
 
-	strscpy(nvme_epf->subsysnqn, page, len);
+	strscpy(nvme_epf->subsysnqn, page, n + 1);
 
 	return len;
 }
