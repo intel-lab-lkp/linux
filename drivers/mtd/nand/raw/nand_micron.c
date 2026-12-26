@@ -499,6 +499,11 @@ static int micron_nand_init(struct nand_chip *chip)
 	if (mtd->writesize == 2048)
 		chip->options |= NAND_BBM_SECONDPAGE;
 
+	if (chip->parameters.model &&
+	    !strncmp(chip->parameters.model, "MT29F64G08CBABA",
+		     sizeof("MT29F64G08CBABA") - 1))
+		chip->options |= NAND_NEED_SCRAMBLING;
+
 	ondie = micron_supports_on_die_ecc(chip);
 
 	if (ondie == MICRON_ON_DIE_MANDATORY &&
