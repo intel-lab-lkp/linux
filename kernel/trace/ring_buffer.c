@@ -6692,6 +6692,33 @@ static void rb_update_meta_page(struct ring_buffer_per_cpu *cpu_buffer)
 	flush_kernel_vmap_range(cpu_buffer->meta_page, PAGE_SIZE);
 }
 
+static void rb_reset_cpu_stats(struct ring_buffer_per_cpu *cpu_buffer)
+{
+	local_set(&cpu_buffer->entries_bytes, 0);
+	local_set(&cpu_buffer->overrun, 0);
+	local_set(&cpu_buffer->commit_overrun, 0);
+	local_set(&cpu_buffer->dropped_events, 0);
+	local_set(&cpu_buffer->entries, 0);
+	local_set(&cpu_buffer->committing, 0);
+	local_set(&cpu_buffer->commits, 0);
+	local_set(&cpu_buffer->pages_touched, 0);
+	local_set(&cpu_buffer->pages_lost, 0);
+	local_set(&cpu_buffer->pages_read, 0);
+	cpu_buffer->last_pages_touch = 0;
+	cpu_buffer->shortest_full = 0;
+	cpu_buffer->read = 0;
+	cpu_buffer->read_bytes = 0;
+
+	rb_time_set(&cpu_buffer->write_stamp, 0);
+	rb_time_set(&cpu_buffer->before_stamp, 0);
+
+	memset(cpu_buffer->event_stamp, 0, sizeof(cpu_buffer->event_stamp));
+
+	cpu_buffer->lost_events = 0;
+	cpu_buffer->last_overrun = 0;
+	cpu_buffer->pages_removed = 0;
+}
+
 static void
 rb_reset_cpu(struct ring_buffer_per_cpu *cpu_buffer)
 {
@@ -6730,31 +6757,9 @@ rb_reset_cpu(struct ring_buffer_per_cpu *cpu_buffer)
 	INIT_LIST_HEAD(&cpu_buffer->new_pages);
 	rb_clear_buffer_page(cpu_buffer->reader_page);
 
-	local_set(&cpu_buffer->entries_bytes, 0);
-	local_set(&cpu_buffer->overrun, 0);
-	local_set(&cpu_buffer->commit_overrun, 0);
-	local_set(&cpu_buffer->dropped_events, 0);
-	local_set(&cpu_buffer->entries, 0);
-	local_set(&cpu_buffer->committing, 0);
-	local_set(&cpu_buffer->commits, 0);
-	local_set(&cpu_buffer->pages_touched, 0);
-	local_set(&cpu_buffer->pages_lost, 0);
-	local_set(&cpu_buffer->pages_read, 0);
-	cpu_buffer->last_pages_touch = 0;
-	cpu_buffer->shortest_full = 0;
-	cpu_buffer->read = 0;
-	cpu_buffer->read_bytes = 0;
-
-	rb_time_set(&cpu_buffer->write_stamp, 0);
-	rb_time_set(&cpu_buffer->before_stamp, 0);
-
-	memset(cpu_buffer->event_stamp, 0, sizeof(cpu_buffer->event_stamp));
-
-	cpu_buffer->lost_events = 0;
-	cpu_buffer->last_overrun = 0;
+	rb_reset_cpu_stats(cpu_buffer);
 
 	rb_head_page_activate(cpu_buffer);
-	cpu_buffer->pages_removed = 0;
 
 	rb_update_meta_page(cpu_buffer);
 	if (cpu_buffer->ring_meta) {
@@ -7621,6 +7626,7 @@ int ring_buffer_subbuf_order_set(struct trace_buffer *buffer, int order)
 		arch_spin_lock(&cpu_buffer->lock);
 		old_free_data_page = cpu_buffer->free_page;
 		cpu_buffer->free_page.data = NULL;
+		rb_reset_cpu_stats(cpu_buffer);
 		arch_spin_unlock(&cpu_buffer->lock);
 
 		rb_head_page_activate(cpu_buffer);
