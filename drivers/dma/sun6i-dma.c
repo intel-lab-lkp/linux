@@ -1386,6 +1386,14 @@ static const struct of_device_id sun6i_dma_match[] = {
 };
 MODULE_DEVICE_TABLE(of, sun6i_dma_match);
 
+static u64 sun6i_dma_addr_mask(const struct sun6i_dma_config *cfg)
+{
+	unsigned int src_bits = hweight32(cfg->src_high_addr_mask);
+	unsigned int dst_bits = hweight32(cfg->dst_high_addr_mask);
+
+	return DMA_BIT_MASK(32 + min(src_bits, dst_bits));
+}
+
 static int sun6i_dma_probe(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
@@ -1440,6 +1448,12 @@ static int sun6i_dma_probe(struct platform_device *pdev)
 	spin_lock_init(&sdc->lock);
 
 	dma_set_max_seg_size(&pdev->dev, SZ_32M - 1);
+
+	ret = dma_set_mask(&pdev->dev, sun6i_dma_addr_mask(sdc->cfg));
+	if (ret) {
+		dev_err(&pdev->dev, "Failed to set DMA mask\n");
+		return ret;
+	}
 
 	dma_cap_set(DMA_PRIVATE, sdc->slave.cap_mask);
 	dma_cap_set(DMA_MEMCPY, sdc->slave.cap_mask);
