@@ -20,6 +20,7 @@
 #define BUS1_DPLL_CON0		0x0120
 #define MFC_PLL_CON0		0x0130
 #define AUD_PLL_CON0		0x0140
+#define AUD_PLL_CON1		0x0144
 #define MUX_SEL_TOPC0		0x0200
 #define MUX_SEL_TOPC1		0x0204
 #define MUX_SEL_TOPC2		0x0208
@@ -74,6 +75,7 @@ static const unsigned long topc_clk_regs[] __initconst = {
 	BUS0_PLL_CON0,
 	BUS1_DPLL_CON0,
 	MFC_PLL_CON0,
+	AUD_PLL_CON1,
 	AUD_PLL_CON0,
 	MUX_SEL_TOPC0,
 	MUX_SEL_TOPC1,
