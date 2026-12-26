@@ -1355,6 +1355,10 @@ static int pd692x0_pi_get_pw_limit(struct pse_controller_dev *pcdev,
 	struct pd692x0_msg msg, buf = {0};
 	int ret;
 
+	ret = pd692x0_fw_unavailable(priv);
+	if (ret)
+		return ret;
+
 	msg = pd692x0_msg_template_list[PD692X0_MSG_GET_PORT_PARAM];
 	msg.sub[2] = id;
 	ret = pd692x0_sendrecv_msg(priv, &msg, &buf);
