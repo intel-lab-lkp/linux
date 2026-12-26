@@ -8,8 +8,8 @@
 
 #include <linux/errno.h>
 #include <linux/hrtimer.h>
-#include <linux/iopoll.h>
 #include <linux/delay.h>
+#include <linux/processor.h>
 #include <linux/slab.h>
 #include <linux/clk-provider.h>
 #include <linux/io.h>
@@ -73,8 +73,7 @@ static int samsung_pll_determine_rate(struct clk_hw *hw,
 static int samsung_pll_lock_wait(struct samsung_clk_pll *pll,
 				 unsigned int reg_mask)
 {
-	int ret;
-	u32 val;
+	unsigned int loops = PLL_TIMEOUT_LOOPS;
 
 	/*
 	 * This function might be called when the timekeeping API can't be used
@@ -88,13 +87,15 @@ static int samsung_pll_lock_wait(struct samsung_clk_pll *pll,
 	 * register read time was usually in range 0.4...1.5 us, never less than
 	 * 0.4 us.
 	 */
-	ret = readl_relaxed_poll_timeout_atomic(pll->con_reg, val,
-						val & reg_mask, 0,
-						PLL_TIMEOUT_LOOPS);
-	if (ret < 0)
-		pr_err("Could not lock PLL %s\n", clk_hw_get_name(&pll->hw));
+	while (loops--) {
+		if (readl_relaxed(pll->con_reg) & reg_mask)
+			return 0;
+		cpu_relax();
+	}
 
-	return ret;
+	pr_err("Could not lock PLL %s\n", clk_hw_get_name(&pll->hw));
+
+	return -ETIMEDOUT;
 }
 
 static int samsung_pll3xxx_enable(struct clk_hw *hw)
