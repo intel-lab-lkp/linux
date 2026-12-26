@@ -696,6 +696,7 @@ static int do_one_pass(journal_t *journal,
 	__u32			crc32_sum = ~0; /* Transactional Checksums */
 	bool			need_check_commit_time = false;
 	bool			next_trans_started = false;
+	bool			last_trans_torn = false;
 	__u64			last_trans_commit_time = 0, commit_time;
 
 	/*
@@ -902,8 +903,20 @@ static int do_one_pass(journal_t *journal,
 			 */
 			if (need_check_commit_time) {
 				if (commit_time >= last_trans_commit_time) {
+					/*
+					 * With async commit, the commit block
+					 * can be on disk although a descriptor
+					 * or revoke block is torn. This is
+					 * corruption only if a block of the
+					 * next transaction is found.
+					 */
+					if (jbd2_has_feature_async_commit(journal) &&
+					    !info->end_transaction) {
+						last_trans_torn = true;
+						goto chksum_error;
+					}
 					pr_err("JBD2: Invalid checksum found in transaction %u\n",
-					       next_commit_ID);
+					       info->end_transaction ?: next_commit_ID);
 					err = -EFSBADCRC;
 					goto failed;
 				}
@@ -1024,6 +1037,16 @@ chksum_ok:
 	 */
 
 	if (pass == PASS_SCAN) {
+		if (last_trans_torn) {
+			if (next_trans_started) {
+				pr_err("JBD2: Invalid checksum found in transaction %u\n",
+				       info->end_transaction);
+				return -EFSBADCRC;
+			}
+			pr_notice("JBD2: Ignoring incomplete transaction %u block %lu\n",
+				  info->end_transaction, last_trans_block);
+		}
+
 		/*
 		 * With async commit, the commit block of the last transaction
 		 * can be on disk while some of its data blocks are missing. The
