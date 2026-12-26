@@ -148,6 +148,11 @@ static int nci_queue_tx_data_frags(struct nci_dev *ndev,
 
 	/* queue all fragments atomically */
 	spin_lock_irqsave(&ndev->tx_q.lock, flags);
+	if (test_bit(NCI_DESTROYING, &ndev->flags)) {
+		spin_unlock_irqrestore(&ndev->tx_q.lock, flags);
+		rc = -ENODEV;
+		goto free_exit;
+	}
 
 	while ((skb_frag = __skb_dequeue(&frags_q)) != NULL)
 		__skb_queue_tail(&ndev->tx_q, skb_frag);
@@ -186,7 +191,16 @@ int nci_send_data(struct nci_dev *ndev, __u8 conn_id, struct sk_buff *skb)
 		/* no need to fragment packet */
 		nci_push_data_hdr(ndev, conn_id, skb, NCI_PBF_LAST);
 
-		skb_queue_tail(&ndev->tx_q, skb);
+		spin_lock_irq(&ndev->tx_q.lock);
+		if (test_bit(NCI_DESTROYING, &ndev->flags)) {
+			spin_unlock_irq(&ndev->tx_q.lock);
+			rc = -ENODEV;
+			goto free_exit;
+		}
+		ndev->cur_conn_id = conn_id;
+		__skb_queue_tail(&ndev->tx_q, skb);
+		queue_work(ndev->tx_wq, &ndev->tx_work);
+		spin_unlock_irq(&ndev->tx_q.lock);
 	} else {
 		/* fragment packet and queue the fragments */
 		rc = nci_queue_tx_data_frags(ndev, conn_id, skb);
@@ -194,10 +208,14 @@ int nci_send_data(struct nci_dev *ndev, __u8 conn_id, struct sk_buff *skb)
 			pr_err("failed to fragment tx data packet\n");
 			goto free_exit;
 		}
-	}
 
-	ndev->cur_conn_id = conn_id;
-	queue_work(ndev->tx_wq, &ndev->tx_work);
+		spin_lock_irq(&ndev->tx_q.lock);
+		if (!test_bit(NCI_DESTROYING, &ndev->flags)) {
+			ndev->cur_conn_id = conn_id;
+			queue_work(ndev->tx_wq, &ndev->tx_work);
+		}
+		spin_unlock_irq(&ndev->tx_q.lock);
+	}
 
 	goto exit;
 
