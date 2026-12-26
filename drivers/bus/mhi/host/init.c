@@ -697,6 +697,10 @@ static int parse_ev_cfg(struct mhi_controller *mhi_cntrl,
 	int i, num;
 
 	num = config->num_events;
+	if (num <= 0) {
+		dev_err(dev, "No event rings configured\n");
+		return -EINVAL;
+	}
 	mhi_cntrl->total_ev_rings = num;
 	mhi_cntrl->mhi_event = kzalloc_objs(*mhi_cntrl->mhi_event, num);
 	if (!mhi_cntrl->mhi_event)
@@ -822,6 +826,12 @@ static int parse_ch_cfg(struct mhi_controller *mhi_cntrl,
 		mhi_chan->buf_ring.elements = ch_cfg->local_elements;
 		if (!mhi_chan->buf_ring.elements)
 			mhi_chan->buf_ring.elements = mhi_chan->tre_ring.elements;
+		if (ch_cfg->event_ring >= config->num_events) {
+			dev_err(dev,
+				"Event ring %u not available for channel %u\n",
+				ch_cfg->event_ring, chan);
+			goto error_chan_cfg;
+		}
 		mhi_chan->er_index = ch_cfg->event_ring;
 		mhi_chan->dir = ch_cfg->dir;
 
