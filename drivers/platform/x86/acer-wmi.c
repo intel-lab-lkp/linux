@@ -78,14 +78,16 @@ MODULE_LICENSE("GPL");
 #define ACER_WMID_GET_GAMING_MISC_SETTING_METHODID 23
 
 #define ACER_GAMING_FAN_BEHAVIOR_CPU BIT(0)
+#define ACER_GAMING_FAN_BEHAVIOR_SYS_1 BIT(1)
+#define ACER_GAMING_FAN_BEHAVIOR_SYS_2 BIT(2)
 #define ACER_GAMING_FAN_BEHAVIOR_GPU BIT(3)
 
 #define ACER_GAMING_FAN_BEHAVIOR_STATUS_MASK GENMASK_ULL(7, 0)
 #define ACER_GAMING_FAN_BEHAVIOR_ID_MASK GENMASK_ULL(15, 0)
-#define ACER_GAMING_FAN_BEHAVIOR_SET_CPU_MODE_MASK GENMASK(17, 16)
-#define ACER_GAMING_FAN_BEHAVIOR_SET_GPU_MODE_MASK GENMASK(23, 22)
-#define ACER_GAMING_FAN_BEHAVIOR_GET_CPU_MODE_MASK GENMASK(9, 8)
-#define ACER_GAMING_FAN_BEHAVIOR_GET_GPU_MODE_MASK GENMASK(15, 14)
+/* Two mode bits per fan bitmap bit, from bit 16 when setting and bit 8 when getting */
+#define ACER_GAMING_FAN_BEHAVIOR_SET_MODE_SHIFT(bit) (16 + 2 * (bit))
+#define ACER_GAMING_FAN_BEHAVIOR_GET_MODE_SHIFT(bit) (8 + 2 * (bit))
+#define ACER_GAMING_FAN_BEHAVIOR_MODE_MASK GENMASK_ULL(1, 0)
 
 #define ACER_GAMING_FAN_SPEED_STATUS_MASK GENMASK_ULL(7, 0)
 #define ACER_GAMING_FAN_SPEED_ID_MASK GENMASK_ULL(7, 0)
@@ -145,10 +147,20 @@ enum acer_wmi_predator_v4_sensor_id {
 
 enum acer_wmi_gaming_fan_id {
 	ACER_WMID_CPU_FAN	= 0x01,
+	ACER_WMID_SYS_FAN_1	= 0x02,
+	ACER_WMID_SYS_FAN_2	= 0x03,
 	ACER_WMID_GPU_FAN	= 0x04,
 };
 
+/* A fan as seen by the gaming WMI methods */
+struct acer_wmi_fan {
+	enum acer_wmi_predator_v4_sensor_id sensor;
+	enum acer_wmi_gaming_fan_id id;
+	u16 behavior;
+};
+
 enum acer_wmi_gaming_fan_mode {
+	ACER_WMID_FAN_MODE_DEFAULT	= 0x00,
 	ACER_WMID_FAN_MODE_AUTO		= 0x01,
 	ACER_WMID_FAN_MODE_TURBO	= 0x02,
 	ACER_WMID_FAN_MODE_CUSTOM	= 0x03,
@@ -409,7 +421,7 @@ struct quirk_entry {
 	bool platform_profile;
 	bool pwm;
 	bool commun_bluetooth;
-	const enum acer_wmi_predator_v4_sensor_id *fan_sensors;
+	const struct acer_wmi_fan *fans;
 };
 
 static struct quirk_entry *quirks;
@@ -522,15 +534,24 @@ static struct quirk_entry quirk_acer_predator_pt14_51 = {
 	.pwm = true,
 };
 
-/* Fan sensor IDs used by the Predator Atlas 8 firmware instead of 0x02/0x06 */
-static const enum acer_wmi_predator_v4_sensor_id acer_wmi_fan_sensors_2[] = {
-	[0] = ACER_WMID_SENSOR_CPU_FAN_SPEED_2,
-	[1] = ACER_WMID_SENSOR_GPU_FAN_SPEED_2,
+/* The Predator Atlas 8 has two system fans instead of a CPU and a GPU fan */
+static const struct acer_wmi_fan acer_wmi_fans_pa08_i51[] = {
+	{
+		.sensor = ACER_WMID_SENSOR_CPU_FAN_SPEED_2,
+		.id = ACER_WMID_SYS_FAN_1,
+		.behavior = ACER_GAMING_FAN_BEHAVIOR_SYS_1,
+	},
+	{
+		.sensor = ACER_WMID_SENSOR_GPU_FAN_SPEED_2,
+		.id = ACER_WMID_SYS_FAN_2,
+		.behavior = ACER_GAMING_FAN_BEHAVIOR_SYS_2,
+	},
 };
 
 static struct quirk_entry quirk_acer_predator_pa08_i51 = {
 	.hwmon = true,
-	.fan_sensors = acer_wmi_fan_sensors_2,
+	.pwm = true,
+	.fans = acer_wmi_fans_pa08_i51,
 };
 
 static struct quirk_entry quirk_acer_predator_v4 = {
@@ -1805,13 +1826,13 @@ static int WMID_gaming_set_fan_behavior(u16 fan_bitmap, enum acer_wmi_gaming_fan
 	u64 input = 0;
 	u64 result;
 
+	unsigned long bitmap = fan_bitmap;
+	unsigned int bit;
+
 	input |= FIELD_PREP(ACER_GAMING_FAN_BEHAVIOR_ID_MASK, fan_bitmap);
 
-	if (fan_bitmap & ACER_GAMING_FAN_BEHAVIOR_CPU)
-		input |= FIELD_PREP(ACER_GAMING_FAN_BEHAVIOR_SET_CPU_MODE_MASK, mode);
-
-	if (fan_bitmap & ACER_GAMING_FAN_BEHAVIOR_GPU)
-		input |= FIELD_PREP(ACER_GAMING_FAN_BEHAVIOR_SET_GPU_MODE_MASK, mode);
+	for_each_set_bit(bit, &bitmap, 16)
+		input |= (u64)mode << ACER_GAMING_FAN_BEHAVIOR_SET_MODE_SHIFT(bit);
 
 	status = WMI_gaming_execute_u64(ACER_WMID_SET_GAMING_FAN_BEHAVIOR_METHODID, input,
 					&result);
@@ -1843,14 +1864,13 @@ static int WMID_gaming_get_fan_behavior(u16 fan_bitmap, enum acer_wmi_gaming_fan
 		return -EIO;
 
 	/* Theoretically multiple fans can be specified, but this is currently unused */
-	if (fan_bitmap & ACER_GAMING_FAN_BEHAVIOR_CPU)
-		value = FIELD_GET(ACER_GAMING_FAN_BEHAVIOR_GET_CPU_MODE_MASK, result);
-	else if (fan_bitmap & ACER_GAMING_FAN_BEHAVIOR_GPU)
-		value = FIELD_GET(ACER_GAMING_FAN_BEHAVIOR_GET_GPU_MODE_MASK, result);
-	else
+	if (!fan_bitmap)
 		return -EINVAL;
 
-	if (value < ACER_WMID_FAN_MODE_AUTO || value > ACER_WMID_FAN_MODE_CUSTOM)
+	value = (result >> ACER_GAMING_FAN_BEHAVIOR_GET_MODE_SHIFT(__ffs(fan_bitmap))) &
+		ACER_GAMING_FAN_BEHAVIOR_MODE_MASK;
+
+	if (value > ACER_WMID_FAN_MODE_CUSTOM)
 		return -ENXIO;
 
 	*mode = value;
@@ -3049,28 +3069,23 @@ static const enum acer_wmi_predator_v4_sensor_id acer_wmi_temp_channel_to_sensor
 	[2] = ACER_WMID_SENSOR_EXTERNAL_TEMPERATURE_2,
 };
 
-static const enum acer_wmi_predator_v4_sensor_id acer_wmi_fan_channel_to_sensor_id[] = {
-	[0] = ACER_WMID_SENSOR_CPU_FAN_SPEED,
-	[1] = ACER_WMID_SENSOR_GPU_FAN_SPEED,
+static const struct acer_wmi_fan acer_wmi_fans_default[] = {
+	{
+		.sensor = ACER_WMID_SENSOR_CPU_FAN_SPEED,
+		.id = ACER_WMID_CPU_FAN,
+		.behavior = ACER_GAMING_FAN_BEHAVIOR_CPU,
+	},
+	{
+		.sensor = ACER_WMID_SENSOR_GPU_FAN_SPEED,
+		.id = ACER_WMID_GPU_FAN,
+		.behavior = ACER_GAMING_FAN_BEHAVIOR_GPU,
+	},
 };
 
-static enum acer_wmi_predator_v4_sensor_id acer_wmi_fan_sensor_id(int channel)
+static const struct acer_wmi_fan *acer_wmi_get_fan(int channel)
 {
-	if (quirks->fan_sensors)
-		return quirks->fan_sensors[channel];
-
-	return acer_wmi_fan_channel_to_sensor_id[channel];
+	return &(quirks->fans ?: acer_wmi_fans_default)[channel];
 }
-
-static const enum acer_wmi_gaming_fan_id acer_wmi_fan_channel_to_fan_id[] = {
-	[0] = ACER_WMID_CPU_FAN,
-	[1] = ACER_WMID_GPU_FAN,
-};
-
-static const u16 acer_wmi_fan_channel_to_fan_bitmap[] = {
-	[0] = ACER_GAMING_FAN_BEHAVIOR_CPU,
-	[1] = ACER_GAMING_FAN_BEHAVIOR_GPU,
-};
 
 static umode_t acer_wmi_hwmon_is_visible(const void *data,
 					 enum hwmon_sensor_types type, u32 attr,
@@ -3089,7 +3104,7 @@ static umode_t acer_wmi_hwmon_is_visible(const void *data,
 
 		fallthrough;
 	case hwmon_fan:
-		sensor_id = acer_wmi_fan_sensor_id(channel);
+		sensor_id = acer_wmi_get_fan(channel)->sensor;
 		break;
 	default:
 		return 0;
@@ -3129,7 +3144,7 @@ static int acer_wmi_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 		return 0;
 	case hwmon_fan:
 		command |= FIELD_PREP(ACER_PREDATOR_V4_SENSOR_INDEX_BIT_MASK,
-				      acer_wmi_fan_sensor_id(channel));
+				      acer_wmi_get_fan(channel)->sensor);
 
 		ret = WMID_gaming_get_sys_info(command, &result);
 		if (ret < 0)
@@ -3140,7 +3155,7 @@ static int acer_wmi_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 	case hwmon_pwm:
 		switch (attr) {
 		case hwmon_pwm_input:
-			fan = acer_wmi_fan_channel_to_fan_id[channel];
+			fan = acer_wmi_get_fan(channel)->id;
 			ret = WMID_gaming_get_gaming_fan_speed(fan, &speed);
 			if (ret < 0)
 				return ret;
@@ -3148,12 +3163,14 @@ static int acer_wmi_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 			*val = fixp_linear_interpolate(0, 0, 100, U8_MAX, speed);
 			return 0;
 		case hwmon_pwm_enable:
-			fan_bitmap = acer_wmi_fan_channel_to_fan_bitmap[channel];
+			fan_bitmap = acer_wmi_get_fan(channel)->behavior;
 			ret = WMID_gaming_get_fan_behavior(fan_bitmap, &mode);
 			if (ret < 0)
 				return ret;
 
 			switch (mode) {
+			/* Nothing stored (after an EC reset): the firmware's own curve */
+			case ACER_WMID_FAN_MODE_DEFAULT:
 			case ACER_WMID_FAN_MODE_AUTO:
 				*val = 2;
 				return 0;
@@ -3185,13 +3202,13 @@ static int acer_wmi_hwmon_write(struct device *dev, enum hwmon_sensor_types type
 	case hwmon_pwm:
 		switch (attr) {
 		case hwmon_pwm_input:
-			fan = acer_wmi_fan_channel_to_fan_id[channel];
+			fan = acer_wmi_get_fan(channel)->id;
 			speed = fixp_linear_interpolate(0, 0, U8_MAX, 100,
 							clamp_val(val, 0, U8_MAX));
 
 			return WMID_gaming_set_gaming_fan_speed(fan, speed);
 		case hwmon_pwm_enable:
-			fan_bitmap = acer_wmi_fan_channel_to_fan_bitmap[channel];
+			fan_bitmap = acer_wmi_get_fan(channel)->behavior;
 
 			switch (val) {
 			case 0:
