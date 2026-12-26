@@ -169,33 +169,56 @@ impl PolicyData {
     }
 }
 
-/// The frequency table index.
-///
-/// Represents index with a frequency table.
-///
-/// # Invariants
-///
-/// The index must correspond to a valid entry in the [`Table`] it is used for.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub struct TableIndex(usize);
+/// A copy of a frequency table entry and its index.
+#[derive(Copy, Clone, Debug)]
+pub struct TableEntry {
+    index: usize,
+    frequency: u32,
+    flags: u32,
+    driver_data: u32,
+}
 
-impl TableIndex {
-    /// Creates an instance of [`TableIndex`].
+impl TableEntry {
+    /// Creates a copy of an entry in a frequency table.
     ///
     /// # Safety
     ///
-    /// The caller must ensure that `index` correspond to a valid entry in the [`Table`] it is used
-    /// for.
-    pub unsafe fn new(index: usize) -> Self {
-        // INVARIANT: The caller ensures that `index` correspond to a valid entry in the [`Table`].
-        Self(index)
-    }
-}
+    /// The caller must ensure that `table.add(index)` points to an initialized entry
+    /// valid for reading.
+    unsafe fn from_raw(table: *const bindings::cpufreq_frequency_table, index: usize) -> Self {
+        // SAFETY: Guaranteed by the safety requirements of this function.
+        let entry = unsafe { table.add(index).read() };
 
-impl From<TableIndex> for usize {
+        Self {
+            index,
+            frequency: entry.frequency,
+            flags: entry.flags,
+            driver_data: entry.driver_data,
+        }
+    }
+
+    /// Returns the index of the entry in its original table.
     #[inline]
-    fn from(index: TableIndex) -> Self {
-        index.0
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Returns the frequency of the entry.
+    #[inline]
+    pub fn freq(&self) -> Result<Hertz> {
+        Ok(Hertz::from_khz(self.frequency.try_into()?))
+    }
+
+    /// Returns the flags of the entry.
+    #[inline]
+    pub fn flags(&self) -> u32 {
+        self.flags
+    }
+
+    /// Returns the driver data of the entry.
+    #[inline]
+    pub fn data(&self) -> u32 {
+        self.driver_data
     }
 }
 
@@ -205,27 +228,26 @@ impl From<TableIndex> for usize {
 ///
 /// # Invariants
 ///
-/// A [`Table`] instance always corresponds to a valid C `struct cpufreq_frequency_table`.
+/// A [`Table`] instance always corresponds to a valid, initialized array of C
+/// `struct cpufreq_frequency_table` entries terminated by `CPUFREQ_TABLE_END`.
 ///
-/// The callers must ensure that the `struct cpufreq_frequency_table` is valid for access and
-/// remains valid for the lifetime of the returned reference.
+/// The array remains valid for reading for the lifetime of the reference.
 ///
 /// # Examples
 ///
 /// The following example demonstrates how to read a frequency value from [`Table`].
 ///
 /// ```
-/// use kernel::cpufreq::{Policy, TableIndex};
+/// use kernel::cpufreq::Policy;
 ///
 /// fn show_freq(policy: &Policy) -> Result {
 ///     let table = policy.freq_table()?;
 ///
-///     // SAFETY: Index is a valid entry in the table.
-///     let index = unsafe { TableIndex::new(0) };
+///     let entry = table.entry(0)?;
 ///
-///     pr_info!("The frequency at index 0 is: {:?}\n", table.freq(index)?);
-///     pr_info!("The flags at index 0 is: {}\n", table.flags(index));
-///     pr_info!("The data at index 0 is: {}\n", table.data(index));
+///     pr_info!("The frequency at index 0 is: {:?}\n", entry.freq()?);
+///     pr_info!("The flags at index 0 is: {}\n", entry.flags());
+///     pr_info!("The data at index 0 is: {}\n", entry.data());
 ///     Ok(())
 /// }
 /// ```
@@ -237,14 +259,14 @@ impl Table {
     ///
     /// # Safety
     ///
-    /// The caller must ensure that `ptr` is valid for reading and remains valid for the lifetime
+    /// The caller must ensure that `ptr` points to a valid, initialized frequency table
+    /// terminated by `CPUFREQ_TABLE_END`, which remains valid for reading for the lifetime
     /// of the returned reference.
     #[inline]
     pub unsafe fn from_raw<'a>(ptr: *const bindings::cpufreq_frequency_table) -> &'a Self {
         // SAFETY: Guaranteed by the safety requirements of the function.
         //
-        // INVARIANT: The caller ensures that `ptr` is valid for reading and remains valid for the
-        // lifetime of the returned reference.
+        // INVARIANT: Guaranteed by the safety requirements of the function.
         unsafe { &*ptr.cast() }
     }
 
@@ -255,34 +277,38 @@ impl Table {
         this.cast_mut().cast()
     }
 
-    /// Returns frequency at `index` in the [`Table`].
-    #[inline]
-    pub fn freq(&self, index: TableIndex) -> Result<Hertz> {
-        // SAFETY: By the type invariant, the pointer stored in `self` is valid and `index` is
-        // guaranteed to be valid by its safety requirements.
-        Ok(Hertz::from_khz(unsafe {
-            (*self.as_raw().add(index.into())).frequency.try_into()?
-        }))
-    }
+    /// Returns a copy of the entry at `index`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EINVAL` if `index` is at or beyond the end of the table.
+    pub fn entry(&self, index: usize) -> Result<TableEntry> {
+        let table = self.as_raw();
 
-    /// Returns flags at `index` in the [`Table`].
-    #[inline]
-    pub fn flags(&self, index: TableIndex) -> u32 {
-        // SAFETY: By the type invariant, the pointer stored in `self` is valid and `index` is
-        // guaranteed to be valid by its safety requirements.
-        unsafe { (*self.as_raw().add(index.into())).flags }
-    }
+        for i in 0..=index {
+            // SAFETY: By the type invariant, the table is terminated by
+            // CPUFREQ_TABLE_END, and we never advance past it.
+            let frequency = unsafe { (*table.add(i)).frequency };
 
-    /// Returns data at `index` in the [`Table`].
-    #[inline]
-    pub fn data(&self, index: TableIndex) -> u32 {
-        // SAFETY: By the type invariant, the pointer stored in `self` is valid and `index` is
-        // guaranteed to be valid by its safety requirements.
-        unsafe { (*self.as_raw().add(index.into())).driver_data }
+            if frequency == bindings::CPUFREQ_TABLE_END as u32 {
+                return Err(EINVAL);
+            }
+
+            if i == index {
+                // SAFETY: We have verified that index is before the termination entry.
+                return Ok(unsafe { TableEntry::from_raw(table, index) });
+            }
+        }
+
+        Err(EINVAL)
     }
 }
 
 /// CPU frequency table owned and pinned in memory, created from a [`TableBuilder`].
+///
+/// # Invariants
+///
+/// The entries are terminated by `CPUFREQ_TABLE_END`.
 pub struct TableBox {
     entries: Pin<KVec<bindings::cpufreq_frequency_table>>,
 }
@@ -292,10 +318,10 @@ impl TableBox {
     ///
     /// # Errors
     ///
-    /// Returns `EINVAL` if the entries list is empty.
+    /// Returns `EINVAL` if the entries are not terminated by `CPUFREQ_TABLE_END`.
     #[inline]
     fn new(entries: KVec<bindings::cpufreq_frequency_table>) -> Result<Self> {
-        if entries.is_empty() {
+        if entries.last().map(|entry| entry.frequency) != Some(bindings::CPUFREQ_TABLE_END as u32) {
             return Err(EINVAL);
         }
 
@@ -317,7 +343,8 @@ impl Deref for TableBox {
     type Target = Table;
 
     fn deref(&self) -> &Self::Target {
-        // SAFETY: The caller owns TableBox, it is safe to deref.
+        // SAFETY: By the type invariant, the table is valid and terminated by
+        // CPUFREQ_TABLE_END. It remains valid for the lifetime of the returned reference.
         unsafe { Self::Target::from_raw(self.as_raw()) }
     }
 }
@@ -331,7 +358,7 @@ impl Deref for TableBox {
 /// The following example demonstrates how to create a CPU frequency table.
 ///
 /// ```
-/// use kernel::cpufreq::{TableBuilder, TableIndex};
+/// use kernel::cpufreq::TableBuilder;
 /// use kernel::clk::Hertz;
 ///
 /// let mut builder = TableBuilder::new();
@@ -344,16 +371,19 @@ impl Deref for TableBox {
 ///
 /// let table = builder.to_table().unwrap();
 ///
-/// // SAFETY: Index values correspond to valid entries in the table.
-/// let (index0, index2) = unsafe { (TableIndex::new(0), TableIndex::new(2)) };
+/// let entry0 = table.entry(0).unwrap();
+/// let entry2 = table.entry(2).unwrap();
 ///
-/// assert_eq!(table.freq(index0), Ok(Hertz::from_mhz(700)));
-/// assert_eq!(table.flags(index0), 0);
-/// assert_eq!(table.data(index0), 1);
+/// assert_eq!(entry0.freq(), Ok(Hertz::from_mhz(700)));
+/// assert_eq!(entry0.flags(), 0);
+/// assert_eq!(entry0.data(), 1);
 ///
-/// assert_eq!(table.freq(index2), Ok(Hertz::from_mhz(900)));
-/// assert_eq!(table.flags(index2), 4);
-/// assert_eq!(table.data(index2), 5);
+/// assert_eq!(entry2.freq(), Ok(Hertz::from_mhz(900)));
+/// assert_eq!(entry2.flags(), 4);
+/// assert_eq!(entry2.data(), 5);
+///
+/// assert!(table.entry(4).is_err());
+/// assert!(table.entry(usize::MAX).is_err());
 /// ```
 #[derive(Default)]
 #[repr(transparent)]
@@ -628,8 +658,8 @@ impl Policy {
             return Err(EINVAL);
         }
 
-        // SAFETY: The `freq_table` is guaranteed to be valid for reading and remains valid for the
-        // lifetime of the returned reference.
+        // SAFETY: The `freq_table` is valid for reading, terminated by CPUFREQ_TABLE_END,
+        // and remains valid for the lifetime of the returned reference.
         Ok(unsafe { Table::from_raw(self.as_ref().freq_table) })
     }
 
@@ -797,7 +827,7 @@ pub trait Driver {
     }
 
     /// Driver's `target_index` callback.
-    fn target_index(_policy: &mut Policy, _index: TableIndex) -> Result {
+    fn target_index(_policy: &mut Policy, _entry: TableEntry) -> Result {
         build_error!(VTABLE_DEFAULT_ERROR)
     }
 
@@ -818,12 +848,12 @@ pub trait Driver {
     }
 
     /// Driver's `get_intermediate` callback.
-    fn get_intermediate(_policy: &mut Policy, _index: TableIndex) -> u32 {
+    fn get_intermediate(_policy: &mut Policy, _entry: TableEntry) -> u32 {
         build_error!(VTABLE_DEFAULT_ERROR)
     }
 
     /// Driver's `target_intermediate` callback.
-    fn target_intermediate(_policy: &mut Policy, _index: TableIndex) -> Result {
+    fn target_intermediate(_policy: &mut Policy, _entry: TableEntry) -> Result {
         build_error!(VTABLE_DEFAULT_ERROR)
     }
 
@@ -899,7 +929,7 @@ pub trait Driver {
 ///         data.generic_verify()
 ///     }
 ///
-///     fn target_index(policy: &mut cpufreq::Policy, index: cpufreq::TableIndex) -> Result {
+///     fn target_index(policy: &mut cpufreq::Policy, _entry: cpufreq::TableEntry) -> Result {
 ///         // Update CPU frequency
 ///         Ok(())
 ///     }
@@ -1254,9 +1284,9 @@ impl<T: Driver> Registration<T> {
 
             // SAFETY: The C code guarantees that `index` corresponds to a valid entry in the
             // frequency table.
-            let index = unsafe { TableIndex::new(index as usize) };
+            let entry = unsafe { TableEntry::from_raw(policy.as_ref().freq_table, index as usize) };
 
-            T::target_index(policy, index).map(|()| 0)
+            T::target_index(policy, entry).map(|()| 0)
         })
     }
 
@@ -1311,9 +1341,9 @@ impl<T: Driver> Registration<T> {
 
         // SAFETY: The C code guarantees that `index` corresponds to a valid entry in the
         // frequency table.
-        let index = unsafe { TableIndex::new(index as usize) };
+        let entry = unsafe { TableEntry::from_raw(policy.as_ref().freq_table, index as usize) };
 
-        T::get_intermediate(policy, index)
+        T::get_intermediate(policy, entry)
     }
 
     /// Driver's `target_intermediate` callback.
@@ -1333,9 +1363,9 @@ impl<T: Driver> Registration<T> {
 
             // SAFETY: The C code guarantees that `index` corresponds to a valid entry in the
             // frequency table.
-            let index = unsafe { TableIndex::new(index as usize) };
+            let entry = unsafe { TableEntry::from_raw(policy.as_ref().freq_table, index as usize) };
 
-            T::target_intermediate(policy, index).map(|()| 0)
+            T::target_intermediate(policy, entry).map(|()| 0)
         })
     }
 

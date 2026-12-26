@@ -55,7 +55,8 @@ mod freq {
         /// Returns a reference to the underlying [`cpufreq::Table`].
         #[inline]
         fn table(&self) -> &cpufreq::Table {
-            // SAFETY: The `ptr` is guaranteed by the C code to be valid.
+            // SAFETY: The table returned by dev_pm_opp_init_cpufreq_table() is valid for
+            // reading and terminated by CPUFREQ_TABLE_END until `self` is dropped.
             unsafe { cpufreq::Table::from_raw(self.ptr) }
         }
     }

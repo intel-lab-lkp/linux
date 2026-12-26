@@ -44,7 +44,7 @@ fn find_supply_names(dev: &Device, cpu: cpu::CpuId) -> Option<KVec<CString>> {
 /// Represents the cpufreq dt device.
 struct CPUFreqDTDevice {
     opp_table: opp::Table,
-    freq_table: opp::FreqTable,
+    _freq_table: opp::FreqTable,
     _mask: CpumaskVar,
     _token: Option<opp::ConfigToken>,
     _clk: Clk,
@@ -145,7 +145,7 @@ impl cpufreq::Driver for CPUFreqDTDriver {
         Ok(Arc::new(
             CPUFreqDTDevice {
                 opp_table,
-                freq_table,
+                _freq_table: freq_table,
                 _mask: mask,
                 _token: token,
                 _clk: clk,
@@ -177,12 +177,12 @@ impl cpufreq::Driver for CPUFreqDTDriver {
         data.generic_verify()
     }
 
-    fn target_index(policy: &mut cpufreq::Policy, index: cpufreq::TableIndex) -> Result {
+    fn target_index(policy: &mut cpufreq::Policy, entry: cpufreq::TableEntry) -> Result {
         let Some(data) = policy.data::<Self::PData>() else {
             return Err(ENOENT);
         };
 
-        let freq = data.freq_table.freq(index)?;
+        let freq = entry.freq()?;
         data.opp_table.set_rate(freq)
     }
 
