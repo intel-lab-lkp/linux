@@ -704,6 +704,25 @@ static int FNAME(fetch)(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault,
 		return RET_PF_RETRY;
 	}
 
+#if PTTYPE == 64
+	/*
+	 * Similarly, load new roots and retry if the PAE root for the faulting
+	 * address doesn't shadow the page directory used by the walk.  KVM
+	 * doesn't write-protect PDPTs, and reads nested NPT PDPTEs from guest
+	 * memory on every walk, i.e. a PDPTE can change after KVM loads the
+	 * roots.
+	 */
+	if (vcpu->arch.mmu->w->cpu_role.base.level == PT32E_ROOT_LEVEL) {
+		hpa_t pae_root = vcpu->arch.mmu->pae_root[(fault->addr >> 30) & 3];
+
+		if (!IS_VALID_PAE_ROOT(pae_root) ||
+		    spte_to_child_sp(pae_root)->gfn != gw->table_gfn[PT32_ROOT_LEVEL - 1]) {
+			kvm_make_request(KVM_REQ_MMU_FREE_OBSOLETE_ROOTS, vcpu);
+			return RET_PF_RETRY;
+		}
+	}
+#endif
+
 	for_each_shadow_entry(vcpu, fault->addr, it) {
 		gfn_t table_gfn;
 
