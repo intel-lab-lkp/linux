@@ -305,7 +305,7 @@ static void exynos_pm_prepare(void)
 	exynos_pm_enter_sleep_mode();
 
 	/* ensure at least INFORM0 has the resume address */
-	pmu_raw_writel(__pa_symbol(exynos_cpu_resume), S5P_INFORM0);
+	pmu_raw_writel(__pa_symbol(exynos_cpu_resume_sleep), S5P_INFORM0);
 }
 
 static void exynos3250_pm_prepare(void)
@@ -543,8 +543,11 @@ static int exynos_suspend_enter(suspend_state_t state)
 	flush_cache_all();
 
 	ret = call_firmware_op(suspend);
-	if (ret == -ENOSYS)
+	if (ret == -ENOSYS) {
+		outer_disable();
 		ret = cpu_suspend(0, pm_data->cpu_suspend);
+		outer_resume();
+	}
 	if (ret)
 		return ret;
 

@@ -43,6 +43,13 @@ ENTRY(exynos_cpu_resume)
 	b	cpu_resume
 ENDPROC(exynos_cpu_resume)
 
+	/* The L2 cache has random contents after sleep: leave it off here */
+	.word	0x2bedf00d
+
+ENTRY(exynos_cpu_resume_sleep)
+	b	cpu_resume
+ENDPROC(exynos_cpu_resume_sleep)
+
 	.align
 	.arch armv7-a
 	.arch_extension sec

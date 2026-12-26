@@ -130,6 +130,7 @@ static inline void exynos_pm_init(void) {}
 #endif
 
 extern void exynos_cpu_resume(void);
+extern void exynos_cpu_resume_sleep(void);
 extern void exynos_cpu_resume_ns(void);
 
 extern const struct smp_operations exynos_smp_ops;
