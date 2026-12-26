@@ -78,12 +78,12 @@ static void __clk_hfpll_enable(struct clk_hw *hw)
 	/* Wait for PLL to lock. */
 	if (hd->status_reg)
 		/*
-		 * Busy wait. Should never timeout, we add a timeout to
-		 * prevent any sort of stall.
+		 * Busy wait inside spin_lock_irqsave(). Lock status bit reads
+		 * 1 once locked (matching clk_hfpll_init()).
 		 */
-		regmap_read_poll_timeout(regmap, hd->status_reg, val,
-					 !(val & BIT(hd->lock_bit)), 0,
-					 100 * USEC_PER_MSEC);
+		regmap_read_poll_timeout_atomic(regmap, hd->status_reg, val,
+						val & BIT(hd->lock_bit), 1,
+						100 * USEC_PER_MSEC);
 	else
 		udelay(60);
 
