@@ -133,8 +133,8 @@ static int dpu_wait_stop_done(struct sprd_dpu *dpu)
 	if (ctx->stopped)
 		return 0;
 
-	rc = wait_event_interruptible_timeout(ctx->wait_queue, ctx->evt_stop,
-					      msecs_to_jiffies(500));
+	rc = wait_event_timeout(ctx->wait_queue, ctx->evt_stop,
+				msecs_to_jiffies(500));
 	ctx->evt_stop = false;
 
 	ctx->stopped = true;
@@ -154,8 +154,8 @@ static int dpu_wait_update_done(struct sprd_dpu *dpu)
 
 	ctx->evt_update = false;
 
-	rc = wait_event_interruptible_timeout(ctx->wait_queue, ctx->evt_update,
-					      msecs_to_jiffies(500));
+	rc = wait_event_timeout(ctx->wait_queue, ctx->evt_update,
+				msecs_to_jiffies(500));
 
 	if (!rc) {
 		drm_err(dpu->drm, "dpu wait for reg update done time out!\n");
@@ -761,13 +761,13 @@ static irqreturn_t sprd_dpu_isr(int irq, void *data)
 	/* dpu update done isr */
 	if (reg_val & BIT_DPU_INT_UPDATE_DONE) {
 		ctx->evt_update = true;
-		wake_up_interruptible_all(&ctx->wait_queue);
+		wake_up_all(&ctx->wait_queue);
 	}
 
 	/* dpu stop done isr */
 	if (reg_val & BIT_DPU_INT_DONE) {
 		ctx->evt_stop = true;
-		wake_up_interruptible_all(&ctx->wait_queue);
+		wake_up_all(&ctx->wait_queue);
 	}
 
 	if (reg_val & BIT_DPU_INT_VSYNC)
