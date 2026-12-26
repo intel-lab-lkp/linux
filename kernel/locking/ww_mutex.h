@@ -23,7 +23,7 @@ static inline struct mutex_waiter *
 __ww_waiter_first(struct mutex *lock)
 	__must_hold(&lock->wait_lock)
 {
-	return lock->first_waiter;
+	return clist_first_entry(&lock->wait_list, struct mutex_waiter, list);
 }
 
 /*
@@ -35,15 +35,7 @@ static inline struct mutex_waiter *
 __ww_waiter_next(struct mutex *lock, struct mutex_waiter *w)
 	__must_hold(&lock->wait_lock)
 {
-	w = list_next_entry(w, list);
-	/*
-	 * Terminate if the next entry is the first again, that has already
-	 * been observed.
-	 */
-	if (lock->first_waiter == w)
-		return NULL;
-
-	return w;
+	return clist_next_entry(w, &lock->wait_list, list);
 }
 
 /*
@@ -55,25 +47,14 @@ static inline struct mutex_waiter *
 __ww_waiter_prev(struct mutex *lock, struct mutex_waiter *w)
 	__must_hold(&lock->wait_lock)
 {
-	/*
-	 * Terminate at the first entry, the previous entry of first is the
-	 * last and that has already been observed.
-	 */
-	if (lock->first_waiter == w)
-		return NULL;
-
-	return list_prev_entry(w, list);
+	return clist_prev_entry(w, &lock->wait_list, list);
 }
 
 static inline struct mutex_waiter *
 __ww_waiter_last(struct mutex *lock)
 	__must_hold(&lock->wait_lock)
 {
-	struct mutex_waiter *w = lock->first_waiter;
-
-	if (w)
-		w = list_prev_entry(w, list);
-	return w;
+	return clist_last_entry(&lock->wait_list, struct mutex_waiter, list);
 }
 
 static inline void

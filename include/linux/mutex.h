@@ -12,7 +12,7 @@
 #define __LINUX_MUTEX_H
 
 #include <asm/current.h>
-#include <linux/list.h>
+#include <linux/clist.h>
 #include <linux/spinlock_types.h>
 #include <linux/lockdep.h>
 #include <linux/atomic.h>
@@ -79,7 +79,7 @@ do {									\
 #define __MUTEX_INITIALIZER(lockname) \
 		{ .owner = ATOMIC_LONG_INIT(0) \
 		, .wait_lock = __RAW_SPIN_LOCK_UNLOCKED(lockname.wait_lock) \
-		, .first_waiter = NULL \
+		, .wait_list = CLIST_HEAD_INIT \
 		__DEBUG_MUTEX_INITIALIZER(lockname) \
 		__DEP_MAP_MUTEX_INITIALIZER(lockname) }
 

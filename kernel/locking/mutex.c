@@ -47,7 +47,7 @@ static void __mutex_init_generic(struct mutex *lock)
 {
 	atomic_long_set(&lock->owner, 0);
 	scoped_guard (raw_spinlock_init, &lock->wait_lock) {
-		lock->first_waiter = NULL;
+		INIT_CLIST_HEAD(&lock->wait_list);
 	}
 #ifdef CONFIG_MUTEX_SPIN_ON_OWNER
 	osq_lock_init(&lock->osq);
@@ -197,6 +197,13 @@ static inline void __mutex_clear_flag(struct mutex *lock, unsigned long flag)
 	atomic_long_andnot(flag, &lock->owner);
 }
 
+static inline bool
+__mutex_waiter_is_first(struct mutex *lock, struct mutex_waiter *waiter)
+	__must_hold(&lock->wait_lock)
+{
+	return clist_is_first(&waiter->list, &lock->wait_list);
+}
+
 /*
  * Add @waiter to the @lock wait_list and set the FLAG_WAITERS flag if it's
  * the first waiter.
@@ -209,46 +216,26 @@ __mutex_add_waiter(struct mutex *lock, struct mutex_waiter *waiter,
 		   struct mutex_waiter *pos)
 	__must_hold(&lock->wait_lock)
 {
-	struct mutex_waiter *first = lock->first_waiter;
-
 	hung_task_set_blocker(lock, BLOCKER_TYPE_MUTEX);
 	debug_mutex_add_waiter(lock, waiter, current);
 
 	if (pos) {
-		/*
-		 * Insert @waiter before @pos.
-		 */
-		list_add_tail(&waiter->list, &pos->list);
-		/*
-		 * If @pos == @first, then @waiter will be the new first.
-		 */
-		if (pos == first)
-			lock->first_waiter = waiter;
+		clist_add_before(&waiter->list, &pos->list, &lock->wait_list);
 		return;
 	}
 
-	if (first) {
-		list_add_tail(&waiter->list, &first->list);
-		return;
-	}
-
-	INIT_LIST_HEAD(&waiter->list);
-	lock->first_waiter = waiter;
-	__mutex_set_flag(lock, MUTEX_FLAG_WAITERS);
+	clist_add_tail(&waiter->list, &lock->wait_list);
+	if (__mutex_waiter_is_first(lock, waiter))
+		__mutex_set_flag(lock, MUTEX_FLAG_WAITERS);
 }
 
 static void
 __mutex_remove_waiter(struct mutex *lock, struct mutex_waiter *waiter)
 	__must_hold(&lock->wait_lock)
 {
-	if (list_empty(&waiter->list)) {
+	if (clist_is_singular(&lock->wait_list))
 		__mutex_clear_flag(lock, MUTEX_FLAGS);
-		lock->first_waiter = NULL;
-	} else {
-		if (lock->first_waiter == waiter)
-			lock->first_waiter = list_next_entry(waiter, list);
-		list_del(&waiter->list);
-	}
+	clist_del(&waiter->list, &lock->wait_list);
 
 	debug_mutex_remove_waiter(lock, waiter, current);
 	hung_task_clear_blocker();
@@ -369,7 +356,7 @@ bool ww_mutex_spin_on_owner(struct mutex *lock, struct ww_acquire_ctx *ww_ctx,
 	 * Similarly, stop spinning if we are no longer the
 	 * first waiter.
 	 */
-	if (waiter && data_race(lock->first_waiter != waiter))
+	if (waiter && data_race(!__mutex_waiter_is_first(lock, waiter)))
 		return false;
 
 	return true;
@@ -725,9 +712,8 @@ __mutex_lock_common(struct mutex *lock, unsigned int state, unsigned int subclas
 
 		schedule_preempt_disabled();
 
-		first = lock->first_waiter == &waiter;
-
 		raw_spin_lock_irqsave(&lock->wait_lock, flags);
+		first = __mutex_waiter_is_first(lock, &waiter);
 		raw_spin_lock(&current->blocked_lock);
 		/*
 		 * As we likely have been woken up by task
@@ -779,7 +765,8 @@ __mutex_lock_common(struct mutex *lock, unsigned int state, unsigned int subclas
 		 * Wound-Wait; we stole the lock (!first_waiter), check the
 		 * waiters as anyone might want to wound us.
 		 */
-		if (!ww_ctx->is_wait_die && lock->first_waiter != &waiter)
+		if (!ww_ctx->is_wait_die &&
+		    !__mutex_waiter_is_first(lock, &waiter))
 			__ww_mutex_check_waiters(lock, ww_ctx, &wake_q);
 	}
 
@@ -1054,7 +1041,7 @@ static noinline void __sched __mutex_unlock_slowpath(struct mutex *lock, unsigne
 	/*
 	 * Failing that, pick first on the wait list.
 	 */
-	waiter = lock->first_waiter;
+	waiter = clist_first_entry(&lock->wait_list, struct mutex_waiter, list);
 	if (!next && waiter) {
 		next = get_task_struct(waiter->task);
 
