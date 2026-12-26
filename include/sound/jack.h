@@ -57,6 +57,7 @@ enum snd_jack_types {
 
 /* Keep in sync with definitions above */
 #define SND_JACK_SWITCH_TYPES 7
+#define SND_JACK_BUTTONS 6
 
 struct snd_jack {
 	struct list_head kctl_list;
@@ -68,12 +69,17 @@ struct snd_jack {
 	struct mutex input_dev_lock;
 	int type;
 	char name[100];
-	unsigned int key[6];   /* Keep in sync with definitions above */
+	unsigned int key[SND_JACK_BUTTONS];
 #endif /* CONFIG_SND_JACK_INPUT_DEV */
 	int hw_status_cache;
 	void *private_data;
 	void (*private_free)(struct snd_jack *);
 };
+
+static inline bool snd_jack_is_registered(const struct snd_jack *jack)
+{
+	return jack->registered;
+}
 
 #ifdef CONFIG_SND_JACK
 
