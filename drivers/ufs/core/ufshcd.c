@@ -8035,6 +8035,8 @@ static int ufshcd_eh_device_reset_handler(struct scsi_cmnd *cmd)
 	host = cmd->device->host;
 	hba = shost_priv(host);
 
+	ufshcd_hold(hba);
+
 	lun = ufshcd_scsi_to_upiu_lun(cmd->device->lun);
 	err = ufshcd_issue_tm_cmd(hba, lun, 0, UFS_LOGICAL_RESET, &resp);
 	if (err) {
@@ -8046,6 +8048,8 @@ static int ufshcd_eh_device_reset_handler(struct scsi_cmnd *cmd)
 					ufshcd_clear_lu_cmds,
 					&cmd->device->lun);
 	}
+
+	ufshcd_release(hba);
 
 	hba->req_abort_count = 0;
 	ufshcd_update_evt_hist(hba, UFS_EVT_DEV_RESET, (u32)err);
