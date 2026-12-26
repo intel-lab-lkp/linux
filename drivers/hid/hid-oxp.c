@@ -308,6 +308,8 @@ struct oxp_attr {
 
 static u16 get_usage_page(struct hid_device *hdev)
 {
+	if (!hdev->maxcollection)
+		return 0;
 	return hdev->collection[0].usage >> 16;
 }
 
@@ -317,6 +319,9 @@ static int oxp_hid_raw_event_gen_1(struct hid_device *hdev,
 {
 	struct led_classdev_mc *led_mc = drvdata.led_mc;
 	struct oxp_gen_1_rgb_report *rgb_rep;
+
+	if (!led_mc || size < sizeof(*rgb_rep))
+		return 0;
 
 	if (data[1] != OXP_FID_GEN1_RGB_REPLY)
 		return 0;
@@ -391,7 +396,7 @@ static int oxp_hid_raw_event_gen_2(struct hid_device *hdev,
 	struct led_classdev_mc *led_mc = drvdata.led_mc;
 	struct oxp_gen_2_rgb_report *rgb_rep;
 
-	if (data[0] != OXP_FID_GEN2_STATUS_EVENT)
+	if (size < 4 || data[0] != OXP_FID_GEN2_STATUS_EVENT)
 		return 0;
 
 	/* Sent ~6s after resume event, indicating the MCU has fully reset.
@@ -402,7 +407,7 @@ static int oxp_hid_raw_event_gen_2(struct hid_device *hdev,
 		return 0;
 	}
 
-	if (data[3] != OXP_GET_PROPERTY)
+	if (!led_mc || size < sizeof(*rgb_rep) || data[3] != OXP_GET_PROPERTY)
 		return 0;
 
 	rgb_rep = (struct oxp_gen_2_rgb_report *)data;
@@ -435,7 +440,11 @@ static int oxp_hid_raw_event(struct hid_device *hdev, struct hid_report *report,
 {
 	u16 up = get_usage_page(hdev);
 
-	dev_dbg(&hdev->dev, "raw event data: [%*ph]\n", OXP_PACKET_SIZE, data);
+	if (size <= 0)
+		return 0;
+
+	dev_dbg(&hdev->dev, "raw event data: [%*ph]\n",
+		min(size, OXP_PACKET_SIZE), data);
 
 	switch (up) {
 	case GEN1_USAGE_PAGE:
