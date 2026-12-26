@@ -161,6 +161,7 @@ struct ufs_pm_lvl_states {
  * @scsi_status: SCSI status of the command
  * @command_type: SCSI, UFS, Query.
  * @lun: LUN of the command
+ * @iid: initiator ID of the command
  * @intr_cmd: Interrupt command (doesn't participate in interrupt aggregation)
  * @req_abort_skip: skip request abort task flag
  * @issue_time_stamp: time stamp for debug purposes (CLOCK_MONOTONIC)
@@ -180,6 +181,7 @@ struct ufshcd_lrb {
 
 	int command_type;
 	u8 lun; /* UPIU LUN id field is only 8-bit wide */
+	u8 iid;
 	bool intr_cmd;
 	bool req_abort_skip;
 	ktime_t issue_time_stamp;
