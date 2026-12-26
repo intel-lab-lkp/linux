@@ -636,6 +636,7 @@ static int mediatek_dwmac_clks_config(void *priv, bool enabled)
 		ret = clk_prepare_enable(plat->rmii_internal_clk);
 		if (ret) {
 			dev_err(plat->dev, "failed to enable rmii internal clk, err = %d\n", ret);
+			clk_bulk_disable_unprepare(variant->num_clks, plat->clks);
 			return ret;
 		}
 	} else {
