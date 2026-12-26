@@ -29,7 +29,12 @@ struct acpi_smb_hc {
 	void *context;
 	bool done;
 	struct work_struct alarm_work;
+	struct delayed_work callback_work;
+	unsigned long callback_last;
 };
+
+/* Minimum interval between two alarm callbacks to the SBS driver */
+#define ACPI_SMB_CALLBACK_INTERVAL	(2 * HZ)
 
 static int acpi_smbus_hc_probe(struct platform_device *pdev);
 static void acpi_smbus_hc_remove(struct platform_device *pdev);
@@ -207,6 +212,32 @@ static inline void acpi_smbus_callback(void *context)
 		hc->callback(hc->context);
 }
 
+static void acpi_smbus_callback_work(struct work_struct *work)
+{
+	struct acpi_smb_hc *hc = container_of(to_delayed_work(work),
+					      struct acpi_smb_hc, callback_work);
+
+	hc->callback_last = jiffies;
+	acpi_os_execute(OSL_NOTIFY_HANDLER, acpi_smbus_callback, hc);
+}
+
+/*
+ * The SBS driver re-reads the charger and all batteries on every alarm,
+ * which takes a dozen or more SMBus transactions. Some batteries (seen on
+ * MacBook4,1) raise alarms almost continuously, and each re-read triggers
+ * further alarms. Coalesce alarms and run the callback at most once per
+ * ACPI_SMB_CALLBACK_INTERVAL; AC plug/unplug is still reported within it.
+ */
+static void acpi_smbus_schedule_callback(struct acpi_smb_hc *hc)
+{
+	unsigned long next = hc->callback_last + ACPI_SMB_CALLBACK_INTERVAL;
+
+	if (delayed_work_pending(&hc->callback_work))
+		return;
+	schedule_delayed_work(&hc->callback_work,
+			      time_after(next, jiffies) ? next - jiffies : 0);
+}
+
 static void acpi_smbus_alarm_work(struct work_struct *work)
 {
 	struct acpi_smb_hc *hc = container_of(work, struct acpi_smb_hc,
@@ -226,8 +257,7 @@ static void acpi_smbus_alarm_work(struct work_struct *work)
 		case ACPI_SBS_CHARGER:
 		case ACPI_SBS_MANAGER:
 		case ACPI_SBS_BATTERY:
-			acpi_os_execute(OSL_NOTIFY_HANDLER,
-					acpi_smbus_callback, hc);
+			acpi_smbus_schedule_callback(hc);
 	}
 unlock:
 	mutex_unlock(&hc->lock);
@@ -282,6 +312,8 @@ static int acpi_smbus_hc_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	mutex_init(&hc->lock);
 	INIT_WORK(&hc->alarm_work, acpi_smbus_alarm_work);
+	INIT_DELAYED_WORK(&hc->callback_work, acpi_smbus_callback_work);
+	hc->callback_last = jiffies - ACPI_SMB_CALLBACK_INTERVAL;
 	init_waitqueue_head(&hc->wait);
 
 	platform_set_drvdata(pdev, hc);
@@ -303,6 +335,7 @@ static void acpi_smbus_hc_remove(struct platform_device *pdev)
 
 	acpi_ec_remove_query_handler(hc->ec, hc->query_bit);
 	cancel_work_sync(&hc->alarm_work);
+	cancel_delayed_work_sync(&hc->callback_work);
 	acpi_os_wait_events_complete();
 	kfree(hc);
 }
