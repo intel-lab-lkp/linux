@@ -11,6 +11,7 @@
 #include <linux/err.h>
 #include <linux/export.h>
 #include <linux/interrupt.h>
+#include <linux/ioport.h>
 #include <linux/mfd/core.h>
 #include <linux/mfd/samsung/core.h>
 #include <linux/mfd/samsung/irq.h>
@@ -22,6 +23,8 @@
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
+#include <linux/string.h>
 #include "sec-core.h"
 
 static const struct resource s5m8767_rtc_resources[] = {
@@ -189,6 +192,61 @@ sec_pmic_parse_dt_pdata(struct device *dev)
 	return pd;
 }
 
+static bool sec_mfd_cell_has_irq(const struct mfd_cell *cell)
+{
+	int i;
+
+	for (i = 0; i < cell->num_resources; i++) {
+		if (cell->resources[i].flags & IORESOURCE_IRQ)
+			return true;
+	}
+
+	return false;
+}
+
+static int sec_mfd_add_devices(struct device *dev,
+			       const struct mfd_cell *sec_devs,
+			       int num_sec_devs, struct irq_domain *domain)
+{
+	struct mfd_cell *cells;
+	bool has_irq = false;
+	int i, ret;
+
+	if (domain)
+		return devm_mfd_add_devices(dev, PLATFORM_DEVID_NONE, sec_devs,
+					    num_sec_devs, NULL, 0, domain);
+
+	for (i = 0; i < num_sec_devs; i++) {
+		if (sec_mfd_cell_has_irq(&sec_devs[i])) {
+			has_irq = true;
+			break;
+		}
+	}
+	if (!has_irq)
+		return devm_mfd_add_devices(dev, PLATFORM_DEVID_NONE, sec_devs,
+					    num_sec_devs, NULL, 0, NULL);
+
+	/*
+	 * Without an IRQ domain, mfd_add_device() would treat regmap hwirq
+	 * offsets as raw Linux virq numbers.
+	 */
+	cells = kmemdup_array(sec_devs, num_sec_devs, sizeof(*cells), GFP_KERNEL);
+	if (!cells)
+		return -ENOMEM;
+
+	for (i = 0; i < num_sec_devs; i++) {
+		if (sec_mfd_cell_has_irq(&cells[i])) {
+			cells[i].resources = NULL;
+			cells[i].num_resources = 0;
+		}
+	}
+
+	ret = devm_mfd_add_devices(dev, PLATFORM_DEVID_NONE, cells,
+				   num_sec_devs, NULL, 0, NULL);
+	kfree(cells);
+	return ret;
+}
+
 int sec_pmic_probe(struct device *dev, int device_type, unsigned int irq,
 		   struct regmap *regmap, struct i2c_client *client)
 {
@@ -220,6 +278,8 @@ int sec_pmic_probe(struct device *dev, int device_type, unsigned int irq,
 	irq_data = sec_irq_init(sec_pmic);
 	if (IS_ERR(irq_data))
 		return PTR_ERR(irq_data);
+	if (!irq_data)
+		sec_pmic->irq = 0;
 
 	dev->coherent_dma_mask = 0;
 	dev->dma_mask = &dev->coherent_dma_mask;
@@ -280,8 +340,8 @@ int sec_pmic_probe(struct device *dev, int device_type, unsigned int irq,
 				     "Unsupported device type %d\n",
 				     sec_pmic->device_type);
 	}
-	ret = devm_mfd_add_devices(sec_pmic->dev, -1, sec_devs, num_sec_devs,
-				   NULL, 0, regmap_irq_get_domain(irq_data));
+	ret = sec_mfd_add_devices(sec_pmic->dev, sec_devs, num_sec_devs,
+				  regmap_irq_get_domain(irq_data));
 	if (ret)
 		return ret;
 
@@ -324,8 +384,17 @@ static int sec_pmic_suspend(struct device *dev)
 {
 	struct sec_pmic_dev *sec_pmic = dev_get_drvdata(dev);
 
-	if (device_may_wakeup(dev))
-		enable_irq_wake(sec_pmic->irq);
+	if (!sec_pmic->irq)
+		return 0;
+
+	if (device_may_wakeup(dev)) {
+		int ret = enable_irq_wake(sec_pmic->irq);
+
+		if (ret)
+			dev_warn(dev, "Failed to enable IRQ wake: %d\n", ret);
+		else
+			sec_pmic->irq_wake_enabled = true;
+	}
 	/*
 	 * PMIC IRQ must be disabled during suspend for RTC alarm
 	 * to work properly.
@@ -344,8 +413,13 @@ static int sec_pmic_resume(struct device *dev)
 {
 	struct sec_pmic_dev *sec_pmic = dev_get_drvdata(dev);
 
-	if (device_may_wakeup(dev))
+	if (!sec_pmic->irq)
+		return 0;
+
+	if (sec_pmic->irq_wake_enabled) {
 		disable_irq_wake(sec_pmic->irq);
+		sec_pmic->irq_wake_enabled = false;
+	}
 	enable_irq(sec_pmic->irq);
 
 	return 0;

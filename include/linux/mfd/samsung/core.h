@@ -58,10 +58,8 @@ enum sec_device_type {
  * @regmap_pmic:	Regmap associated with PMIC's I2C address
  * @i2c:		I2C client of the main driver
  * @device_type:	Type of device, matches enum sec_device_type
- * @irq_base:		Base IRQ number for device, required for IRQs
  * @irq:		Generic IRQ number for device
- * @irq_data:		Runtime data structure for IRQ controller
- * @wakeup:		Whether or not this is a wakeup device
+ * @irq_wake_enabled:	Whether enable_irq_wake() succeeded during suspend
  */
 struct sec_pmic_dev {
 	struct device *dev;
@@ -71,6 +69,7 @@ struct sec_pmic_dev {
 
 	int device_type;
 	int irq;
+	bool irq_wake_enabled;
 };
 
 struct sec_platform_data {
