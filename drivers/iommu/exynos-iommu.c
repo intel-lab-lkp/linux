@@ -556,12 +556,13 @@ static void __sysmmu_get_version(struct sysmmu_drvdata *data)
 }
 
 static void show_fault_information(struct sysmmu_drvdata *data,
+				   struct device *master,
 				   const struct sysmmu_fault *fault)
 {
 	sysmmu_pte_t *ent;
 
 	dev_err(data->sysmmu, "%s: [%s] %s FAULT occurred at %#x\n",
-		dev_name(data->master),
+		master ? dev_name(master) : "unknown master",
 		fault->type == IOMMU_FAULT_READ ? "READ" : "WRITE",
 		fault->name, fault->addr);
 	/* AxID identifies the issuing port inside the master */
@@ -571,24 +572,26 @@ static void show_fault_information(struct sysmmu_drvdata *data,
 			FIELD_GET(FAULT_INFO_AXID, fault->info),
 			FIELD_GET(FAULT_INFO_AXLEN, fault->info));
 	dev_dbg(data->sysmmu, "Page table base: %pa\n", &data->pgtable);
-	ent = section_entry(phys_to_virt(data->pgtable), fault->addr);
-	dev_dbg(data->sysmmu, "\tLv1 entry: %#x\n", *ent);
-	if (lv1ent_page(ent)) {
-		ent = page_entry(ent, fault->addr);
-		dev_dbg(data->sysmmu, "\t Lv2 entry: %#x\n", *ent);
+	if (data->pgtable) {
+		ent = section_entry(phys_to_virt(data->pgtable), fault->addr);
+		dev_dbg(data->sysmmu, "\tLv1 entry: %#x\n", *ent);
+		if (lv1ent_page(ent)) {
+			ent = page_entry(ent, fault->addr);
+			dev_dbg(data->sysmmu, "\t Lv2 entry: %#x\n", *ent);
+		}
 	}
 }
 
 static irqreturn_t exynos_sysmmu_irq(int irq, void *dev_id)
 {
 	struct sysmmu_drvdata *data = dev_id;
+	struct device *master;
 	unsigned int itype;
 	struct sysmmu_fault fault;
 	int ret = -ENOSYS;
 
-	WARN_ON(!data->active);
-
 	spin_lock(&data->lock);
+	WARN_ON(!data->active);
 	clk_enable(data->clk_master);
 
 	itype = __ffs(readl(SYSMMU_REG(data, int_status)));
@@ -597,10 +600,11 @@ static irqreturn_t exynos_sysmmu_irq(int irq, void *dev_id)
 		dev_err(data->sysmmu, "Unhandled interrupt bit %u\n", itype);
 		goto out;
 	}
-	show_fault_information(data, &fault);
+	master = data->master;
+	show_fault_information(data, master, &fault);
 
-	if (data->domain) {
-		ret = report_iommu_fault(&data->domain->domain, data->master,
+	if (data->domain && master) {
+		ret = report_iommu_fault(&data->domain->domain, master,
 					 fault.addr, fault.type);
 	}
 	if (ret)
