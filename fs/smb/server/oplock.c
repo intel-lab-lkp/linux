@@ -2302,21 +2302,13 @@ void create_lease_buf(u8 *rbuf, struct lease *lease)
 
 /**
  * parse_lease_state() - parse lease context contained in file open request
- * @open_req:	buffer containing smb2 file open(create) request
+ * @cc:	lease request context
  *
- * Return: allocated lease context object on success, otherwise NULL
+ * Return: An allocated lease or an error pointer.
  */
-struct lease_ctx_info *parse_lease_state(void *open_req)
+struct lease_ctx_info *parse_lease_state(struct create_context *cc)
 {
-	struct create_context *cc;
-	struct smb2_create_req *req = (struct smb2_create_req *)open_req;
 	struct lease_ctx_info *lreq;
-
-	cc = smb2_find_context_vals(req, SMB2_CREATE_REQUEST_LEASE, 4);
-	if (IS_ERR(cc))
-		return ERR_CAST(cc);
-	if (!cc)
-		return NULL;
 
 	lreq = kzalloc_obj(struct lease_ctx_info, KSMBD_DEFAULT_GFP);
 	if (!lreq)
@@ -2355,74 +2347,6 @@ struct lease_ctx_info *parse_lease_state(void *open_req)
 err_out:
 	kfree(lreq);
 	return ERR_PTR(-EINVAL);
-}
-
-/**
- * smb2_find_context_vals() - find a particular context info in open request
- * @open_req:	buffer containing smb2 file open(create) request
- * @tag:	context name to search for
- * @tag_len:	the length of tag
- *
- * Return:	pointer to requested context, NULL if @str context not found
- *		or error pointer if name length is invalid.
- */
-struct create_context *smb2_find_context_vals(void *open_req, const char *tag, int tag_len)
-{
-	struct create_context *cc;
-	unsigned int next = 0;
-	char *name;
-	struct create_context *found = NULL;
-	bool posix_tag = tag_len == POSIX_CTXT_DATA_LEN &&
-			 !memcmp(tag, SMB2_CREATE_TAG_POSIX, POSIX_CTXT_DATA_LEN);
-	struct smb2_create_req *req = (struct smb2_create_req *)open_req;
-	unsigned int remain_len, name_off, name_len, value_off, value_len,
-		     cc_len;
-
-	/*
-	 * CreateContextsOffset and CreateContextsLength are guaranteed to
-	 * be valid because of ksmbd_smb2_check_message().
-	 */
-	if (!req->CreateContextsOffset || !req->CreateContextsLength)
-		return NULL;
-
-	cc = (struct create_context *)((char *)req +
-				       le32_to_cpu(req->CreateContextsOffset));
-	remain_len = le32_to_cpu(req->CreateContextsLength);
-	do {
-		cc = (struct create_context *)((char *)cc + next);
-		if (remain_len < offsetof(struct create_context, Buffer))
-			return ERR_PTR(-EINVAL);
-
-		next = le32_to_cpu(cc->Next);
-		name_off = le16_to_cpu(cc->NameOffset);
-		name_len = le16_to_cpu(cc->NameLength);
-		value_off = le16_to_cpu(cc->DataOffset);
-		value_len = le32_to_cpu(cc->DataLength);
-		cc_len = next ? next : remain_len;
-
-		if ((next & 0x7) != 0 ||
-		    next > remain_len ||
-		    name_off != offsetof(struct create_context, Buffer) ||
-		    name_len < 4 ||
-		    name_off + name_len > cc_len ||
-		    (value_off & 0x7) != 0 ||
-		    (value_len && value_off < name_off + (name_len < 8 ? 8 : name_len)) ||
-		    ((u64)value_off + value_len > cc_len))
-			return ERR_PTR(-EINVAL);
-
-		name = (char *)cc + name_off;
-		if (name_len == tag_len && !memcmp(name, tag, name_len)) {
-			if (!posix_tag)
-				return cc;
-			if (found)
-				return ERR_PTR(-EINVAL);
-			found = cc;
-		}
-
-		remain_len -= next;
-	} while (next != 0);
-
-	return found;
 }
 
 /**
