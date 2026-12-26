@@ -476,7 +476,7 @@ static void stub_recv_cmd_submit(struct stub_device *sdev,
 	int use_sg = pdu->u.cmd_submit.transfer_flags & USBIP_URB_DMA_MAP_SG;
 	int support_sg = 1;
 	int np = 0;
-	int ret, i;
+	int ret, i = 0;
 	int is_tweaked;
 
 	if (pipe == -1)
@@ -534,10 +534,10 @@ static void stub_recv_cmd_submit(struct stub_device *sdev,
 	}
 
 	/* allocate urb array */
-	priv->num_urbs = num_urbs;
 	priv->urbs = kmalloc_objs(*priv->urbs, num_urbs);
 	if (!priv->urbs)
 		goto err_urbs;
+	priv->num_urbs = num_urbs;
 
 	/* setup a urb */
 	if (support_sg) {
@@ -570,9 +570,6 @@ static void stub_recv_cmd_submit(struct stub_device *sdev,
 	} else {
 		for_each_sg(sgl, sg, nents, i) {
 			priv->urbs[i] = usb_alloc_urb(0, GFP_KERNEL);
-			/* The URBs which is previously allocated will be freed
-			 * in stub_device_cleanup_urbs() if error occurs.
-			 */
 			if (!priv->urbs[i])
 				goto err_urb;
 
@@ -640,7 +637,13 @@ static void stub_recv_cmd_submit(struct stub_device *sdev,
 	return;
 
 err_urb:
+	while (i-- > 0) {
+		priv->urbs[i]->transfer_buffer = NULL;
+		usb_free_urb(priv->urbs[i]);
+	}
 	kfree(priv->urbs);
+	priv->urbs = NULL;
+	priv->num_urbs = 0;
 err_urbs:
 	kfree(buffer);
 	sgl_free(sgl);
