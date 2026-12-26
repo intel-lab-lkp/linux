@@ -527,12 +527,18 @@ void page_cache_ra_order(struct readahead_control *ractl,
 
 	while (index <= limit) {
 		unsigned int order = new_order;
+		pgoff_t end = limit;
 
 		/* Align with smaller pages if needed */
 		if (index & ((1UL << order) - 1))
 			order = __ffs(index);
-		/* Don't allocate pages past EOF */
-		while (order > min_order && index + (1UL << order) - 1 > limit)
+		/*
+		 * Keep the first async page out of the preceding folio.
+		 * Otherwise reading that folio starts the next window early.
+		 */
+		if (index < mark && mark <= limit)
+			end = mark - 1;
+		while (order > min_order && index + (1UL << order) - 1 > end)
 			order--;
 		err = ra_alloc_folio(ractl, index, mark, order, gfp);
 		if (err)
