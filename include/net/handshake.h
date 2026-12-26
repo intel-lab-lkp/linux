@@ -20,8 +20,11 @@ enum {
 typedef void	(*tls_done_func_t)(void *data, int status,
 				   key_serial_t peerid);
 
+struct module;
+
 struct tls_handshake_args {
 	struct socket		*ta_sock;
+	struct module		*ta_owner;
 	tls_done_func_t		ta_done;
 	void			*ta_data;
 	const char		*ta_peername;
