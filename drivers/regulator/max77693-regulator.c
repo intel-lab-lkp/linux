@@ -85,18 +85,21 @@ static int max77693_chg_set_current_limit(struct regulator_dev *rdev,
 {
 	const struct chg_reg_data *reg_data = rdev_get_drvdata(rdev);
 	unsigned int chg_min_uA = rdev->constraints->min_uA;
-	int sel = 0;
+	unsigned int max_sel = reg_data->linear_mask - reg_data->min_sel;
+	unsigned int sel = 0;
 
-	while (chg_min_uA + reg_data->uA_step * sel < min_uA)
+	while (sel <= max_sel &&
+	       chg_min_uA + reg_data->uA_step * sel < min_uA)
 		sel++;
 
-	if (chg_min_uA + reg_data->uA_step * sel > max_uA)
+	if (sel > max_sel || chg_min_uA + reg_data->uA_step * sel > max_uA)
 		return -EINVAL;
 
 	/* the first four codes for charger current are all 60mA */
 	sel += reg_data->min_sel;
 
-	return regmap_write(rdev->regmap, reg_data->linear_reg, sel);
+	return regmap_update_bits(rdev->regmap, reg_data->linear_reg,
+				  reg_data->linear_mask, sel);
 }
 /* end of CHARGER regulator ops */
 
