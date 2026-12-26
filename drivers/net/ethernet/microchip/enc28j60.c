@@ -957,6 +957,8 @@ static void enc28j60_hw_rx(struct net_device *ndev)
 		if (len > MAX_FRAMELEN)
 			ndev->stats.rx_over_errors++;
 	} else {
+		if (likely(!(ndev->features & NETIF_F_RXFCS)))
+			len -= ETH_FCS_LEN;
 		skb = netdev_alloc_skb(ndev, len + NET_IP_ALIGN);
 		if (!skb) {
 			if (netif_msg_rx_err(priv))
