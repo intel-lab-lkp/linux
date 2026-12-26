@@ -617,7 +617,7 @@ static void log_writes_dtr(struct dm_target *ti)
 	struct log_writes_c *lc = ti->private;
 
 	spin_lock_irq(&lc->blocks_lock);
-	list_splice_init(&lc->unflushed_blocks, &lc->logging_blocks);
+	list_splice_tail_init(&lc->unflushed_blocks, &lc->logging_blocks);
 	spin_unlock_irq(&lc->blocks_lock);
 
 	/*
