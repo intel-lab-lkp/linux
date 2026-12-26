@@ -438,6 +438,11 @@
 #ifndef __ASSEMBLER__
 #include <linux/types.h>
 
+static inline bool esr_iss2_is_hdbssf(unsigned long esr)
+{
+	return !!(ESR_ELx_ISS2(esr) & ESR_ELx_HDBSSF);
+}
+
 static __always_inline bool esr_trap_is_iabt(unsigned long esr)
 {
 	return ESR_ELx_EC(esr) == ESR_ELx_EC_IABT_LOW;
