@@ -8,6 +8,8 @@
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/export.h>
+#include <linux/mfd/syscon.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -186,6 +188,13 @@ int qcom_clk_ref_probe(struct platform_device *pdev,
 			continue;
 
 		ret = qcom_clk_ref_register(dev, regmap, &provider->refs[i], descs[i]);
+		if (ret)
+			return ret;
+	}
+
+	if (IS_ENABLED(CONFIG_MFD_SYSCON) &&
+	    of_device_is_compatible(dev->of_node, "syscon")) {
+		ret = of_syscon_register_regmap(dev->of_node, regmap);
 		if (ret)
 			return ret;
 	}
