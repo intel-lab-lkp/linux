@@ -6,6 +6,8 @@
  * Author: Boris Brezillon <boris.brezillon@free-electrons.com>
  */
 
+#include <linux/slab.h>
+
 #include "internals.h"
 
 /* Bit for detecting BENAND */
@@ -29,19 +31,35 @@
 static int toshiba_nand_benand_read_eccstatus_op(struct nand_chip *chip,
 						 u8 *buf)
 {
-	u8 *ecc_status = buf;
+	u8 *status_buf = nand_get_manufacturer_data(chip);
 
 	if (nand_has_exec_op(chip)) {
-		const struct nand_sdr_timings *sdr =
-			nand_get_sdr_timings(nand_get_interface_config(chip));
+		const struct nand_interface_config *conf =
+			nand_get_interface_config(chip);
+		bool nvddr = nand_interface_is_nvddr(conf);
+		/* ECC status bytes are received twice in NV-DDR mode */
+		unsigned int len = nvddr ? chip->ecc.steps * 2 :
+					   chip->ecc.steps;
 		struct nand_op_instr instrs[] = {
 			NAND_OP_CMD(TOSHIBA_NAND_CMD_ECC_STATUS_READ,
-				    PSEC_TO_NSEC(sdr->tADL_min)),
-			NAND_OP_8BIT_DATA_IN(chip->ecc.steps, ecc_status, 0),
+				    NAND_COMMON_TIMING_NS(conf, tADL_min)),
+			NAND_OP_8BIT_DATA_IN(len, status_buf, 0),
 		};
 		struct nand_operation op = NAND_OPERATION(chip->cur_cs, instrs);
+		int i, ret;
 
-		return nand_exec_op(chip, &op);
+		ret = nand_exec_op(chip, &op);
+		if (ret)
+			return ret;
+
+		if (nvddr) {
+			for (i = 0; i < chip->ecc.steps; i++)
+				buf[i] = status_buf[i * 2];
+		} else {
+			memcpy(buf, status_buf, chip->ecc.steps);
+		}
+
+		return 0;
 	}
 
 	return -ENOTSUPP;
@@ -119,9 +137,20 @@ toshiba_nand_read_subpage_benand(struct nand_chip *chip, uint32_t data_offs,
 	return toshiba_nand_benand_eccstatus(chip);
 }
 
-static void toshiba_nand_benand_init(struct nand_chip *chip)
+static int toshiba_nand_benand_init(struct nand_chip *chip)
 {
 	struct mtd_info *mtd = nand_to_mtd(chip);
+	u8 *ecc_status_buf;
+
+	if (!mtd->writesize || mtd->writesize % 512 ||
+	    mtd->writesize > TOSHIBA_NAND_MAX_ECC_STEPS * 512)
+		return -EINVAL;
+
+	ecc_status_buf = kcalloc(2, TOSHIBA_NAND_MAX_ECC_STEPS, GFP_KERNEL);
+	if (!ecc_status_buf)
+		return -ENOMEM;
+
+	nand_set_manufacturer_data(chip, ecc_status_buf);
 
 	/*
 	 * On BENAND, the entire OOB region can be used by the MTD user.
@@ -141,6 +170,8 @@ static void toshiba_nand_benand_init(struct nand_chip *chip)
 	chip->options |= NAND_SUBPAGE_READ;
 
 	mtd_set_ooblayout(mtd, nand_get_large_page_ooblayout());
+
+	return 0;
 }
 
 static void toshiba_nand_decode_id(struct nand_chip *chip)
@@ -273,14 +304,19 @@ static int th58nvg2s3hbai4_init(struct nand_chip *chip)
 
 static int toshiba_nand_init(struct nand_chip *chip)
 {
+	int ret;
+
 	if (nand_is_slc(chip))
 		chip->options |= NAND_BBM_FIRSTPAGE | NAND_BBM_SECONDPAGE;
 
 	/* Check that chip is BENAND and ECC mode is on-die */
 	if (nand_is_slc(chip) &&
 	    chip->ecc.engine_type == NAND_ECC_ENGINE_TYPE_ON_DIE &&
-	    chip->id.data[4] & TOSHIBA_NAND_ID4_IS_BENAND)
-		toshiba_nand_benand_init(chip);
+	    chip->id.data[4] & TOSHIBA_NAND_ID4_IS_BENAND) {
+		ret = toshiba_nand_benand_init(chip);
+		if (ret)
+			return ret;
+	}
 
 	if (!strcmp("TC58TEG5DCLTA00", chip->parameters.model))
 		tc58teg5dclta00_init(chip);
@@ -298,7 +334,14 @@ static int toshiba_nand_init(struct nand_chip *chip)
 	return 0;
 }
 
+static void toshiba_nand_cleanup(struct nand_chip *chip)
+{
+	kfree(nand_get_manufacturer_data(chip));
+	nand_set_manufacturer_data(chip, NULL);
+}
+
 const struct nand_manufacturer_ops toshiba_nand_manuf_ops = {
 	.detect = toshiba_nand_decode_id,
 	.init = toshiba_nand_init,
+	.cleanup = toshiba_nand_cleanup,
 };
