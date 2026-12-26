@@ -10,6 +10,7 @@
 #include <linux/irq.h>
 #include <linux/mfd/samsung/core.h>
 #include <linux/mfd/samsung/irq.h>
+#include <linux/mfd/samsung/s2mpb02.h>
 #include <linux/mfd/samsung/s2mpg10.h>
 #include <linux/mfd/samsung/s2mpg11.h>
 #include <linux/mfd/samsung/s2mps11.h>
@@ -20,6 +21,12 @@
 #include <linux/mfd/samsung/s5m8767.h>
 #include <linux/regmap.h>
 #include "sec-core.h"
+
+static const struct regmap_irq s2mpb02_irqs[] = {
+	REGMAP_IRQ_REG(S2MPB02_IRQ_IRLED_END, 0, S2MPB02_IRQ_IRLED_END_MASK),
+	/* No documentation or other reference for remaining bits */
+	REGMAP_IRQ_REG(S2MPB02_IRQ_UNUSED, 0, S2MPB02_IRQ_UNUSED_MASK),
+};
 
 static const struct regmap_irq s2mpg10_irqs[] = {
 	REGMAP_IRQ_REG(S2MPG10_COMMON_IRQ_PMIC, 0, S2MPG10_COMMON_INT_SRC_PMIC),
@@ -305,6 +312,16 @@ static const struct regmap_irq s5m8767_irqs[] = {
 	REGMAP_IRQ_REG(S5M8767_IRQ_WTSR, 2, S5M8767_IRQ_WTSR_MASK),
 };
 
+static const struct regmap_irq_chip s2mpb02_irq_chip = {
+	.name = "s2mpb02",
+	.status_base = S2MPB02_REG_INT1,
+	.mask_base = S2MPB02_REG_INT1M,
+	.num_regs = 1,
+	.irqs = s2mpb02_irqs,
+	.num_irqs = ARRAY_SIZE(s2mpb02_irqs),
+	.init_ack_masked = true,
+};
+
 /* All S2MPG1x interrupt sources are read-only and don't require clearing */
 static const struct regmap_irq_chip s2mpg10_irq_chip = {
 	.name = "s2mpg10",
@@ -490,6 +507,9 @@ struct regmap_irq_chip_data *sec_irq_init(struct sec_pmic_dev *sec_pmic)
 		return NULL;
 	case S2MPA01:
 		sec_irq_chip = &s2mps14_irq_chip;
+		break;
+	case S2MPB02:
+		sec_irq_chip = &s2mpb02_irq_chip;
 		break;
 	case S2MPG10:
 	case S2MPG11:

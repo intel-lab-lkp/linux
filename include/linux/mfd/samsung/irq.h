@@ -7,6 +7,8 @@
 #ifndef __LINUX_MFD_SEC_IRQ_H
 #define __LINUX_MFD_SEC_IRQ_H
 
+#include <linux/bits.h>
+
 enum s2mpa01_irq {
 	S2MPA01_IRQ_PWRONF,
 	S2MPA01_IRQ_PWRONR,
@@ -56,6 +58,16 @@ enum s2mpa01_irq {
 #define S2MPA01_IRQ_B16_TSD_MASK	(1 << 3)
 #define S2MPA01_IRQ_B24_TSD_MASK	(1 << 4)
 #define S2MPA01_IRQ_B35_TSD_MASK	(1 << 5)
+
+enum s2mpb02_irq {
+	S2MPB02_IRQ_IRLED_END,
+	S2MPB02_IRQ_UNUSED,
+
+	S2MPB02_IRQ_NR,
+};
+
+#define S2MPB02_IRQ_IRLED_END_MASK	BIT(5)
+#define S2MPB02_IRQ_UNUSED_MASK		(GENMASK(7, 6) | GENMASK(4, 0))
 
 enum s2mpg10_common_irq {
 	/* Top-level (common) block */
