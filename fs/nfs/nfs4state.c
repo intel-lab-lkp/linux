@@ -332,6 +332,15 @@ int nfs41_discover_server_trunking(struct nfs_client *clp,
 	}
 	nfs4_schedule_state_manager(clp);
 	status = nfs_wait_client_init_complete(clp);
+	/*
+	 * The wait reports only that initialization finished, not
+	 * whether it succeeded; the state manager records failures
+	 * via nfs_mark_client_ready().  Fetch the actual status so
+	 * the caller can fail the mount instead of proceeding with
+	 * a client that is not ready.
+	 */
+	if (status == 0)
+		status = nfs_client_init_status(clp);
 	if (status < 0)
 		nfs_put_client(clp);
 	return status;
@@ -2019,6 +2028,13 @@ static int nfs4_handle_reclaim_lease_error(struct nfs_client *clp, int status)
 				__func__, -EPROTONOSUPPORT, clp->cl_hostname);
 		return -EPROTONOSUPPORT;
 	case -ENOSPC:
+	case -ETOOSMALL: /* errno for CREATE_SESSION's NFS4ERR_TOOSMALL */
+		/*
+		 * The server will not create the session we asked for,
+		 * and retrying cannot help.  Mark the client so that a
+		 * mount in progress fails cleanly instead of waiting
+		 * forever in nfs_wait_client_init_complete().
+		 */
 		if (clp->cl_cons_state == NFS_CS_SESSION_INITING)
 			nfs_mark_client_ready(clp, -EIO);
 		return -EIO;
@@ -2299,6 +2315,7 @@ again:
 	case 0:
 	case -EINTR:
 	case -ERESTARTSYS:
+	case -EIO: /* init failed; the state manager logged the reason */
 		break;
 	case -ETIMEDOUT:
 		if (clnt->cl_softrtry)
