@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #define _GNU_SOURCE
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <sched.h>
@@ -280,6 +281,52 @@ TEST_F(idmapped_overlay, getattr)
 	EXPECT_EQ(st.st_uid, ID_NS + 5);
 	EXPECT_EQ(st.st_gid, ID_NS + 5);
 
+	EXPECT_EQ(close(ovl), 0);
+}
+
+TEST_F(idmapped_overlay, readdir)
+{
+	char path[PATH_MAX];
+	struct dirent *de;
+	bool found = false;
+	DIR *dir;
+	int ovl;
+
+	if (!ovl_supported())
+		SKIP(return, "overlayfs not supported");
+
+	/*
+	 * Leave the upper directory owner outside the idmap so the reader
+	 * can read the directory but cannot search it.
+	 */
+	snprintf(path, sizeof(path), "%s/u", self->base);
+	ASSERT_EQ(chown(path, 0, 0), 0);
+	ASSERT_EQ(chmod(path, 0744), 0);
+	snprintf(path, sizeof(path), "%s/l/file", self->base);
+	ASSERT_EQ(mknod(path, S_IFREG | 0644, 0), 0);
+
+	ovl = ovl_mount(self->base, false);
+	ASSERT_GE(ovl, 0);
+	/*
+	 * Change the mode while we can still look up the file.  Copy-up
+	 * makes the directory impure, so readdir looks up the copied-up
+	 * file to get its inode number.
+	 */
+	ASSERT_EQ(fchmodat(ovl, "file", 0600, 0), 0);
+	ASSERT_EQ(ovl_idmap(ovl), 0);
+
+	/* Reopen the mount fd, as even looking up "." needs search permission. */
+	snprintf(path, sizeof(path), "/proc/self/fd/%d", ovl);
+	dir = opendir(path);
+	ASSERT_NE(dir, NULL);
+	errno = 0;
+	while ((de = readdir(dir))) {
+		if (!strcmp(de->d_name, "file"))
+			found = true;
+	}
+	EXPECT_EQ(errno, 0);
+	EXPECT_TRUE(found);
+	EXPECT_EQ(closedir(dir), 0);
 	EXPECT_EQ(close(ovl), 0);
 }
 
