@@ -1201,6 +1201,42 @@ static void nfsd41_cb_inflight_end(struct nfs4_client *clp)
 	atomic_dec_and_wake_up(&clp->cl_cb_inflight);
 }
 
+static void nfsd4_cb_task_end(struct nfs4_client *clp)
+{
+	atomic_dec(&clp->cl_cb_tasks);
+	/* Order the decrement ahead of wake_up_var()'s test for a waiter */
+	smp_mb__after_atomic();
+	wake_up_var(&clp->cl_cb_tasks);
+}
+
+/*
+ * nfsd4_cb_prepare() tests NFSD4_CLIENT_CB_SHUTDOWN after cl_lock is dropped
+ * here, so a task that nfsd4_end_cb_tasks() does not find on cl_cb_task_list
+ * sees the flag.
+ */
+static void nfsd4_cb_task_track(struct nfsd4_callback *cb,
+				struct rpc_task *task)
+{
+	struct nfs4_client *clp = cb->cb_clp;
+
+	spin_lock(&clp->cl_lock);
+	if (list_empty(&cb->cb_task_link)) {
+		cb->cb_task = task;
+		list_add(&cb->cb_task_link, &clp->cl_cb_task_list);
+	}
+	spin_unlock(&clp->cl_lock);
+}
+
+static void nfsd4_cb_task_untrack(struct nfsd4_callback *cb)
+{
+	struct nfs4_client *clp = cb->cb_clp;
+
+	spin_lock(&clp->cl_lock);
+	list_del_init(&cb->cb_task_link);
+	cb->cb_task = NULL;
+	spin_unlock(&clp->cl_lock);
+}
+
 static void nfsd41_cb_inflight_wait_complete(struct nfs4_client *clp)
 {
 	wait_var_event(&clp->cl_cb_inflight,
@@ -1335,6 +1371,9 @@ static void nfsd4_cb_probe_done(struct rpc_task *task, void *calldata)
 static void nfsd4_cb_probe_release(void *calldata)
 {
 	struct nfs4_client *clp = container_of(calldata, struct nfs4_client, cl_cb_null);
+
+	/* nfsd41_cb_inflight_end() can let the nfs4_client be freed */
+	nfsd4_cb_task_end(clp);
 
 	/*
 	 * nfsd4_cb_probe_done() does not run when rpc_call_async()
@@ -1613,7 +1652,9 @@ static void nfsd4_cb_prepare(struct rpc_task *task, void *calldata)
 	cb->cb_seq_status = 1;
 	cb->cb_status = 0;
 	if (minorversion) {
-		if (!rcu_access_pointer(clp->cl_cb_session)) {
+		nfsd4_cb_task_track(cb, task);
+		if (test_bit(NFSD4_CLIENT_CB_SHUTDOWN, &clp->cl_flags) ||
+		    !rcu_access_pointer(clp->cl_cb_session)) {
 			rpc_exit(task, -EIO);
 			return;
 		}
@@ -1768,8 +1809,12 @@ static void nfsd4_cb_done(struct rpc_task *task, void *calldata)
 static void nfsd4_cb_release(void *calldata)
 {
 	struct nfsd4_callback *cb = calldata;
+	struct nfs4_client *clp = cb->cb_clp;
 
-	trace_nfsd_cb_rpc_release(cb->cb_clp);
+	trace_nfsd_cb_rpc_release(clp);
+
+	nfsd4_cb_task_untrack(cb);
+	nfsd4_cb_task_end(clp);
 
 	if (test_bit(NFSD4_CALLBACK_REQUEUE, &cb->cb_flags))
 		nfsd4_queue_cb(cb);
@@ -1818,6 +1863,35 @@ static struct nfsd4_conn * __nfsd4_find_backchannel(struct nfs4_client *clp)
 }
 
 /*
+ * rpc_shutdown_client() gives up after one second on an rpc_task that is not
+ * on cl_tasks. Such a task can still use the svc_xprt, so end every callback
+ * task before the caller releases cb_xprt. cl_callback_wq is ordered, so no
+ * task starts during the loop.
+ *
+ * rpc_killall_tasks() does not reach a task that waits on xprt->backlog for
+ * an rpc_rqst. Every nfs4_client on the connection shares that queue, so
+ * signal each task directly.
+ */
+static void nfsd4_end_cb_tasks(struct nfs4_client *clp)
+{
+	struct nfsd4_callback *cb;
+	int tasks;
+
+	set_bit(NFSD4_CLIENT_CB_SHUTDOWN, &clp->cl_flags);
+	while ((tasks = atomic_read(&clp->cl_cb_tasks))) {
+		spin_lock(&clp->cl_lock);
+		list_for_each_entry(cb, &clp->cl_cb_task_list, cb_task_link)
+			rpc_signal_task(cb->cb_task);
+		spin_unlock(&clp->cl_lock);
+		/* Not expected to time out: see nfsd4_cb_task_track() */
+		wait_var_event_timeout(&clp->cl_cb_tasks,
+				       atomic_read(&clp->cl_cb_tasks) != tasks,
+				       HZ);
+	}
+	clear_bit(NFSD4_CLIENT_CB_SHUTDOWN, &clp->cl_flags);
+}
+
+/*
  * Note there isn't a lot of locking in this code; instead we depend on
  * the fact that it is run from clp->cl_callback_wq, which won't run two
  * work items at once.  So, for example, clp->cl_callback_wq handles all
@@ -1848,6 +1922,8 @@ static void nfsd4_process_cb_update(struct nfsd4_callback *cb)
 	 */
 	if (clp->cl_cb_client) {
 		trace_nfsd_cb_bc_shutdown(clp, cb);
+		if (clp->cl_cb_conn.cb_xprt)
+			nfsd4_end_cb_tasks(clp);
 		rpc_shutdown_client(clp->cl_cb_client);
 		clp->cl_cb_client = NULL;
 		put_cred(clp->cl_cb_cred);
@@ -1936,6 +2012,7 @@ nfsd4_run_cb_work(struct work_struct *work)
 
 	cb->cb_msg.rpc_cred = clp->cl_cb_cred;
 	flags = clp->cl_minorversion ? RPC_TASK_NOCONNECT : RPC_TASK_SOFTCONN;
+	atomic_inc(&clp->cl_cb_tasks);
 	/* On failure, the release callback has already disposed of cb. */
 	rpc_call_async(clnt, &cb->cb_msg, RPC_TASK_SOFT | flags,
 		       cb->cb_ops ? &nfsd4_cb_ops : &nfsd4_cb_probe_ops, cb);
@@ -1953,6 +2030,8 @@ void nfsd4_init_cb(struct nfsd4_callback *cb, struct nfs4_client *clp,
 	INIT_WORK(&cb->cb_work, nfsd4_run_cb_work);
 	cb->cb_status = 0;
 	cb->cb_held_slot = -1;
+	cb->cb_task = NULL;
+	INIT_LIST_HEAD(&cb->cb_task_link);
 	cb->cb_nr_referring_call_list = 0;
 	INIT_LIST_HEAD(&cb->cb_referring_call_list);
 }

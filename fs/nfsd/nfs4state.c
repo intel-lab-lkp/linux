@@ -2771,6 +2771,7 @@ static struct nfs4_client *alloc_client(struct xdr_netobj name,
 	mutex_init(&clp->cl_fence_mutex);
 #endif
 	INIT_LIST_HEAD(&clp->async_copies);
+	INIT_LIST_HEAD(&clp->cl_cb_task_list);
 	spin_lock_init(&clp->async_lock);
 	spin_lock_init(&clp->cl_lock);
 	rpc_init_wait_queue(&clp->cl_cb_waitq, "Backchannel slot table");

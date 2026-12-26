@@ -116,6 +116,10 @@ struct nfsd4_callback {
 
 	int cb_nr_referring_call_list;
 	struct list_head cb_referring_call_list;
+
+	/* cb_clp->cl_lock protects cb_task and cb_task_link */
+	struct rpc_task *cb_task;
+	struct list_head cb_task_link;
 };
 
 struct nfsd4_callback_ops {
@@ -609,6 +613,8 @@ struct nfs4_client {
 					 1 << NFSD4_CLIENT_CB_KILL)
 /* nfsd4_retry_probe() resends a CB_NULL probe that got no rpc_task */
 #define NFSD4_CLIENT_CB_REPROBE		(6)
+/* While set, nfsd4_cb_prepare() ends each callback rpc_task with -EIO */
+#define NFSD4_CLIENT_CB_SHUTDOWN	(7)
 	unsigned long		cl_flags;
 
 	struct workqueue_struct *cl_callback_wq;
@@ -648,6 +654,10 @@ struct nfs4_client {
 	struct list_head	async_copies;	/* list of async copies */
 	spinlock_t		async_lock;	/* lock for async copies */
 	atomic_t		cl_cb_inflight;	/* Outstanding callbacks */
+	/* Callback rpc_tasks not yet released */
+	atomic_t		cl_cb_tasks;
+	/* Callbacks whose rpc_task has run nfsd4_cb_prepare(), under cl_lock */
+	struct list_head	cl_cb_task_list;
 
 	unsigned int		cl_state;
 	atomic_t		cl_delegs_in_recall;

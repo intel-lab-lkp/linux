@@ -854,6 +854,13 @@ void rpc_exit_task(struct rpc_task *task)
 	}
 }
 
+/**
+ * rpc_signal_task - end an rpc_task with -ERESTARTSYS
+ * @task: task to end; the caller prevents its release during the call
+ *
+ * Wakes @task when it sleeps on an rpc_wait_queue. Has no effect on a task
+ * that is not active or that already carries an RPC status.
+ */
 void rpc_signal_task(struct rpc_task *task)
 {
 	struct rpc_wait_queue *queue;
@@ -868,6 +875,7 @@ void rpc_signal_task(struct rpc_task *task)
 	if (queue)
 		rpc_wake_up_queued_task(queue, task);
 }
+EXPORT_SYMBOL_GPL(rpc_signal_task);
 
 void rpc_task_try_cancel(struct rpc_task *task, int error)
 {
