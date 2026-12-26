@@ -1053,6 +1053,22 @@ int vivid_vid_cap_s_selection(struct file *file, void *priv, struct v4l2_selecti
 	default:
 		return -EINVAL;
 	}
+	/*
+	 * A crop selection can enlarge fmt_cap_rect. Ensure that the
+	 * TPG's bytesperline is large enough for the new format width.
+	 */
+	if (s->target == V4L2_SEL_TGT_CROP) {
+		unsigned int p;
+
+		for (p = 0; p < tpg_g_buffers(&dev->tpg); p++) {
+			unsigned int min_bpl =
+				(dev->fmt_cap_rect.width *
+				 dev->fmt_cap->bit_depth[p]) >> 3;
+
+			if (tpg_g_bytesperline(&dev->tpg, p) < min_bpl)
+				tpg_s_bytesperline(&dev->tpg, p, min_bpl);
+		}
+	}
 
 	tpg_s_crop_compose(&dev->tpg, crop, compose);
 	return 0;
