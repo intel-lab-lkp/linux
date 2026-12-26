@@ -1044,7 +1044,7 @@ __init static bool tr_needs_alloc_snapshot(const char *name)
 		return false;
 
 	sprintf(test, "\t%s\t", name);
-	ret = strstr(boot_snapshot_info, test) == NULL;
+	ret = strstr(boot_snapshot_info, test) != NULL;
 	kfree(test);
 	return ret;
 }
