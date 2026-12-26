@@ -4244,6 +4244,10 @@ static int receive_state(struct drbd_connection *connection, struct packet_info 
 
 	real_peer_disk = peer_state.disk;
 	if (peer_state.disk == D_NEGOTIATING) {
+		if (!device->p_uuid) {
+			drbd_err(device, "peer is Negotiating, but sent no UUIDs\n");
+			return -EIO;
+		}
 		real_peer_disk = device->p_uuid[UI_FLAGS] & 4 ? D_INCONSISTENT : D_CONSISTENT;
 		drbd_info(device, "real peer disk state = %s\n", drbd_disk_str(real_peer_disk));
 	}
