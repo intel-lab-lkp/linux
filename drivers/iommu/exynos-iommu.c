@@ -1015,24 +1015,24 @@ static void __sysmmu_detach_controller(struct sysmmu_drvdata *data,
 static void exynos_iommu_domain_free(struct iommu_domain *iommu_domain)
 {
 	struct exynos_iommu_domain *domain = to_exynos_domain(iommu_domain);
-	struct sysmmu_drvdata *data, *next;
 	unsigned long flags;
 	int i;
 
 	WARN_ON(!list_empty(&domain->clients));
 
-	spin_lock_irqsave(&domain->lock, flags);
+	for (;;) {
+		struct sysmmu_drvdata *data;
 
-	list_for_each_entry_safe(data, next, &domain->clients, domain_node) {
-		spin_lock(&data->lock);
-		__sysmmu_disable(data);
-		data->pgtable = 0;
-		data->domain = NULL;
-		list_del_init(&data->domain_node);
-		spin_unlock(&data->lock);
+		spin_lock_irqsave(&domain->lock, flags);
+		data = list_first_entry_or_null(&domain->clients,
+						struct sysmmu_drvdata,
+						domain_node);
+		spin_unlock_irqrestore(&domain->lock, flags);
+		if (!data)
+			break;
+
+		__sysmmu_detach_controller(data, domain);
 	}
-
-	spin_unlock_irqrestore(&domain->lock, flags);
 
 	dma_unmap_single(dma_dev, virt_to_phys(domain->pgtable), LV1TABLE_SIZE,
 			 DMA_TO_DEVICE);
