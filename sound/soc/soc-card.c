@@ -936,8 +936,15 @@ static void snd_soc_remove_device_links(struct snd_soc_card *card)
 void snd_soc_card_unbind(struct snd_soc_card *card, bool reuse)
 {
 	if (snd_soc_card_is_instantiated(card)) {
-		WRITE_ONCE(card->bind_complete, false);
-		card->instantiated = false;
+		/* Exclude new resume requests before draining the previous bind. */
+		scoped_guard(mutex, &card->pm_unbind_mutex) {
+			guard(mutex)(&card->jack_pm_mutex);
+			WRITE_ONCE(card->bind_complete, false);
+			card->instantiated = false;
+		}
+#ifdef CONFIG_PM_SLEEP
+		flush_work(&card->deferred_resume_work);
+#endif
 
 		snd_soc_remove_device_links(card);
 
@@ -1341,6 +1348,7 @@ int snd_soc_register_card(struct snd_soc_card *card)
 	mutex_init(&card->dapm_mutex);
 	mutex_init(&card->pcm_mutex);
 	mutex_init(&card->jack_pm_mutex);
+	mutex_init(&card->pm_unbind_mutex);
 	INIT_LIST_HEAD(&card->jack_detectors);
 
 	guard(mutex)(&client_mutex);

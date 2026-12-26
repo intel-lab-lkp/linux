@@ -968,6 +968,8 @@ struct snd_soc_card {
 
 	/* Serialize opt-in jack reports with the D0 boundary. */
 	struct mutex jack_pm_mutex;
+	/* Exclude card teardown from machine PM operations that wait for D0. */
+	struct mutex pm_unbind_mutex;
 	struct list_head jack_detectors;
 
 	int (*probe)(struct snd_soc_card *card);
