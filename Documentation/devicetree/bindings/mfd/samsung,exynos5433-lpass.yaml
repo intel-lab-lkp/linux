@@ -12,17 +12,20 @@ maintainers:
 
 properties:
   compatible:
-    const: samsung,exynos5433-lpass
+    enum:
+      - samsung,exynos5433-lpass
+      - samsung,exynos7420-lpass
 
   '#address-cells':
     const: 1
 
   clocks:
-    maxItems: 1
+    minItems: 1
+    maxItems: 2
 
   clock-names:
-    items:
-      - const: sfr0_ctrl
+    minItems: 1
+    maxItems: 2
 
   power-domains:
     maxItems: 1
@@ -54,6 +57,35 @@ required:
   - ranges
   - reg
   - '#size-cells'
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: samsung,exynos5433-lpass
+    then:
+      properties:
+        clocks:
+          maxItems: 1
+        clock-names:
+          items:
+            - const: sfr0_ctrl
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: samsung,exynos7420-lpass
+    then:
+      properties:
+        clocks:
+          items:
+            - description: Audio DMA controller bus clock (used around DMA reset)
+            - description: Audio SRAM controller bus clock
+        clock-names:
+          items:
+            - const: dmac
+            - const: sramc
 
 additionalProperties: false
 
@@ -112,6 +144,59 @@ examples:
             clock-names = "uart", "clk_uart_baud0";
             pinctrl-names = "default";
             pinctrl-0 = <&uart_aud_bus>;
+            power-domains = <&pd_aud>;
+        };
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    audio-subsystem@11400000 {
+        compatible = "samsung,exynos7420-lpass";
+        reg = <0x11400000 0x100>, <0x11500000 0x100>;
+        ranges;
+        /* ACLK_ADMA (5), ACLK_SRAMC (8) from exynos7-clk.h */
+        clocks = <&clock_aud 5>,
+                 <&clock_aud 8>;
+        clock-names = "dmac", "sramc";
+        power-domains = <&pd_aud>;
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        adma: dma-controller@11420000 {
+            compatible = "arm,pl330", "arm,primecell";
+            reg = <0x11420000 0x1000>;
+            interrupts = <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>;
+            clocks = <&clock_aud 5>; /* ACLK_ADMA */
+            clock-names = "apb_pclk";
+            power-domains = <&pd_aud>;
+            #dma-cells = <1>;
+        };
+
+        i2s@11440000 {
+            compatible = "samsung,exynos7-i2s";
+            reg = <0x11440000 0x100>;
+            interrupts = <GIC_SPI 70 IRQ_TYPE_LEVEL_HIGH>;
+            dmas = <&adma 0>, <&adma 2>;
+            dma-names = "tx", "rx";
+            /* PCLK_I2S (3), SCLK_I2S (1) from exynos7-clk.h */
+            clocks = <&clock_aud 3>,
+                     <&clock_aud 3>,
+                     <&clock_aud 1>;
+            clock-names = "iis", "i2s_opclk0", "i2s_opclk1";
+            power-domains = <&pd_aud>;
+            #clock-cells = <1>;
+            #sound-dai-cells = <1>;
+        };
+
+        serial@11460000 {
+            compatible = "samsung,exynos7-uart", "samsung,exynos4210-uart";
+            reg = <0x11460000 0x100>;
+            interrupts = <GIC_SPI 91 IRQ_TYPE_LEVEL_HIGH>;
+            /* PCLK_UART (6), SCLK_UART (7) from exynos7-clk.h */
+            clocks = <&clock_aud 6>,
+                     <&clock_aud 7>;
+            clock-names = "uart", "clk_uart_baud0";
             power-domains = <&pd_aud>;
         };
     };
