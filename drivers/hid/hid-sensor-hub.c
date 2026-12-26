@@ -544,7 +544,7 @@ static int sensor_hub_raw_event(struct hid_device *hdev,
 {
 	int i;
 	u8 *ptr;
-	int sz;
+	int sz, rem;
 	struct sensor_hub_data *pdata = hid_get_drvdata(hdev);
 	unsigned long flags;
 	struct hid_sensor_hub_callbacks *callback = NULL;
@@ -560,9 +560,15 @@ static int sensor_hub_raw_event(struct hid_device *hdev,
 	if (report->type != HID_INPUT_REPORT)
 		return 1;
 
+	if (size <= 0)
+		return 1;
+
 	ptr = raw_data;
-	if (report->id)
+	rem = size;
+	if (report->id) {
 		ptr++; /* Skip report id */
+		rem--;
+	}
 
 	spin_lock_irqsave(&pdata->lock, flags);
 
@@ -574,6 +580,8 @@ static int sensor_hub_raw_event(struct hid_device *hdev,
 					report->field[i]->report_count)/8);
 		sz = (report->field[i]->report_size *
 					report->field[i]->report_count)/8;
+		if (sz < 0 || sz > rem)
+			goto err_unlock;
 		collection = &hdev->collection[
 				report->field[i]->usage->collection_index];
 		hid_dbg(hdev, "collection->usage %x\n",
@@ -586,6 +594,7 @@ static int sensor_hub_raw_event(struct hid_device *hdev,
 				&hsdev, &priv);
 		if (!callback) {
 			ptr += sz;
+			rem -= sz;
 			continue;
 		}
 		if (hsdev->pending.status && (hsdev->pending.attr_usage_id ==
@@ -628,10 +637,12 @@ static int sensor_hub_raw_event(struct hid_device *hdev,
 					callback->pdev);
 		}
 		ptr += sz;
+		rem -= sz;
 	}
 	if (callback && collection && callback->send_event)
 		callback->send_event(hsdev, collection->usage,
 				callback->pdev);
+err_unlock:
 	spin_unlock_irqrestore(&pdata->lock, flags);
 
 	return 1;
