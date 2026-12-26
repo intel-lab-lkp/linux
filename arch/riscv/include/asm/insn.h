@@ -310,6 +310,11 @@ static __always_inline bool riscv_insn_is_c_jalr(u32 code)
 #define INSN_MATCH_SD		0x3023
 #define INSN_MASK_SD		0x707f
 
+#define INSN_PSEUDO_VS_LOAD32	0x2000
+#define INSN_PSEUDO_VS_STORE32	0x2020
+#define INSN_PSEUDO_VS_LOAD64	0x3000
+#define INSN_PSEUDO_VS_STORE64	0x3020
+
 #define INSN_MATCH_C_LD		0x6000
 #define INSN_MASK_C_LD		0xe003
 #define INSN_MATCH_C_SD		0xe000

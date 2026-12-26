@@ -9,9 +9,29 @@
 #include <linux/kvm_host.h>
 #include <asm/csr.h>
 #include <asm/insn-def.h>
+#include <asm/insn.h>
 #include <asm/kvm_mmu.h>
 #include <asm/kvm_nacl.h>
 #include "trace.h"
+
+static bool gstage_fault_is_write(const struct kvm_cpu_trap *trap)
+{
+	/*
+	 * For implicit VS-stage page table accesses, scause reports
+	 * the original access type, while htinst identifies the
+	 * actual access that caused the guest-page fault.
+	 */
+	switch (trap->htinst) {
+	case INSN_PSEUDO_VS_LOAD32:
+	case INSN_PSEUDO_VS_LOAD64:
+		return false;
+	case INSN_PSEUDO_VS_STORE32:
+	case INSN_PSEUDO_VS_STORE64:
+		return true;
+	default:
+		return trap->scause == EXC_STORE_GUEST_PAGE_FAULT;
+	}
+}
 
 static int gstage_page_fault(struct kvm_vcpu *vcpu, struct kvm_run *run,
 			     struct kvm_cpu_trap *trap)
@@ -65,7 +85,7 @@ static int gstage_page_fault(struct kvm_vcpu *vcpu, struct kvm_run *run,
 	}
 
 	ret = kvm_riscv_mmu_map(vcpu, memslot, fault_addr, hva,
-				(trap->scause == EXC_STORE_GUEST_PAGE_FAULT) ? true : false,
+				gstage_fault_is_write(trap) ? true : false,
 				&host_map);
 	if (ret < 0)
 		return ret;
