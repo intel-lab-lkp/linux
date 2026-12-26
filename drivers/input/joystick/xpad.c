@@ -1549,14 +1549,23 @@ static int xpad_play_effect(struct input_dev *dev, void *data, struct ff_effect 
 {
 	struct usb_xpad *xpad = input_get_drvdata(dev);
 	struct xpad_output_packet *packet = &xpad->out_packets[XPAD_OUT_FF_IDX];
-	__u16 strong;
-	__u16 weak;
+	__u16 strong = 0;
+	__u16 weak = 0;
 
-	if (effect->type != FF_RUMBLE)
+	switch (effect->type) {
+	case FF_RUMBLE:
+		strong = effect->u.rumble.strong_magnitude;
+		weak = effect->u.rumble.weak_magnitude;
+		break;
+
+	case FF_TRIGGER_RUMBLE:
+		if (xpad->xtype != XTYPE_XBOXONE)
+			return 0;
+		break;
+
+	default:
 		return 0;
-
-	strong = effect->u.rumble.strong_magnitude;
-	weak = effect->u.rumble.weak_magnitude;
+	}
 
 	guard(spinlock_irqsave)(&xpad->odata_lock);
 
@@ -1609,10 +1618,17 @@ static int xpad_play_effect(struct input_dev *dev, void *data, struct ff_effect 
 		packet->data[3] = GIP_PL_LEN(9);
 		packet->data[4] = 0x00;
 		packet->data[5] = GIP_MOTOR_ALL;
-		packet->data[6] = 0x00; /* left trigger */
-		packet->data[7] = 0x00; /* right trigger */
-		packet->data[8] = strong / 512;	/* left actuator */
-		packet->data[9] = weak / 512;	/* right actuator */
+		/*
+		 * The packet sets all motors, but an effect only has the main
+		 * ones or the triggers: keep the last values of the others.
+		 */
+		if (effect->type == FF_TRIGGER_RUMBLE) {
+			packet->data[6] = effect->u.trigger_rumble.left_magnitude / 512;
+			packet->data[7] = effect->u.trigger_rumble.right_magnitude / 512;
+		} else {
+			packet->data[8] = strong / 512;	/* left actuator */
+			packet->data[9] = weak / 512;	/* right actuator */
+		}
 		packet->data[10] = 0xFF; /* on period */
 		packet->data[11] = 0x00; /* off period */
 		packet->data[12] = 0xFF; /* repeat count */
@@ -1636,6 +1652,8 @@ static int xpad_init_ff(struct usb_xpad *xpad)
 		return 0;
 
 	input_set_capability(xpad->dev, EV_FF, FF_RUMBLE);
+	if (xpad->xtype == XTYPE_XBOXONE)
+		input_set_capability(xpad->dev, EV_FF, FF_TRIGGER_RUMBLE);
 
 	return input_ff_create_memless(xpad->dev, NULL, xpad_play_effect);
 }
