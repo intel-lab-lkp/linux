@@ -50,7 +50,7 @@
 #include "util/auxtrace.h"
 #include "util/units.h"
 #include "util/unwind.h"
-#include "util/util.h" // perf_tip()
+#include "util/util.h" /* perf_exe(), perf_tip() */
 #include "ui/keysyms.h"
 #include "ui/ui.h"
 #include "ui/progress.h"
@@ -59,6 +59,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <regex.h>
 #include <linux/ctype.h>
 #include <signal.h>
@@ -669,9 +670,19 @@ static int report__browse_hists(struct report *rep)
 	path = system_path(TIPDIR);
 	if (perf_tip(&help, path) || help == NULL) {
 		/* fallback for people who don't install perf ;-) */
+		char exe[PATH_MAX];
+		char *slash;
+
 		free(path);
-		path = system_path(DOCDIR);
-		if (perf_tip(&help, path) || help == NULL)
+		path = NULL;
+		perf_exe(exe, sizeof(exe) - 1);
+		slash = strrchr(exe, '/');
+		if (slash) {
+			*slash = '\0';
+			if (asprintf(&path, "%s/Documentation", exe) < 0)
+				path = NULL;
+		}
+		if (!path || perf_tip(&help, path) || help == NULL)
 			help = strdup("Cannot load tips.txt file, please install perf!");
 	}
 	free(path);
