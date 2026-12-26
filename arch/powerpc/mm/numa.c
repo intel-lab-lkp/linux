@@ -641,7 +641,7 @@ int of_drconf_to_nid_single(struct drmem_lmb *lmb)
 
 #ifdef CONFIG_PPC_SPLPAR
 
-static long vphn_get_associativity(unsigned long lcpu, __be32 *associativity)
+static long vphn_get_associativity(unsigned long cpu_or_hwid, __be32 *associativity, bool is_hwid)
 {
 	long rc, hwid;
 
@@ -657,10 +657,14 @@ static long vphn_get_associativity(unsigned long lcpu, __be32 *associativity)
 	if (!firmware_has_feature(FW_FEATURE_VPHN))
 		return -1;
 
-	if (cpu_to_phys_id)
-		hwid = cpu_to_phys_id[lcpu];
-	else
-		hwid = get_hard_smp_processor_id(lcpu);
+	if (is_hwid) {
+		hwid = cpu_or_hwid;
+	} else {
+		if (cpu_to_phys_id)
+			hwid = cpu_to_phys_id[cpu_or_hwid];
+		else
+			hwid = get_hard_smp_processor_id(cpu_or_hwid);
+	}
 
 	rc = hcall_vphn(hwid, VPHN_FLAG_VCPU, associativity);
 	if (rc == H_SUCCESS)
@@ -684,12 +688,12 @@ static long vphn_get_associativity(unsigned long lcpu, __be32 *associativity)
 	return rc;
 }
 
-static int vphn_get_nid(long lcpu)
+static int vphn_get_nid(long cpu_or_hwid, bool is_hwid)
 {
 	__be32 associativity[VPHN_ASSOC_BUFSIZE] = {0};
 
 
-	if (!vphn_get_associativity(lcpu, associativity))
+	if (!vphn_get_associativity(cpu_or_hwid, associativity, is_hwid))
 		return associativity_to_nid(associativity);
 
 	return NUMA_NO_NODE;
@@ -697,12 +701,12 @@ static int vphn_get_nid(long lcpu)
 }
 #else
 
-static long vphn_get_associativity(unsigned long lcpu, __be32 *associativity)
+static long vphn_get_associativity(unsigned long cpu_or_hwid, __be32 *associativity, bool is_hwid)
 {
 	return -1;
 }
 
-static int vphn_get_nid(long unused)
+static int vphn_get_nid(long unused, bool is_hwid)
 {
 	return NUMA_NO_NODE;
 }
@@ -737,7 +741,7 @@ static int numa_setup_cpu(unsigned long lcpu)
 		return nid;
 	}
 
-	nid = vphn_get_nid(lcpu);
+	nid = vphn_get_nid(lcpu, false);
 	if (nid != NUMA_NO_NODE)
 		goto out_present;
 
@@ -951,7 +955,7 @@ void __init process_cpu_associativity(bool first_pass)
 
 		if (vphn) {
 			memset(vphn_assoc, 0, VPHN_ASSOC_BUFSIZE * sizeof(__be32));
-			if (vphn_get_associativity(i, vphn_assoc) == 0)
+			if (vphn_get_associativity(i, vphn_assoc, false) == 0)
 				associativity = vphn_assoc;
 		}
 		if (!associativity) {
@@ -1424,7 +1428,7 @@ static int topology_inited;
 
 int find_cpu_nid(int cpu)
 {
-	int new_nid = vphn_get_nid(cpu);
+	int new_nid = vphn_get_nid(cpu, false);
 
 	if (new_nid < 0 || !node_possible(new_nid))
 		new_nid = first_online_node;
@@ -1456,7 +1460,7 @@ int cpu_to_coregroup_id(int cpu)
 		goto out;
 
 	if (firmware_has_feature(FW_FEATURE_VPHN)) {
-		if (vphn_get_associativity(cpu, tmp))
+		if (vphn_get_associativity(cpu, tmp, false))
 			goto out;
 	} else {
 		cpunode = of_get_cpu_node(cpu, NULL);
