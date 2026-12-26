@@ -7240,7 +7240,7 @@ static void ieee80211_rx_mgmt_assoc_resp(struct ieee80211_sub_if_data *sdata,
 
 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
 
-	if (!assoc_data)
+	if (!assoc_data || !wdev_running(&sdata->wdev))
 		return;
 
 	info.link_id = assoc_data->assoc_link_id;
