@@ -777,7 +777,9 @@ static unsigned long samsung_pll46xx_recalc_rate(struct clk_hw *hw,
 				unsigned long parent_rate)
 {
 	struct samsung_clk_pll *pll = to_clk_pll(hw);
-	u32 mdiv, pdiv, sdiv, kdiv, pll_con0, pll_con1, shift;
+	u32 mdiv, pdiv, sdiv, pll_con0, pll_con1, shift;
+	s32 kdiv;
+	s64 m;
 	u64 fvco = parent_rate;
 
 	pll_con0 = readl_relaxed(pll->con_reg);
@@ -786,29 +788,45 @@ static unsigned long samsung_pll46xx_recalc_rate(struct clk_hw *hw,
 				PLL1460X_MDIV_MASK : PLL46XX_MDIV_MASK);
 	pdiv = (pll_con0 >> PLL46XX_PDIV_SHIFT) & PLL46XX_PDIV_MASK;
 	sdiv = (pll_con0 >> PLL46XX_SDIV_SHIFT) & PLL46XX_SDIV_MASK;
-	kdiv = pll->type == pll_4650c ? pll_con1 & PLL4650C_KDIV_MASK :
-					pll_con1 & PLL46XX_KDIV_MASK;
+	if (pll->type == pll_4650c)
+		kdiv = pll_con1 & PLL4650C_KDIV_MASK;
+	else if (pll->type == pll_1460x)
+		kdiv = (s16)(pll_con1 & PLL46XX_KDIV_MASK);
+	else
+		kdiv = pll_con1 & PLL46XX_KDIV_MASK;
 
 	shift = ((pll->type == pll_4600) || (pll->type == pll_1460x)) ? 16 : 10;
 
-	fvco *= (mdiv << shift) + kdiv;
+	if (!pdiv)
+		return 0;
+
+	m = ((s64)mdiv << shift) + kdiv;
+	if (m <= 0)
+		return 0;
+
+	fvco *= m;
 	do_div(fvco, (pdiv << sdiv));
 	fvco >>= shift;
 
 	return (unsigned long)fvco;
 }
 
-static bool samsung_pll46xx_mpk_change(u32 pll_con0, u32 pll_con1,
-				const struct samsung_pll_rate_table *rate)
+static bool samsung_pll46xx_mpk_change(struct samsung_clk_pll *pll,
+				       u32 pll_con0, u32 pll_con1,
+				       const struct samsung_pll_rate_table *rate)
 {
-	u32 old_mdiv, old_pdiv, old_kdiv;
+	u32 old_mdiv, old_pdiv, old_kdiv, mdiv_mask, kdiv_mask;
 
-	old_mdiv = (pll_con0 >> PLL46XX_MDIV_SHIFT) & PLL46XX_MDIV_MASK;
+	mdiv_mask = (pll->type == pll_1460x) ? PLL1460X_MDIV_MASK :
+					       PLL46XX_MDIV_MASK;
+	kdiv_mask = (pll->type == pll_4650c) ? PLL4650C_KDIV_MASK :
+					       PLL46XX_KDIV_MASK;
+	old_mdiv = (pll_con0 >> PLL46XX_MDIV_SHIFT) & mdiv_mask;
 	old_pdiv = (pll_con0 >> PLL46XX_PDIV_SHIFT) & PLL46XX_PDIV_MASK;
-	old_kdiv = (pll_con1 >> PLL46XX_KDIV_SHIFT) & PLL46XX_KDIV_MASK;
+	old_kdiv = (pll_con1 >> PLL46XX_KDIV_SHIFT) & kdiv_mask;
 
-	return (old_mdiv != rate->mdiv || old_pdiv != rate->pdiv
-		|| old_kdiv != rate->kdiv);
+	return (old_mdiv != rate->mdiv || old_pdiv != rate->pdiv ||
+		old_kdiv != (rate->kdiv & kdiv_mask));
 }
 
 static int samsung_pll46xx_set_rate(struct clk_hw *hw, unsigned long drate,
@@ -816,7 +834,7 @@ static int samsung_pll46xx_set_rate(struct clk_hw *hw, unsigned long drate,
 {
 	struct samsung_clk_pll *pll = to_clk_pll(hw);
 	const struct samsung_pll_rate_table *rate;
-	u32 con0, con1, lock;
+	u32 con0, con1, lock, kdiv_mask;
 
 	/* Get required rate settings from table */
 	rate = samsung_get_pll_settings(pll, drate);
@@ -829,7 +847,7 @@ static int samsung_pll46xx_set_rate(struct clk_hw *hw, unsigned long drate,
 	con0 = readl_relaxed(pll->con_reg);
 	con1 = readl_relaxed(pll->con_reg + 0x4);
 
-	if (!(samsung_pll46xx_mpk_change(con0, con1, rate))) {
+	if (!(samsung_pll46xx_mpk_change(pll, con0, con1, rate))) {
 		/* If only s change, change just s value only*/
 		con0 &= ~(PLL46XX_SDIV_MASK << PLL46XX_SDIV_SHIFT);
 		con0 |= rate->sdiv << PLL46XX_SDIV_SHIFT;
@@ -862,11 +880,17 @@ static int samsung_pll46xx_set_rate(struct clk_hw *hw, unsigned long drate,
 			(rate->sdiv << PLL46XX_SDIV_SHIFT);
 
 	/* Set PLL K, MFR and MRR values. */
+	kdiv_mask = (pll->type == pll_4650c) ? PLL4650C_KDIV_MASK :
+					       PLL46XX_KDIV_MASK;
 	con1 = readl_relaxed(pll->con_reg + 0x4);
-	con1 &= ~((PLL46XX_KDIV_MASK << PLL46XX_KDIV_SHIFT) |
+	con1 &= ~((kdiv_mask << PLL46XX_KDIV_SHIFT) |
 			(PLL46XX_MFR_MASK << PLL46XX_MFR_SHIFT) |
 			(PLL46XX_MRR_MASK << PLL46XX_MRR_SHIFT));
-	con1 |= (rate->kdiv << PLL46XX_KDIV_SHIFT) |
+	/*
+	 * pll_1460x kdiv is 16-bit two's complement stored in unsigned int;
+	 * mask it so negative values do not clobber MFR/MRR or [23:22]/[31:29].
+	 */
+	con1 |= ((rate->kdiv & kdiv_mask) << PLL46XX_KDIV_SHIFT) |
 			(rate->mfr << PLL46XX_MFR_SHIFT) |
 			(rate->mrr << PLL46XX_MRR_SHIFT);
 
