@@ -73,6 +73,16 @@ static int pagecache_write(struct inode *inode, const void *buf, size_t count,
 	return 0;
 }
 
+/*
+ * The fsverity core requires the Merkle tree pages to be order 0 (it uses the
+ * per-page PG_checked flag), but for bs > ps the page cache of the inode can
+ * only hold large folios.
+ */
+static bool ext4_verity_supported(const struct inode *inode)
+{
+	return inode->i_sb->s_blocksize <= PAGE_SIZE;
+}
+
 static int ext4_begin_enable_verity(struct file *filp)
 {
 	struct inode *inode = file_inode(filp);
@@ -82,6 +92,9 @@ static int ext4_begin_enable_verity(struct file *filp)
 
 	if (IS_DAX(inode) || ext4_test_inode_flag(inode, EXT4_INODE_DAX))
 		return -EINVAL;
+
+	if (!ext4_verity_supported(inode))
+		return -EOPNOTSUPP;
 
 	if (ext4_verity_in_progress(inode))
 		return -EBUSY;
@@ -320,6 +333,9 @@ static int ext4_get_verity_descriptor(struct inode *inode, void *buf,
 	size_t desc_size = 0;
 	u64 desc_pos = 0;
 	int err;
+
+	if (!ext4_verity_supported(inode))
+		return -EOPNOTSUPP;
 
 	err = ext4_get_verity_descriptor_location(inode, &desc_size, &desc_pos);
 	if (err)
