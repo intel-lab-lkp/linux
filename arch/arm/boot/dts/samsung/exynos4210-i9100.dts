@@ -630,6 +630,10 @@
 				regulator-min-microvolt = <65000>;
 				regulator-max-microvolt = <2225000>;
 				regulator-always-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
 			};
 
 			vint_breg: BUCK2 {
@@ -637,6 +641,10 @@
 				regulator-min-microvolt = <65000>;
 				regulator-max-microvolt = <2225000>;
 				regulator-always-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
 			};
 
 			vg3d_breg: BUCK3 {
@@ -645,6 +653,10 @@
 				regulator-max-microvolt = <1200000>;
 				regulator-microvolt-offset = <50000>;
 				regulator-always-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
 			};
 
 			camisp_breg: BUCK4 {
