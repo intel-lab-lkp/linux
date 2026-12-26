@@ -4319,9 +4319,12 @@ static void ext4_mb_normalize_group_request(struct ext4_allocation_context *ac)
 {
 	struct super_block *sb = ac->ac_sb;
 	struct ext4_locality_group *lg = ac->ac_lg;
+	unsigned int goal = READ_ONCE(EXT4_SB(sb)->s_mb_group_prealloc);
 
 	BUG_ON(lg == NULL);
-	ac->ac_g_ex.fe_len = EXT4_SB(sb)->s_mb_group_prealloc;
+	/* it may have been set to 0 since ext4_mb_group_or_file() checked it */
+	if (goal)
+		ac->ac_g_ex.fe_len = goal;
 	mb_debug(sb, "goal %u blocks for locality group\n", ac->ac_g_ex.fe_len);
 }
 
