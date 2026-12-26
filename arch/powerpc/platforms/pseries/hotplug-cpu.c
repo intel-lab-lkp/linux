@@ -384,7 +384,7 @@ out:
 static int dlpar_online_cpu(struct device_node *dn)
 {
 	int rc = 0;
-	unsigned int cpu;
+	unsigned int cpu, nid;
 	int len, nthreads, i;
 	const __be32 *intserv;
 	u32 thread;
@@ -410,7 +410,8 @@ static int dlpar_online_cpu(struct device_node *dn)
 			}
 
 			cpu_maps_update_done();
-			find_and_update_cpu_nid(cpu);
+			nid = find_cpu_nid(cpu);
+			set_cpu_numa_node(cpu, nid);
 			rc = device_online(get_cpu_device(cpu));
 			if (rc) {
 				dlpar_offline_cpu(dn);
