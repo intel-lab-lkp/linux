@@ -22,6 +22,8 @@ static int sg_version_num = 30536;	/* 2 digits for each component */
  *
  */
 #include <linux/module.h>
+#include <linux/capability.h>
+#include <linux/user_namespace.h>
 
 #include <linux/fs.h>
 #include <linux/kernel.h>
@@ -2353,6 +2355,13 @@ sg_proc_init(void)
 }
 
 
+static bool sg_proc_write_allowed(const struct file *file)
+{
+	return file_ns_capable(file, &init_user_ns, CAP_SYS_ADMIN) &&
+	       file_ns_capable(file, &init_user_ns, CAP_SYS_RAWIO) &&
+	       capable(CAP_SYS_ADMIN) && capable(CAP_SYS_RAWIO);
+}
+
 static int sg_proc_seq_show_int(struct seq_file *s, void *v)
 {
 	seq_printf(s, "%d\n", *((int *)s->private));
@@ -2366,7 +2375,7 @@ sg_proc_write_adio(struct file *filp, char *buffer,
 	int err;
 	unsigned long num;
 
-	if (!capable(CAP_SYS_ADMIN) || !capable(CAP_SYS_RAWIO))
+	if (!sg_proc_write_allowed(filp))
 		return -EACCES;
 	err = kstrtoul(buffer, 0, &num);
 	if (err)
@@ -2382,7 +2391,7 @@ sg_proc_write_dressz(struct file *filp, char *buffer,
 	int err;
 	unsigned long k = ULONG_MAX;
 
-	if (!capable(CAP_SYS_ADMIN) || !capable(CAP_SYS_RAWIO))
+	if (!sg_proc_write_allowed(filp))
 		return -EACCES;
 
 	err = kstrtoul(buffer, 0, &k);
