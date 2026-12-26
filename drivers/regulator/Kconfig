@@ -1480,6 +1480,17 @@ config REGULATOR_S2MPA01
 	 This driver controls Samsung S2MPA01 voltage output regulator
 	 via I2C bus. S2MPA01 has 10 Bucks and 26 LDO outputs.
 
+config REGULATOR_S2MPB02
+	tristate "Samsung S2MPB02 voltage regulator"
+	depends on MFD_SEC_I2C || COMPILE_TEST
+	help
+	  Support the two buck converters, one buck-boost converter and
+	  eighteen low-dropout regulators of the Samsung S2MPB02 PMIC.
+	  The Samsung I2C PMIC driver creates this regulator device and
+	  provides access to the shared register map.
+
+	  If built as a module, it will be called s2mpb02-regulator.
+
 config REGULATOR_S2MPS11
 	tristate "Samsung S2MPS11/13/14/15/S2MPU02/05 voltage regulator"
 	depends on MFD_SEC_CORE || COMPILE_TEST
