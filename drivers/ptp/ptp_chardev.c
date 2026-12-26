@@ -351,7 +351,6 @@ static long ptp_sys_offset_extended(struct ptp_clock *ptp, void __user *arg,
 				    ptp_gettimex_fn gettimex_fn)
 {
 	struct ptp_sys_offset_extended *extoff __free(kfree) = NULL;
-	struct ptp_system_timestamp sts;
 
 	if (!gettimex_fn)
 		return -EOPNOTSUPP;
@@ -376,8 +375,10 @@ static long ptp_sys_offset_extended(struct ptp_clock *ptp, void __user *arg,
 		return -EINVAL;
 	}
 
-	sts.clockid = extoff->clockid;
 	for (unsigned int i = 0; i < extoff->n_samples; i++) {
+		struct ptp_system_timestamp sts = {
+			.clockid = extoff->clockid,
+		};
 		struct timespec64 ts;
 		int err;
 
