@@ -15,10 +15,15 @@
 
 #define KVM_ARM_HDBSS_DEFAULT_SIZE  PAGE_SIZE
 
+#define HDBSS_ENTRY_VALID	BIT(0)
+#define HDBSS_ENTRY_IPA	GENMASK_ULL(55, 12)
+
 static inline bool kvm_hdbss_enabled(struct kvm *kvm)
 {
 	return READ_ONCE(kvm->arch.mmu.vtcr) & VTCR_EL2_HDBSS;
 }
+
+void kvm_flush_hdbss_buffer(struct kvm_vcpu *vcpu);
 
 int kvm_arm_vcpu_alloc_hdbss(struct kvm_vcpu *vcpu);
 void kvm_arm_vcpu_free_hdbss(struct kvm_vcpu *vcpu);

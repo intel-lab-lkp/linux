@@ -62,3 +62,52 @@ void kvm_arm_vcpu_free_hdbss(struct kvm_vcpu *vcpu)
 	__free_pages(pg, order);
 }
 
+void kvm_flush_hdbss_buffer(struct kvm_vcpu *vcpu)
+{
+	int idx, curr_idx;
+	u64 prod;
+	u64 *hdbss_buf;
+	struct page *pg;
+	struct kvm *kvm = vcpu->kvm;
+	int srcu_idx;
+
+	/*
+	 * Gate on the hardware state, not the shared VTCR. A concurrent
+	 * mode-disable can clear the VTCR field while the hardware is
+	 * still recording, and a flush gated on the mode would skip
+	 * those entries.
+	 */
+	if (!system_supports_hdbss())
+		return;
+
+	pg = READ_ONCE(vcpu->arch.hdbss.hdbss_pg);
+	if (!pg)
+		return;
+
+	prod = read_sysreg_s(SYS_HDBSSPROD_EL2);
+	curr_idx = HDBSSPROD_IDX(prod);
+
+	if (curr_idx == 0)
+		return;
+
+	hdbss_buf = page_address(pg);
+
+	/* kvm_vcpu_mark_page_dirty() resolves the memslot under SRCU. */
+	srcu_idx = srcu_read_lock(&kvm->srcu);
+	for (idx = 0; idx < curr_idx; idx++) {
+		u64 gpa;
+
+		gpa = hdbss_buf[idx];
+		if (!(gpa & HDBSS_ENTRY_VALID))
+			continue;
+
+		gpa &= HDBSS_ENTRY_IPA;
+		kvm_vcpu_mark_page_dirty(vcpu, gpa >> PAGE_SHIFT);
+	}
+	srcu_read_unlock(&kvm->srcu, srcu_idx);
+
+	prod &= ~HDBSSPROD_EL2_INDEX_MASK;
+	write_sysreg_s(prod, SYS_HDBSSPROD_EL2);
+	vcpu->arch.hdbss.hdbssprod_el2 = prod;
+	isb();
+}
