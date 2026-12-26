@@ -719,8 +719,6 @@ bool kvm_is_valid_u_s_cet(struct kvm_vcpu *vcpu, u64 data)
 	if (!guest_cpu_cap_has(vcpu, X86_FEATURE_IBT) &&
 	    (data & CET_US_IBT_MASK_BITS))
 		return false;
-	if (!IS_ALIGNED(CET_US_LEGACY_BITMAP_BASE(data), 4))
-		return false;
 	/* IBT can be suppressed iff the TRACKER isn't WAIT_ENDBR. */
 	if ((data & CET_SUPPRESS) && (data & CET_WAIT_ENDBR))
 		return false;

@@ -131,7 +131,6 @@ int kvm_spec_ctrl_test_value(u64 value);
 #define CET_US_RESERVED_BITS		GENMASK(9, 6)
 #define CET_US_SHSTK_MASK_BITS		GENMASK(1, 0)
 #define CET_US_IBT_MASK_BITS		(GENMASK_ULL(5, 2) | GENMASK_ULL(63, 10))
-#define CET_US_LEGACY_BITMAP_BASE(data)	((data) >> 12)
 
 bool kvm_is_valid_u_s_cet(struct kvm_vcpu *vcpu, u64 data);
 
