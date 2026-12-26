@@ -63,7 +63,7 @@ enum xfs_alloc_file_space_mode {
 int	xfs_alloc_file_space(struct xfs_inode *ip, xfs_off_t offset,
 		xfs_off_t len, enum xfs_alloc_file_space_mode mode);
 int	xfs_free_file_space(struct xfs_inode *ip, xfs_off_t offset,
-		xfs_off_t len, struct xfs_zone_alloc_ctx *ac);
+		xfs_off_t len, struct xfs_zone_alloc_ctx *ac, bool *did_zero);
 int	xfs_collapse_file_space(struct xfs_inode *, xfs_off_t offset,
 		xfs_off_t len, struct xfs_zone_alloc_ctx *ac);
 int	xfs_insert_file_space(struct xfs_inode *, xfs_off_t offset,

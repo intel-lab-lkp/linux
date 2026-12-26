@@ -885,7 +885,8 @@ xfs_free_file_space(
 	struct xfs_inode	*ip,
 	xfs_off_t		offset,
 	xfs_off_t		len,
-	struct xfs_zone_alloc_ctx *ac)
+	struct xfs_zone_alloc_ctx *ac,
+	bool			*did_zero)
 {
 	struct xfs_mount	*mp = ip->i_mount;
 	xfs_fileoff_t		startoffset_fsb;
@@ -940,7 +941,7 @@ xfs_free_file_space(
 		return 0;
 	if (offset + len > XFS_ISIZE(ip))
 		len = XFS_ISIZE(ip) - offset;
-	error = xfs_zero_range(ip, offset, len, ac, NULL);
+	error = xfs_zero_range(ip, offset, len, ac, did_zero);
 	if (error)
 		return error;
 
@@ -1042,7 +1043,7 @@ xfs_collapse_file_space(
 
 	trace_xfs_collapse_file_space(ip);
 
-	error = xfs_free_file_space(ip, offset, len, ac);
+	error = xfs_free_file_space(ip, offset, len, ac, NULL);
 	if (error)
 		return error;
 

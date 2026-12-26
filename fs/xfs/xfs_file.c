@@ -1437,7 +1437,8 @@ xfs_falloc_write_zeroes(
 	int			mode,
 	loff_t			offset,
 	loff_t			len,
-	struct xfs_zone_alloc_ctx *ac)
+	struct xfs_zone_alloc_ctx *ac,
+	bool			*did_zero)
 {
 	struct inode		*inode = file_inode(file);
 	struct xfs_inode	*ip = XFS_I(inode);
@@ -1472,7 +1473,7 @@ xfs_falloc_write_zeroes(
 	 * already-written blocks here; it skips holes and unwritten extents, so
 	 * unallocated/unwritten edge blocks are left for the allocation below.
 	 */
-	error = xfs_free_file_space(ip, offset, len, ac);
+	error = xfs_free_file_space(ip, offset, len, ac, did_zero);
 	if (error)
 		return error;
 
@@ -1523,7 +1524,8 @@ xfs_falloc_zero_range(
 	int			mode,
 	loff_t			offset,
 	loff_t			len,
-	struct xfs_zone_alloc_ctx *ac)
+	struct xfs_zone_alloc_ctx *ac,
+	bool			*did_zero)
 {
 	struct inode		*inode = file_inode(file);
 	struct xfs_inode	*ip = XFS_I(inode);
@@ -1538,9 +1540,9 @@ xfs_falloc_zero_range(
 		return error;
 
 	if (xfs_falloc_force_zero(ip, ac)) {
-		error = xfs_zero_range(ip, offset, len, ac, NULL);
+		error = xfs_zero_range(ip, offset, len, ac, did_zero);
 	} else {
-		error = xfs_free_file_space(ip, offset, len, ac);
+		error = xfs_free_file_space(ip, offset, len, ac, did_zero);
 		if (error)
 			return error;
 
@@ -1631,18 +1633,26 @@ xfs_falloc_needs_zoned_resv(
 			 FALLOC_FL_COLLAPSE_RANGE));
 }
 
+enum xfs_falloc_sync {
+	XFS_FALLOC_SYNC_NONE,
+	XFS_FALLOC_SYNC_LOG,
+	XFS_FALLOC_SYNC_DATA,
+};
+
 STATIC long
 __xfs_file_fallocate(
 	struct file		*file,
 	int			mode,
 	loff_t			offset,
 	loff_t			len,
-	struct xfs_zone_alloc_ctx *ac)
+	struct xfs_zone_alloc_ctx *ac,
+	enum xfs_falloc_sync	*sync)
 {
 	struct inode		*inode = file_inode(file);
 	struct xfs_inode	*ip = XFS_I(inode);
 	long			error;
 	uint			iolock = XFS_IOLOCK_EXCL | XFS_MMAPLOCK_EXCL;
+	bool			did_zero = false;
 
 	xfs_ilock(ip, iolock);
 	error = xfs_break_layouts(inode, &iolock, BREAK_UNMAP);
@@ -1677,7 +1687,7 @@ __xfs_file_fallocate(
 
 	switch (mode & FALLOC_FL_MODE_MASK) {
 	case FALLOC_FL_PUNCH_HOLE:
-		error = xfs_free_file_space(ip, offset, len, ac);
+		error = xfs_free_file_space(ip, offset, len, ac, &did_zero);
 		break;
 	case FALLOC_FL_COLLAPSE_RANGE:
 		error = xfs_falloc_collapse_range(file, offset, len, ac);
@@ -1686,7 +1696,8 @@ __xfs_file_fallocate(
 		error = xfs_falloc_insert_range(file, offset, len);
 		break;
 	case FALLOC_FL_ZERO_RANGE:
-		error = xfs_falloc_zero_range(file, mode, offset, len, ac);
+		error = xfs_falloc_zero_range(file, mode, offset, len, ac,
+					      &did_zero);
 		break;
 	case FALLOC_FL_UNSHARE_RANGE:
 		error = xfs_falloc_unshare_range(file, mode, offset, len);
@@ -1695,7 +1706,8 @@ __xfs_file_fallocate(
 		error = xfs_falloc_allocate_range(file, mode, offset, len);
 		break;
 	case FALLOC_FL_WRITE_ZEROES:
-		error = xfs_falloc_write_zeroes(file, mode, offset, len, ac);
+		error = xfs_falloc_write_zeroes(file, mode, offset, len, ac,
+						&did_zero);
 		break;
 	default:
 		error = -EOPNOTSUPP;
@@ -1703,7 +1715,7 @@ __xfs_file_fallocate(
 	}
 
 	if (!error && xfs_file_sync_writes(file))
-		error = xfs_log_force_inode(ip, false, NULL);
+		*sync = did_zero ? XFS_FALLOC_SYNC_DATA : XFS_FALLOC_SYNC_LOG;
 
 out_unlock:
 	xfs_iunlock(ip, iolock);
@@ -1715,7 +1727,8 @@ xfs_file_zoned_fallocate(
 	struct file		*file,
 	int			mode,
 	loff_t			offset,
-	loff_t			len)
+	loff_t			len,
+	enum xfs_falloc_sync	*sync)
 {
 	struct xfs_zone_alloc_ctx ac = { };
 	struct xfs_inode	*ip = XFS_I(file_inode(file));
@@ -1737,7 +1750,7 @@ xfs_file_zoned_fallocate(
 	error = xfs_zoned_space_reserve(mp, count_fsb, XFS_ZR_RESERVED, &ac);
 	if (error)
 		return error;
-	error = __xfs_file_fallocate(file, mode, offset, len, &ac);
+	error = __xfs_file_fallocate(file, mode, offset, len, &ac, sync);
 	xfs_zoned_space_unreserve(mp, &ac);
 	return error;
 }
@@ -1750,6 +1763,8 @@ xfs_file_fallocate(
 	loff_t			len)
 {
 	struct inode		*inode = file_inode(file);
+	enum xfs_falloc_sync	sync = XFS_FALLOC_SYNC_NONE;
+	long			error;
 
 	if (!S_ISREG(inode->i_mode))
 		return -EINVAL;
@@ -1762,8 +1777,22 @@ xfs_file_fallocate(
 	 * completely full file system.
 	 */
 	if (xfs_falloc_needs_zoned_resv(XFS_I(inode), mode))
-		return xfs_file_zoned_fallocate(file, mode, offset, len);
-	return __xfs_file_fallocate(file, mode, offset, len, NULL);
+		error = xfs_file_zoned_fallocate(file, mode, offset, len,
+						 &sync);
+	else
+		error = __xfs_file_fallocate(file, mode, offset, len, NULL,
+					     &sync);
+	if (error)
+		return error;
+
+	switch (sync) {
+	case XFS_FALLOC_SYNC_DATA:
+		return xfs_file_fsync(file, offset, offset + len - 1, 0);
+	case XFS_FALLOC_SYNC_LOG:
+		return xfs_log_force_inode(XFS_I(inode), false, NULL);
+	default:
+		return 0;
+	}
 }
 
 STATIC loff_t
