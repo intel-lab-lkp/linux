@@ -50,6 +50,9 @@
 #include <linux/rseq.h>
 #include <asm/param.h>
 #include <asm/page.h>
+#ifdef CONFIG_X86_64
+#include <asm/word-at-a-time.h>
+#endif
 
 #ifndef ELF_COMPAT
 #define ELF_COMPAT 0
@@ -159,6 +162,77 @@ static int padzero(unsigned long address)
  * will be copied to the user stack in the same manner as AT_PLATFORM.
  */
 #define ELF_BASE_PLATFORM NULL
+#endif
+
+#if defined(CONFIG_X86_64) && !ELF_COMPAT
+/*
+ * Write at most 32 pointers per access window. Keep the usual store
+ * before each scan and fetch the words again for every new string.
+ * Return the number of entries consumed, or an error.
+ */
+static noinline int put_elf_argv(elf_addr_t __user *sp, int argc,
+				 unsigned long *pos)
+{
+	const struct word_at_a_time constants = WORD_AT_A_TIME_CONSTANTS;
+	unsigned long p = *pos;
+	int i = 0;
+
+	while (i < argc) {
+		unsigned long addr = (unsigned long)&sp[i];
+		unsigned long end = (p & PAGE_MASK) + PAGE_SIZE;
+		unsigned long tail = 0;
+		int nr = min(argc - i, 32);
+
+		/* Check both the pointer slots and the aligned string loads. */
+		if (end <= p || addr > p || nr * sizeof(*sp) > p - addr)
+			break;
+		if (!user_access_begin(&sp[i], end - addr))
+			break;
+
+		while (nr-- && p < end) {
+			unsigned long word, data, start = p;
+			unsigned long offset = p % sizeof(word);
+
+			unsafe_put_user(p, &sp[i], fault);
+			i++;
+			p -= offset;
+			/* Only the first word can contain bytes before this string. */
+			unsafe_get_user(word, (unsigned long __user *)p, invalid);
+			word |= aligned_byte_mask(offset);
+			while (!has_zero(word, &data, &constants)) {
+				p += sizeof(word);
+				if (p == end) {
+					tail = MAX_ARG_STRLEN - (p - start);
+					break;
+				}
+				unsafe_get_user(word, (unsigned long __user *)p, invalid);
+			}
+			if (tail)
+				break;
+			data = prep_zero_mask(word, data, &constants);
+			p += find_zero(create_zero_mask(data)) + 1;
+		}
+		user_access_end();
+
+		/* A string spanning pages still has just one length budget. */
+		if (tail) {
+			size_t len = strnlen_user((void __user *)p, tail);
+
+			if (!len || len > tail)
+				return -EINVAL;
+			p += len;
+		}
+	}
+	*pos = p;
+	return i;
+
+invalid:
+	user_access_end();
+	return -EINVAL;
+fault:
+	user_access_end();
+	return -EFAULT;
+}
 #endif
 
 static int
@@ -326,6 +400,16 @@ create_elf_tables(struct linux_binprm *bprm, const struct elfhdr *exec,
 
 	/* Populate list of argv pointers back to argv strings. */
 	p = mm->arg_end = mm->arg_start;
+#if defined(CONFIG_X86_64) && !ELF_COMPAT
+	if (unlikely(argc >= 256)) {
+		int done = put_elf_argv(sp, argc, &p);
+
+		if (done < 0)
+			return done;
+		sp += done;
+		argc -= done;
+	}
+#endif
 	while (argc-- > 0) {
 		size_t len;
 		if (put_user((elf_addr_t)p, sp++))
