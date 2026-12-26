@@ -343,7 +343,13 @@ impl<T: DriverObject, Ctx: DeviceContext> Object<T, Ctx> {
 
 impl<T: DriverObject> Object<T> {
     /// Create a new GEM object.
+    ///
+    /// Returns `EINVAL` if `size` is not page-aligned.
     pub fn new(dev: &drm::Device<T::Driver>, size: usize, args: T::Args) -> Result<ARef<Self>> {
+        if !size.is_multiple_of(crate::page::PAGE_SIZE) {
+            return Err(EINVAL);
+        }
+
         let obj: Pin<KBox<Self>> = KBox::pin_init(
             try_pin_init!(Self {
                 obj: Opaque::new(bindings::drm_gem_object::default()),

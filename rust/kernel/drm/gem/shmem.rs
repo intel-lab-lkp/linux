@@ -294,12 +294,18 @@ impl<T: DriverObject> Object<T> {
     /// Create a new shmem-backed DRM object of the given size.
     ///
     /// Additional config options can be specified using `config`.
+    ///
+    /// Returns `EINVAL` if `size` is not page-aligned.
     pub fn new(
         dev: &Device<T::Driver>,
         size: usize,
         config: ObjectConfig<'_, T>,
         args: T::Args,
     ) -> Result<ARef<Self>> {
+        if !size.is_multiple_of(crate::page::PAGE_SIZE) {
+            return Err(EINVAL);
+        }
+
         let new: Pin<KBox<Self>> = KBox::try_pin_init(
             try_pin_init!(Self {
                 obj <- Opaque::init_zeroed(),
