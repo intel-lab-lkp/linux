@@ -336,6 +336,8 @@
 		qcom,smem-states = <&cdsp_smp2p_out 0>;
 		qcom,smem-state-names = "stop";
 
+		status = "disabled";
+
 		glink-edge {
 			interrupts = <GIC_SPI 513 IRQ_TYPE_EDGE_RISING>;
 
