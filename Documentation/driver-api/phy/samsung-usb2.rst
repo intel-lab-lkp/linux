@@ -46,6 +46,7 @@ struct samsung_usb2_phy_config::
 	const struct samsung_usb2_common_phy *phys;
 	int (*rate_to_clk)(unsigned long, u32 *);
 	unsigned int num_phys;
+	bool no_vbus;
 	bool has_mode_switch;
   };
 
@@ -56,7 +57,8 @@ is non-zero, the driver verifies that the reference clock matches that
 rate on power-up before enabling clocks and invoking rate_to_clk().
 
 The num_phys is the number of phys handled by the driver. `*phys` is an
-array that contains the configuration for each phy. The has_mode_switch
+array that contains the configuration for each phy. Set no_vbus for
+internal links (such as HSIC) that have no VBUS supply. The has_mode_switch
 property is a boolean flag that determines whether the SoC has USB host
 and device on a single pair of pins. If so, a special register has to
 be modified to change the internal routing of these pins between a USB
