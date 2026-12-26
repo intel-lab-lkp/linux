@@ -40,11 +40,20 @@ directory. Each SoC's configuration is stored in an instance of the
 struct samsung_usb2_phy_config::
 
   struct samsung_usb2_phy_config {
+	const struct samsung_usb2_phy_clk *extra_clks;
+	unsigned int num_extra_clks;
+	unsigned long ref_rate;
 	const struct samsung_usb2_common_phy *phys;
 	int (*rate_to_clk)(unsigned long, u32 *);
 	unsigned int num_phys;
 	bool has_mode_switch;
   };
+
+The optional extra_clks array (with num_extra_clks entries) lists
+additional clocks in dependency order; entries with rate == 0 are
+gate-only clocks whose rates are not managed by the driver. If ref_rate
+is non-zero, the driver verifies that the reference clock matches that
+rate on power-up before enabling clocks and invoking rate_to_clk().
 
 The num_phys is the number of phys handled by the driver. `*phys` is an
 array that contains the configuration for each phy. The has_mode_switch

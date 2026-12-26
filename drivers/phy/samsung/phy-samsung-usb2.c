@@ -15,10 +15,152 @@
 #include <linux/mutex.h>
 #include "phy-samsung-usb2.h"
 
+static int samsung_usb2_phy_check_clk_rates(struct samsung_usb2_phy_driver *drv)
+{
+	const struct samsung_usb2_phy_config *cfg = drv->cfg;
+	unsigned int i;
+
+	if (cfg->ref_rate) {
+		unsigned long actual = clk_get_rate(drv->ref_clk);
+
+		if (actual != cfg->ref_rate) {
+			dev_err(drv->dev, "Reference clock rate %lu Hz != expected %lu Hz\n",
+				actual, cfg->ref_rate);
+			return -EINVAL;
+		}
+	}
+
+	for (i = 0; i < cfg->num_extra_clks; i++) {
+		unsigned long rate = cfg->extra_clks[i].rate;
+		unsigned long actual;
+
+		if (!rate)
+			continue;
+
+		actual = clk_get_rate(drv->extra_clks[i].clk);
+		if (actual != rate) {
+			dev_err(drv->dev, "Clock %s rate %lu Hz != expected %lu Hz\n",
+				cfg->extra_clks[i].name, actual, rate);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
+/* Caller must hold drv->lock. Restore parents before child dividers. */
+static void samsung_usb2_phy_restore_clk_rates(struct samsung_usb2_phy_driver *drv)
+{
+	const struct samsung_usb2_phy_config *cfg = drv->cfg;
+	bool all_restored = true;
+	unsigned int i;
+
+	if (!drv->rates_changed)
+		return;
+
+	/*
+	 * .rate == 0 entries are gate-only clocks whose rates are not managed
+	 * by this driver. Skip 0 Hz pre-change snapshots rather than passing
+	 * 0 to clk_set_rate().
+	 */
+	for (i = 0; i < cfg->num_extra_clks; i++) {
+		unsigned long saved = drv->saved_rates[i];
+		unsigned long actual;
+		struct clk *clk;
+		int ret;
+
+		if (!cfg->extra_clks[i].rate || !saved)
+			continue;
+
+		clk = drv->extra_clks[i].clk;
+		if (clk_get_rate(clk) == saved)
+			continue;
+
+		ret = clk_set_rate(clk, saved);
+		actual = clk_get_rate(clk);
+		if (ret || actual != saved) {
+			dev_warn(drv->dev,
+				 "Failed to restore clock %s rate to %lu Hz (actual %lu Hz): %d\n",
+				 cfg->extra_clks[i].name, saved, actual, ret);
+			all_restored = false;
+		}
+	}
+
+	if (all_restored)
+		drv->rates_changed = false;
+}
+
+/* Caller must hold drv->lock. */
+static int samsung_usb2_phy_set_clk_rates(struct samsung_usb2_phy_driver *drv)
+{
+	const struct samsung_usb2_phy_config *cfg = drv->cfg;
+	unsigned long old_ref_rate = drv->ref_rate;
+	u32 old_ref_reg_val = drv->ref_reg_val;
+	unsigned int i;
+	int ret;
+
+	if (!cfg->num_extra_clks && !cfg->ref_rate)
+		return 0;
+
+	if (drv->power_count > 0)
+		return samsung_usb2_phy_check_clk_rates(drv);
+
+	/*
+	 * Snapshot every rate-configured extra clock before any change
+	 * perturbs siblings. Keep the original snapshot if an earlier
+	 * restore failed.
+	 */
+	if (!drv->rates_changed) {
+		for (i = 0; i < cfg->num_extra_clks; i++) {
+			if (cfg->extra_clks[i].rate)
+				drv->saved_rates[i] = clk_get_rate(drv->extra_clks[i].clk);
+		}
+	}
+	for (i = 0; i < cfg->num_extra_clks; i++) {
+		unsigned long rate = cfg->extra_clks[i].rate;
+		struct clk *clk = drv->extra_clks[i].clk;
+
+		if (!rate || clk_get_rate(clk) == rate)
+			continue;
+
+		drv->rates_changed = true;
+		ret = clk_set_rate(clk, rate);
+		if (ret)
+			goto err_restore;
+	}
+
+	/* Verify ref_clk and all branches sharing a parent after changes. */
+	ret = samsung_usb2_phy_check_clk_rates(drv);
+	if (ret)
+		goto err_restore;
+
+	if (cfg->rate_to_clk) {
+		unsigned long ref_rate = cfg->ref_rate ?: clk_get_rate(drv->ref_clk);
+
+		if (ref_rate != drv->ref_rate || cfg->ref_rate) {
+			ret = cfg->rate_to_clk(ref_rate, &drv->ref_reg_val);
+			if (ret) {
+				drv->ref_rate = old_ref_rate;
+				drv->ref_reg_val = old_ref_reg_val;
+				goto err_restore;
+			}
+			drv->ref_rate = ref_rate;
+		}
+	}
+
+	return 0;
+
+err_restore:
+	samsung_usb2_phy_restore_clk_rates(drv);
+	return ret;
+}
+
 static int samsung_usb2_phy_power_on(struct phy *phy)
 {
 	struct samsung_usb2_phy_instance *inst = phy_get_drvdata(phy);
 	struct samsung_usb2_phy_driver *drv = inst->drv;
+	unsigned long old_ref_rate;
+	u32 old_ref_reg_val;
 	int ret;
 
 	dev_dbg(drv->dev, "Request to power_on \"%s\" usb phy\n",
@@ -30,27 +172,45 @@ static int samsung_usb2_phy_power_on(struct phy *phy)
 			goto err_regulator;
 	}
 
+	mutex_lock(&drv->lock);
+	old_ref_rate = drv->ref_rate;
+	old_ref_reg_val = drv->ref_reg_val;
+	ret = samsung_usb2_phy_set_clk_rates(drv);
+	if (ret)
+		goto err_unlock;
 	ret = clk_prepare_enable(drv->clk);
 	if (ret)
 		goto err_main_clk;
 	ret = clk_prepare_enable(drv->ref_clk);
 	if (ret)
 		goto err_instance_clk;
+	ret = clk_bulk_prepare_enable(drv->cfg->num_extra_clks, drv->extra_clks);
+	if (ret)
+		goto err_extra_clks;
 	if (inst->cfg->power_on) {
-		mutex_lock(&drv->lock);
 		ret = inst->cfg->power_on(inst);
-		mutex_unlock(&drv->lock);
 		if (ret)
 			goto err_power_on;
 	}
+	drv->power_count++;
+	mutex_unlock(&drv->lock);
 
 	return 0;
 
 err_power_on:
+	clk_bulk_disable_unprepare(drv->cfg->num_extra_clks, drv->extra_clks);
+err_extra_clks:
 	clk_disable_unprepare(drv->ref_clk);
 err_instance_clk:
 	clk_disable_unprepare(drv->clk);
 err_main_clk:
+	if (!drv->power_count) {
+		drv->ref_rate = old_ref_rate;
+		drv->ref_reg_val = old_ref_reg_val;
+		samsung_usb2_phy_restore_clk_rates(drv);
+	}
+err_unlock:
+	mutex_unlock(&drv->lock);
 	if (drv->vbus)
 		regulator_disable(drv->vbus);
 err_regulator:
@@ -65,15 +225,20 @@ static int samsung_usb2_phy_power_off(struct phy *phy)
 
 	dev_dbg(drv->dev, "Request to power_off \"%s\" usb phy\n",
 		inst->cfg->label);
+	mutex_lock(&drv->lock);
 	if (inst->cfg->power_off) {
-		mutex_lock(&drv->lock);
 		ret = inst->cfg->power_off(inst);
-		mutex_unlock(&drv->lock);
-		if (ret)
+		if (ret) {
+			mutex_unlock(&drv->lock);
 			return ret;
+		}
 	}
+	clk_bulk_disable_unprepare(drv->cfg->num_extra_clks, drv->extra_clks);
 	clk_disable_unprepare(drv->ref_clk);
 	clk_disable_unprepare(drv->clk);
+	if (drv->power_count && --drv->power_count == 0)
+		samsung_usb2_phy_restore_clk_rates(drv);
+	mutex_unlock(&drv->lock);
 	if (drv->vbus)
 		ret = regulator_disable(drv->vbus);
 
@@ -201,8 +366,24 @@ static int samsung_usb2_phy_probe(struct platform_device *pdev)
 		return PTR_ERR(drv->ref_clk);
 	}
 
+	if (cfg->num_extra_clks) {
+		drv->extra_clks = devm_kcalloc(dev, cfg->num_extra_clks,
+					       sizeof(*drv->extra_clks), GFP_KERNEL);
+		drv->saved_rates = devm_kcalloc(dev, cfg->num_extra_clks,
+						sizeof(*drv->saved_rates), GFP_KERNEL);
+		if (!drv->extra_clks || !drv->saved_rates)
+			return -ENOMEM;
+
+		for (i = 0; i < cfg->num_extra_clks; i++)
+			drv->extra_clks[i].id = cfg->extra_clks[i].name;
+
+		ret = devm_clk_bulk_get(dev, cfg->num_extra_clks, drv->extra_clks);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to get PHY clocks\n");
+	}
+
 	drv->ref_rate = clk_get_rate(drv->ref_clk);
-	if (drv->cfg->rate_to_clk) {
+	if (drv->cfg->rate_to_clk && !drv->cfg->ref_rate) {
 		ret = drv->cfg->rate_to_clk(drv->ref_rate, &drv->ref_reg_val);
 		if (ret)
 			return ret;
