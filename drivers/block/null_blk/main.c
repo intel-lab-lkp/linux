@@ -986,7 +986,7 @@ static struct nullb_page *null_insert_page(struct nullb *nullb,
 	u64 idx = sector >> PAGE_SECTORS_SHIFT;
 	struct nullb_page *t_page, *cur;
 
-	t_page = null_lookup_page(nullb, sector, true, ignore_cache);
+	t_page = __null_lookup_page(nullb, sector, true, !ignore_cache);
 	if (t_page)
 		return t_page;
 
