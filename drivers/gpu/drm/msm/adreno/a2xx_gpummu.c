@@ -2,6 +2,7 @@
 /* Copyright (c) 2018 The Linux Foundation. All rights reserved. */
 
 #include <linux/dma-mapping.h>
+#include <linux/pm_runtime.h>
 
 #include "msm_drv.h"
 #include "msm_mmu.h"
@@ -26,6 +27,22 @@ struct a2xx_gpummu {
 
 static void a2xx_gpummu_detach(struct msm_mmu *mmu)
 {
+}
+
+static void a2xx_gpummu_invalidate(struct a2xx_gpummu *gpummu)
+{
+	struct device *dev = &gpummu->gpu->pdev->dev;
+
+	/*
+	 * Avoid touching GPU AHB registers before hw_init or while runtime
+	 * suspended; a2xx_hw_init() invalidates the entire MMU on resume.
+	 */
+	if (pm_runtime_get_if_active(dev) > 0) {
+		gpu_write(gpummu->gpu, REG_A2XX_MH_MMU_INVALIDATE,
+			  A2XX_MH_MMU_INVALIDATE_INVALIDATE_ALL |
+			  A2XX_MH_MMU_INVALIDATE_INVALIDATE_TC);
+		pm_runtime_put(dev);
+	}
 }
 
 static int a2xx_gpummu_map(struct msm_mmu *mmu, uint64_t iova,
@@ -53,9 +70,7 @@ static int a2xx_gpummu_map(struct msm_mmu *mmu, uint64_t iova,
 	}
 
 	/* we can improve by deferring flush for multiple map() */
-	gpu_write(gpummu->gpu, REG_A2XX_MH_MMU_INVALIDATE,
-		A2XX_MH_MMU_INVALIDATE_INVALIDATE_ALL |
-		A2XX_MH_MMU_INVALIDATE_INVALIDATE_TC);
+	a2xx_gpummu_invalidate(gpummu);
 	return 0;
 }
 
@@ -68,9 +83,7 @@ static int a2xx_gpummu_unmap(struct msm_mmu *mmu, uint64_t iova, size_t len)
 	for (i = 0; i < len / GPUMMU_PAGE_SIZE; i++, idx++)
                 gpummu->table[idx] = 0;
 
-	gpu_write(gpummu->gpu, REG_A2XX_MH_MMU_INVALIDATE,
-		A2XX_MH_MMU_INVALIDATE_INVALIDATE_ALL |
-		A2XX_MH_MMU_INVALIDATE_INVALIDATE_TC);
+	a2xx_gpummu_invalidate(gpummu);
 	return 0;
 }
 
