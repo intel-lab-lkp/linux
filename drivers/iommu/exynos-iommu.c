@@ -1481,10 +1481,42 @@ static struct iommu_device *exynos_iommu_probe_device(struct device *dev)
 static void exynos_iommu_release_device(struct device *dev)
 {
 	struct exynos_iommu_owner *owner = dev_iommu_priv_get(dev);
-	struct sysmmu_drvdata *data;
+	struct sysmmu_drvdata *data, *next;
+	unsigned long flags;
 
-	list_for_each_entry(data, &owner->controllers, owner_node)
-		device_link_del(data->link);
+	if (!owner)
+		return;
+
+	list_for_each_entry_safe(data, next, &owner->controllers, owner_node) {
+		struct exynos_iommu_domain *dom;
+
+		spin_lock_irqsave(&data->lock, flags);
+		dom = data->domain;
+		spin_unlock_irqrestore(&data->lock, flags);
+		if (WARN_ON_ONCE(dom))
+			__sysmmu_detach_controller(data, dom);
+
+		if (data->link) {
+			device_link_remove(dev, data->sysmmu);
+			data->link = NULL;
+		}
+
+		spin_lock_irqsave(&data->lock, flags);
+		if (data->master == dev) {
+			data->master = NULL;
+			list_del_init(&data->owner_node);
+		} else {
+			WARN_ON_ONCE(1);
+		}
+		spin_unlock_irqrestore(&data->lock, flags);
+	}
+
+	/*
+	 * Do not call dev_iommu_priv_set() here: iommu_release_device()
+	 * invokes us under group->mutex without iommu_probe_device_lock.
+	 */
+	dev->iommu->priv = NULL;
+	kfree(owner);
 }
 
 static int exynos_iommu_of_xlate(struct device *dev,
