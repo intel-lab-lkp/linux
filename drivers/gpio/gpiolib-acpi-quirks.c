@@ -405,6 +405,38 @@ static const struct dmi_system_id gpiolib_acpi_quirks[] __initconst = {
 	},
 	{
 		/*
+		 * ACPI incorrectly declares GPIO 68 as an interrupt in _AEI,
+		 * although the firmware uses the pin as an output to switch
+		 * the PrivacyGuard display filter. Requesting the interrupt
+		 * configures the pin as an input and leaves the filter stuck
+		 * on.
+		 * Found in BIOS R1NET68W (1.38).
+		 * https://lore.kernel.org/platform-driver-x86/CAH1PsxNGVup1STj4+ZNSOP-2pruTTmQv7PwhM-i7oabpF50bgQ@mail.gmail.com/
+		 */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "20XG"),
+		},
+		.driver_data = &(struct acpi_gpiolib_dmi_quirk) {
+			.ignore_interrupt = "AMDI0030:00@68",
+		},
+	},
+	{
+		/*
+		 * Same PrivacyGuard control pin on GPIO 68 as the 20XG above.
+		 * 20XF is the other machine type of the ThinkPad T14s Gen 2a
+		 * and uses the same BIOS.
+		 */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "20XF"),
+		},
+		.driver_data = &(struct acpi_gpiolib_dmi_quirk) {
+			.ignore_interrupt = "AMDI0030:00@68",
+		},
+	},
+	{
+		/*
 		 * Spurious wakeups from TP_ATTN# pin
 		 * Found in BIOS 5.35
 		 * https://gitlab.freedesktop.org/drm/amd/-/issues/4482
