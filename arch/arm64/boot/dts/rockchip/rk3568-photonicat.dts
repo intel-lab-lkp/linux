@@ -361,7 +361,7 @@
 
 &mdio0 {
 	sgmii_phy: ethernet-phy@3 {
-		compatible = "ethernet-phy-ieee802.3-c22";
+		compatible = "ethernet-phy-id0000.011a", "ethernet-phy-ieee802.3-c22";
 		reg = <0x3>;
 		reset-assert-us = <20000>;
 		reset-deassert-us = <100000>;
