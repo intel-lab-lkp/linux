@@ -138,9 +138,11 @@ static int hclge_ptp_gettimex(struct ptp_clock_info *ptp, struct timespec64 *ts,
 	u64 ns;
 
 	spin_lock_irqsave(&hdev->ptp->lock, flags);
+	ptp_read_system_prets(sts);
 	ns = readl(hdev->ptp->io_base + HCLGE_PTP_CUR_TIME_NSEC_REG);
 	hi = readl(hdev->ptp->io_base + HCLGE_PTP_CUR_TIME_SEC_H_REG);
 	lo = readl(hdev->ptp->io_base + HCLGE_PTP_CUR_TIME_SEC_L_REG);
+	ptp_read_system_postts(sts);
 	spin_unlock_irqrestore(&hdev->ptp->lock, flags);
 
 	ns += (((u64)hi) << HCLGE_PTP_SEC_H_OFFSET | lo) * NSEC_PER_SEC;
