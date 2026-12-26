@@ -2538,7 +2538,12 @@ static void enqueue_task_scx(struct rq *rq, struct task_struct *p, int core_enq_
 out:
 	rq->scx.flags &= ~SCX_RQ_IN_WAKEUP;
 
-	if ((enq_flags & SCX_ENQ_CPU_SELECTED) &&
+	/*
+	 * Only the core's placement can override ops.select_cpu(). The flags
+	 * stashed for a remote activation may carry SCX_ENQ_CPU_SELECTED from
+	 * the enqueue the BPF scheduler moved the task away from.
+	 */
+	if ((core_enq_flags & SCX_ENQ_CPU_SELECTED) &&
 	    unlikely(cpu_of(rq) != p->scx.selected_cpu))
 		__scx_add_event(sch, SCX_EV_SELECT_CPU_FALLBACK, 1);
 }
