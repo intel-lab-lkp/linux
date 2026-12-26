@@ -4040,6 +4040,39 @@ static void dm_test_vupdate_high_irq_dcn_no_active_planes(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, acrtc->pflip_status, AMDGPU_FLIP_NONE);
 }
 
+/**
+ * dm_test_vupdate_high_irq_dcn_records_vblank - Test DCN vupdate records its vblank
+ * @test: The KUnit test context
+ *
+ * amdgpu_dm_commit_planes() holds a VRR flip back until the vblank in
+ * last_flip_vblank is over, so the handler must record every vblank, also one
+ * without a flip.
+ */
+static void dm_test_vupdate_high_irq_dcn_records_vblank(struct kunit *test)
+{
+	struct common_irq_params params = { 0 };
+	struct amdgpu_device *adev;
+	struct amdgpu_crtc *acrtc;
+
+	adev = dm_kunit_alloc_adev(test);
+	KUNIT_ASSERT_EQ(test, drm_vblank_init(&adev->ddev, 1), 0);
+
+	adev->ip_versions[DCE_HWIP][0] = IP_VERSION(3, 0, 0);
+	/* AI+ family so the handler does not return before the vblank is recorded. */
+	adev->family = AMDGPU_FAMILY_AI;
+
+	acrtc = dm_test_add_crtc(test, adev);
+	acrtc->dm_irq_params.last_flip_vblank = U32_MAX;
+
+	params.adev = adev;
+	params.irq_src = (enum dc_irq_source)IRQ_TYPE_VUPDATE;
+
+	dm_vupdate_high_irq(&params);
+
+	KUNIT_EXPECT_EQ(test, acrtc->dm_irq_params.last_flip_vblank,
+			amdgpu_get_vblank_counter_kms(&acrtc->base));
+}
+
 /*
  * Build a CRTC with an active VRR stream on a device whose vmin/vmax updates
  * are offloaded to adev->dm.vmin_vmax_wq, seeded with the given timing adjust.
@@ -5277,6 +5310,7 @@ static struct kunit_case amdgpu_dm_irq_tests[] = {
 	KUNIT_CASE(dm_test_vupdate_high_irq_no_crtc),
 	KUNIT_CASE(dm_test_vupdate_high_irq_dcn_completes_flip),
 	KUNIT_CASE(dm_test_vupdate_high_irq_dcn_no_active_planes),
+	KUNIT_CASE(dm_test_vupdate_high_irq_dcn_records_vblank),
 	KUNIT_CASE(dm_test_vupdate_high_irq_dce_vrr_btr),
 	KUNIT_CASE(dm_test_crtc_high_irq_no_crtc),
 	KUNIT_CASE(dm_test_crtc_high_irq_vrr_pre_ai),

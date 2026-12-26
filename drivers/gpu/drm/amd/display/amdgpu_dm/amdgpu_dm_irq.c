@@ -2056,6 +2056,17 @@ static void dm_crtc_high_irq_handler(struct amdgpu_device *adev,
 
 	spin_lock_irqsave(&adev_to_drm(adev)->event_lock, flags);
 
+	/*
+	 * With VRR, a flip that is programmed after VUPDATE but in the same
+	 * vblank does not end the front porch of the next frame early, and is
+	 * shown only after the longest frame of the display. Let
+	 * amdgpu_dm_commit_planes() wait for the end of this vblank, also when
+	 * it belongs to a repeated frame.
+	 */
+	if (is_dcn)
+		acrtc->dm_irq_params.last_flip_vblank =
+			amdgpu_get_vblank_counter_kms(&acrtc->base);
+
 	if (acrtc->dm_irq_params.stream &&
 		acrtc->dm_irq_params.vrr_params.supported) {
 		bool replay_en = acrtc->dm_irq_params.stream->link->replay_settings.replay_feature_enabled;
