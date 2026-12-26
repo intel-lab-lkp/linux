@@ -765,6 +765,7 @@ static void fbcon_release(struct fb_info *info)
 	if (info->fbcon_par) {
 		struct fbcon_par *par = info->fbcon_par;
 
+		info->fbcon_blank_state = par->blank_state;
 		fbcon_del_cursor_work(info);
 		kfree(par->cursor_state.mask);
 		kfree(par->cursor_data);
@@ -801,6 +802,7 @@ static int fbcon_open(struct fb_info *info)
 
 	INIT_DELAYED_WORK(&par->cursor_work, fb_flashcursor);
 	par->info = info;
+	par->blank_state = info->fbcon_blank_state;
 	info->fbcon_par = par;
 	par->cur_blink_jiffies = HZ / 5;
 
@@ -2189,6 +2191,19 @@ static bool fbcon_switch(struct vc_data *vc)
 			fbcon_del_cursor_work(old_info);
 	}
 
+	/*
+	 * fbcon blanks and unblanks only the framebuffer of the console in
+	 * front, so this one can be blanked while the console isn't. Where
+	 * fb_blank() failed, fbcon blanked it in software, which the switch's
+	 * redraw undoes, so it counts as unblanked either way, as in
+	 * fbcon_unblank().
+	 */
+	if (!console_blanked && fbcon_is_active(vc, info) &&
+	    par->blank_state != FB_BLANK_UNBLANK) {
+		par->blank_state = FB_BLANK_UNBLANK;
+		fb_blank(info, FB_BLANK_UNBLANK);
+	}
+
 	if (!fbcon_is_active(vc, info) || par->blank_state != FB_BLANK_UNBLANK)
 		fbcon_del_cursor_work(info);
 	else
@@ -3080,25 +3095,33 @@ int fbcon_fb_registered(struct fb_info *info)
 	return ret;
 }
 
-void fbcon_fb_blanked(struct fb_info *info, int blank)
+void fbcon_fb_blanked(struct fb_info *info, int blank, int ret)
 {
 	struct fbcon_par *par = info->fbcon_par;
 	struct vc_data *vc;
 
-	if (!par || par->currcon < 0)
+	/*
+	 * Record the state fb_blank() left, as fbcon_blank() and
+	 * fbcon_unblank() record theirs only while fbcon draws on the
+	 * framebuffer.
+	 */
+	if (!par) {
+		if (!ret)
+			info->fbcon_blank_state = info->blank;
 		return;
+	}
 
-	vc = vc_cons[par->currcon].d;
-	if (vc->vc_mode != KD_TEXT || fbcon_info_from_console(par->currcon) != info)
-		return;
-
-	if (con_is_visible(vc)) {
+	vc = par->currcon < 0 ? NULL : vc_cons[par->currcon].d;
+	if (vc && vc->vc_mode == KD_TEXT && con_is_visible(vc) &&
+	    fbcon_info_from_console(par->currcon) == info) {
 		if (blank)
 			do_blank_screen(0);
 		else
 			do_unblank_screen(0);
 	}
-	par->blank_state = blank;
+
+	if (!ret)
+		par->blank_state = info->blank;
 }
 
 void fbcon_new_modelist(struct fb_info *info)
