@@ -1406,6 +1406,13 @@ static int b53_setup(struct dsa_switch *ds)
 	 */
 	ds->untag_bridge_pvid = dev->tag_protocol == DSA_TAG_PROTO_NONE;
 
+	/* Without tags, the conduit or a VLAN interface on it is a port of the
+	 * bridge, which learns the stations behind the user ports there. Do
+	 * not let DSA point them to the CPU port.
+	 */
+	if (dev->tag_protocol == DSA_TAG_PROTO_NONE)
+		ds->assisted_learning_on_cpu_port = false;
+
 	/* The switch does not tell us the original VLAN for untagged
 	 * packets, so keep the CPU port always tagged.
 	 */
@@ -3478,6 +3485,9 @@ struct b53_device *b53_switch_alloc(struct device *base,
 	 * devices. (not hardware supported)
 	 */
 	ds->vlan_filtering_is_global = true;
+
+	/* The switch does not learn addresses from the frames the CPU sends */
+	ds->assisted_learning_on_cpu_port = true;
 
 	mutex_init(&dev->reg_mutex);
 	mutex_init(&dev->stats_mutex);
