@@ -310,6 +310,8 @@ struct inbound_win {
 #define CFG_FLG_HAS_ERR_REPORT			BIT(1)
 /* SoC uses a Broadcom variant of the MIPS-1 ISA */
 #define CFG_FLG_IS_BMIPS			BIT(2)
+/* The inbound windows must also be enabled in their UBUS remap registers */
+#define CFG_FLG_HAS_UBUS_REMAP			BIT(3)
 
 struct pcie_cfg_data {
 	const int *offsets;
@@ -1132,10 +1134,10 @@ static void set_inbound_win_registers(struct brcm_pcie *pcie,
 		/*
 		 * Most STB chips:
 		 *     Do nothing.
-		 * 7712:
-		 *     All of their BARs need to be set.
+		 * 4908 and 7712:
+		 *     All of their enabled BARs need to be set.
 		 */
-		if (pcie->cfg->soc_base == BCM7712) {
+		if (size && BFLAG(pcie, HAS_UBUS_REMAP)) {
 			/* BUS remap register settings */
 			reg_offset = brcm_ubus_reg_offset(i);
 			tmp = lower_32_bits(cpu_addr) & ~0xfff;
@@ -1980,6 +1982,7 @@ static const struct pcie_cfg_data bcm2712_cfg = {
 	.post_setup	= brcm_pcie_post_setup_bcm2712,
 	.quirks		= CFG_QUIRK_AVOID_BRIDGE_SHUTDOWN |
 		CFG_QUIRK_NO_RGR1_TIMER,
+	.flags		= CFG_FLG_HAS_UBUS_REMAP,
 	.num_inbound_wins = 10,
 };
 
@@ -1990,6 +1993,7 @@ static const struct pcie_cfg_data bcm4908_cfg = {
 	.bridge_sw_init_set = brcm_pcie_bridge_sw_init_set_generic,
 	.num_inbound_wins = 3,
 	.quirks		= CFG_QUIRK_PERST_PCIE_REV_CUTOFF,
+	.flags		= CFG_FLG_HAS_UBUS_REMAP,
 };
 
 static const struct pcie_cfg_data bcm7278_cfg = {
@@ -2038,6 +2042,7 @@ static const struct pcie_cfg_data bcm7712_cfg = {
 	.soc_base	= BCM7712,
 	.num_inbound_wins = 10,
 	.quirks		= CFG_QUIRK_NO_RGR1_TIMER,
+	.flags		= CFG_FLG_HAS_UBUS_REMAP,
 };
 
 static const struct of_device_id brcm_pcie_match[] = {
