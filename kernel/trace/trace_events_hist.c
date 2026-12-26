@@ -3472,7 +3472,7 @@ static bool cond_snapshot_update(struct trace_array *tr, void *cond_data)
 	struct action_data *action;
 	u64 track_val;
 
-	if (!track_data)
+	if (!context || !track_data)
 		return false;
 
 	action = track_data->action_data;
