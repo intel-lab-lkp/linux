@@ -1426,14 +1426,14 @@ u64 memory_hotplug_max(void)
 #ifdef CONFIG_PPC_SPLPAR
 static int topology_inited;
 
-int find_cpu_nid(int cpu)
+int find_hwid_nid(int hwid)
 {
-	int new_nid = vphn_get_nid(cpu, false);
+	int new_nid = vphn_get_nid(hwid, true);
 
 	if (new_nid < 0 || !node_possible(new_nid))
 		new_nid = first_online_node;
 
-	pr_debug("%s:%d cpu %d nid %d\n", __func__, __LINE__, cpu, new_nid);
+	pr_debug("%s:%d hwid %d nid %d\n", __func__, __LINE__, hwid, new_nid);
 	return new_nid;
 }
 

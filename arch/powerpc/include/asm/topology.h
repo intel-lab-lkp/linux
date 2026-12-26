@@ -122,9 +122,9 @@ static inline int cpu_to_coregroup_id(int cpu)
 #endif /* CONFIG_NUMA */
 
 #if defined(CONFIG_NUMA) && defined(CONFIG_PPC_SPLPAR)
-int find_cpu_nid(int cpu);
+int find_hwid_nid(int hwid);
 #else
-static inline int find_cpu_nid(int cpu) { return NUMA_NO_NODE; }
+static inline int find_hwid_nid(int hwid) { return NUMA_NO_NODE; }
 #endif /* CONFIG_NUMA && CONFIG_PPC_SPLPAR */
 
 #include <asm-generic/topology.h>

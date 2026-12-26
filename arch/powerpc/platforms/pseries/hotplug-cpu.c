@@ -394,6 +394,10 @@ static int dlpar_online_cpu(struct device_node *dn)
 		return -EINVAL;
 
 	nthreads = len / sizeof(u32);
+	if (!nthreads)
+		return -EINVAL;
+
+	nid = find_hwid_nid(be32_to_cpu(intserv[0]));
 
 	cpu_maps_update_begin();
 	for (i = 0; i < nthreads; i++) {
@@ -410,7 +414,6 @@ static int dlpar_online_cpu(struct device_node *dn)
 			}
 
 			cpu_maps_update_done();
-			nid = find_cpu_nid(cpu);
 			set_cpu_numa_node(cpu, nid);
 			rc = device_online(get_cpu_device(cpu));
 			if (rc) {
