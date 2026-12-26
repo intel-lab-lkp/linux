@@ -1292,9 +1292,9 @@ err_disable_pm_runtime:
 
 static void fimd_remove(struct platform_device *pdev)
 {
-	pm_runtime_disable(&pdev->dev);
-
 	component_del(&pdev->dev, &fimd_component_ops);
+
+	pm_runtime_disable(&pdev->dev);
 }
 
 static int exynos_fimd_suspend(struct device *dev)
