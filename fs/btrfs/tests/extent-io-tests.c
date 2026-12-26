@@ -712,6 +712,32 @@ static void init_eb_and_memory(struct extent_buffer *eb, void *memory)
 	write_extent_buffer(eb, memory, 0, eb->len);
 }
 
+static int test_eb_read_view(const struct extent_buffer *eb, const void *memory)
+{
+	u8 buf[32];
+	unsigned long start = min(eb->len, eb->folio_size) - sizeof(buf);
+	const void *view;
+
+	/* A range ending exactly at the boundary needs no copy. */
+	view = read_extent_buffer_view(eb, buf, start, sizeof(buf));
+	if (view == buf || memcmp(view, memory + start, sizeof(buf))) {
+		test_err("failed to read a range ending at the boundary");
+		return -EUCLEAN;
+	}
+
+	if (eb->len <= eb->folio_size)
+		return 0;
+
+	/* Shift by one byte to span two folios of the dummy buffer. */
+	start++;
+	view = read_extent_buffer_view(eb, buf, start, sizeof(buf));
+	if ((!eb->addr && view != buf) || memcmp(view, memory + start, sizeof(buf))) {
+		test_err("failed to read a range spanning two folios");
+		return -EUCLEAN;
+	}
+	return 0;
+}
+
 static int test_eb_mem_ops(u32 sectorsize, u32 nodesize)
 {
 	struct btrfs_fs_info *fs_info;
@@ -743,6 +769,10 @@ static int test_eb_mem_ops(u32 sectorsize, u32 nodesize)
 
 	init_eb_and_memory(eb, memory);
 	ret = verify_eb_and_memory(eb, memory, "full eb write");
+	if (ret < 0)
+		goto out;
+
+	ret = test_eb_read_view(eb, memory);
 	if (ret < 0)
 		goto out;
 
