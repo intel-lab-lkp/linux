@@ -517,7 +517,7 @@ static void pdc_adjust_pll(struct ata_host *host, long pll_clock, unsigned int b
 	u16 pll_ctl;
 	long pll_clock_khz = pll_clock / 1000;
 	long pout_required = board_idx? PDC_133_MHZ:PDC_100_MHZ;
-	long ratio = pout_required / pll_clock_khz;
+	long ratio;
 	int F, R;
 
 	/* Sanity check */
@@ -526,6 +526,8 @@ static void pdc_adjust_pll(struct ata_host *host, long pll_clock, unsigned int b
 			pll_clock_khz);
 		return;
 	}
+
+	ratio = pout_required / pll_clock_khz;
 
 	dev_dbg(host->dev, "pout_required is %ld\n", pout_required);
 
