@@ -1302,7 +1302,9 @@ int kvm_phys_addr_ioremap(struct kvm *kvm, phys_addr_t guest_ipa,
 	struct kvm_pgtable *pgt = mmu->pgt;
 	enum kvm_pgtable_prot prot = KVM_PGTABLE_PROT_DEVICE |
 				     KVM_PGTABLE_PROT_R |
-				     (writable ? KVM_PGTABLE_PROT_W : 0);
+				     (writable ?
+				      (KVM_PGTABLE_PROT_W | KVM_PGTABLE_PROT_DIRTY) :
+				      0);
 
 	if (kvm_vm_hyp_is_distrusting(kvm))
 		return -EPERM;
@@ -1684,7 +1686,7 @@ static enum kvm_pgtable_prot adjust_nested_fault_perms(struct kvm_s2_trans *nest
 						       enum kvm_pgtable_prot prot)
 {
 	if (!kvm_s2_trans_writable(nested))
-		prot &= ~KVM_PGTABLE_PROT_W;
+		prot &= ~(KVM_PGTABLE_PROT_W | KVM_PGTABLE_PROT_DIRTY);
 	if (!kvm_s2_trans_readable(nested))
 		prot &= ~KVM_PGTABLE_PROT_R;
 
@@ -1786,7 +1788,7 @@ static int gmem_abort(const struct kvm_s2_fault_desc *s2fd,
 	}
 
 	if (!(s2fd->memslot->flags & KVM_MEM_READONLY))
-		prot |= KVM_PGTABLE_PROT_W;
+		prot |= KVM_PGTABLE_PROT_W | KVM_PGTABLE_PROT_DIRTY;
 
 	if (s2fd->nested)
 		prot = adjust_nested_fault_perms(s2fd->nested, prot);
@@ -1832,7 +1834,7 @@ out_unlock:
 	kvm_fault_unlock(kvm);
 	kfree(mapping);
 
-	if ((prot & KVM_PGTABLE_PROT_W) && !ret)
+	if ((prot & KVM_PGTABLE_PROT_DIRTY) && !ret)
 		mark_page_dirty_in_slot(kvm, s2fd->memslot, canonical_gfn);
 
 	if (ret == -EAGAIN)
@@ -2110,10 +2112,17 @@ static int kvm_s2_fault_compute_prot(const struct kvm_s2_fault_desc *s2fd,
 
 	*prot = KVM_PGTABLE_PROT_R;
 
-	if (s2vi->map_writable && (s2vi->device ||
-				   !memslot_is_logging(s2fd->memslot) ||
-				   kvm_s2_fault_is_write(s2fd)))
-		*prot |= KVM_PGTABLE_PROT_W;
+	if (s2vi->map_writable) {
+		if (s2vi->device || !memslot_is_logging(s2fd->memslot) ||
+		    kvm_s2_fault_is_write(s2fd)) {
+			*prot |= KVM_PGTABLE_PROT_W | KVM_PGTABLE_PROT_DIRTY;
+		} else if (kvm_supports_hafdbs()) {
+			/* Logging read fault: map writable-clean. */
+			*prot |= KVM_PGTABLE_PROT_W;
+		}
+
+		/* Without HAFDBS a logging read fault stays read-only. */
+	}
 
 	if (s2fd->nested)
 		*prot = adjust_nested_fault_perms(s2fd->nested, *prot);
@@ -2147,6 +2156,7 @@ static int kvm_s2_fault_map(const struct kvm_s2_fault_desc *s2fd,
 {
 	enum kvm_pgtable_walk_flags flags = KVM_PGTABLE_WALK_SHARED;
 	struct kvm_guest_s2_mapping *mapping = NULL;
+	bool dirty = prot & KVM_PGTABLE_PROT_DIRTY;
 	bool writable = prot & KVM_PGTABLE_PROT_W;
 	struct kvm *kvm = s2fd->vcpu->kvm;
 	phys_addr_t canonical_ipa;
@@ -2234,7 +2244,7 @@ out_unlock:
 	kfree(mapping);
 
 	/* Mark the page dirty only if the fault is handled successfully. */
-	if (writable && !ret)
+	if (dirty && !ret)
 		mark_page_dirty_in_slot(kvm, s2fd->memslot,
 					gpa_to_gfn(canonical_ipa));
 

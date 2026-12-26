@@ -26,7 +26,7 @@ struct kvm_ptdump_guest_state {
 	struct ptdump_pg_level	level[KVM_PGTABLE_MAX_LEVELS];
 };
 
-static const struct ptdump_prot_bits stage2_pte_bits[] = {
+static struct ptdump_prot_bits stage2_pte_bits[] = {
 	{
 		.mask	= PTE_VALID,
 		.val	= PTE_VALID,
@@ -40,10 +40,16 @@ static const struct ptdump_prot_bits stage2_pte_bits[] = {
 		.clear	= " ",
 	},
 	{
-		.mask	= KVM_PTE_LEAF_ATTR_LO_S2_S2AP_W,
-		.val	= KVM_PTE_LEAF_ATTR_LO_S2_S2AP_W,
+		.mask	= KVM_PTE_LEAF_ATTR_HI_S2_DBM,
+		.val	= KVM_PTE_LEAF_ATTR_HI_S2_DBM,
 		.set	= "W",
 		.clear	= " ",
+	},
+	{
+		.mask	= KVM_PTE_LEAF_ATTR_LO_S2_S2AP_W,
+		.val	= KVM_PTE_LEAF_ATTR_LO_S2_S2AP_W,
+		.set	= "D",
+		.clear	= "C",
 	},
 	{
 		.mask	= KVM_PTE_LEAF_ATTR_HI_S2_XN,
@@ -99,8 +105,21 @@ static int kvm_ptdump_build_levels(struct ptdump_pg_level *level, u32 start_lvl)
 		return -EINVAL;
 
 	mask = 0;
-	for (i = 0; i < ARRAY_SIZE(stage2_pte_bits); i++)
+	for (i = 0; i < ARRAY_SIZE(stage2_pte_bits); i++) {
+		/*
+		 * Without FEAT_HAFDBS, S2AP[1] is the write permission,
+		 * so relabel that entry.  The entry is found by mask
+		 * rather than position, and the DBM entry needs no
+		 * change, as the bit is RES0 and never set.
+		 */
+		if (!kvm_supports_hafdbs() &&
+		    stage2_pte_bits[i].mask ==
+		    KVM_PTE_LEAF_ATTR_LO_S2_S2AP_W) {
+			stage2_pte_bits[i].set = "W";
+			stage2_pte_bits[i].clear = " ";
+		}
 		mask |= stage2_pte_bits[i].mask;
+	}
 
 	for (i = start_lvl; i < KVM_PGTABLE_MAX_LEVELS; i++) {
 		snprintf(level[i].name, sizeof(level[i].name), "%u", i);
