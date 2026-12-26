@@ -2760,12 +2760,71 @@ out:
 	return err;
 }
 
+void kvm_arch_update_hw_dirty_mode(struct kvm *kvm)
+{
+	unsigned long cur, target, vtcr;
+	bool logging = atomic_read(&kvm->nr_memslots_dirty_logging) != 0;
+
+	lockdep_assert_held(&kvm->arch.config_lock);
+
+	if (!kvm_supports_hafdbs())
+		return;
+
+	if (logging && kvm_supports_hdbss(kvm))
+		target = VTCR_EL2_HD | VTCR_EL2_HA | VTCR_EL2_HDBSS;
+	else
+		target = VTCR_EL2_HA;
+
+	vtcr = READ_ONCE(kvm->arch.mmu.vtcr);
+	cur = vtcr & (VTCR_EL2_HD | VTCR_EL2_HA | VTCR_EL2_HDBSS);
+	if (cur == target)
+		return;
+
+	if (target & VTCR_EL2_HDBSS) {
+		struct kvm_vcpu *vcpu;
+		unsigned long i;
+		int err = 0;
+
+		kvm_for_each_vcpu(i, vcpu, kvm) {
+			err = kvm_arm_vcpu_alloc_hdbss(vcpu);
+			if (err)
+				break;
+		}
+		if (err) {
+			pr_warn_once("kvm: HDBSS buffer allocation failed, falling back to write-protect tracking\n");
+			/*
+			 * VTCR is left unarmed. Let each vCPU drop any
+			 * buffer (new or stale) and disarm in its own reload
+			 * context.
+			 */
+			kvm_make_all_cpus_request(kvm, KVM_REQ_RELOAD_STAGE2);
+			return;
+		}
+	}
+
+	WRITE_ONCE(kvm->arch.mmu.vtcr,
+		   (vtcr & ~(VTCR_EL2_HD | VTCR_EL2_HA | VTCR_EL2_HDBSS)) |
+		   target);
+
+	kvm_make_all_cpus_request(kvm, KVM_REQ_RELOAD_STAGE2);
+
+	/*
+	 * The request only reloads VTCR_EL2; cached translations keep
+	 * the old permissions until invalidated.
+	 */
+	kvm_flush_remote_tlbs(kvm);
+}
+
 void kvm_arch_commit_memory_region(struct kvm *kvm,
 				   struct kvm_memory_slot *old,
 				   const struct kvm_memory_slot *new,
 				   enum kvm_mr_change change)
 {
 	bool log_dirty_pages = new && new->flags & KVM_MEM_LOG_DIRTY_PAGES;
+
+	mutex_lock(&kvm->arch.config_lock);
+	kvm_arch_update_hw_dirty_mode(kvm);
+	mutex_unlock(&kvm->arch.config_lock);
 
 	/*
 	 * At this point memslot has been committed and there is an
@@ -3182,7 +3241,7 @@ int kvm_cpu_dirty_log_size(struct kvm *kvm)
 	if (!kvm->dirty_ring_size)
 		return 0;
 
-	if (!system_supports_hdbss())
+	if (!kvm_supports_hdbss(kvm))
 		return 0;
 
 	return kvm->arch.hdbss_buffer_size / sizeof(u64) -

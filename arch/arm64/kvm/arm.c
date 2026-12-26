@@ -1274,7 +1274,16 @@ static void kvm_handle_reload_stage2(struct kvm_vcpu *vcpu)
 
 	local_irq_save(flags);
 	__load_stage2(vcpu->arch.hw_mmu);
+	__load_hdbss(vcpu);
 	local_irq_restore(flags);
+
+	if (READ_ONCE(vcpu->arch.hdbss.hdbss_pg) &&
+	    !kvm_hdbss_enabled(vcpu->kvm)) {
+		mutex_lock(&vcpu->kvm->arch.config_lock);
+		if (!kvm_hdbss_enabled(vcpu->kvm))
+			kvm_arm_vcpu_free_hdbss(vcpu);
+		mutex_unlock(&vcpu->kvm->arch.config_lock);
+	}
 }
 
 /**
@@ -1908,6 +1917,9 @@ static int __kvm_vcpu_set_target(struct kvm_vcpu *vcpu,
 
 	/* Now we know what it is, we can reset it. */
 	kvm_reset_vcpu(vcpu);
+
+	/* Keep HDBSS off for nested. */
+	kvm_arch_update_hw_dirty_mode(kvm);
 
 	set_bit(KVM_ARCH_FLAG_VCPU_FEATURES_CONFIGURED, &kvm->arch.flags);
 	vcpu_set_flag(vcpu, VCPU_INITIALIZED);
