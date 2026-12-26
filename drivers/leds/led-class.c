@@ -648,7 +648,8 @@ int led_classdev_add(struct led_classdev *led_cdev, struct led_init_data *init_d
 
 	mutex_unlock(&led_cdev->led_access);
 
-	dev_dbg(led_cdev->dev->parent, "Registered led device: %s\n", led_cdev->name);
+	dev_dbg(led_cdev->dev->parent, "Registered led device: %s\n",
+		dev_name(led_cdev->dev));
 
 	return 0;
 }
