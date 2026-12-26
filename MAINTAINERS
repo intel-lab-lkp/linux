@@ -6910,6 +6910,13 @@ L:	linux-hwmon@vger.kernel.org
 S:	Maintained
 F:	drivers/hwmon/corsair-cpro.c
 
+CORSAIR-ICUE-LINK HARDWARE MONITOR DRIVER
+M:	Sofia Schneider <sofia@schn.dev>
+L:	linux-hwmon@vger.kernel.org
+S:	Maintained
+F:	Documentation/hwmon/corsair-icue-link.rst
+F:	drivers/hwmon/corsair-icue-link.c
+
 CORSAIR-PSU HARDWARE MONITOR DRIVER
 M:	Wilken Gottwalt <wilken.gottwalt@posteo.net>
 L:	linux-hwmon@vger.kernel.org

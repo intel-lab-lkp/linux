@@ -551,6 +551,16 @@ config SENSORS_CORSAIR_CPRO
 	  This driver can also be built as a module. If so, the module
 	  will be called corsair-cpro.
 
+config SENSORS_CORSAIR_ICUE_LINK
+	tristate "Corsair iCUE LINK System Hub controller"
+	depends on HID
+	help
+	  If you say yes here you get support for the Corsair iCUE LINK
+	  System Hub controller.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called corsair-icue-link.
+
 config SENSORS_CORSAIR_PSU
 	tristate "Corsair PSU HID controller"
 	depends on HID

@@ -61,6 +61,7 @@ Hardware Monitoring Kernel Drivers
    chipcap2
    coretemp
    corsair-cpro
+   corsair-icue-link
    corsair-psu
    cros_ec_hwmon
    crps
