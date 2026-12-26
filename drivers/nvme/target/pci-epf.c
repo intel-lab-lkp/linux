@@ -2367,6 +2367,7 @@ out_clear_bar:
 	nvmet_pci_epf_clear_bar(nvme_epf);
 out_destroy_ctrl:
 	nvmet_pci_epf_destroy_ctrl(&nvme_epf->ctrl);
+	nvmet_pci_epf_deinit_dma(nvme_epf);
 	return ret;
 }
 
