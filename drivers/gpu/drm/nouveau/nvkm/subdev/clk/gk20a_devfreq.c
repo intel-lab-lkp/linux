@@ -82,6 +82,7 @@ static struct gk20a_devfreq *dev_to_gk20a_devfreq(struct device *dev)
 	case 0x12b: /* GM20B */
 		return gk20a_clk(clk)->devfreq;
 	case 0x13b: /* GP10B */
+	case 0x15b: /* GV11B */
 		return gp10b_clk(clk)->devfreq;
 	default:
 		return NULL;

@@ -15,4 +15,9 @@ struct gp10b_clk {
 
 #define gp10b_clk(p) container_of((p), struct gp10b_clk, base)
 
+int gp10b_clk_init(struct nvkm_clk *);
+int gp10b_clk_read(struct nvkm_clk *, enum nv_clk_src);
+int gp10b_clk_calc(struct nvkm_clk *, struct nvkm_cstate *);
+int gp10b_clk_prog(struct nvkm_clk *);
+
 #endif

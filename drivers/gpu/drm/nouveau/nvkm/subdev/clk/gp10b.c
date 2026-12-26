@@ -9,7 +9,7 @@
 #include "gk20a.h"
 #include "gp10b.h"
 
-static int
+int
 gp10b_clk_init(struct nvkm_clk *base)
 {
 	struct gp10b_clk *clk = gp10b_clk(base);
@@ -31,7 +31,7 @@ gp10b_clk_init(struct nvkm_clk *base)
 	return 0;
 }
 
-static int
+int
 gp10b_clk_read(struct nvkm_clk *base, enum nv_clk_src src)
 {
 	struct gp10b_clk *clk = gp10b_clk(base);
@@ -46,7 +46,7 @@ gp10b_clk_read(struct nvkm_clk *base, enum nv_clk_src src)
 	}
 }
 
-static int
+int
 gp10b_clk_calc(struct nvkm_clk *base, struct nvkm_cstate *cstate)
 {
 	struct gp10b_clk *clk = gp10b_clk(base);
@@ -57,7 +57,7 @@ gp10b_clk_calc(struct nvkm_clk *base, struct nvkm_cstate *cstate)
 	return 0;
 }
 
-static int
+int
 gp10b_clk_prog(struct nvkm_clk *base)
 {
 	struct gp10b_clk *clk = gp10b_clk(base);
