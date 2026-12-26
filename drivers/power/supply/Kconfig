@@ -653,6 +653,17 @@ config CHARGER_MAX77759
 
 	  If built as a module, it will be called max77759_charger.
 
+config CHARGER_MAX77843
+	tristate "Maxim MAX77843 battery charger driver"
+	depends on MFD_MAX77843 || COMPILE_TEST
+	help
+	  Say Y or M here to enable support for the battery charger block of
+	  the Maxim MAX77843 companion PMIC. The driver reports wired input
+	  status, battery health, charge state and programmed charge and
+	  input currents. It never writes settings.
+
+	  If built as a module, it will be called max77843-charger.
+
 config CHARGER_MAX77976
 	tristate "Maxim MAX77976 battery charger driver"
 	depends on I2C
