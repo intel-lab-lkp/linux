@@ -3282,18 +3282,22 @@ int btrfs_scrub_dev(struct btrfs_fs_info *fs_info, u64 devid, u64 start,
 	 */
 	if (need_commit) {
 		struct btrfs_trans_handle *trans;
+		int ret2;
 
 		trans = btrfs_start_transaction(fs_info->tree_root, 0);
 		if (IS_ERR(trans)) {
-			ret = PTR_ERR(trans);
+			ret2 = PTR_ERR(trans);
 			btrfs_err(fs_info,
-	"scrub: failed to start transaction to fix super block errors: %d", ret);
-			return ret;
+	"scrub: failed to start transaction to fix super block errors: %d", ret2);
+			return ret ? ret : ret2;
 		}
-		ret = btrfs_commit_transaction(trans);
-		if (ret < 0)
+		ret2 = btrfs_commit_transaction(trans);
+		if (ret2 < 0)
 			btrfs_err(fs_info,
-	"scrub: failed to commit transaction to fix super block errors: %d", ret);
+	"scrub: failed to commit transaction to fix super block errors: %d", ret2);
+		/* Do not hide an error of the scrub itself. */
+		if (!ret)
+			ret = ret2;
 	}
 	return ret;
 out:
