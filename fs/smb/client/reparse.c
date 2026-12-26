@@ -1021,6 +1021,14 @@ static int parse_reparse_native_symlink(struct reparse_symlink_data_buffer *sym,
 
 	/* We handle Symbolic Link reparse tag here. See: MS-FSCC 2.1.2.4 */
 
+	len = le16_to_cpu(sym->ReparseDataLength);
+	offs = offsetof(typeof(*sym), PathBuffer) - offsetof(typeof(*sym), SubstituteNameOffset);
+	if (len < offs) {
+		cifs_dbg(VFS, "srv returned malformed symlink buffer\n");
+		return smb_EIO2(smb_eio_trace_reparse_native_symbuf,
+				len, offs);
+	}
+
 	offs = le16_to_cpu(sym->SubstituteNameOffset);
 	len = le16_to_cpu(sym->SubstituteNameLength);
 	if (offs + 20 > plen || offs + len + 20 > plen) {

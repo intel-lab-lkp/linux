@@ -93,6 +93,7 @@
 	EM(smb_eio_trace_reparse_native_len,		"reparse_native_len") \
 	EM(smb_eio_trace_reparse_native_nul,		"reparse_native_nul") \
 	EM(smb_eio_trace_reparse_native_sym_len,	"reparse_native_sym_len") \
+	EM(smb_eio_trace_reparse_native_symbuf,		"reparse_native_symbuf") \
 	EM(smb_eio_trace_reparse_nfs_dev,		"reparse_nfs_dev") \
 	EM(smb_eio_trace_reparse_nfs_nul,		"reparse_nfs_nul") \
 	EM(smb_eio_trace_reparse_nfs_sockfifo,		"reparse_nfs_sockfifo") \
