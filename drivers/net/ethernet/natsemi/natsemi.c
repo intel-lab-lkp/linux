@@ -3160,6 +3160,19 @@ static int netdev_close(struct net_device *dev)
 	struct netdev_private *np = netdev_priv(dev);
 	const int irq = np->pci_dev->irq;
 
+	if (!netif_device_present(dev)) {
+		/* Device is detached/suspended; natsemi_suspend() already
+		 * stopped NAPI, timer, interrupts, and Rx/Tx, drained the
+		 * rings, and applied WOL settings. Keep np->hands_off set
+		 * until natsemi_resume() clears it.
+		 */
+		free_irq(irq, dev);
+		netif_carrier_off(dev);
+		netif_stop_queue(dev);
+		free_ring(dev);
+		return 0;
+	}
+
 	if (netif_msg_ifdown(np))
 		printk(KERN_DEBUG
 			"%s: Shutting down ethercard, status was %#04x.\n",
@@ -3171,13 +3184,6 @@ static int netdev_close(struct net_device *dev)
 			np->cur_rx, np->dirty_rx);
 
 	napi_disable(&np->napi);
-
-	/*
-	 * FIXME: what if someone tries to close a device
-	 * that is suspended?
-	 * Should we reenable the nic to switch to
-	 * the final WOL settings?
-	 */
 
 	timer_delete_sync(&np->timer);
 	disable_irq(irq);
@@ -3346,6 +3352,11 @@ static int __maybe_unused natsemi_resume(struct device *dev_d)
 		enable_irq(irq);
 
 		mod_timer(&np->timer, round_jiffies(jiffies + 1*HZ));
+	} else {
+		/* Device may have been closed while suspended. */
+		spin_lock_irq(&np->lock);
+		np->hands_off = 0;
+		spin_unlock_irq(&np->lock);
 	}
 	netif_device_attach(dev);
 out:
