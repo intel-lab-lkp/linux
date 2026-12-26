@@ -1129,6 +1129,11 @@ properties:
 
       - items:
           - enum:
+              - samsung,a70q
+          - const: qcom,sm6150
+
+      - items:
+          - enum:
               - qcom,qcs615-ride
               - qcom,talos-evk
           - const: qcom,qcs615
