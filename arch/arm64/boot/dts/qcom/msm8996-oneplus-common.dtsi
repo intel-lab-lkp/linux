@@ -796,4 +796,5 @@
 	phy-names = "usb2-phy";
 
 	maximum-speed = "high-speed";
+	snps,usb2-gadget-lpm-disable;
 };
