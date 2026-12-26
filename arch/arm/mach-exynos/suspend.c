@@ -376,9 +376,13 @@ static void exynos5420_pm_prepare(void)
 }
 
 
+static u32 exynos_pm_seq_option;
+
 static int exynos_pm_suspend(void *data)
 {
 	exynos_pm_central_suspend();
+
+	exynos_pm_seq_option = pmu_raw_readl(S5P_CENTRAL_SEQ_OPTION);
 
 	/* Setting SEQ_OPTION register */
 	pmu_raw_writel(S5P_USE_STANDBY_WFI0 | S5P_USE_STANDBY_WFE0,
@@ -423,6 +427,7 @@ static void exynos_pm_resume(void *data)
 		exynos_cpu_restore_register();
 
 early_wakeup:
+	pmu_raw_writel(exynos_pm_seq_option, S5P_CENTRAL_SEQ_OPTION);
 
 	/* Clear SLEEP mode set in INFORM1 */
 	pmu_raw_writel(0x0, S5P_INFORM1);
