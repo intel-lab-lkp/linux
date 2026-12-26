@@ -345,8 +345,8 @@ static enum es_result __vc_handle_msr_caa(struct pt_regs *regs, bool write)
 	if (write)
 		return ES_OK;
 
-	regs->ax = lower_32_bits(this_cpu_read(svsm_caa_pa));
-	regs->dx = upper_32_bits(this_cpu_read(svsm_caa_pa));
+	regs->ax = lower_32_bits(svsm_get_caa_pa());
+	regs->dx = upper_32_bits(svsm_get_caa_pa());
 
 	return ES_OK;
 }

@@ -387,14 +387,24 @@ static unsigned long __set_pages_state(struct snp_psc_desc *data, unsigned long 
 
 static void set_pages_state(unsigned long vaddr, unsigned long npages, int op)
 {
+	struct caa_state ca_state;
 	struct snp_psc_desc desc;
 	unsigned long vaddr_end;
+	unsigned long flags;
 
 	/* Use the MSR protocol when a GHCB is not available. */
 	if (!boot_ghcb) {
-		struct psc_desc d = { op, svsm_get_caa(), svsm_get_caa_pa() };
+		local_irq_save(flags);
 
-		return early_set_pages_state(vaddr, __pa(vaddr), npages, &d);
+		struct psc_desc d = { op, __svsm_get_caa(&ca_state), svsm_get_caa_pa() };
+
+		early_set_pages_state(vaddr, __pa(vaddr), npages, &d);
+
+		__svsm_put_caa(&ca_state);
+
+		local_irq_restore(flags);
+
+		return;
 	}
 
 	vaddr = vaddr & PAGE_MASK;
@@ -473,7 +483,7 @@ static int vmgexit_ap_control(u64 event, struct sev_es_save_area *vmsa, u32 apic
 	return ret;
 }
 
-static int snp_set_vmsa(void *va, void *caa, int apic_id, bool make_vmsa)
+static int snp_set_vmsa(void *va, u64 caa_pa, int apic_id, bool make_vmsa)
 {
 	int ret;
 
@@ -483,13 +493,12 @@ static int snp_set_vmsa(void *va, void *caa, int apic_id, bool make_vmsa)
 
 		local_irq_save(flags);
 
-		call.caa = this_cpu_read(svsm_caa);
 		call.rcx = __pa(va);
 
 		if (make_vmsa) {
 			/* Protocol 0, Call ID 2 */
 			call.rax = SVSM_CORE_CALL(SVSM_CORE_CREATE_VCPU);
-			call.rdx = __pa(caa);
+			call.rdx = caa_pa;
 			call.r8  = apic_id;
 		} else {
 			/* Protocol 0, Call ID 3 */
@@ -522,7 +531,7 @@ static void snp_cleanup_vmsa(struct sev_es_save_area *vmsa, int apic_id)
 {
 	int err;
 
-	err = snp_set_vmsa(vmsa, NULL, apic_id, false);
+	err = snp_set_vmsa(vmsa, 0, apic_id, false);
 	if (err)
 		pr_err("clear VMSA page failed (%u), leaking page\n", err);
 	else
@@ -758,8 +767,8 @@ static void *snp_alloc_vmsa_page(int cpu)
 static int wakeup_cpu_via_vmgexit(u32 apic_id, unsigned long start_ip, unsigned int cpu)
 {
 	struct sev_es_save_area *cur_vmsa, *vmsa;
-	struct svsm_ca *caa;
 	u8 sipi_vector;
+	u64 caa_pa;
 	int ret;
 	u64 cr4;
 
@@ -795,7 +804,7 @@ static int wakeup_cpu_via_vmgexit(u32 apic_id, unsigned long start_ip, unsigned 
 		return -ENOMEM;
 
 	/* If an SVSM is present, the SVSM per-CPU CAA will be !NULL */
-	caa = per_cpu(svsm_caa, cpu);
+	caa_pa = svsm_get_cpu_caa_pa(cpu);
 
 	/* CR4 should maintain the MCE value */
 	cr4 = native_read_cr4() & X86_CR4_MCE;
@@ -865,7 +874,7 @@ static int wakeup_cpu_via_vmgexit(u32 apic_id, unsigned long start_ip, unsigned 
 	}
 
 	/* Switch the page over to a VMSA page now that it is initialized */
-	ret = snp_set_vmsa(vmsa, caa, apic_id, true);
+	ret = snp_set_vmsa(vmsa, caa_pa, apic_id, true);
 	if (ret) {
 		pr_err("set VMSA page failed (%u)\n", ret);
 		free_page((unsigned long)vmsa);
@@ -968,7 +977,7 @@ int __init sev_es_efi_map_ghcbs_cas(pgd_t *pgd)
 			return 1;
 
 		if (snp_vmpl) {
-			address = per_cpu(svsm_caa_pa, cpu);
+			address = svsm_get_cpu_caa_pa(cpu);
 			if (!address)
 				return 1;
 
@@ -1203,18 +1212,27 @@ static void __init alloc_runtime_data(int cpu)
 	per_cpu(runtime_data, cpu) = data;
 
 	if (snp_vmpl) {
+		struct svsm_ca_runtime_data *svsm_data;
 		struct svsm_ca *caa;
 
 		/* Allocate the SVSM CA page if an SVSM is present */
 		caa = cpu ? memblock_alloc_or_panic(sizeof(*caa), PAGE_SIZE)
 			  : &boot_svsm_ca_page;
 
-		per_cpu(svsm_caa, cpu) = caa;
-		per_cpu(svsm_caa_pa, cpu) = __pa(caa);
+
+		svsm_data = memblock_alloc_node(sizeof(*svsm_data), SMP_CACHE_BYTES, cpu_to_node(cpu));
+
+		if (!svsm_data)
+			panic("Can't allocate SVSM CA runtime data");
+
+		svsm_data->ca_page = caa;
+		svsm_data->caa_pa = __pa(caa);
+
+		data->ca_runtime_data = svsm_data;
 	}
 }
 
-static void __init init_ghcb(int cpu)
+static void __init init_ghcb_and_ca(int cpu)
 {
 	struct sev_es_runtime_data *data;
 	int err;
@@ -1230,6 +1248,9 @@ static void __init init_ghcb(int cpu)
 
 	data->ghcb_active = false;
 	data->backup_ghcb_active = false;
+
+	if(snp_vmpl)
+		data->ca_runtime_data->ca_active = false;
 }
 
 void __init sev_es_init_vc_handling(void)
@@ -1258,7 +1279,7 @@ void __init sev_es_init_vc_handling(void)
 	/* Initialize per-cpu GHCB pages */
 	for_each_possible_cpu(cpu) {
 		alloc_runtime_data(cpu);
-		init_ghcb(cpu);
+		init_ghcb_and_ca(cpu);
 	}
 
 	if (snp_vmpl)

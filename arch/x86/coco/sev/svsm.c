@@ -24,9 +24,6 @@ SYM_PIC_ALIAS(boot_svsm_ca_page);
 u64 boot_svsm_caa_pa __ro_after_init;
 SYM_PIC_ALIAS(boot_svsm_caa_pa);
 
-DEFINE_PER_CPU(struct svsm_ca *, svsm_caa);
-DEFINE_PER_CPU(u64, svsm_caa_pa);
-
 static int svsm_perform_ghcb_protocol(struct ghcb *ghcb, struct svsm_call *call)
 {
 	struct es_em_ctxt ctxt;
@@ -65,8 +62,10 @@ static int svsm_perform_ghcb_protocol(struct ghcb *ghcb, struct svsm_call *call)
 	return svsm_process_result_codes(call);
 }
 
-int svsm_perform_call_protocol(struct svsm_call *call)
+static int do_svsm_perform_call_protocol(struct svsm_call *call,
+					 bool fetch_caa)
 {
+	struct caa_state ca_state;
 	struct ghcb_state state;
 	unsigned long flags;
 	struct ghcb *ghcb;
@@ -74,13 +73,14 @@ int svsm_perform_call_protocol(struct svsm_call *call)
 
 	flags = native_local_irq_save();
 
-	/*
-	 * 'caa' is a per-CPU variable. To avoid using a stale or incorrect
-	 * 'caa' if the task is preempted or migrated to another CPU after it
-	 * is fetched, always fetch 'caa' and then issue the SVSM call with
-	 * interrupts disabled. This ensures the correct 'caa' is used.
-	 */
-	call->caa = svsm_get_caa();
+	if (fetch_caa)
+		/*
+		 * 'caa' is a per-CPU variable. To avoid using a stale or incorrect
+		 * 'caa' if the task is preempted or migrated to another CPU after it
+		 * is fetched, always fetch 'caa' and then issue the SVSM call with
+		 * interrupts disabled. This ensures the correct 'caa' is used.
+		 */
+		call->caa = __svsm_get_caa(&ca_state);
 
 	ghcb = __sev_get_ghcb(&state);
 
@@ -91,9 +91,22 @@ int svsm_perform_call_protocol(struct svsm_call *call)
 
 	__sev_put_ghcb(&state);
 
+	if (fetch_caa)
+		__svsm_put_caa(&ca_state);
+
 	native_local_irq_restore(flags);
 
 	return ret;
+}
+
+int __svsm_perform_call_protocol(struct svsm_call *call)
+{
+	return do_svsm_perform_call_protocol(call, false);
+}
+
+int svsm_perform_call_protocol(struct svsm_call *call)
+{
+	return do_svsm_perform_call_protocol(call, true);
 }
 
 static u64 svsm_build_ca_from_pfn_range(u64 pfn, u64 pfn_end, bool action,
@@ -176,6 +189,7 @@ void svsm_pval_pages(struct snp_psc_desc *desc)
 	unsigned int i, pv_4k_count = 0;
 	struct svsm_pvalidate_call *pc;
 	struct svsm_call call = {};
+	struct caa_state ca_state;
 	unsigned long flags;
 	bool action;
 	u64 pc_pa;
@@ -194,7 +208,7 @@ void svsm_pval_pages(struct snp_psc_desc *desc)
 	 * the SVSM is invoked. This repeats until all entries in the descriptor
 	 * are processed.
 	 */
-	call.caa = svsm_get_caa();
+	call.caa = __svsm_get_caa(&ca_state);
 
 	pc = (struct svsm_pvalidate_call *)call.caa->svsm_buffer;
 	pc_pa = svsm_get_caa_pa() + offsetof(struct svsm_ca, svsm_buffer);
@@ -207,7 +221,7 @@ void svsm_pval_pages(struct snp_psc_desc *desc)
 		i = svsm_build_ca_from_psc_desc(desc, i, pc);
 
 		do {
-			ret = svsm_perform_call_protocol(&call);
+			ret = __svsm_perform_call_protocol(&call);
 			if (!ret)
 				continue;
 
@@ -246,12 +260,13 @@ void svsm_pval_pages(struct snp_psc_desc *desc)
 		while (pfn < pfn_end) {
 			pfn = svsm_build_ca_from_pfn_range(pfn, pfn_end, action, pc);
 
-			ret = svsm_perform_call_protocol(&call);
+			ret = __svsm_perform_call_protocol(&call);
 			if (ret)
 				svsm_pval_terminate(pc, ret, call.rax_out);
 		}
 	}
 
+	__svsm_put_caa(&ca_state);
 	native_local_irq_restore(flags);
 }
 
@@ -272,6 +287,7 @@ int snp_issue_svsm_attest_req(u64 call_id, struct svsm_call *call,
 			      struct svsm_attest_call *input)
 {
 	struct svsm_attest_call *ac;
+	struct caa_state ca_state;
 	unsigned long flags;
 	u64 attest_call_pa;
 	int ret;
@@ -281,7 +297,7 @@ int snp_issue_svsm_attest_req(u64 call_id, struct svsm_call *call,
 
 	local_irq_save(flags);
 
-	call->caa = svsm_get_caa();
+	call->caa = __svsm_get_caa(&ca_state);
 
 	ac = (struct svsm_attest_call *)call->caa->svsm_buffer;
 	attest_call_pa = svsm_get_caa_pa() + offsetof(struct svsm_ca, svsm_buffer);
@@ -296,9 +312,10 @@ int snp_issue_svsm_attest_req(u64 call_id, struct svsm_call *call,
 	call->rcx = attest_call_pa;
 	call->rdx = -1;
 	call->r8 = -1;
-	ret = svsm_perform_call_protocol(call);
+	ret = __svsm_perform_call_protocol(call);
 	update_attest_input(call, input);
 
+	__svsm_put_caa(&ca_state);
 	local_irq_restore(flags);
 
 	return ret;

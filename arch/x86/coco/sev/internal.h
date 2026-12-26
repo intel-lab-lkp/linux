@@ -95,15 +95,13 @@ DECLARE_PER_CPU(struct sev_es_save_area *, sev_vmsa);
 void early_set_pages_state(unsigned long vaddr, unsigned long paddr,
 			   unsigned long npages, const struct psc_desc *desc);
 
-DECLARE_PER_CPU(struct svsm_ca *, svsm_caa);
-DECLARE_PER_CPU(u64, svsm_caa_pa);
-
 extern u64 boot_svsm_caa_pa;
 
 enum es_result verify_exception_info(struct ghcb *ghcb, struct es_em_ctxt *ctxt);
 void vc_forward_exception(struct es_em_ctxt *ctxt);
 void svsm_pval_pages(struct snp_psc_desc *desc);
 int svsm_perform_call_protocol(struct svsm_call *call);
+int __svsm_perform_call_protocol(struct svsm_call *call);
 bool snp_svsm_vtpm_probe(void);
 
 noinstr void kernel_exc_vmm_communication(struct pt_regs *regs, unsigned long error_code);
@@ -125,20 +123,22 @@ u64 get_hv_features(void);
 
 const struct snp_cpuid_table *snp_cpuid_get_table(void);
 
-static inline struct svsm_ca *svsm_get_caa(void)
-{
-	if (sev_cfg.use_cas)
-		return this_cpu_read(svsm_caa);
-	else
-		return rip_rel_ptr(&boot_svsm_ca_page);
-}
-
 static inline u64 svsm_get_caa_pa(void)
 {
-	if (sev_cfg.use_cas)
-		return this_cpu_read(svsm_caa_pa);
-	else
+	if (!sev_cfg.use_cas)
 		return boot_svsm_caa_pa;
+
+	return this_cpu_read(runtime_data)->ca_runtime_data->caa_pa;
+}
+
+static inline u64 svsm_get_cpu_caa_pa(int cpu)
+{
+	struct sev_es_runtime_data *data = per_cpu(runtime_data, cpu);
+
+	if (!data || !data->ca_runtime_data)
+		return 0;
+
+	return data->ca_runtime_data->caa_pa;
 }
 
 struct svsm_ca *__svsm_get_caa(struct caa_state *state);
