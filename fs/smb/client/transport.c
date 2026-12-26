@@ -929,8 +929,13 @@ compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
 
 	optype = flags & CIFS_OP_MASK;
 
-	for (i = 0; i < num_rqst; i++)
+	for (i = 0; i < num_rqst; i++) {
 		resp_buf_type[i] = CIFS_NO_BUFFER;  /* no response buf yet */
+		if (resp_iov) {
+			resp_iov[i].iov_base = NULL;
+			resp_iov[i].iov_len = 0;
+		}
+	}
 
 	if (!ses || !ses->server || !server) {
 		cifs_dbg(VFS, "Null session\n");
