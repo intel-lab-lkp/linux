@@ -1135,16 +1135,21 @@ int sctp_assoc_update(struct sctp_association *asoc,
 		asoc->ctsn_ack_point = new->ctsn_ack_point;
 		asoc->adv_peer_ack_point = new->adv_peer_ack_point;
 
-		/* Reinitialize SSN for both local streams
-		 * and peer's streams.
-		 */
-		sctp_stream_clear(&asoc->stream);
-
 		/* Flush the ULP reassembly and ordered queue.
 		 * Any data there will now be stale and will
 		 * cause problems.
 		 */
 		sctp_ulpq_flush(&asoc->ulpq);
+
+		/* That frees the rest of a message in partial delivery.
+		 * End it, before the streams forget which message it was.
+		 */
+		asoc->stream.si->abort_pd(&asoc->ulpq, GFP_ATOMIC);
+
+		/* Reinitialize SSN for both local streams
+		 * and peer's streams.
+		 */
+		sctp_stream_clear(&asoc->stream);
 
 		/* reset the overall association error count so
 		 * that the restarted association doesn't get torn
