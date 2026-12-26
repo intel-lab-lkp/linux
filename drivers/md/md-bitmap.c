@@ -1938,8 +1938,10 @@ static void bitmap_sync_with_cluster(struct mddev *mddev,
 static void md_bitmap_set_memory_bits(struct bitmap *bitmap, sector_t offset, int needed)
 {
 	/* For each chunk covered by any of these sectors, set the
-	 * counter to 2 and possibly set resync_needed.  They should all
-	 * be 0 at this point
+	 * counter to 2 and possibly set resync_needed. It can be 1 if
+	 * the chunk was written shortly before. It must not stay 1 with
+	 * NEEDED set: bitmap_start_write() raises only a plain 0 or 1 to
+	 * 2, and the count of writes would be one short.
 	 */
 
 	sector_t secs;
@@ -1955,6 +1957,8 @@ static void md_bitmap_set_memory_bits(struct bitmap *bitmap, sector_t offset, in
 		md_bitmap_count_page(&bitmap->counts, offset, 1);
 		md_bitmap_set_pending(&bitmap->counts, offset);
 		bitmap->allclean = 0;
+	} else if (*bmc == 1) {
+		*bmc = 2;
 	}
 	if (needed)
 		*bmc |= NEEDED_MASK;
