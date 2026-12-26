@@ -7,6 +7,7 @@
 #include <kunit/test.h>
 
 #include <linux/kfifo.h>
+#include <linux/string.h>
 
 #define KFIFO_SIZE 32
 #define N_ELEMENTS 5
@@ -198,6 +199,32 @@ static void kfifo_test_peek_should_not_remove_elements(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, kfifo_len(&my_fifo), 3);
 }
 
+static void kfifo_test_short_record_read(struct kunit *test)
+{
+	STRUCT_KFIFO_REC_1(KFIFO_SIZE) fifo;
+	const u8 first[] = { 11, 22, 33, 44 };
+	const u8 next[] = { 55, 66 };
+	u8 buf[sizeof(first)] = {};
+
+	INIT_KFIFO(fifo);
+	KUNIT_ASSERT_EQ(test, kfifo_in(&fifo, first, sizeof(first)), sizeof(first));
+	KUNIT_ASSERT_EQ(test, kfifo_in(&fifo, next, sizeof(next)), sizeof(next));
+
+	/* A short peek leaves the entire first record available. */
+	KUNIT_ASSERT_EQ(test, kfifo_out_peek(&fifo, buf, 2), 2);
+	KUNIT_EXPECT_MEMEQ(test, buf, first, 2);
+	KUNIT_ASSERT_EQ(test, kfifo_peek_len(&fifo), sizeof(first));
+
+	/* A short read consumes the record, including the uncopied suffix. */
+	memset(buf, 0, sizeof(buf));
+	KUNIT_ASSERT_EQ(test, kfifo_out(&fifo, buf, 2), 2);
+	KUNIT_EXPECT_MEMEQ(test, buf, first, 2);
+	KUNIT_ASSERT_EQ(test, kfifo_peek_len(&fifo), sizeof(next));
+	KUNIT_ASSERT_EQ(test, kfifo_out(&fifo, buf, sizeof(buf)), sizeof(next));
+	KUNIT_EXPECT_MEMEQ(test, buf, next, sizeof(next));
+	KUNIT_EXPECT_TRUE(test, kfifo_is_empty(&fifo));
+}
+
 static struct kunit_case kfifo_test_cases[] = {
 	KUNIT_CASE(kfifo_test_reset_should_clear_the_fifo),
 	KUNIT_CASE(kfifo_test_define_should_define_an_empty_fifo),
@@ -209,6 +236,7 @@ static struct kunit_case kfifo_test_cases[] = {
 	KUNIT_CASE(kfifo_test_define_should_equal_declare_init),
 	KUNIT_CASE(kfifo_test_alloc_should_initiliaze_a_ptr_fifo),
 	KUNIT_CASE(kfifo_test_peek_should_not_remove_elements),
+	KUNIT_CASE(kfifo_test_short_record_read),
 	{},
 };
 
