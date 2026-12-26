@@ -181,6 +181,7 @@ out:
 static int fill_write_buffer(struct configfs_buffer *buffer,
 			     struct iov_iter *from)
 {
+	size_t requested = iov_iter_count(from);
 	int copied;
 
 	if (!buffer->page)
@@ -193,7 +194,7 @@ static int fill_write_buffer(struct configfs_buffer *buffer,
 	/* if buf is assumed to contain a string, terminate it by \0,
 	 * so e.g. sscanf() can scan the string easily */
 	buffer->page[copied] = 0;
-	return copied ? : -EFAULT;
+	return copied || !requested ? copied : -EFAULT;
 }
 
 static int
