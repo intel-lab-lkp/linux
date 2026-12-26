@@ -519,17 +519,7 @@ static struct rpc_clnt *rpc_create_xprt(struct rpc_create_args *args,
 	return clnt;
 }
 
-/**
- * rpc_create - create an RPC client and transport with one call
- * @args: rpc_clnt create argument structure
- *
- * Creates and initializes an RPC transport and an RPC client.
- *
- * It can ping the server in order to determine if it is up, and to see if
- * it supports this program and version.  RPC_CLNT_CREATE_NOPING disables
- * this behavior so asynchronous tasks can also use rpc_create.
- */
-struct rpc_clnt *rpc_create(struct rpc_create_args *args)
+static struct rpc_clnt *__rpc_create(struct rpc_create_args *args)
 {
 	struct rpc_xprt *xprt;
 	struct xprt_create xprtargs = {
@@ -624,6 +614,30 @@ struct rpc_clnt *rpc_create(struct rpc_create_args *args)
 		if (rpc_clnt_add_xprt(clnt, &xprtargs, NULL, NULL) < 0)
 			break;
 	}
+	return clnt;
+}
+
+/**
+ * rpc_create - create an RPC client and transport with one call
+ * @args: rpc_clnt create argument structure
+ *
+ * Creates and initializes an RPC transport and an RPC client.
+ *
+ * It can ping the server in order to determine if it is up, and to see if
+ * it supports this program and version.  RPC_CLNT_CREATE_NOPING disables
+ * this behavior so asynchronous tasks can also use rpc_create.
+ */
+struct rpc_clnt *rpc_create(struct rpc_create_args *args)
+{
+	struct rpc_clnt *clnt;
+
+	if (!args->bc_xprt)
+		return __rpc_create(args);
+
+	/* Initialize the shared backchannel transport and switch together. */
+	mutex_lock(&args->bc_xprt->xpt_bc_mutex);
+	clnt = __rpc_create(args);
+	mutex_unlock(&args->bc_xprt->xpt_bc_mutex);
 	return clnt;
 }
 EXPORT_SYMBOL_GPL(rpc_create);
