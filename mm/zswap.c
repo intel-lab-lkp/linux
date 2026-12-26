@@ -1057,6 +1057,11 @@ struct zswap_shrink_ctl {
 	 * the swap cache, and set it to true.
 	 */
 	bool *encountered_page_in_swapcache;
+	/*
+	 * Set when shrink_memcg_cb() returns LRU_STOP due to -ENOMEM so
+	 * callers walking multiple nodes can stop as well.
+	 */
+	bool stopped;
 };
 
 /*
@@ -1274,6 +1279,7 @@ static enum lru_status shrink_memcg_cb(struct list_head *item, struct list_lru_o
 			*ctl->encountered_page_in_swapcache = true;
 		} else if (writeback_result == -ENOMEM) {
 			ret = LRU_STOP;
+			ctl->stopped = true;
 		}
 	} else {
 		zswap_written_back_pages++;
@@ -1430,6 +1436,8 @@ static int shrink_memcg(struct mem_cgroup *memcg)
 		shrunk += list_lru_walk_one(&zswap_list_lru, nid, memcg,
 					    &shrink_memcg_cb, &ctl, &nr_to_walk);
 		scanned += SWAP_CLUSTER_MAX - nr_to_walk;
+		if (ctl.stopped)
+			break;
 	}
 
 	swap_write_submit(&ctl.io_ctx);
