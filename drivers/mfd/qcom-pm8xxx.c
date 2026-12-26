@@ -101,24 +101,57 @@ bail:
 }
 
 static int
-pm8xxx_config_irq(struct pm_irq_chip *chip, unsigned int bp, unsigned int cp)
+pm8xxx_config_irq_locked(struct pm_irq_chip *chip, unsigned int bp,
+			 unsigned int cp)
 {
-	int	rc;
-	unsigned long flags;
+	int rc;
 
-	raw_spin_lock_irqsave(&chip->pm_irq_lock, flags);
 	rc = regmap_write(chip->regmap, SSBI_REG_ADDR_IRQ_BLK_SEL, bp);
 	if (rc) {
 		pr_err("Failed Selecting Block %d rc=%d\n", bp, rc);
-		goto bail;
+		return rc;
 	}
 
 	cp |= PM_IRQF_WRITE;
 	rc = regmap_write(chip->regmap, SSBI_REG_ADDR_IRQ_CONFIG, cp);
 	if (rc)
 		pr_err("Failed Configuring IRQ rc=%d\n", rc);
-bail:
+
+	return rc;
+}
+
+static int
+pm8xxx_config_irq(struct pm_irq_chip *chip, unsigned int bp, unsigned int cp)
+{
+	int rc;
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&chip->pm_irq_lock, flags);
+	rc = pm8xxx_config_irq_locked(chip, bp, cp);
 	raw_spin_unlock_irqrestore(&chip->pm_irq_lock, flags);
+	return rc;
+}
+
+static int pm8xxx_mask_unmapped_irq(struct pm_irq_chip *chip,
+				    unsigned int block, unsigned int bit,
+				    unsigned int pmirq)
+{
+	u8 cfg = (bit << PM_IRQF_BITS_SHIFT) | PM_IRQF_MASK_ALL | PM_IRQF_CLR;
+	unsigned long flags;
+	bool masked = false;
+	int rc = 0;
+
+	raw_spin_lock_irqsave(&chip->pm_irq_lock, flags);
+	if (!irq_resolve_mapping(chip->irqdomain, pmirq)) {
+		rc = pm8xxx_config_irq_locked(chip, block, cfg);
+		masked = true;
+	}
+	raw_spin_unlock_irqrestore(&chip->pm_irq_lock, flags);
+
+	if (masked && !rc)
+		pr_warn_ratelimited("masking unmapped pmirq %u (block %u bit %u)\n",
+				    pmirq, block, bit);
+
 	return rc;
 }
 
@@ -141,10 +174,11 @@ static int pm8xxx_irq_block_handler(struct pm_irq_chip *chip, int block)
 	for (i = 0; i < 8; i++) {
 		if (bits & (1 << i)) {
 			pmirq = block * 8 + i;
-			generic_handle_domain_irq(chip->irqdomain, pmirq);
+			if (generic_handle_domain_irq(chip->irqdomain, pmirq) < 0)
+				ret |= pm8xxx_mask_unmapped_irq(chip, block, i, pmirq);
 		}
 	}
-	return 0;
+	return ret;
 }
 
 static int pm8xxx_irq_master_handler(struct pm_irq_chip *chip, int master)
@@ -184,14 +218,16 @@ static irqreturn_t pm8xxx_irq_handler(int irq, void *data)
 	}
 
 	/* on pm8xxx series masters start from bit 1 of the root */
-	masters = root >> 1;
+	masters = (root >> 1) & GENMASK(chip->num_masters - 1, 0);
+	if (!masters)
+		return IRQ_NONE;
 
 	/* Read allowed masters for blocks. */
 	for (i = 0; i < chip->num_masters; i++)
 		if (masters & (1 << i))
-			pm8xxx_irq_master_handler(chip, i);
+			ret |= pm8xxx_irq_master_handler(chip, i);
 
-	return IRQ_HANDLED;
+	return ret ? IRQ_NONE : IRQ_HANDLED;
 }
 
 static void pm8821_irq_block_handler(struct pm_irq_chip *chip,
@@ -558,6 +594,26 @@ static int pm8xxx_probe(struct platform_device *pdev)
 	chip->num_masters = DIV_ROUND_UP(chip->num_blocks, 8);
 	chip->pm_irq_data = data;
 	raw_spin_lock_init(&chip->pm_irq_lock);
+
+	/*
+	 * Boot firmware may leave PM8xxx hardware IRQs unmasked. Mask and
+	 * clear all lines before publishing the IRQ domain and registering
+	 * the level-triggered parent IRQ so an unmapped sub-IRQ cannot
+	 * trigger an interrupt storm.
+	 */
+	if (data->irq_handler == pm8xxx_irq_handler) {
+		unsigned int block, bit;
+
+		for (block = 0; block < chip->num_blocks; block++) {
+			for (bit = 0; bit < 8; bit++) {
+				u8 cfg = (bit << PM_IRQF_BITS_SHIFT) |
+					 PM_IRQF_MASK_ALL | PM_IRQF_CLR;
+				rc = pm8xxx_config_irq(chip, block, cfg);
+				if (rc)
+					return rc;
+			}
+		}
+	}
 
 	chip->irqdomain = irq_domain_create_linear(dev_fwnode(&pdev->dev), data->num_irqs,
 						   &pm8xxx_irq_domain_ops, chip);
