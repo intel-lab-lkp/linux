@@ -1659,8 +1659,14 @@ __xfs_file_fallocate(
 		break;
 	}
 
-	if (!error && xfs_file_sync_writes(file))
-		error = xfs_log_force_inode(ip, false, NULL);
+	if (!error && xfs_file_sync_writes(file)) {
+		if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE |
+			    FALLOC_FL_WRITE_ZEROES))
+			error = xfs_file_fsync(file, offset, offset + len - 1,
+					       0);
+		else
+			error = xfs_log_force_inode(ip, false, NULL);
+	}
 
 out_unlock:
 	xfs_iunlock(ip, iolock);
