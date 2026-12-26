@@ -82,6 +82,8 @@ patternProperties:
     description: AESOP Embedded Forum
   "^airoha,.*":
     description: Airoha
+  "^aislpc,.*":
+    description: Aislpc
   "^al,.*":
     description: Annapurna Labs
   "^alcatel,.*":
