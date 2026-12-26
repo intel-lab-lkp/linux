@@ -217,13 +217,14 @@ int udf_truncate_extents(struct inode *inode)
 
 	ret = inode_bmap(inode, first_block, &epos, &eloc, &elen, &offset, &etype);
 	if (ret < 0)
-		return ret;
+		goto out;
 	byte_offset = (offset << sb->s_blocksize_bits) +
 		(inode->i_size & (sb->s_blocksize - 1));
 	if (ret == 0) {
-		/* We should extend the file? */
-		WARN_ON(byte_offset);
-		return 0;
+		udf_err(sb, "(ino %llu) truncation beyond EOF (i_size %llu, extents end %llu)\n",
+			inode->i_ino, inode->i_size, iinfo->i_lenExtents);
+		ret = -EFSCORRUPTED;
+		goto out;
 	}
 	epos.offset -= adsize;
 	extent_trunc(inode, &epos, &eloc, etype, elen, byte_offset);
@@ -260,8 +261,10 @@ int udf_truncate_extents(struct inode *inode)
 			epos.bh = sb_bread(sb,
 					udf_get_lb_pblock(sb, &eloc, 0));
 			/* Error reading indirect block? */
-			if (!epos.bh)
-				return -EIO;
+			if (!epos.bh) {
+				ret = -EIO;
+				goto out;
+			}
 			if (elen)
 				indirect_ext_len =
 					(elen + sb->s_blocksize - 1) >>
@@ -274,10 +277,8 @@ int udf_truncate_extents(struct inode *inode)
 		}
 	}
 
-	if (ret < 0) {
-		brelse(epos.bh);
-		return ret;
-	}
+	if (ret < 0)
+		goto out;
 
 	if (indirect_ext_len) {
 		BUG_ON(!epos.bh);
@@ -288,7 +289,7 @@ int udf_truncate_extents(struct inode *inode)
 	} else
 		udf_update_alloc_ext_desc(inode, &epos, lenalloc);
 	iinfo->i_lenExtents = inode->i_size;
-
+out:
 	brelse(epos.bh);
-	return 0;
+	return ret;
 }
