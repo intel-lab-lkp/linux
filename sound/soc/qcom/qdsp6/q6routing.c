@@ -378,6 +378,7 @@ struct msm_routing_data {
 	struct mutex lock;
 };
 
+static DEFINE_MUTEX(routing_data_lock);
 static struct msm_routing_data *routing_data;
 
 /**
@@ -399,7 +400,9 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 	int copp_idx;
 	struct session_data *session, *pdata;
 
+	mutex_lock(&routing_data_lock);
 	if (!routing_data) {
+		mutex_unlock(&routing_data_lock);
 		pr_err("Routing driver not yet ready\n");
 		return -EINVAL;
 	}
@@ -408,6 +411,7 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 	if (session->port_id < 0) {
 		dev_err(routing_data->dev, "Routing not setup for MultiMedia%d Session\n",
 			session->fedai_id);
+		mutex_unlock(&routing_data_lock);
 		return -EINVAL;
 	}
 
@@ -430,6 +434,7 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 
 	if (IS_ERR_OR_NULL(copp)) {
 		mutex_unlock(&routing_data->lock);
+		mutex_unlock(&routing_data_lock);
 		return -EINVAL;
 	}
 
@@ -450,6 +455,7 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 				 payload, perf_mode);
 	}
 	mutex_unlock(&routing_data->lock);
+	mutex_unlock(&routing_data_lock);
 
 	return 0;
 }
@@ -481,9 +487,19 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 	struct session_data *session;
 	int idx;
 
-	session = get_session_from_id(routing_data, fedai_id);
-	if (!session)
+	mutex_lock(&routing_data_lock);
+	if (!routing_data) {
+		mutex_unlock(&routing_data_lock);
 		return;
+	}
+
+	mutex_lock(&routing_data->lock);
+	session = get_session_from_id(routing_data, fedai_id);
+	if (!session) {
+		mutex_unlock(&routing_data->lock);
+		mutex_unlock(&routing_data_lock);
+		return;
+	}
 
 	for_each_set_bit(idx, &session->copp_map, MAX_COPPS_PER_PORT) {
 		if (session->copps[idx]) {
@@ -494,6 +510,8 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 
 	session->fedai_id = -1;
 	session->copp_map = 0;
+	mutex_unlock(&routing_data->lock);
+	mutex_unlock(&routing_data_lock);
 }
 EXPORT_SYMBOL_GPL(q6routing_stream_close);
 
@@ -1222,23 +1240,37 @@ static const struct snd_soc_component_driver msm_soc_routing_component = {
 static int q6pcm_routing_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct msm_routing_data *data;
+	int ret;
 
-	routing_data = devm_kzalloc_obj(dev, *routing_data);
-	if (!routing_data)
+	data = devm_kzalloc_obj(dev, *data);
+	if (!data)
 		return -ENOMEM;
 
-	routing_data->dev = dev;
+	data->dev = dev;
+	mutex_init(&data->lock);
+	dev_set_drvdata(dev, data);
 
-	mutex_init(&routing_data->lock);
-	dev_set_drvdata(dev, routing_data);
+	mutex_lock(&routing_data_lock);
+	routing_data = data;
+	mutex_unlock(&routing_data_lock);
 
-	return devm_snd_soc_register_component(dev, &msm_soc_routing_component,
-					  NULL, 0);
+	ret = devm_snd_soc_register_component(dev, &msm_soc_routing_component,
+					      NULL, 0);
+	if (ret) {
+		mutex_lock(&routing_data_lock);
+		routing_data = NULL;
+		mutex_unlock(&routing_data_lock);
+	}
+
+	return ret;
 }
 
 static void q6pcm_routing_remove(struct platform_device *pdev)
 {
+	mutex_lock(&routing_data_lock);
 	routing_data = NULL;
+	mutex_unlock(&routing_data_lock);
 }
 
 #ifdef CONFIG_OF
