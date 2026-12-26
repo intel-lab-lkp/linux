@@ -5220,6 +5220,17 @@ static int ext4_check_large_folio(struct super_block *sb)
 {
 	const char *err_str = NULL;
 
+	/*
+	 * The fsverity core requires the Merkle tree pages to be order 0 to
+	 * use the per-page PG_checked flag, but for bs > ps the page cache
+	 * can only hold large folios.
+	 */
+	if (ext4_has_feature_verity(sb) && sb->s_blocksize > PAGE_SIZE) {
+		ext4_msg(sb, KERN_ERR, "bs(%lu) > ps(%lu) unsupported for verity",
+			 sb->s_blocksize, PAGE_SIZE);
+		return -EINVAL;
+	}
+
 	if (ext4_has_feature_encrypt(sb))
 		err_str = "encrypt";
 
