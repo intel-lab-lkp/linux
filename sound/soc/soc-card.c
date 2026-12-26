@@ -937,8 +937,15 @@ static void snd_soc_remove_device_links(struct snd_soc_card *card)
 void snd_soc_card_unbind(struct snd_soc_card *card, bool reuse)
 {
 	if (snd_soc_card_is_instantiated(card)) {
-		WRITE_ONCE(card->bind_complete, false);
-		card->instantiated = false;
+		/* Exclude new resume requests before draining the previous bind. */
+		scoped_guard(mutex, &card->pm_unbind_mutex) {
+			guard(mutex)(&card->jack_pm_mutex);
+			WRITE_ONCE(card->bind_complete, false);
+			card->instantiated = false;
+		}
+#ifdef CONFIG_PM_SLEEP
+		flush_work(&card->deferred_resume_work);
+#endif
 
 		snd_soc_remove_device_links(card);
 
@@ -959,6 +966,7 @@ static int snd_soc_card_bind(struct snd_soc_card *card)
 	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(card);
 	int ret;
 
+	guard(mutex)(&card->pm_unbind_mutex);
 	snd_soc_card_mutex_lock_root(card);
 	snd_soc_card_fill_dummy_dai(card);
 
@@ -1325,7 +1333,6 @@ int snd_soc_register_card(struct snd_soc_card *card)
 	if (!card->dapm)
 		return -ENOMEM;
 
-	dev_set_drvdata(card->dev, card);
 
 	INIT_LIST_HEAD(&card->widget_list_head);
 	INIT_LIST_HEAD(&card->path_list_head);
@@ -1342,6 +1349,8 @@ int snd_soc_register_card(struct snd_soc_card *card)
 	mutex_init(&card->dapm_mutex);
 	mutex_init(&card->pcm_mutex);
 	mutex_init(&card->jack_pm_mutex);
+	mutex_init(&card->pm_unbind_mutex);
+	dev_set_drvdata(card->dev, card);
 	INIT_LIST_HEAD(&card->jack_detectors);
 
 	guard(mutex)(&client_mutex);

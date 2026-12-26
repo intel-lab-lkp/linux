@@ -968,6 +968,10 @@ struct snd_soc_card {
 
 	/* Serialize opt-in jack reports with the D0 boundary. */
 	struct mutex jack_pm_mutex;
+	/* Serialize bind, PM entry and unbind. Resume work only needs jack_pm_mutex. */
+	struct mutex pm_unbind_mutex;
+	/* Optional, fallible preparation before suspend or hibernation poweroff. */
+	int (*quiesce)(struct snd_soc_card *card);
 	struct list_head jack_detectors;
 
 	int (*probe)(struct snd_soc_card *card);

@@ -449,17 +449,27 @@ int snd_soc_suspend(struct device *dev)
 	struct snd_soc_card *card = dev_get_drvdata(dev);
 	struct snd_soc_component *component;
 	struct snd_soc_pcm_runtime *rtd;
-	int i;
+	int i, ret;
 
-	/* If the card is not initialized yet there is nothing to do */
-	if (!snd_soc_card_is_instantiated(card))
+	if (!card)
+		return 0;
+
+	guard(mutex)(&card->pm_unbind_mutex);
+	if (!snd_soc_card_is_bound(card))
 		return 0;
 
 	/*
 	 * Due to the resume being scheduled into a workqueue we could
 	 * suspend before that's finished - wait for it to complete.
 	 */
-	snd_power_wait(card->snd_card);
+	ret = snd_power_wait(card->snd_card);
+	if (ret)
+		return ret;
+	if (card->quiesce) {
+		ret = card->quiesce(card);
+		if (ret)
+			return ret;
+	}
 
 	/* we're going to block userspace touching us until resume completes */
 	scoped_guard(mutex, &card->jack_pm_mutex)
@@ -548,8 +558,11 @@ int snd_soc_resume(struct device *dev)
 	struct snd_soc_card *card = dev_get_drvdata(dev);
 	struct snd_soc_component *component;
 
-	/* If the card is not initialized yet there is nothing to do */
-	if (!snd_soc_card_is_instantiated(card))
+	if (!card)
+		return 0;
+
+	guard(mutex)(&card->pm_unbind_mutex);
+	if (!snd_soc_card_is_bound(card))
 		return 0;
 
 	/* activate pins from sleep state */
@@ -1088,8 +1101,13 @@ int snd_soc_poweroff(struct device *dev)
 {
 	struct snd_soc_card *card = dev_get_drvdata(dev);
 	struct snd_soc_component *component;
+	int ret;
 
-	if (!snd_soc_card_is_instantiated(card))
+	if (!card)
+		return 0;
+
+	guard(mutex)(&card->pm_unbind_mutex);
+	if (!snd_soc_card_is_bound(card))
 		return 0;
 
 #ifdef CONFIG_PM_SLEEP
@@ -1099,6 +1117,13 @@ int snd_soc_poweroff(struct device *dev)
 	 * The card may already be suspended, so do not wait for D0.
 	 */
 	flush_work(&card->deferred_resume_work);
+#endif
+	if (card->quiesce) {
+		ret = card->quiesce(card);
+		if (ret)
+			return ret;
+	}
+#ifdef CONFIG_PM_SLEEP
 	scoped_guard(mutex, &card->jack_pm_mutex)
 		snd_power_change_state(card->snd_card, SNDRV_CTL_POWER_D3hot);
 #endif
