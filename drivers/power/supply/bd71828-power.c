@@ -562,7 +562,8 @@ static int bd71828_battery_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		ret = bd71828_get_vbat(pwr, &tmp);
-		val->intval = tmp;
+		if (!ret)
+			val->intval = tmp;
 		break;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
