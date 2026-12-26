@@ -68,6 +68,16 @@
 #define MERKLE_START_ALIGN			65536
 
 /*
+ * The fsverity core requires the Merkle tree pages to be order 0 (it uses the
+ * per-page PG_checked flag), but for bs > ps the page cache of the inode can
+ * only hold large folios.
+ */
+static bool btrfs_verity_supported(const struct btrfs_fs_info *fs_info)
+{
+	return fs_info->sectorsize <= PAGE_SIZE;
+}
+
+/*
  * Compute the logical file offset where we cache the Merkle tree.
  *
  * @inode:  inode of the verity file
@@ -608,6 +618,9 @@ static int btrfs_begin_enable_verity(struct file *filp)
 	if (IS_ENCRYPTED(&inode->vfs_inode))
 		return -EOPNOTSUPP;
 
+	if (!btrfs_verity_supported(inode->root->fs_info))
+		return -EOPNOTSUPP;
+
 	if (test_bit(BTRFS_INODE_VERITY_IN_PROGRESS, &inode->runtime_flags))
 		return -EBUSY;
 
@@ -690,6 +703,9 @@ int btrfs_get_verity_descriptor(struct inode *inode, void *buf, size_t buf_size)
 	u64 true_size;
 	int ret = 0;
 	struct btrfs_verity_descriptor_item item;
+
+	if (!btrfs_verity_supported(inode_to_fs_info(inode)))
+		return -EOPNOTSUPP;
 
 	memset(&item, 0, sizeof(item));
 	ret = read_key_bytes(BTRFS_I(inode), BTRFS_VERITY_DESC_ITEM_KEY, 0,
