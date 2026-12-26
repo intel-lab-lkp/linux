@@ -12445,6 +12445,7 @@ HYNIX HI1337 SENSOR DRIVER
 M:	Nizat Mikayilli <nacht@dxdmail.cc>
 S:	Maintained
 F:	Documentation/devicetree/bindings/media/i2c/hynix,hi1337.yaml
+F:	drivers/media/i2c/hi1337.c
 
 HYNIX HI556 SENSOR DRIVER
 M:	Sakari Ailus <sakari.ailus@linux.intel.com>
