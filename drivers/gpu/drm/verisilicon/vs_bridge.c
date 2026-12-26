@@ -319,7 +319,7 @@ struct vs_bridge *vs_bridge_init(struct drm_device *drm_dev,
 				       bridge_funcs);
 	if (IS_ERR(bridge)) {
 		drm_bridge_put(next);
-		return ERR_PTR(PTR_ERR(bridge));
+		return ERR_CAST(bridge);
 	}
 
 	bridge->crtc = crtc;
