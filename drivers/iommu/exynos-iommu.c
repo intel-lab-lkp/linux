@@ -1493,6 +1493,8 @@ static int exynos_iommu_of_xlate(struct device *dev,
 	struct platform_device *sysmmu = of_find_device_by_node(spec->np);
 	struct exynos_iommu_owner *owner = dev_iommu_priv_get(dev);
 	struct sysmmu_drvdata *data, *entry;
+	unsigned long flags;
+	bool new_owner = false;
 
 	if (!sysmmu)
 		return -ENODEV;
@@ -1502,6 +1504,15 @@ static int exynos_iommu_of_xlate(struct device *dev,
 	if (!data)
 		return -ENODEV;
 
+	spin_lock_irqsave(&data->lock, flags);
+	if (data->master && data->master != dev) {
+		dev_err(dev, "SYSMMU %s already owned by %s\n",
+			dev_name(data->sysmmu), dev_name(data->master));
+		spin_unlock_irqrestore(&data->lock, flags);
+		return -EBUSY;
+	}
+	spin_unlock_irqrestore(&data->lock, flags);
+
 	if (!owner) {
 		owner = kzalloc_obj(*owner);
 		if (!owner)
@@ -1510,14 +1521,29 @@ static int exynos_iommu_of_xlate(struct device *dev,
 		INIT_LIST_HEAD(&owner->controllers);
 		owner->domain = &exynos_identity_domain;
 		dev_iommu_priv_set(dev, owner);
+		new_owner = true;
 	}
 
 	list_for_each_entry(entry, &owner->controllers, owner_node)
 		if (entry == data)
 			return 0;
 
-	list_add_tail(&data->owner_node, &owner->controllers);
+	spin_lock_irqsave(&data->lock, flags);
+	if (data->master && data->master != dev) {
+		dev_err(dev, "SYSMMU %s already owned by %s\n",
+			dev_name(data->sysmmu), dev_name(data->master));
+		spin_unlock_irqrestore(&data->lock, flags);
+		if (new_owner) {
+			dev_iommu_priv_set(dev, NULL);
+			kfree(owner);
+		}
+		return -EBUSY;
+	}
 	data->master = dev;
+	if (!list_empty(&data->owner_node))
+		list_del_init(&data->owner_node);
+	list_add_tail(&data->owner_node, &owner->controllers);
+	spin_unlock_irqrestore(&data->lock, flags);
 
 	return 0;
 }
