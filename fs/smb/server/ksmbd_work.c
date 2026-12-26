@@ -21,6 +21,19 @@ static struct workqueue_struct *ksmbd_break_wq;
 static struct workqueue_struct *ksmbd_unbound_wq;
 static struct workqueue_struct *ksmbd_req_wq;
 
+int ksmbd_work_status(const struct ksmbd_work *work)
+{
+	if (!work)
+		return 0;
+	if (READ_ONCE(work->state) != KSMBD_WORK_ACTIVE)
+		return -ECANCELED;
+	if (!ksmbd_server_running() || ksmbd_conn_exiting(work->conn) ||
+	    ksmbd_conn_releasing(work->conn) ||
+	    ksmbd_conn_need_reconnect(work->conn))
+		return -ESHUTDOWN;
+	return 0;
+}
+
 static int ksmbd_reserve_iov(struct ksmbd_work *work, int need_iov_cnt)
 {
 	struct kvec *new;

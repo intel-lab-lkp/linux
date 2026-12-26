@@ -5641,11 +5641,6 @@ resolve_path:
 			goto err_out1;
 	}
 
-	if (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) {
-		smb_break_all_levII_oplock_for_delete(work, fp);
-		ksmbd_fd_set_delete_on_close(fp, file_info);
-	}
-
 	if (need_truncate) {
 		rc = smb2_create_truncate(&fp->filp->f_path);
 		if (rc)
@@ -5680,14 +5675,18 @@ resolve_path:
 			 * stream and would otherwise pre-allocate storage on
 			 * the base file's data instead.
 			 */
-			if (!ksmbd_stream_fd(fp)) {
+			if (alloc_size && !ksmbd_stream_fd(fp)) {
 				smb_break_all_levII_oplock(work, fp, 1);
 				err = vfs_fallocate(fp->filp, FALLOC_FL_KEEP_SIZE, 0,
 						    alloc_size);
-				if (err < 0)
-					ksmbd_debug(SMB,
-						    "vfs_fallocate is failed : %d\n",
-						    err);
+				if (err == -EDQUOT || err == -ENOSPC) {
+					rc = err;
+					goto err_out1;
+				}
+				if (err) {
+					alloc_size = 0;
+					fp->allocation_size_set = false;
+				}
 			}
 		}
 
@@ -6048,6 +6047,10 @@ err_out2:
 		if (!rc)
 			rc = ksmbd_iov_pin_rsp(work, (void *)rsp, iov_len);
 	}
+	if (!rc && req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) {
+		smb_break_all_levII_oplock_for_delete(work, fp);
+		ksmbd_fd_set_delete_on_close(fp, file_info);
+	}
 	if (rc) {
 		if (rc == -EINVAL)
 			rsp->hdr.Status = STATUS_INVALID_PARAMETER;
@@ -6077,6 +6080,10 @@ err_out2:
 			rsp->hdr.Status = STATUS_OBJECT_NAME_COLLISION;
 		else if (rc == -EMFILE)
 			rsp->hdr.Status = STATUS_INSUFFICIENT_RESOURCES;
+		else if (rc == -ENOSPC)
+			rsp->hdr.Status = STATUS_DISK_FULL;
+		else if (rc == -EDQUOT)
+			rsp->hdr.Status = STATUS_QUOTA_EXCEEDED;
 		else if (rc == -EINPROGRESS)
 			rsp->hdr.Status = STATUS_FILE_NOT_AVAILABLE;
 		else if (rc == -EAGAIN)
@@ -6085,6 +6092,8 @@ err_out2:
 			rsp->hdr.Status = STATUS_UNEXPECTED_IO_ERROR;
 
 		if (fp && !dh_info.replay) {
+			if (created)
+				ksmbd_vfs_unlink(fp->filp);
 			if (work->request_open == fp) {
 				ksmbd_close_fd(work, fp->volatile_id);
 				smb2_complete_request_open(work);
@@ -9470,7 +9479,7 @@ static int set_end_of_file_info(struct ksmbd_work *work, struct ksmbd_file *fp,
 		rc = ksmbd_vfs_truncate(work, fp, newsize);
 		if (rc) {
 			ksmbd_debug(SMB, "truncate failed!, err %d\n", rc);
-			if (rc != -EAGAIN)
+			if (rc != -EAGAIN && rc != -EDQUOT)
 				rc = -EBADF;
 			return rc;
 		}
@@ -9817,6 +9826,8 @@ err_out:
 		rsp->hdr.Status = STATUS_INFO_LENGTH_MISMATCH;
 	else if (rc == -ENOSPC || rc == -EFBIG || rc == -E2BIG)
 		rsp->hdr.Status = STATUS_DISK_FULL;
+	else if (rc == -EDQUOT)
+		rsp->hdr.Status = STATUS_QUOTA_EXCEEDED;
 	else if (rc == -ENOMEM)
 		rsp->hdr.Status = STATUS_INSUFFICIENT_RESOURCES;
 	else if (rc == -ESHARE)
@@ -10956,6 +10967,8 @@ out:
 
 	if (err == -EAGAIN && !chseq_err)
 		rsp->hdr.Status = STATUS_FILE_LOCK_CONFLICT;
+	else if (err == -EDQUOT)
+		rsp->hdr.Status = STATUS_QUOTA_EXCEEDED;
 	else if (err == -ENOSPC || err == -EFBIG)
 		rsp->hdr.Status = STATUS_DISK_FULL;
 	else if (err == -ENOENT)
@@ -11732,6 +11745,7 @@ static int fsctl_copychunk(struct ksmbd_work *work,
 			   unsigned long long persistent_id,
 			   struct smb2_ioctl_rsp *rsp)
 {
+	const struct cred *saved_cred;
 	struct copychunk_ioctl_rsp *ci_rsp;
 	struct ksmbd_file *src_fp = NULL, *dst_fp = NULL;
 	struct srv_copychunk *chunks;
@@ -11823,11 +11837,13 @@ static int fsctl_copychunk(struct ksmbd_work *work,
 		goto out;
 	}
 
+	saved_cred = override_creds(dst_fp->filp->f_cred);
 	ret = ksmbd_vfs_copy_file_ranges(work, src_fp, dst_fp,
 					 chunks, chunk_count,
 					 &chunk_count_written,
 					 &chunk_size_written,
 					 &total_size_written);
+	revert_creds(saved_cred);
 	if (ret < 0) {
 		if (ret == -EACCES)
 			rsp->hdr.Status = STATUS_ACCESS_DENIED;
@@ -11837,6 +11853,12 @@ static int fsctl_copychunk(struct ksmbd_work *work,
 			rsp->hdr.Status = STATUS_INVALID_HANDLE;
 		else if (ret == -EFBIG || ret == -ENOSPC)
 			rsp->hdr.Status = STATUS_DISK_FULL;
+		else if (ret == -ECANCELED)
+			rsp->hdr.Status = STATUS_CANCELLED;
+		else if (ret == -ESHUTDOWN)
+			rsp->hdr.Status = STATUS_CONNECTION_DISCONNECTED;
+		else if (ret == -EDQUOT)
+			rsp->hdr.Status = STATUS_QUOTA_EXCEEDED;
 		else if (ret == -EINVAL)
 			rsp->hdr.Status = STATUS_INVALID_PARAMETER;
 		else if (ret == -EISDIR)
@@ -12799,7 +12821,7 @@ int smb2_ioctl(struct ksmbd_work *work)
 	{
 		struct ksmbd_file *fp_in, *fp_out = NULL;
 		struct duplicate_extents_to_file *dup_ext;
-		loff_t src_off, dst_off, length, cloned;
+		loff_t src_off, dst_off, length;
 
 		if (in_buf_len < sizeof(struct duplicate_extents_to_file)) {
 			ret = -EINVAL;
@@ -12867,18 +12889,32 @@ int smb2_ioctl(struct ksmbd_work *work)
 			goto dup_ext_out;
 		}
 
-		cloned = vfs_clone_file_range(fp_in->filp, src_off,
-					      fp_out->filp, dst_off, length, 0);
-		if (cloned != length) {
-			cloned = vfs_copy_file_range(fp_in->filp, src_off,
-						     fp_out->filp, dst_off,
-						     length, 0);
-			if (cloned != length) {
-				if (cloned < 0)
-					ret = cloned;
-				else
-					ret = -EINVAL;
+		if (!length)
+			goto dup_ext_out;
+		scoped_with_creds(fp_out->filp->f_cred) {
+			unsigned int copied;
+			loff_t done;
+
+			done = vfs_clone_file_range(fp_in->filp, src_off,
+						    fp_out->filp, dst_off, length, 0);
+			if (done < 0 && done != -EOPNOTSUPP &&
+			    done != -EXDEV && done != -EINVAL) {
+				ret = done;
+				goto dup_ext_out;
 			}
+			if (done < 0)
+				done = 0;
+
+			/* Bound the physical copy, not the filesystem clone. */
+			if (length - done > ksmbd_server_side_copy_max_total_size()) {
+				ret = -EOPNOTSUPP;
+				goto dup_ext_out;
+			}
+			if (done < length)
+				ret = ksmbd_vfs_copy_range(work, fp_in->filp, src_off + done,
+							   fp_out->filp, dst_off + done,
+							   length - done, 0,
+							   &copied);
 		}
 
 dup_ext_out:
@@ -12907,7 +12943,18 @@ out:
 	else if (ret == -EOPNOTSUPP)
 		rsp->hdr.Status = STATUS_NOT_SUPPORTED;
 	else if (ret == -ENOSPC)
-		rsp->hdr.Status = STATUS_BUFFER_TOO_SMALL;
+		rsp->hdr.Status = cnt_code == FSCTL_DUPLICATE_EXTENTS_TO_FILE ?
+			STATUS_DISK_FULL : STATUS_BUFFER_TOO_SMALL;
+	else if (ret == -EROFS && cnt_code == FSCTL_DUPLICATE_EXTENTS_TO_FILE)
+		rsp->hdr.Status = STATUS_MEDIA_WRITE_PROTECTED;
+	else if (ret == -EIO && cnt_code == FSCTL_DUPLICATE_EXTENTS_TO_FILE)
+		rsp->hdr.Status = STATUS_IO_DEVICE_ERROR;
+	else if (ret == -ECANCELED)
+		rsp->hdr.Status = STATUS_CANCELLED;
+	else if (ret == -ESHUTDOWN)
+		rsp->hdr.Status = STATUS_CONNECTION_DISCONNECTED;
+	else if (ret == -EDQUOT)
+		rsp->hdr.Status = STATUS_QUOTA_EXCEEDED;
 	else if (!chseq_err && (ret < 0 || rsp->hdr.Status == 0))
 		rsp->hdr.Status = STATUS_INVALID_PARAMETER;
 

@@ -94,6 +94,9 @@ int ksmbd_vfs_rename(struct ksmbd_work *work, struct ksmbd_file *old_fp,
 int ksmbd_vfs_check_rename_share(const struct path *old_path);
 int ksmbd_vfs_truncate(struct ksmbd_work *work,
 		       struct ksmbd_file *fp, loff_t size);
+int ksmbd_vfs_copy_range(struct ksmbd_work *work, struct file *src, loff_t src_off,
+			 struct file *dst, loff_t dst_off, unsigned int len,
+			 unsigned int flags, unsigned int *written);
 struct srv_copychunk;
 int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
 			       struct ksmbd_file *src_fp,
