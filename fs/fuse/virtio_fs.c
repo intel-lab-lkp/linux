@@ -1393,7 +1393,6 @@ static unsigned int sg_init_fuse_folios(struct scatterlist *sg,
 	unsigned int this_len;
 
 	for (i = 0; i < num_folios && total_len; i++) {
-		sg_init_table(&sg[i], 1);
 		this_len =  min(folio_descs[i].length, total_len);
 		sg_set_folio(&sg[i], folios[i], this_len, folio_descs[i].offset);
 		total_len -= this_len;
@@ -1417,7 +1416,7 @@ static unsigned int sg_init_fuse_args(struct scatterlist *sg,
 
 	len = fuse_len_args(numargs - argpages, args);
 	if (len)
-		sg_init_one(&sg[total_sgs++], argbuf, len);
+		sg_set_buf(&sg[total_sgs++], argbuf, len);
 
 	if (argpages)
 		total_sgs += sg_init_fuse_folios(&sg[total_sgs],
@@ -1440,28 +1439,25 @@ static int virtio_fs_enqueue_req(struct virtio_fs_vq *fsvq,
 				 struct fuse_req *req, bool in_flight,
 				 gfp_t gfp)
 {
-	/* requests need at least 4 elements */
-	struct scatterlist *stack_sgs[6];
-	struct scatterlist stack_sg[ARRAY_SIZE(stack_sgs)];
-	struct scatterlist **sgs = stack_sgs;
+	struct scatterlist *sgs[2];
+	struct scatterlist stack_sg[6];
 	struct scatterlist *sg = stack_sg;
 	struct virtqueue *vq;
 	struct fuse_args *args = req->args;
 	unsigned int argbuf_used = 0;
-	unsigned int out_sgs = 0;
-	unsigned int in_sgs = 0;
+	unsigned int out_nents = 0;
+	unsigned int in_nents = 0;
 	unsigned int total_sgs;
-	unsigned int i, hash;
+	unsigned int hash;
 	int ret;
 	bool notify;
 	struct fuse_pqueue *fpq;
 
 	/* Does the sglist fit on the stack? */
 	total_sgs = sg_count_fuse_req(req);
-	if (total_sgs > ARRAY_SIZE(stack_sgs)) {
-		sgs = kmalloc_objs(sgs[0], total_sgs, gfp);
+	if (total_sgs > ARRAY_SIZE(stack_sg)) {
 		sg = kmalloc_objs(sg[0], total_sgs, gfp);
-		if (!sgs || !sg) {
+		if (!sg) {
 			ret = -ENOMEM;
 			goto out;
 		}
@@ -1472,27 +1468,31 @@ static int virtio_fs_enqueue_req(struct virtio_fs_vq *fsvq,
 	if (ret < 0)
 		goto out;
 
+	/* Use one terminated scatterlist per direction. */
+	sg_init_table(sg, total_sgs);
+	sgs[0] = sg;
+
 	/* Request elements */
-	sg_init_one(&sg[out_sgs++], &req->in.h, sizeof(req->in.h));
-	out_sgs += sg_init_fuse_args(&sg[out_sgs], req,
-				     (struct fuse_arg *)args->in_args,
-				     args->in_numargs, args->in_pages,
-				     req->argbuf, &argbuf_used);
+	sg_set_buf(&sg[out_nents++], &req->in.h, sizeof(req->in.h));
+	out_nents += sg_init_fuse_args(&sg[out_nents], req,
+				       (struct fuse_arg *)args->in_args,
+				       args->in_numargs, args->in_pages,
+				       req->argbuf, &argbuf_used);
+	sg_mark_end(&sg[out_nents - 1]);
 
 	/* Reply elements */
 	if (test_bit(FR_ISREPLY, &req->flags)) {
-		sg_init_one(&sg[out_sgs + in_sgs++],
-			    &req->out.h, sizeof(req->out.h));
-		in_sgs += sg_init_fuse_args(&sg[out_sgs + in_sgs], req,
-					    args->out_args, args->out_numargs,
-					    args->out_pages,
-					    req->argbuf + argbuf_used, NULL);
+		sgs[1] = &sg[out_nents];
+		sg_set_buf(&sg[out_nents + in_nents++],
+			   &req->out.h, sizeof(req->out.h));
+		in_nents += sg_init_fuse_args(&sg[out_nents + in_nents], req,
+					      args->out_args, args->out_numargs,
+					      args->out_pages,
+					      req->argbuf + argbuf_used, NULL);
+		sg_mark_end(&sg[out_nents + in_nents - 1]);
 	}
 
-	WARN_ON(out_sgs + in_sgs != total_sgs);
-
-	for (i = 0; i < total_sgs; i++)
-		sgs[i] = &sg[i];
+	WARN_ON(out_nents + in_nents != total_sgs);
 
 	spin_lock(&fsvq->lock);
 
@@ -1503,7 +1503,7 @@ static int virtio_fs_enqueue_req(struct virtio_fs_vq *fsvq,
 	}
 
 	vq = fsvq->vq;
-	ret = virtqueue_add_sgs(vq, sgs, out_sgs, in_sgs, req, GFP_ATOMIC);
+	ret = virtqueue_add_sgs(vq, sgs, 1, !!in_nents, req, GFP_ATOMIC);
 	if (ret < 0) {
 		if (ret == -ENOSPC) {
 			/*
@@ -1548,10 +1548,8 @@ out:
 		kfree(req->argbuf);
 		req->argbuf = NULL;
 	}
-	if (sgs != stack_sgs) {
-		kfree(sgs);
+	if (sg != stack_sg)
 		kfree(sg);
-	}
 
 	return ret;
 }
