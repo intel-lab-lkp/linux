@@ -454,7 +454,7 @@ void snd_soc_component_resume(struct snd_soc_component *component)
 		ret = component->driver->resume(component);
 		soc_component_ret(component, ret);
 	}
-	component->suspended = 0;
+	snd_soc_component_mark_resumed(component);
 }
 
 int snd_soc_component_is_suspended(struct snd_soc_component *component)

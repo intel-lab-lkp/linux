@@ -552,6 +552,11 @@ int snd_soc_resume(struct device *dev)
 	if (!snd_soc_card_is_instantiated(card))
 		return 0;
 
+	/* Pair with unbind before accessing the component list. */
+	guard(mutex)(&card->jack_pm_mutex);
+	if (!snd_soc_card_is_instantiated(card))
+		return 0;
+
 	/* activate pins from sleep state */
 	for_each_card_components(card, component)
 		if (snd_soc_component_active(component))
