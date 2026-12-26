@@ -166,8 +166,12 @@ static int rt5677_spi_prepare(
 			snd_soc_component_get_drvdata(rt5677_component);
 	struct rt5677_dsp *rt5677_dsp =
 			snd_soc_component_get_drvdata(component);
+	int ret;
 
-	rt5677->set_dsp_vad(rt5677_component, true);
+	ret = rt5677->set_dsp_vad(rt5677_component, true);
+	if (ret)
+		return ret;
+
 	rt5677_dsp->dma_offset = 0;
 	rt5677_dsp->avail_bytes = 0;
 	return 0;
