@@ -584,8 +584,8 @@ static unsigned long ractl_max_pages(struct readahead_control *ractl,
 	return max_pages;
 }
 
-void page_cache_sync_ra(struct readahead_control *ractl,
-		unsigned long req_count)
+void page_cache_sync_ra_order(struct readahead_control *ractl,
+			      unsigned long req_count, unsigned int order)
 {
 	pgoff_t index = readahead_index(ractl);
 	bool do_forced_ra = ractl->file && (ractl->file->f_mode & FMODE_RANDOM);
@@ -625,6 +625,8 @@ void page_cache_sync_ra(struct readahead_control *ractl,
 		ra->size = get_init_ra_size(req_count, max_pages);
 		ra->async_size = ra->size > req_count ? ra->size - req_count :
 							ra->size >> 1;
+		/* Avoid costly allocations until we see sequential access. */
+		ra->order = min(order, PAGE_ALLOC_COSTLY_ORDER);
 		goto readit;
 	}
 
@@ -653,10 +655,16 @@ void page_cache_sync_ra(struct readahead_control *ractl,
 	ra->start = index;
 	ra->size = min(contig_count + req_count, max_pages);
 	ra->async_size = 1;
-readit:
 	ra->order = 0;
+readit:
 	ractl->_index = ra->start;
 	page_cache_ra_order(ractl, ra);
+}
+
+void page_cache_sync_ra(struct readahead_control *ractl,
+			unsigned long req_count)
+{
+	page_cache_sync_ra_order(ractl, req_count, 0);
 }
 EXPORT_SYMBOL_GPL(page_cache_sync_ra);
 

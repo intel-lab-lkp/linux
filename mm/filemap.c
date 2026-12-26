@@ -2761,7 +2761,8 @@ retry:
 			flags = memalloc_noio_save();
 		if (iocb->ki_flags & IOCB_DONTCACHE)
 			ractl.dropbehind = 1;
-		page_cache_sync_ra(&ractl, last_index - index);
+		page_cache_sync_ra_order(&ractl, last_index - index,
+					 filemap_get_order(count));
 		if (iocb->ki_flags & IOCB_NOWAIT)
 			memalloc_noio_restore(flags);
 		filemap_get_read_batch(mapping, index, last_index - 1, fbatch);
