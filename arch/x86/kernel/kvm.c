@@ -384,6 +384,17 @@ static notrace __maybe_unused void kvm_guest_apic_eoi_write(void)
 	apic_native_eoi();
 }
 
+static bool kvm_guest_owns_apic(void)
+{
+	return cc_platform_has(CC_ATTR_SNP_ALTERNATE_INJECTION);
+}
+
+static bool pv_eoi_supported(void)
+{
+	return kvm_para_has_feature(KVM_FEATURE_PV_EOI) &&
+	       !kvm_guest_owns_apic();
+}
+
 static void kvm_guest_cpu_init(void)
 {
 	if (kvm_para_has_feature(KVM_FEATURE_ASYNC_PF_INT) && kvmapf) {
@@ -404,7 +415,7 @@ static void kvm_guest_cpu_init(void)
 		pr_debug("setup async PF for cpu %d\n", smp_processor_id());
 	}
 
-	if (kvm_para_has_feature(KVM_FEATURE_PV_EOI)) {
+	if (pv_eoi_supported()) {
 		unsigned long pa;
 
 		/* Size alignment is implied but just to make it explicit. */
@@ -486,7 +497,7 @@ static void __init sev_map_percpu_data(void)
 static void kvm_guest_cpu_offline(bool shutdown)
 {
 	kvm_disable_steal_time();
-	if (kvm_para_has_feature(KVM_FEATURE_PV_EOI))
+	if (pv_eoi_supported())
 		wrmsrq(MSR_KVM_PV_EOI_EN, 0);
 	if (kvm_para_has_feature(KVM_FEATURE_MIGRATION_CONTROL))
 		wrmsrq(MSR_KVM_MIGRATION_CONTROL, 0);
@@ -522,7 +533,8 @@ static bool pv_tlb_flush_supported(void)
 static bool pv_ipi_supported(void)
 {
 	return (kvm_para_has_feature(KVM_FEATURE_PV_SEND_IPI) &&
-	       (num_possible_cpus() != 1));
+	       (num_possible_cpus() != 1)) &&
+	       !kvm_guest_owns_apic();
 }
 
 static bool pv_sched_yield_supported(void)
@@ -871,7 +883,7 @@ static void __init kvm_guest_init(void)
 #endif
 	}
 
-	if (kvm_para_has_feature(KVM_FEATURE_PV_EOI))
+	if (pv_eoi_supported())
 		apic_update_callback(eoi, kvm_guest_apic_eoi_write);
 
 	if (kvm_para_has_feature(KVM_FEATURE_ASYNC_PF_INT) && kvmapf) {
