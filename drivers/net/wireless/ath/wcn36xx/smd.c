@@ -1494,6 +1494,13 @@ static int wcn36xx_smd_config_sta_v0(struct wcn36xx *wcn,
 	return wcn36xx_smd_send_and_wait(wcn, msg.header.len);
 }
 
+static bool wcn36xx_uses_v0_sta_bss(struct wcn36xx *wcn)
+{
+	return wcn36xx_is_fw_version(wcn, 1, 2, 2, 24) ||
+	       (wcn->rf_id == RF_IRIS_WCN3660 &&
+		wcn36xx_is_fw_version(wcn, 0, 1, 1, 0));
+}
+
 int wcn36xx_smd_config_sta(struct wcn36xx *wcn, struct ieee80211_vif *vif,
 			   struct ieee80211_sta *sta)
 {
@@ -1501,10 +1508,10 @@ int wcn36xx_smd_config_sta(struct wcn36xx *wcn, struct ieee80211_vif *vif,
 
 	mutex_lock(&wcn->hal_mutex);
 
-	if (!wcn36xx_is_fw_version(wcn, 1, 2, 2, 24))
-		ret = wcn36xx_smd_config_sta_v1(wcn, vif, sta);
-	else
+	if (wcn36xx_uses_v0_sta_bss(wcn))
 		ret = wcn36xx_smd_config_sta_v0(wcn, vif, sta);
+	else
+		ret = wcn36xx_smd_config_sta_v1(wcn, vif, sta);
 
 	if (ret) {
 		wcn36xx_err("Sending hal_config_sta failed\n");
@@ -1828,10 +1835,10 @@ int wcn36xx_smd_config_bss(struct wcn36xx *wcn, struct ieee80211_vif *vif,
 
 	mutex_lock(&wcn->hal_mutex);
 
-	if (!wcn36xx_is_fw_version(wcn, 1, 2, 2, 24))
-		ret = wcn36xx_smd_config_bss_v1(wcn, vif, sta, bssid, update);
-	else
+	if (wcn36xx_uses_v0_sta_bss(wcn))
 		ret = wcn36xx_smd_config_bss_v0(wcn, vif, sta, bssid, update);
+	else
+		ret = wcn36xx_smd_config_bss_v1(wcn, vif, sta, bssid, update);
 
 	if (ret) {
 		wcn36xx_err("Sending hal_config_bss failed\n");
