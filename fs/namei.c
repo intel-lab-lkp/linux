@@ -4397,13 +4397,18 @@ static int may_open(const struct mnt_idmap *idmap, const struct path *path,
 	return 0;
 }
 
-static int handle_truncate(const struct mnt_idmap *idmap, struct file *filp)
+static int handle_truncate(const struct mnt_idmap *idmap, struct file *filp,
+			   bool write_access_held)
 {
 	const struct path *path = &filp->f_path;
 	struct inode *inode = path->dentry->d_inode;
-	int error = get_write_access(inode);
-	if (error)
-		return error;
+	int error = 0;
+
+	if (!write_access_held) {
+		error = get_write_access(inode);
+		if (error)
+			return error;
+	}
 
 	error = security_file_truncate(filp);
 	if (!error) {
@@ -4411,7 +4416,8 @@ static int handle_truncate(const struct mnt_idmap *idmap, struct file *filp)
 				    ATTR_MTIME|ATTR_CTIME|ATTR_OPEN,
 				    filp);
 	}
-	put_write_access(inode);
+	if (!write_access_held)
+		put_write_access(inode);
 	return error;
 }
 
@@ -4923,6 +4929,7 @@ static int do_open(struct nameidata *nd,
 	int open_flag = op->open_flag;
 	bool do_truncate;
 	int acc_mode;
+	struct inode *trunc_inode = NULL;
 	int error;
 
 	if (!(file->f_mode & (FMODE_OPENED | FMODE_CREATED))) {
@@ -4969,15 +4976,28 @@ static int do_open(struct nameidata *nd,
 		do_truncate = true;
 	}
 	error = may_open(idmap, &nd->path, acc_mode, open_flag);
+	if (!error && do_truncate && !(file->f_mode & FMODE_WRITE)) {
+		struct inode *inode = d_inode(nd->path.dentry);
+
+		error = get_write_access(inode);
+		if (!error) {
+			ihold(inode);
+			trunc_inode = inode;
+		}
+	}
 	if (!error && !(file->f_mode & FMODE_OPENED))
 		error = vfs_open_consume(&nd->path, file);
 	if (!error)
 		error = security_file_post_open(file, op->acc_mode);
 	if (!error && do_truncate)
-		error = handle_truncate(idmap, file);
+		error = handle_truncate(idmap, file, trunc_inode);
 	if (unlikely(error > 0)) {
 		WARN_ON(1);
 		error = -EINVAL;
+	}
+	if (trunc_inode) {
+		put_write_access(trunc_inode);
+		iput(trunc_inode);
 	}
 	if (do_truncate) {
 		mnt_drop_write(mnt);

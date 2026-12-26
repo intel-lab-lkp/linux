@@ -945,6 +945,7 @@ static int do_dentry_open(struct file *f,
 {
 	static const struct file_operations empty_fops = {};
 	struct inode *inode = f->f_path.dentry->d_inode;
+	unsigned int lease_mode;
 	int error;
 
 	f->f_inode = inode;
@@ -998,7 +999,11 @@ static int do_dentry_open(struct file *f,
 	if (unlikely(error))
 		goto cleanup_all;
 
-	error = break_lease(file_inode(f), f->f_flags);
+	lease_mode = f->f_flags;
+	if (S_ISREG(inode->i_mode) && (lease_mode & O_TRUNC))
+		lease_mode = (lease_mode & ~O_ACCMODE) | O_WRONLY;
+	/* O_TRUNC modifies the file even for a read-only open. */
+	error = break_lease(file_inode(f), lease_mode);
 	if (unlikely(error))
 		goto cleanup_all;
 
