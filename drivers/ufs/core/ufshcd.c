@@ -16,6 +16,7 @@
 #include <linux/bitfield.h>
 #include <linux/blk-pm.h>
 #include <linux/blkdev.h>
+#include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/hex.h>
@@ -2604,10 +2605,12 @@ ufshcd_dispatch_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
 {
 	lockdep_assert_held(&hba->uic_cmd_mutex);
 
-	WARN_ON(hba->active_uic_cmd);
 	WARN_ON_ONCE(uic_cmd->argument2 & MASK_UIC_COMMAND_RESULT);
 
-	hba->active_uic_cmd = uic_cmd;
+	scoped_guard(spinlock_irqsave, &hba->host->host_lock) {
+		WARN_ON(hba->active_uic_cmd);
+		hba->active_uic_cmd = uic_cmd;
+	}
 
 	/* Write Args */
 	ufshcd_writel(hba, uic_cmd->argument1, REG_UIC_COMMAND_ARG_1);
