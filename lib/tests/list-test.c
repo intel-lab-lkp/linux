@@ -558,6 +558,21 @@ static void list_test_list_entry(struct kunit *test)
 				struct list_test_struct, list));
 }
 
+static void list_test_list_entry_safe(struct kunit *test)
+{
+	struct list_test_struct item, *entry;
+	struct list_head *nodes[] = { &item.list, NULL };
+	int i = 0;
+
+	entry = list_entry_safe(nodes[i++], struct list_test_struct, list);
+	KUNIT_EXPECT_PTR_EQ(test, entry, &item);
+	KUNIT_ASSERT_EQ(test, i, 1);
+
+	entry = list_entry_safe(nodes[i++], struct list_test_struct, list);
+	KUNIT_EXPECT_NULL(test, entry);
+	KUNIT_EXPECT_EQ(test, i, 2);
+}
+
 static void list_test_list_entry_is_head(struct kunit *test)
 {
 	struct list_test_struct test_struct1, test_struct2, test_struct3;
@@ -793,6 +808,7 @@ static struct kunit_case list_test_cases[] = {
 	KUNIT_CASE(list_test_list_splice_init),
 	KUNIT_CASE(list_test_list_splice_tail_init),
 	KUNIT_CASE(list_test_list_entry),
+	KUNIT_CASE(list_test_list_entry_safe),
 	KUNIT_CASE(list_test_list_entry_is_head),
 	KUNIT_CASE(list_test_list_first_entry),
 	KUNIT_CASE(list_test_list_last_entry),

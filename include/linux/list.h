@@ -648,6 +648,19 @@ static inline void list_splice_tail_init(struct list_head *list,
 	container_of(ptr, type, member)
 
 /**
+ * list_entry_safe - get the struct for a possibly NULL entry
+ * @ptr:	the &struct list_head pointer or NULL.
+ * @type:	the type of the struct this is embedded in.
+ * @member:	the name of the list_head within the struct.
+ *
+ * Return: NULL if @ptr is NULL, otherwise the result of list_entry().
+ */
+#define list_entry_safe(ptr, type, member) ({ \
+	auto __list_ptr = (ptr); \
+	__list_ptr ? list_entry(__list_ptr, type, member) : NULL; \
+})
+
+/**
  * list_first_entry - get the first element from a list
  * @ptr:	the list head to take the element from.
  * @type:	the type of the struct this is embedded in.
