@@ -1579,6 +1579,29 @@ TEST(close_range_bitmap_corruption)
 	EXPECT_EQ(0, WEXITSTATUS(status));
 }
 
+TEST(fcntl_dupfd_query_closed)
+{
+	int fd, copy, ret;
+
+	fd = open(".", O_RDONLY | O_DIRECTORY);
+	ASSERT_GE(fd, 0);
+	copy = dup(fd);
+	ASSERT_GE(copy, 0);
+
+	ret = fcntl(fd, F_DUPFD_QUERY, copy);
+	if (ret < 0 && errno == EINVAL)
+		SKIP(return, "F_DUPFD_QUERY is not supported");
+	ASSERT_EQ(1, ret);
+	ASSERT_EQ(0, close(copy));
+
+	/* A closed descriptor is an error in either argument position. */
+	ASSERT_EQ(-1, fcntl(fd, F_DUPFD_QUERY, copy));
+	EXPECT_EQ(EBADF, errno);
+	ASSERT_EQ(-1, fcntl(copy, F_DUPFD_QUERY, fd));
+	EXPECT_EQ(EBADF, errno);
+	close(fd);
+}
+
 TEST(fcntl_created)
 {
 	for (int i = 0; i < 101; i++) {
