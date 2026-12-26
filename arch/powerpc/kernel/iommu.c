@@ -551,7 +551,7 @@ int ppc_iommu_map_sg(struct device *dev, struct iommu_table *tbl,
 			 * - allocated dma_addr isn't contiguous to previous allocation
 			 */
 			if (novmerge || (dma_addr != dma_next) ||
-			    (outs->dma_length + s->length > max_seg_size)) {
+			    ((unsigned long)outs->dma_length + s->length > max_seg_size)) {
 				/* Can't merge: create a new segment */
 				segstart = s;
 				outcount++;
