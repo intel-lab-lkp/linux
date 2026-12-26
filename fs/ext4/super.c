@@ -5220,6 +5220,12 @@ static int ext4_check_large_folio(struct super_block *sb)
 {
 	const char *err_str = NULL;
 
+	if (ext4_has_feature_verity(sb) && sb->s_blocksize > PAGE_SIZE) {
+		ext4_msg(sb, KERN_ERR, "bs(%lu) > ps(%lu) unsupported for verity",
+			 sb->s_blocksize, PAGE_SIZE);
+		return -EINVAL;
+	}
+
 	if (ext4_has_feature_encrypt(sb))
 		err_str = "encrypt";
 

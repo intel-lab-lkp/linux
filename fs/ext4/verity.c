@@ -83,6 +83,15 @@ static int ext4_begin_enable_verity(struct file *filp)
 	if (IS_DAX(inode) || ext4_test_inode_flag(inode, EXT4_INODE_DAX))
 		return -EINVAL;
 
+	/*
+	 * Verity is not supported when the block size is larger than the page
+	 * size.  This is rejected at mount time by ext4_check_large_folio(),
+	 * and this check here is for the case when the 'verity' feature is
+	 * enabled on a mounted filesystem.
+	 */
+	if (inode->i_sb->s_blocksize > PAGE_SIZE)
+		return -EOPNOTSUPP;
+
 	if (ext4_verity_in_progress(inode))
 		return -EBUSY;
 
