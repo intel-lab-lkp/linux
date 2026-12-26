@@ -411,6 +411,8 @@ int ttm_tt_populate(struct ttm_device *bdev,
 			ttm_tt_unpopulate(bdev, ttm);
 			return ret;
 		}
+		/* The copy from swap went through the CPU cache. */
+		ttm_pool_flush_highmem(ttm);
 	}
 
 	return 0;

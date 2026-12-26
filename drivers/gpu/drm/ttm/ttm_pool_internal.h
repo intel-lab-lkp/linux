@@ -30,4 +30,7 @@ static inline unsigned int ttm_pool_beneficial_order(struct ttm_pool *pool)
  */
 bool ttm_backup_fault_inject_folio(void);
 
+/* Implemented in ttm_pool.c, also used by ttm_tt.c after swapin. */
+void ttm_pool_flush_highmem(struct ttm_tt *tt);
+
 #endif
