@@ -500,7 +500,7 @@ static int rockchip_pcie_pme_turn_off(struct dw_pcie_rp *pp)
 	if (ret)
 		dev_err(dev, "Failed to get ready to enter L23 message\n");
 
-	return ret;
+	return 0;
 }
 
 static const struct dw_pcie_host_ops rockchip_pcie_host_ops = {
