@@ -247,8 +247,8 @@ static int rtl9300_i2c_read(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
 	u32 vals[4] = {};
 	int i, ret;
 
-	if (len > 16)
-		return -EIO;
+	if (WARN_ON_ONCE(len > sizeof(vals)))
+		return -EINVAL;
 
 	ret = regmap_bulk_read(i2c->regmap, i2c->rd_reg, vals, ARRAY_SIZE(vals));
 	if (ret)
@@ -267,8 +267,8 @@ static int rtl9300_i2c_write(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
 	u32 vals[4] = {};
 	int i;
 
-	if (len > 16)
-		return -EIO;
+	if (WARN_ON_ONCE(len > sizeof(vals)))
+		return -EINVAL;
 
 	for (i = 0; i < len; i++) {
 		unsigned int shift = (i % 4) * 8;
