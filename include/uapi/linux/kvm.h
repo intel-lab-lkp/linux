@@ -1005,6 +1005,7 @@ struct kvm_enable_cap {
 #define KVM_CAP_ARM_PMU_V3_STRICT 251
 #define KVM_CAP_GUEST_MEMFD_MEMORY_ATTRIBUTES 252
 #define KVM_CAP_IOEVENTFD_POST_WRITE 253
+#define KVM_CAP_ARM_HDBSS_BUFFER_SIZE 254
 
 struct kvm_irq_routing_irqchip {
 	__u32 irqchip;

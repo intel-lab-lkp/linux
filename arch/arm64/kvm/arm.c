@@ -19,6 +19,7 @@
 #include <linux/kvm.h>
 #include <linux/kvm_irqfd.h>
 #include <linux/irqbypass.h>
+#include <linux/log2.h>
 #include <linux/sched/stat.h>
 #include <linux/psci.h>
 #include <trace/events/kvm.h>
@@ -130,6 +131,17 @@ bool is_kvm_arm_initialised(void)
 	return kvm_arm_initialised;
 }
 
+static bool kvm_any_vcpu_hdbss_buffer(struct kvm *kvm)
+{
+	struct kvm_vcpu *vcpu;
+	unsigned long i;
+
+	kvm_for_each_vcpu(i, vcpu, kvm)
+		if (READ_ONCE(vcpu->arch.hdbss.hdbss_pg))
+			return true;
+	return false;
+}
+
 int kvm_vm_ioctl_enable_cap(struct kvm *kvm,
 			    struct kvm_enable_cap *cap)
 {
@@ -200,6 +212,37 @@ int kvm_vm_ioctl_enable_cap(struct kvm *kvm,
 		r = 0;
 		set_bit(KVM_ARCH_FLAG_EXIT_SEA, &kvm->arch.flags);
 		break;
+	case KVM_CAP_ARM_HDBSS_BUFFER_SIZE: {
+		u64 size = cap->args[0];
+
+		if (!system_supports_hdbss())
+			break;
+		if (kvm->dirty_ring_size)
+			break;
+		if (size < KVM_ARM_HDBSS_MIN_SIZE ||
+		    size > KVM_ARM_HDBSS_MAX_SIZE)
+			break;
+		if (!is_power_of_2(size))
+			break;
+
+		/*
+		 * kvm->lock guards the size, config_lock serializes
+		 * against the HDBSS arm and VCPU_INIT paths.
+		 */
+		mutex_lock(&kvm->lock);
+		mutex_lock(&kvm->arch.config_lock);
+		if (size != kvm->arch.hdbss_buffer_size &&
+		    kvm_any_vcpu_hdbss_buffer(kvm)) {
+			/* HDBSS is on, or a disable is still freeing. */
+			r = -EBUSY;
+		} else {
+			kvm->arch.hdbss_buffer_size = size;
+			r = 0;
+		}
+		mutex_unlock(&kvm->arch.config_lock);
+		mutex_unlock(&kvm->lock);
+		break;
+	}
 	default:
 		break;
 	}
@@ -517,6 +560,14 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 			r = kvm->arch.mmu.split_page_chunk_size;
 		else
 			r = KVM_ARM_EAGER_SPLIT_CHUNK_SIZE_DEFAULT;
+		break;
+	case KVM_CAP_ARM_HDBSS_BUFFER_SIZE:
+		if (kvm)
+			r = kvm->arch.hdbss_buffer_size;
+		else if (system_supports_hdbss())
+			r = KVM_ARM_HDBSS_MAX_SIZE;
+		else
+			r = 0;
 		break;
 	case KVM_CAP_ARM_SUPPORTED_BLOCK_SIZES:
 		r = kvm_supported_block_sizes();
