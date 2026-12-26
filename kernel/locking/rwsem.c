@@ -324,7 +324,7 @@ void __init_rwsem(struct rw_semaphore *sem, const char *name,
 	atomic_long_set(&sem->count, RWSEM_UNLOCKED_VALUE);
 	atomic_long_set(&sem->owner, 0L);
 	scoped_guard (raw_spinlock_init, &sem->wait_lock) {
-		sem->first_waiter = NULL;
+		INIT_CLIST_HEAD(&sem->wait_list);
 	}
 #ifdef CONFIG_RWSEM_SPIN_ON_OWNER
 	osq_lock_init(&sem->osq);
@@ -344,6 +344,12 @@ struct rwsem_waiter {
 	unsigned long timeout;
 	bool handoff_set;
 };
+
+static inline struct rwsem_waiter *rwsem_first_waiter(struct rw_semaphore *sem)
+	__must_hold(&sem->wait_lock)
+{
+	return clist_first_entry(&sem->wait_list, struct rwsem_waiter, list);
+}
 
 enum rwsem_wake_type {
 	RWSEM_WAKE_ANY,		/* Wake whatever's at head of wait list */
@@ -366,24 +372,6 @@ enum rwsem_wake_type {
  */
 #define MAX_READERS_WAKEUP	0x100
 
-static inline
-bool __rwsem_del_waiter(struct rw_semaphore *sem, struct rwsem_waiter *waiter)
-	__must_hold(&sem->wait_lock)
-{
-	if (list_empty(&waiter->list)) {
-		sem->first_waiter = NULL;
-		return false;
-	}
-
-	if (sem->first_waiter == waiter) {
-		sem->first_waiter = list_first_entry(&waiter->list,
-						     struct rwsem_waiter, list);
-	}
-	list_del(&waiter->list);
-
-	return true;
-}
-
 /*
  * Remove a waiter from the wait_list and clear flags.
  *
@@ -396,22 +384,11 @@ static inline bool
 rwsem_del_waiter(struct rw_semaphore *sem, struct rwsem_waiter *waiter)
 {
 	lockdep_assert_held(&sem->wait_lock);
-	if (__rwsem_del_waiter(sem, waiter))
+	clist_del(&waiter->list, &sem->wait_list);
+	if (!clist_empty(&sem->wait_list))
 		return true;
 	atomic_long_andnot(RWSEM_FLAG_HANDOFF | RWSEM_FLAG_WAITERS, &sem->count);
 	return false;
-}
-
-static inline
-struct rwsem_waiter *next_waiter(const struct rw_semaphore *sem,
-				 const struct rwsem_waiter *waiter)
-	__must_hold(&sem->wait_lock)
-{
-	struct rwsem_waiter *next = list_first_entry(&waiter->list,
-						     struct rwsem_waiter, list);
-	if (next == sem->first_waiter)
-		return NULL;
-	return next;
 }
 
 /*
@@ -442,7 +419,7 @@ static void rwsem_mark_wake(struct rw_semaphore *sem,
 	 * Take a peek at the queue head waiter such that we can determine
 	 * the wakeup(s) to perform.
 	 */
-	waiter = sem->first_waiter;
+	waiter = rwsem_first_waiter(sem);
 
 	if (waiter->type == RWSEM_WAITING_FOR_WRITE) {
 		if (wake_type == RWSEM_WAKE_ANY) {
@@ -528,14 +505,13 @@ static void rwsem_mark_wake(struct rw_semaphore *sem,
 	 */
 	INIT_LIST_HEAD(&wlist);
 	do {
-		next = next_waiter(sem, waiter);
+		next = clist_next_entry(waiter, &sem->wait_list, list);
 		if (waiter->type == RWSEM_WAITING_FOR_WRITE)
 			continue;
 
 		woken++;
-		list_move_tail(&waiter->list, &wlist);
-		if (sem->first_waiter == waiter)
-			sem->first_waiter = next;
+		clist_del(&waiter->list, &sem->wait_list);
+		list_add_tail(&waiter->list, &wlist);
 
 		/*
 		 * Limit # of readers that can be woken up per wakeup call.
@@ -548,9 +524,9 @@ static void rwsem_mark_wake(struct rw_semaphore *sem,
 	lockevent_cond_inc(rwsem_wake_reader, woken);
 
 	oldcount = atomic_long_read(&sem->count);
-	if (!sem->first_waiter) {
+	if (clist_empty(&sem->wait_list)) {
 		/*
-		 * Combined with list_move_tail() above, this implies
+		 * Combined with clist_del() above, this implies
 		 * rwsem_del_waiter().
 		 */
 		adjustment -= RWSEM_FLAG_WAITERS;
@@ -601,7 +577,7 @@ rwsem_del_wake_waiter(struct rw_semaphore *sem, struct rwsem_waiter *waiter,
 		      struct wake_q_head *wake_q)
 		      __releases(&sem->wait_lock)
 {
-	bool first = sem->first_waiter == waiter;
+	bool first = clist_is_first(&waiter->list, &sem->wait_list);
 
 	wake_q_init(wake_q);
 
@@ -628,7 +604,7 @@ static inline bool rwsem_try_write_lock(struct rw_semaphore *sem,
 					struct rwsem_waiter *waiter)
 	__must_hold(&sem->wait_lock)
 {
-	struct rwsem_waiter *first = sem->first_waiter;
+	struct rwsem_waiter *first = rwsem_first_waiter(sem);
 	long count, new;
 
 	lockdep_assert_held(&sem->wait_lock);
@@ -664,7 +640,7 @@ static inline bool rwsem_try_write_lock(struct rw_semaphore *sem,
 			new |= RWSEM_WRITER_LOCKED;
 			new &= ~RWSEM_FLAG_HANDOFF;
 
-			if (list_empty(&first->list))
+			if (clist_is_singular(&sem->wait_list))
 				new &= ~RWSEM_FLAG_WAITERS;
 		}
 	} while (!atomic_long_try_cmpxchg_acquire(&sem->count, &count, new));
@@ -684,7 +660,7 @@ static inline bool rwsem_try_write_lock(struct rw_semaphore *sem,
 	 * Have rwsem_try_write_lock() fully imply rwsem_del_waiter() on
 	 * success.
 	 */
-	__rwsem_del_waiter(sem, waiter);
+	clist_del(&waiter->list, &sem->wait_list);
 
 	rwsem_set_owner(sem);
 	return true;
@@ -1038,7 +1014,7 @@ rwsem_down_read_slowpath(struct rw_semaphore *sem, long count, unsigned int stat
 
 		if ((rcnt == 1) && (count & RWSEM_FLAG_WAITERS)) {
 			raw_spin_lock_irq(&sem->wait_lock);
-			first = sem->first_waiter;
+			first = rwsem_first_waiter(sem);
 			/*
 			 * If a reader last held this lock, let a queued writer
 			 * take precedence to avoid writer starvation.
@@ -1069,8 +1045,7 @@ queue_locked:
 	waiter.timeout = jiffies + RWSEM_WAIT_TIMEOUT;
 	waiter.handoff_set = false;
 
-	first = sem->first_waiter;
-	if (!first) {
+	if (clist_empty(&sem->wait_list)) {
 		/*
 		 * In case the wait queue is empty and the lock isn't owned
 		 * by a writer, this reader can exit the slowpath and return
@@ -1086,11 +1061,8 @@ queue_locked:
 			return sem;
 		}
 		adjustment += RWSEM_FLAG_WAITERS;
-		INIT_LIST_HEAD(&waiter.list);
-		sem->first_waiter = &waiter;
-	} else {
-		list_add_tail(&waiter.list, &first->list);
 	}
+	clist_add_tail(&waiter.list, &sem->wait_list);
 
 	/* we're now waiting on the lock, but no longer actively locking */
 	count = atomic_long_add_return(adjustment, &sem->count);
@@ -1148,7 +1120,7 @@ out_nolock:
 static struct rw_semaphore __sched *
 rwsem_down_write_slowpath(struct rw_semaphore *sem, int state)
 {
-	struct rwsem_waiter waiter, *first;
+	struct rwsem_waiter waiter;
 	DEFINE_WAKE_Q(wake_q);
 
 	/* do optimistic spinning and steal lock if possible */
@@ -1168,9 +1140,8 @@ rwsem_down_write_slowpath(struct rw_semaphore *sem, int state)
 
 	raw_spin_lock_irq(&sem->wait_lock);
 
-	first = sem->first_waiter;
-	if (first) {
-		list_add_tail(&waiter.list, &first->list);
+	clist_add_tail(&waiter.list, &sem->wait_list);
+	if (!clist_is_first(&waiter.list, &sem->wait_list)) {
 		rwsem_cond_wake_waiter(sem, atomic_long_read(&sem->count),
 				       &wake_q);
 		if (!wake_q_empty(&wake_q)) {
@@ -1183,8 +1154,6 @@ rwsem_down_write_slowpath(struct rw_semaphore *sem, int state)
 			raw_spin_lock_irq(&sem->wait_lock);
 		}
 	} else {
-		INIT_LIST_HEAD(&waiter.list);
-		sem->first_waiter = &waiter;
 		atomic_long_or(RWSEM_FLAG_WAITERS, &sem->count);
 	}
 
@@ -1258,7 +1227,7 @@ static struct rw_semaphore *rwsem_wake(struct rw_semaphore *sem)
 
 	raw_spin_lock_irqsave(&sem->wait_lock, flags);
 
-	if (sem->first_waiter)
+	if (!clist_empty(&sem->wait_list))
 		rwsem_mark_wake(sem, RWSEM_WAKE_ANY, &wake_q);
 
 	raw_spin_unlock_irqrestore(&sem->wait_lock, flags);
@@ -1279,7 +1248,7 @@ static struct rw_semaphore *rwsem_downgrade_wake(struct rw_semaphore *sem)
 
 	raw_spin_lock_irqsave(&sem->wait_lock, flags);
 
-	if (sem->first_waiter)
+	if (!clist_empty(&sem->wait_list))
 		rwsem_mark_wake(sem, RWSEM_WAKE_READ_OWNED, &wake_q);
 
 	raw_spin_unlock_irqrestore(&sem->wait_lock, flags);
