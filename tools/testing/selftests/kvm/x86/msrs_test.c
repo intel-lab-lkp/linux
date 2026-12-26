@@ -57,6 +57,12 @@ static const u64 canonical_val = 0x123456789000ull;
  */
 static const u64 u64_val = 0xaaaa5555aaaa5555ull;
 
+/*
+ * Note, clear bits 11:0, as otherwise a write to {S,U}_CET would be rejected
+ * due to reserved bits being set instead of the value being non-canonical.
+ */
+static const u64 cet_noncanonical_val = NONCANONICAL & GENMASK_ULL(63, 12);
+
 #define MSR_TEST_CANONICAL(msr, feat)					\
 	__MSR_TEST(msr, #msr, canonical_val, NONCANONICAL, 0, feat)
 
@@ -315,6 +321,41 @@ static void host_test_msr(struct kvm_vcpu *vcpu, u64 guest_val)
 		    reset_val, msr, val);
 }
 
+static void host_test_reserved_val(struct kvm_vcpu *vcpu)
+{
+	bool is_supported = kvm_cpu_has(msrs[idx].feature) ||
+			    kvm_cpu_has(msrs[idx].feature2);
+	u64 rsvd_val = msrs[idx].rsvd_val;
+	u32 msr = msrs[idx].index;
+	u64 want, val;
+	int r;
+
+	/* Skip the checks if ignore_msrs is enabled, same as in the guest. */
+	if (!rsvd_val || ignore_unsupported_msrs)
+		return;
+
+	/* KVM lets the host change the read-only bits of MISC_ENABLE. */
+	if (msr == MSR_IA32_MISC_ENABLE)
+		return;
+
+	r = _vcpu_set_msr(vcpu, msr, rsvd_val);
+
+	want = fixup_rdmsr_val(msr, rsvd_val);
+	if (!is_supported || rsvd_val == want) {
+		TEST_ASSERT(!r, "Expected failure on set_msr(0x%x, 0x%lx)",
+			    msr, rsvd_val);
+		return;
+	}
+
+	/* The value is truncated, not rejected, e.g. TSC_AUX on AMD. */
+	TEST_ASSERT(r == 1, "Unexpected failure on set_msr(0x%x, 0x%lx)",
+		    msr, rsvd_val);
+	val = vcpu_get_msr(vcpu, msr);
+	TEST_ASSERT(val == want, "Wanted 0x%lx from get_msr(0x%x), got 0x%lx",
+		    want, msr, val);
+	vcpu_set_msr(vcpu, msr, msrs[idx].reset_val);
+}
+
 static void do_vcpu_run(struct kvm_vcpu *vcpu)
 {
 	struct ucall uc;
@@ -388,6 +429,8 @@ static void test_msrs(void)
 		MSR_TEST2(MSR_IA32_S_CET, CET_ENDBR_EN, CET_RESERVED, IBT, SHSTK),
 		MSR_TEST2(MSR_IA32_U_CET, CET_SHSTK_EN, CET_RESERVED, SHSTK, IBT),
 		MSR_TEST2(MSR_IA32_U_CET, CET_ENDBR_EN, CET_RESERVED, IBT, SHSTK),
+		MSR_TEST2(MSR_IA32_S_CET, CET_ENDBR_EN, cet_noncanonical_val, IBT, SHSTK),
+		MSR_TEST2(MSR_IA32_U_CET, CET_ENDBR_EN, cet_noncanonical_val, IBT, SHSTK),
 		MSR_TEST_CANONICAL(MSR_IA32_PL0_SSP, SHSTK),
 		MSR_TEST(MSR_IA32_PL0_SSP, canonical_val, canonical_val | 1, SHSTK),
 		MSR_TEST_CANONICAL(MSR_IA32_PL1_SSP, SHSTK),
@@ -471,6 +514,9 @@ static void test_msrs(void)
 
 		vcpus_run(vcpus, NR_VCPUS);
 		vcpus_run(vcpus, NR_VCPUS);
+
+		for (i = 0; i < NR_VCPUS; i++)
+			host_test_reserved_val(vcpus[i]);
 	}
 
 	kvm_vm_free(vm);
