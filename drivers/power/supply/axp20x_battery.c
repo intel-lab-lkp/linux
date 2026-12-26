@@ -100,6 +100,7 @@ struct axp_data {
 	unsigned int	ccc_mask;
 	bool		has_fg_valid;
 	const struct	power_supply_desc *bat_ps_desc;
+	int	(*get_ccc)(struct axp20x_batt_ps *batt, int *val);
 	int	(*get_max_voltage)(struct axp20x_batt_ps *batt, int *val);
 	int	(*set_max_voltage)(struct axp20x_batt_ps *batt, int val);
 	int	(*cfg_iio_chan)(struct platform_device *pdev,
@@ -1032,6 +1033,7 @@ static const struct axp_data axp209_data = {
 	.set_max_voltage = axp20x_battery_set_max_voltage,
 	.cfg_iio_chan = axp209_bat_cfg_iio_channels,
 	.set_bat_info = axp209_set_battery_info,
+	.get_ccc = axp20x_get_constant_charge_current,
 };
 
 static const struct axp_data axp221_data = {
@@ -1045,6 +1047,7 @@ static const struct axp_data axp221_data = {
 	.set_max_voltage = axp22x_battery_set_max_voltage,
 	.cfg_iio_chan = axp209_bat_cfg_iio_channels,
 	.set_bat_info = axp209_set_battery_info,
+	.get_ccc = axp20x_get_constant_charge_current,
 };
 
 static const struct axp_data axp717_data = {
@@ -1057,6 +1060,7 @@ static const struct axp_data axp717_data = {
 	.set_max_voltage = axp717_battery_set_max_voltage,
 	.cfg_iio_chan = axp717_bat_cfg_iio_channels,
 	.set_bat_info = axp717_set_battery_info,
+	.get_ccc = axp717_get_constant_charge_current,
 };
 
 static const struct axp_data axp813_data = {
@@ -1070,6 +1074,7 @@ static const struct axp_data axp813_data = {
 	.set_max_voltage = axp20x_battery_set_max_voltage,
 	.cfg_iio_chan = axp209_bat_cfg_iio_channels,
 	.set_bat_info = axp209_set_battery_info,
+	.get_ccc = axp20x_get_constant_charge_current,
 };
 
 static const struct of_device_id axp20x_battery_ps_id[] = {
@@ -1133,7 +1138,7 @@ static int axp20x_power_probe(struct platform_device *pdev)
 	 * Update max CCC to a valid value if battery info is present or set it
 	 * to current register value by default.
 	 */
-	axp20x_get_constant_charge_current(axp20x_batt, &axp20x_batt->max_ccc);
+	axp20x_batt->data->get_ccc(axp20x_batt, &axp20x_batt->max_ccc);
 
 	return 0;
 }
