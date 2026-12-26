@@ -1570,9 +1570,12 @@ static enum fw_upload_err pd692x0_fw_prepare(struct fw_upload *fwl,
 	int ret;
 
 	priv->cancel_request = false;
-	last_fw_state = priv->fw_state;
 
+	/* A running op must end before programming starts */
+	mutex_lock(&priv->pcdev.lock);
+	last_fw_state = priv->fw_state;
 	priv->fw_state = PD692X0_FW_PREPARE;
+	mutex_unlock(&priv->pcdev.lock);
 
 	/* Enter program mode */
 	if (last_fw_state == PD692X0_FW_BROKEN) {
