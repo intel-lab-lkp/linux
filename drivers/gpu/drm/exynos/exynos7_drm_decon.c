@@ -68,6 +68,7 @@ struct decon_context {
 	struct clk			*eclk;
 	struct clk			*vclk;
 	void __iomem			*regs;
+	int				irq;
 	unsigned long			irq_flags;
 	bool				i80_if;
 	wait_queue_head_t		wait_vsync_queue;
@@ -732,11 +733,13 @@ static int decon_probe(struct platform_device *pdev)
 		goto err_iounmap;
 	}
 
-	ret =  platform_get_irq_byname(pdev, ctx->i80_if ? "lcd_sys" : "vsync");
+	ret = platform_get_irq_byname(pdev, ctx->i80_if ? "lcd_sys" : "vsync");
 	if (ret < 0)
 		goto err_iounmap;
 
-	ret = devm_request_irq(dev, ret, decon_irq_handler, 0, "drm_decon", ctx);
+	ctx->irq = ret;
+	ret = devm_request_irq(dev, ctx->irq, decon_irq_handler, 0,
+			       "drm_decon", ctx);
 	if (ret) {
 		dev_err(dev, "irq request failed.\n");
 		goto err_iounmap;
@@ -750,7 +753,7 @@ static int decon_probe(struct platform_device *pdev)
 	ctx->encoder = exynos_dpi_probe(dev);
 	if (IS_ERR(ctx->encoder)) {
 		ret = PTR_ERR(ctx->encoder);
-		goto err_iounmap;
+		goto err_free_irq;
 	}
 
 	pm_runtime_enable(dev);
@@ -764,6 +767,9 @@ static int decon_probe(struct platform_device *pdev)
 err_disable_pm_runtime:
 	pm_runtime_disable(dev);
 
+err_free_irq:
+	devm_free_irq(dev, ctx->irq, ctx);
+
 err_iounmap:
 	iounmap(ctx->regs);
 
@@ -774,11 +780,13 @@ static void decon_remove(struct platform_device *pdev)
 {
 	struct decon_context *ctx = dev_get_drvdata(&pdev->dev);
 
+	component_del(&pdev->dev, &decon_component_ops);
+
+	devm_free_irq(&pdev->dev, ctx->irq, ctx);
+
 	pm_runtime_disable(&pdev->dev);
 
 	iounmap(ctx->regs);
-
-	component_del(&pdev->dev, &decon_component_ops);
 }
 
 static int exynos7_decon_suspend(struct device *dev)
