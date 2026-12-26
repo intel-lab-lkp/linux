@@ -6,6 +6,7 @@
 #include <sched.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
@@ -468,34 +469,38 @@ TEST_F(idmapped_overlay, nfs_export_handles)
 	ASSERT_EQ(mknod(path, S_IFREG | 0644, 0), 0);
 	ASSERT_EQ(chown(path, ID_HOST + 7, ID_HOST + 7), 0);
 
-	/* nfs_export=on gives decodable overlay file handles. */
-	ovl = ovl_mount(self->base, true);
-	if (ovl < 0)
-		SKIP(return, "overlayfs nfs_export not supported");
-	ASSERT_EQ(ovl_idmap(ovl), 0);
-
-	/* Attach the idmapped mount so handles can be resolved against it. */
 	snprintf(mnt, sizeof(mnt), "%s/mnt", self->base);
 	ASSERT_EQ(mkdir(mnt, 0755), 0);
-	ASSERT_EQ(sys_move_mount(ovl, "", AT_FDCWD, mnt,
-				 MOVE_MOUNT_F_EMPTY_PATH), 0);
-
 	snprintf(path, sizeof(path), "%s/file", mnt);
-	fh->handle_bytes = MAX_HANDLE_SZ;
-	ASSERT_EQ(name_to_handle_at(AT_FDCWD, path, fh, &mount_id, 0), 0);
 
-	mfd = open(mnt, O_RDONLY | O_DIRECTORY);
-	ASSERT_GE(mfd, 0);
-	fd = open_by_handle_at(mfd, fh, O_RDONLY);
-	EXPECT_EQ(close(mfd), 0);
-	ASSERT_GE(fd, 0);
+	/* On the second mount, decode the handle without a cached alias. */
+	for (int i = 0; i < 2; i++) {
+		ovl = ovl_mount(self->base, true);
+		if (!i && ovl < 0)
+			SKIP(return, "overlayfs nfs_export not supported");
+		ASSERT_GE(ovl, 0);
+		ASSERT_EQ(ovl_idmap(ovl), 0);
+		ASSERT_EQ(sys_move_mount(ovl, "", AT_FDCWD, mnt,
+					 MOVE_MOUNT_F_EMPTY_PATH), 0);
+		ASSERT_EQ(close(ovl), 0);
 
-	ASSERT_EQ(fstat(fd, &st), 0);
-	EXPECT_EQ(st.st_uid, ID_NS + 7);
-	EXPECT_EQ(st.st_gid, ID_NS + 7);
+		if (!i) {
+			fh->handle_bytes = MAX_HANDLE_SZ;
+			ASSERT_EQ(name_to_handle_at(AT_FDCWD, path, fh,
+						    &mount_id, 0), 0);
+		}
 
-	EXPECT_EQ(close(fd), 0);
-	EXPECT_EQ(close(ovl), 0);
+		mfd = open(mnt, O_RDONLY | O_DIRECTORY);
+		ASSERT_GE(mfd, 0);
+		fd = open_by_handle_at(mfd, fh, O_RDONLY);
+		EXPECT_EQ(close(mfd), 0);
+		ASSERT_GE(fd, 0);
+		ASSERT_EQ(fstat(fd, &st), 0);
+		EXPECT_EQ(st.st_uid, ID_NS + 7);
+		EXPECT_EQ(st.st_gid, ID_NS + 7);
+		EXPECT_EQ(close(fd), 0);
+		ASSERT_EQ(umount(mnt), 0);
+	}
 }
 
 TEST_HARNESS_MAIN
