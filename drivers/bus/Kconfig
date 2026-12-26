@@ -247,6 +247,19 @@ config DA8XX_MSTPRI
 	  configuration. Allows to adjust the priorities of all master
 	  peripherals.
 
+config ALTERA_TIMEOUT_BRIDGE
+	tristate "Altera AXI Timeout Bridge bus"
+	depends on ARCH_INTEL_SOCFPGA || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	help
+	  Driver for the Altera AXI Timeout Bridge, an FPGA IP core that
+	  sits between an AXI host and peripherals in the FPGA fabric.
+	  When a peripheral does not respond in time, the bridge
+	  terminates the transaction with an error response and raises
+	  an interrupt. This driver populates the peripherals behind the
+	  bridge and reports the address of each timed-out transaction
+	  through sysfs.
+
 source "drivers/bus/fsl-mc/Kconfig"
 source "drivers/bus/mhi/Kconfig"
 
