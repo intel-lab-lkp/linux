@@ -23,6 +23,7 @@ struct modsig {
 	/* This digest will go in the 'd-modsig' field of the IMA template. */
 	const u8 *digest;
 	u32 digest_size;
+	struct ima_max_digest_data payload_hash;
 
 	/*
 	 * This is what will go to the measurement list if the template requires
@@ -98,8 +99,12 @@ int ima_read_modsig(enum ima_hooks func, const void *buf, loff_t buf_len,
  * calculates a separate one for signature verification.
  *
  * Digest export is best-effort; not all signatures expose a single digest.
+ * When no digest can be exported (-EINVAL), the detached payload is hashed
+ * with ima_hash_algo instead.  Every other error discards the modsig: the
+ * caller treats the file as unsigned.
  *
- * Return: true if the file data was supplied, false otherwise.
+ * Return: true if the file data was supplied and a digest is available,
+ * false otherwise.
  */
 bool ima_collect_modsig(struct modsig *modsig, const void *buf, loff_t size)
 {
@@ -118,6 +123,26 @@ bool ima_collect_modsig(struct modsig *modsig, const void *buf, loff_t size)
 	/* Ask the PKCS7 code to calculate the file hash. */
 	rc = pkcs7_get_digest(modsig->pkcs7_msg, &modsig->digest,
 			      &modsig->digest_size, &modsig->hash_algo);
+	if (!rc)
+		return true;
+	if (rc != -EINVAL)
+		return false;
+
+	/*
+	 * -EINVAL: no content digest exists by design -- ML-DSA without
+	 * authenticatedAttrs signs the data directly.  Hash the detached
+	 * payload with ima_hash_algo so the blacklist check still has a
+	 * digest to compare; fail closed if hashing itself fails.
+	 */
+	modsig->payload_hash.hdr.algo = ima_hash_algo;
+	modsig->payload_hash.hdr.length = hash_digest_size[ima_hash_algo];
+	if (ima_calc_buffer_hash(buf, size,
+				 container_of(&modsig->payload_hash.hdr,
+					      struct ima_digest_data, hdr)))
+		return false;
+	modsig->hash_algo = modsig->payload_hash.hdr.algo;
+	modsig->digest_size = modsig->payload_hash.hdr.length;
+	modsig->digest = modsig->payload_hash.digest;
 
 	return true;
 }

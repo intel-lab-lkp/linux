@@ -262,7 +262,8 @@ int ima_collect_measurement(struct ima_iint_cache *iint, struct file *file,
 	/*
 	 * Always collect the modsig, because IMA might have already collected
 	 * the file digest without collecting the modsig in a previous
-	 * measurement rule.
+	 * measurement rule.  A false return also covers digest-collection
+	 * failures, which discard the modsig.
 	 */
 	if (modsig && *modsig && !ima_collect_modsig(*modsig, buf, size)) {
 		ima_free_modsig(*modsig);
