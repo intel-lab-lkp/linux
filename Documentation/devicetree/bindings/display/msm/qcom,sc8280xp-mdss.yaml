@@ -31,6 +31,9 @@ properties:
       - const: ahb
       - const: core
 
+  resets:
+    maxItems: 1
+
 patternProperties:
   "^display-controller@[0-9a-f]+$":
     type: object
