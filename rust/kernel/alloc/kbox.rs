@@ -525,7 +525,14 @@ where
         Self: 'a;
 
     fn into_foreign(self) -> *mut c_void {
-        Box::into_raw(self).cast()
+        if core::mem::size_of::<T>() == 0 {
+            // Consume `self` without running the destructor or freeing; for ZSTs no memory is
+            // allocated and `FOREIGN_ALIGN` is a non-null dangling pointer well-aligned for `T`.
+            let _ = Box::into_raw(self);
+            Self::FOREIGN_ALIGN as *mut c_void
+        } else {
+            Box::into_raw(self).cast()
+        }
     }
 
     unsafe fn from_foreign(ptr: *mut c_void) -> Self {
@@ -566,7 +573,7 @@ where
 
     fn into_foreign(self) -> *mut c_void {
         // SAFETY: We are still treating the box as pinned.
-        Box::into_raw(unsafe { Pin::into_inner_unchecked(self) }).cast()
+        <Box<T, A> as ForeignOwnable>::into_foreign(unsafe { Pin::into_inner_unchecked(self) })
     }
 
     unsafe fn from_foreign(ptr: *mut c_void) -> Self {

@@ -70,17 +70,18 @@ struct ReallocFunc(
         u32,
         crate::ffi::c_int,
     ) -> *mut crate::ffi::c_void,
+    usize,
 );
 
 impl ReallocFunc {
     // INVARIANT: `krealloc_node_align` satisfies the type invariants.
-    const KREALLOC: Self = Self(bindings::krealloc_node_align);
+    const KREALLOC: Self = Self(bindings::krealloc_node_align, Kmalloc::MIN_ALIGN);
 
     // INVARIANT: `vrealloc_node_align` satisfies the type invariants.
-    const VREALLOC: Self = Self(bindings::vrealloc_node_align);
+    const VREALLOC: Self = Self(bindings::vrealloc_node_align, Vmalloc::MIN_ALIGN);
 
     // INVARIANT: `kvrealloc_node_align` satisfies the type invariants.
-    const KVREALLOC: Self = Self(bindings::kvrealloc_node_align);
+    const KVREALLOC: Self = Self(bindings::kvrealloc_node_align, KVmalloc::MIN_ALIGN);
 
     /// # Safety
     ///
@@ -126,7 +127,9 @@ impl ReallocFunc {
         };
 
         let ptr = if size == 0 {
-            crate::alloc::dangling_from_layout(layout)
+            let zst_layout =
+                Layout::from_size_align(0, layout.align().max(self.1)).unwrap_or(layout);
+            crate::alloc::dangling_from_layout(zst_layout)
         } else {
             NonNull::new(raw_ptr).ok_or(AllocError)?
         };
@@ -317,6 +320,31 @@ mod tests {
 
         let ta = TestAlign::<LargeAlignBlob, KVmalloc>::new()?;
         assert!(ta.is_aligned_to(8192));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_zst_foreign_align() -> Result {
+        use core::pin::Pin;
+        use kernel::types::ForeignOwnable;
+
+        fn check<T: ForeignOwnable>(value: T) {
+            let ptr = value.into_foreign();
+            assert_eq!(ptr as usize % T::FOREIGN_ALIGN, 0);
+            // SAFETY: `ptr` was just returned by `T::into_foreign()`.
+            unsafe { drop(T::from_foreign(ptr)) };
+        }
+
+        check(KBox::new((), GFP_KERNEL)?);
+        check(Pin::from(KBox::new((), GFP_KERNEL)?));
+        check(VBox::new((), GFP_KERNEL)?);
+        check(KVBox::new((), GFP_KERNEL)?);
+
+        // Also verify ZST boxes constructed with minimal alignment via `Box::from_raw`.
+        let dangling = NonNull::<()>::dangling().as_ptr();
+        // SAFETY: `dangling` is non-null and aligned for `()`.
+        check(unsafe { Box::<(), Kmalloc>::from_raw(dangling) });
 
         Ok(())
     }
