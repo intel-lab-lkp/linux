@@ -208,8 +208,10 @@ int exynos_dpi_bind(struct drm_device *dev, struct drm_encoder *encoder)
 	drm_encoder_helper_add(encoder, &exynos_dpi_encoder_helper_funcs);
 
 	ret = exynos_drm_set_possible_crtcs(encoder, EXYNOS_DISPLAY_TYPE_LCD);
-	if (ret < 0)
+	if (ret < 0) {
+		drm_encoder_cleanup(encoder);
 		return ret;
+	}
 
 	ret = exynos_dpi_create_connector(encoder);
 	if (ret) {
