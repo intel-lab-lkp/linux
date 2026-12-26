@@ -274,7 +274,7 @@ impl Data {
 /// use kernel::opp::{OPP, SearchType, Table};
 /// use kernel::sync::aref::ARef;
 ///
-/// fn find_opp(table: &Table, freq: Hertz) -> Result<ARef<OPP>> {
+/// fn find_opp(table: &Table, freq: Hertz) -> Result<ARef<OPP<'_>>> {
 ///     let opp = table.opp_from_freq(freq, Some(true), None, SearchType::Exact)?;
 ///
 ///     pr_info!("OPP frequency is: {:?}\n", opp.freq(None));
@@ -309,7 +309,7 @@ pub trait ConfigOps {
     fn config_clks(
         _dev: &Device,
         _table: &Table,
-        _opp: Option<&OPP>,
+        _opp: Option<&OPP<'_>>,
         _freq: Option<Hertz>,
         _scaling_down: bool,
     ) -> Result {
@@ -320,8 +320,8 @@ pub trait ConfigOps {
     #[inline]
     fn config_regulators(
         _dev: &Device,
-        _opp_old: &OPP,
-        _opp_new: &OPP,
+        _opp_old: &OPP<'_>,
+        _opp_new: &OPP<'_>,
         _data: *mut *mut bindings::regulator,
         _count: u32,
     ) -> Result {
@@ -544,7 +544,7 @@ impl<T: ConfigOps + Default> Config<T> {
             let opp = if opp.is_null() {
                 None
             } else {
-                // SAFETY: 'opp' is non-null and guaranteed by the C code to be valid.
+                // SAFETY: 'opp' is non-null. The C code guarantees that it and its table are valid.
                 Some(unsafe { OPP::from_raw_opp(opp)? })
             };
             // SAFETY: The OPP core passes either NULL (`dev_pm_opp_set_opp()`) or a pointer to
@@ -577,9 +577,10 @@ impl<T: ConfigOps + Default> Config<T> {
             let dev = unsafe { Device::get_device(dev) };
             T::config_regulators(
                 &dev,
-                // SAFETY: 'old_opp' is guaranteed by the C code to be valid.
+                // SAFETY: 'old_opp' and its table are guaranteed by the C code to be valid. See the
+                // FIXME at [`OPP`] for the case where the table is not.
                 unsafe { OPP::from_raw_opp(old_opp)? },
-                // SAFETY: 'new_opp' is guaranteed by the C code to be valid.
+                // SAFETY: 'new_opp' and its table are guaranteed by the C code to be valid.
                 unsafe { OPP::from_raw_opp(new_opp)? },
                 regulators,
                 count,
@@ -863,7 +864,7 @@ impl Table {
 
     /// Configures device with [`OPP`].
     #[inline]
-    pub fn set_opp(&self, opp: &OPP) -> Result {
+    pub fn set_opp(&self, opp: &OPP<'_>) -> Result {
         // SAFETY: The requirements are satisfied by the existence of [`Device`] and its safety
         // requirements.
         to_result(unsafe { bindings::dev_pm_opp_set_opp(self.dev.as_raw(), opp.as_raw()) })
@@ -876,7 +877,7 @@ impl Table {
         available: Option<bool>,
         index: Option<u32>,
         stype: SearchType,
-    ) -> Result<ARef<OPP>> {
+    ) -> Result<ARef<OPP<'_>>> {
         let raw_dev = self.dev.as_raw();
         let index = index.unwrap_or(0);
         let mut rate = freq.into();
@@ -910,12 +911,14 @@ impl Table {
             },
         })?;
 
-        // SAFETY: The `ptr` is guaranteed by the C code to be valid.
+        // SAFETY: The `ptr` is guaranteed by the C code to be valid. The C code finds the table by
+        // device, and that is the table that `self` holds. See the FIXME at [`OPP`] for the case
+        // where it is not.
         unsafe { OPP::from_raw_opp_owned(ptr) }
     }
 
     /// Finds [`OPP`] based on level.
-    pub fn opp_from_level(&self, mut level: u32, stype: SearchType) -> Result<ARef<OPP>> {
+    pub fn opp_from_level(&self, mut level: u32, stype: SearchType) -> Result<ARef<OPP<'_>>> {
         let raw_dev = self.dev.as_raw();
 
         let ptr = from_err_ptr(match stype {
@@ -936,12 +939,14 @@ impl Table {
             },
         })?;
 
-        // SAFETY: The `ptr` is guaranteed by the C code to be valid.
+        // SAFETY: The `ptr` is guaranteed by the C code to be valid. The C code finds the table by
+        // device, and that is the table that `self` holds. See the FIXME at [`OPP`] for the case
+        // where it is not.
         unsafe { OPP::from_raw_opp_owned(ptr) }
     }
 
     /// Finds [`OPP`] based on bandwidth.
-    pub fn opp_from_bw(&self, mut bw: u32, index: i32, stype: SearchType) -> Result<ARef<OPP>> {
+    pub fn opp_from_bw(&self, mut bw: u32, index: i32, stype: SearchType) -> Result<ARef<OPP<'_>>> {
         let raw_dev = self.dev.as_raw();
 
         let ptr = from_err_ptr(match stype {
@@ -961,7 +966,9 @@ impl Table {
             },
         })?;
 
-        // SAFETY: The `ptr` is guaranteed by the C code to be valid.
+        // SAFETY: The `ptr` is guaranteed by the C code to be valid. The C code finds the table by
+        // device, and that is the table that `self` holds. See the FIXME at [`OPP`] for the case
+        // where it is not.
         unsafe { OPP::from_raw_opp_owned(ptr) }
     }
 
@@ -1040,6 +1047,10 @@ impl Drop for Table {
 ///
 /// A reference to the [`OPP`], &[`OPP`], isn't refcounted by the Rust code.
 ///
+/// The OPP holds no reference to its OPP table, but the C code reads the table through the OPP. So,
+/// the table that the [`OPP`] belongs to is valid for `'a`. This relies on two conditions. The
+/// device is in no other OPP table, and [`Table::set_opp`] only gets an [`OPP`] of its own table.
+///
 /// # Examples
 ///
 /// The following example demonstrates how to get [`OPP`] corresponding to a frequency value and
@@ -1060,18 +1071,23 @@ impl Drop for Table {
 ///     table.set_opp(&opp)
 /// }
 /// ```
+//
+// FIXME: Nothing enforces the two conditions of the last invariant. [`Table::set_sharing_cpus`] can
+// add a CPU device to a second table, and the lookup functions of the first one can then return an
+// [`OPP`] of the second one. And [`Table::set_opp`] accepts an [`OPP`] of another table, and the C
+// code keeps it after that table is gone.
 #[repr(transparent)]
-pub struct OPP(Opaque<bindings::dev_pm_opp>);
+pub struct OPP<'a>(Opaque<bindings::dev_pm_opp>, PhantomData<&'a Table>);
 
 /// SAFETY: It is okay to send the ownership of [`OPP`] across thread boundaries.
-unsafe impl Send for OPP {}
+unsafe impl Send for OPP<'_> {}
 
 /// SAFETY: It is okay to access [`OPP`] through shared references from other threads because we're
 /// either accessing properties that don't change or that are properly synchronised by C code.
-unsafe impl Sync for OPP {}
+unsafe impl Sync for OPP<'_> {}
 
 /// SAFETY: The type invariants guarantee that [`OPP`] is always refcounted.
-unsafe impl AlwaysRefCounted for OPP {
+unsafe impl AlwaysRefCounted for OPP<'_> {
     #[inline]
     fn inc_ref(&self) {
         // SAFETY: The existence of a shared reference means that the refcount is nonzero.
@@ -1080,12 +1096,13 @@ unsafe impl AlwaysRefCounted for OPP {
 
     #[inline]
     unsafe fn dec_ref(obj: ptr::NonNull<Self>) {
-        // SAFETY: The safety requirements guarantee that the refcount is nonzero.
+        // SAFETY: The safety requirements guarantee that the refcount is nonzero. The table is
+        // valid by the type invariants.
         unsafe { bindings::dev_pm_opp_put(obj.cast().as_ptr()) }
     }
 }
 
-impl OPP {
+impl<'a> OPP<'a> {
     /// Creates an owned reference to a [`OPP`] from a valid pointer.
     ///
     /// The refcount is incremented by the C code and will be decremented by `dec_ref` when the
@@ -1096,7 +1113,8 @@ impl OPP {
     /// The caller must ensure that `ptr` is valid and the refcount of the [`OPP`] is incremented.
     /// The caller must also ensure that it doesn't explicitly drop the refcount of the [`OPP`], as
     /// the returned [`ARef`] object takes over the refcount increment on the underlying object and
-    /// the same will be dropped along with it.
+    /// the same will be dropped along with it. The table of the [`OPP`] must remain valid for the
+    /// duration of `'a`.
     pub unsafe fn from_raw_opp_owned(ptr: *mut bindings::dev_pm_opp) -> Result<ARef<Self>> {
         let ptr = ptr::NonNull::new(ptr).ok_or(ENODEV)?;
 
@@ -1113,9 +1131,10 @@ impl OPP {
     ///
     /// # Safety
     ///
-    /// The caller must ensure that `ptr` is valid and remains valid for the duration of `'a`.
+    /// The caller must ensure that `ptr` and the table of the [`OPP`] are valid and remain valid
+    /// for the duration of `'a`.
     #[inline]
-    pub unsafe fn from_raw_opp<'a>(ptr: *mut bindings::dev_pm_opp) -> Result<&'a Self> {
+    pub unsafe fn from_raw_opp(ptr: *mut bindings::dev_pm_opp) -> Result<&'a Self> {
         // SAFETY: The caller guarantees that the pointer is not dangling and stays valid for the
         // duration of 'a. The cast is okay because [`OPP`] is `repr(transparent)`.
         Ok(unsafe { &*ptr.cast() })
@@ -1131,8 +1150,8 @@ impl OPP {
     pub fn freq(&self, index: Option<u32>) -> Hertz {
         let index = index.unwrap_or(0);
 
-        // SAFETY: By the type invariants, we know that `self` owns a reference, so it is safe to
-        // use it.
+        // SAFETY: By the type invariants, we know that `self` owns a reference and that its table
+        // is valid, so it is safe to use it.
         Hertz(unsafe { bindings::dev_pm_opp_get_freq_indexed(self.as_raw(), index) })
     }
 
@@ -1155,16 +1174,16 @@ impl OPP {
     /// Returns the power of an [`OPP`].
     #[inline]
     pub fn power(&self) -> MicroWatt {
-        // SAFETY: By the type invariants, we know that `self` owns a reference, so it is safe to
-        // use it.
+        // SAFETY: By the type invariants, we know that `self` owns a reference and that its table
+        // is valid, so it is safe to use it.
         MicroWatt(unsafe { bindings::dev_pm_opp_get_power(self.as_raw()) })
     }
 
     /// Returns the required pstate of an [`OPP`].
     #[inline]
     pub fn required_pstate(&self, index: u32) -> u32 {
-        // SAFETY: By the type invariants, we know that `self` owns a reference, so it is safe to
-        // use it.
+        // SAFETY: By the type invariants, we know that `self` owns a reference and that its table
+        // is valid, so it is safe to use it.
         unsafe { bindings::dev_pm_opp_get_required_pstate(self.as_raw(), index) }
     }
 
