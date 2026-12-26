@@ -7,6 +7,7 @@
  * Contacts: Andrzej Hajda <a.hajda@samsung.com>
 */
 
+#include <linux/device.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
 #include <linux/regulator/consumer.h>
@@ -222,6 +223,11 @@ int exynos_dpi_bind(struct drm_device *dev, struct drm_encoder *encoder)
 	return 0;
 }
 
+static void exynos_dpi_panel_put(void *data)
+{
+	drm_panel_put(data);
+}
+
 struct drm_encoder *exynos_dpi_probe(struct device *dev)
 {
 	struct exynos_dpi *ctx;
@@ -246,6 +252,11 @@ struct drm_encoder *exynos_dpi_probe(struct device *dev)
 		ctx->panel_node = NULL;
 		if (IS_ERR(ctx->panel))
 			return ERR_CAST(ctx->panel);
+
+		ret = devm_add_action_or_reset(dev, exynos_dpi_panel_put,
+					       ctx->panel);
+		if (ret)
+			return ERR_PTR(ret);
 	}
 
 	return &ctx->encoder;
@@ -256,9 +267,6 @@ int exynos_dpi_remove(struct drm_encoder *encoder)
 	struct exynos_dpi *ctx = encoder_to_dpi(encoder);
 
 	exynos_dpi_disable(&ctx->encoder);
-
-	if (ctx->panel)
-		drm_panel_put(ctx->panel);
 
 	return 0;
 }
