@@ -89,6 +89,7 @@ __drm_fb_helper_restore_fbdev_mode_unlocked(struct drm_fb_helper *fb_helper,
 					    bool force)
 {
 	bool do_delayed;
+	int dpms_mode;
 	int ret;
 
 	if (!drm_fbdev_emulation || !fb_helper)
@@ -98,6 +99,7 @@ __drm_fb_helper_restore_fbdev_mode_unlocked(struct drm_fb_helper *fb_helper,
 		return 0;
 
 	mutex_lock(&fb_helper->lock);
+	dpms_mode = READ_ONCE(fb_helper->dpms_mode);
 	if (force) {
 		/*
 		 * Yes this is the _locked version which expects the master lock
@@ -105,6 +107,23 @@ __drm_fb_helper_restore_fbdev_mode_unlocked(struct drm_fb_helper *fb_helper,
 		 * racing here, see drm_fb_helper_set_par().
 		 */
 		ret = drm_client_modeset_commit_locked(&fb_helper->client);
+		/*
+		 * Forced restores light the outputs, blanked or not: fbcon
+		 * forces one when switching back to text mode and then
+		 * unblanks, and sysrq forces one to show the console. Later
+		 * restores, such as the delayed hotplug's below, keep them on.
+		 * A failed commit leaves them as they were.
+		 */
+		if (!ret)
+			WRITE_ONCE(fb_helper->dpms_mode, DRM_MODE_DPMS_ON);
+	} else if (dpms_mode != DRM_MODE_DPMS_ON &&
+		   drm_drv_uses_atomic_modeset(fb_helper->dev)) {
+		/*
+		 * Keep blanked outputs off. Legacy DPMS doesn't commit the
+		 * configuration, so legacy drivers keep committing it with the
+		 * outputs on.
+		 */
+		ret = drm_client_modeset_dpms(&fb_helper->client, dpms_mode);
 	} else {
 		ret = drm_client_modeset_commit(&fb_helper->client);
 	}
@@ -130,7 +149,9 @@ __drm_fb_helper_restore_fbdev_mode_unlocked(struct drm_fb_helper *fb_helper,
  *
  * This helper should be called from fbdev emulation's &drm_client_funcs.restore
  * callback. It ensures that the user isn't greeted with a black screen when the
- * userspace compositor releases the display device.
+ * userspace compositor releases the display device. On atomic drivers, if
+ * fbdev is blanked, the outputs stay off unless @force is set, which turns them
+ * on until the next blank request.
  *
  * Returns:
  * 0 on success, or a negative errno code otherwise.
@@ -141,13 +162,30 @@ int drm_fb_helper_restore_fbdev_mode_unlocked(struct drm_fb_helper *fb_helper, b
 }
 EXPORT_SYMBOL(drm_fb_helper_restore_fbdev_mode_unlocked);
 
-static void drm_fb_helper_dpms(struct fb_info *info, int dpms_mode)
+static int drm_fb_helper_dpms(struct fb_info *info, int dpms_mode)
 {
 	struct drm_fb_helper *fb_helper = info->par;
 
+	/*
+	 * Record the mode even when a DRM master keeps it from being
+	 * committed: fbcon counts the console blanked or unblanked all the
+	 * same, and the next restore applies it. An oops can't take the lock,
+	 * so record only the unblank it makes: a blank refused then that
+	 * fbcon doesn't count would turn an unblanked console's outputs off,
+	 * and one it counts is only left lit.
+	 */
+	if (oops_in_progress) {
+		if (dpms_mode == DRM_MODE_DPMS_ON)
+			WRITE_ONCE(fb_helper->dpms_mode, dpms_mode);
+		return -EBUSY;
+	}
+
 	mutex_lock(&fb_helper->lock);
+	WRITE_ONCE(fb_helper->dpms_mode, dpms_mode);
 	drm_client_modeset_dpms(&fb_helper->client, dpms_mode);
 	mutex_unlock(&fb_helper->lock);
+
+	return 0;
 }
 
 /**
@@ -157,32 +195,31 @@ static void drm_fb_helper_dpms(struct fb_info *info, int dpms_mode)
  */
 int drm_fb_helper_blank(int blank, struct fb_info *info)
 {
-	if (oops_in_progress)
-		return -EBUSY;
+	int ret = 0;
 
 	switch (blank) {
 	/* Display: On; HSync: On, VSync: On */
 	case FB_BLANK_UNBLANK:
-		drm_fb_helper_dpms(info, DRM_MODE_DPMS_ON);
+		ret = drm_fb_helper_dpms(info, DRM_MODE_DPMS_ON);
 		break;
 	/* Display: Off; HSync: On, VSync: On */
 	case FB_BLANK_NORMAL:
-		drm_fb_helper_dpms(info, DRM_MODE_DPMS_STANDBY);
+		ret = drm_fb_helper_dpms(info, DRM_MODE_DPMS_STANDBY);
 		break;
 	/* Display: Off; HSync: Off, VSync: On */
 	case FB_BLANK_HSYNC_SUSPEND:
-		drm_fb_helper_dpms(info, DRM_MODE_DPMS_STANDBY);
+		ret = drm_fb_helper_dpms(info, DRM_MODE_DPMS_STANDBY);
 		break;
 	/* Display: Off; HSync: On, VSync: Off */
 	case FB_BLANK_VSYNC_SUSPEND:
-		drm_fb_helper_dpms(info, DRM_MODE_DPMS_SUSPEND);
+		ret = drm_fb_helper_dpms(info, DRM_MODE_DPMS_SUSPEND);
 		break;
 	/* Display: Off; HSync: Off, VSync: Off */
 	case FB_BLANK_POWERDOWN:
-		drm_fb_helper_dpms(info, DRM_MODE_DPMS_OFF);
+		ret = drm_fb_helper_dpms(info, DRM_MODE_DPMS_OFF);
 		break;
 	}
-	return 0;
+	return ret;
 }
 EXPORT_SYMBOL(drm_fb_helper_blank);
 
@@ -372,6 +409,7 @@ void drm_fb_helper_prepare(struct drm_device *dev, struct drm_fb_helper *helper,
 	helper->funcs = funcs;
 	helper->dev = dev;
 	helper->preferred_bpp = preferred_bpp;
+	helper->dpms_mode = DRM_MODE_DPMS_ON;
 }
 EXPORT_SYMBOL(drm_fb_helper_prepare);
 
@@ -1193,8 +1231,7 @@ EXPORT_SYMBOL(drm_fb_helper_check_var);
  * @info: fbdev registered by the helper
  *
  * This will let fbcon do the mode init and is called at initialization time by
- * the fbdev core when registering the driver, and later on through the hotplug
- * callback.
+ * the fbdev core when registering the driver.
  */
 int drm_fb_helper_set_par(struct fb_info *info)
 {
@@ -1222,6 +1259,12 @@ int drm_fb_helper_set_par(struct fb_info *info)
 	 * an active drm master.
 	 */
 	force = var->activate & FB_ACTIVATE_KD_TEXT;
+	/*
+	 * A switch to text mode while fbcon is suspended skips the redraw
+	 * that clears this flag. A later mode change through sysfs could
+	 * then force another restore.
+	 */
+	var->activate &= ~FB_ACTIVATE_KD_TEXT;
 
 	__drm_fb_helper_restore_fbdev_mode_unlocked(fb_helper, force);
 
@@ -1826,7 +1869,13 @@ int drm_fb_helper_hotplug_event(struct drm_fb_helper *fb_helper)
 	drm_setup_crtcs_fb(fb_helper);
 	mutex_unlock(&fb_helper->lock);
 
-	drm_fb_helper_set_par(fb_helper->info);
+	/*
+	 * Not drm_fb_helper_set_par(), which reads and clears
+	 * FB_ACTIVATE_KD_TEXT in info->var, guarded by the console lock a
+	 * hotplug doesn't hold. A hotplug's restore is never forced.
+	 */
+	if (!oops_in_progress)
+		__drm_fb_helper_restore_fbdev_mode_unlocked(fb_helper, false);
 
 	return 0;
 }
