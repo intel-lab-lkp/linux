@@ -281,6 +281,9 @@ struct nfsd_net {
 	siphash_key_t		*fh_key;
 
 	struct nfsd_net_cb	*nfsd_cb;
+
+	/* Serializes the test and set of xpt_bc_xprt and xpt_bc_xps */
+	struct mutex		nfsd_cb_bind_mutex;
 };
 
 /* Simple check to find out if a given net was properly initialized */
