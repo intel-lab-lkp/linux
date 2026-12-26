@@ -1404,4 +1404,25 @@ mod tests {
     fn store_error() {
         for_each_xarray!(ptr, store_error_impl);
     }
+
+    fn store_load_zst_pointer_impl<const SHIFT: usize, const SIZE: usize>() {
+        let mut xa = XArray::<KBox<()>, SHIFT, SIZE>::new();
+        let boxed = KBox::new((), flags::GFP_KERNEL).unwrap();
+        let old = xa
+            .store(0, Entry::Pointer(boxed), flags::GFP_KERNEL)
+            .unwrap();
+        assert!(old.is_none());
+
+        match xa.load(0) {
+            Some(BorrowedEntry::Pointer(&())) => {}
+            _ => panic!("expected Pointer"),
+        }
+        assert!(matches!(xa.erase(0), Some(Entry::Pointer(_))));
+        assert!(xa.is_empty());
+    }
+
+    #[test]
+    fn store_load_zst_pointer() {
+        for_each_xarray!(ptr, store_load_zst_pointer_impl);
+    }
 }
