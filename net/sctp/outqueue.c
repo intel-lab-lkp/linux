@@ -342,6 +342,58 @@ static void sctp_insert_list(struct list_head *head, struct list_head *new)
 		list_add_tail(new, head);
 }
 
+/* RFC 3758 A3: abandon the unsent rest of a message along with what was
+ * sent.  The sent fragments may all be acked by now, and then only a TSN
+ * above the cumulative TSN makes a FORWARD TSN skip the message.  The rest
+ * already has its SSN or MID, so one TSN is enough: give it to the first
+ * unsent fragment and free the others.
+ *
+ * Returns the number of unsent fragments abandoned.  @pruned is for PRIO
+ * pruning, which takes the size of the fragments abandoned off *@pruned.
+ */
+static int sctp_outq_abandon_unsent(struct sctp_outq *q,
+				    struct sctp_datamsg *msg, int *pruned)
+{
+	struct sctp_stream *stream = &q->asoc->stream;
+	struct sctp_chunk *chunk, *tmp;
+	bool skip = false;
+	int n = 0;
+
+	/* Fragments are sent in order: nothing to do if the last one has a
+	 * TSN, or was already freed unsent by another path.
+	 */
+	chunk = list_last_entry(&msg->chunks, struct sctp_chunk, frag_list);
+	if (chunk->has_tsn || list_empty(&chunk->list))
+		return 0;
+
+	if (stream->out_curr == SCTP_SO(stream, sctp_chunk_stream_no(chunk)))
+		stream->out_curr = NULL;
+
+	q->sched->unsched_all(stream);
+	list_for_each_entry_safe(chunk, tmp, &msg->chunks, frag_list) {
+		if (chunk->has_tsn || list_empty(&chunk->list))
+			continue;
+
+		sctp_sched_dequeue_common(q, chunk);
+		n++;
+		sctp_chunk_fail(chunk, 0);
+		if (pruned)
+			*pruned -= chunk->skb->truesize +
+				   sizeof(struct sctp_chunk);
+		if (skip) {
+			sctp_chunk_free(chunk);
+			continue;
+		}
+		sctp_chunk_assign_tsn(chunk);
+		/* Newest TSN, so it goes last. */
+		list_add_tail(&chunk->transmitted_list, &q->abandoned);
+		skip = true;
+	}
+	q->sched->sched_all(stream);
+
+	return n;
+}
+
 static int sctp_prsctp_prune_sent(struct sctp_association *asoc,
 				  struct sctp_sndrcvinfo *sinfo,
 				  struct list_head *queue, int msg_len)
@@ -350,6 +402,7 @@ static int sctp_prsctp_prune_sent(struct sctp_association *asoc,
 
 	list_for_each_entry_safe(chk, temp, queue, transmitted_list) {
 		struct sctp_stream_out *streamout;
+		int unsent;
 
 		if (!chk->msg->abandoned &&
 		    (!SCTP_PR_PRIO_ENABLED(chk->sinfo.sinfo_flags) ||
@@ -360,11 +413,15 @@ static int sctp_prsctp_prune_sent(struct sctp_association *asoc,
 		list_del_init(&chk->transmitted_list);
 		sctp_insert_list(&asoc->outqueue.abandoned,
 				 &chk->transmitted_list);
+		unsent = sctp_outq_abandon_unsent(&asoc->outqueue, chk->msg,
+						  &msg_len);
 
 		streamout = SCTP_SO(&asoc->stream, chk->sinfo.sinfo_stream);
-		asoc->sent_cnt_removable--;
+		asoc->sent_cnt_removable -= 1 + unsent;
 		asoc->abandoned_sent[SCTP_PR_INDEX(PRIO)]++;
 		streamout->ext->abandoned_sent[SCTP_PR_INDEX(PRIO)]++;
+		asoc->abandoned_unsent[SCTP_PR_INDEX(PRIO)] += unsent;
+		streamout->ext->abandoned_unsent[SCTP_PR_INDEX(PRIO)] += unsent;
 
 		if (queue != &asoc->outqueue.retransmit &&
 		    !chk->tsn_gap_acked) {
@@ -466,6 +523,7 @@ void sctp_retransmit_mark(struct sctp_outq *q,
 		if (sctp_chunk_abandoned(chunk)) {
 			list_del_init(lchunk);
 			sctp_insert_list(&q->abandoned, lchunk);
+			sctp_outq_abandon_unsent(q, chunk->msg, NULL);
 
 			/* If this chunk has not been previousely acked,
 			 * stop considering it 'outstanding'.  Our peer
@@ -642,6 +700,7 @@ static int __sctp_outq_flush_rtx(struct sctp_outq *q, struct sctp_packet *pkt,
 			list_del_init(&chunk->transmitted_list);
 			sctp_insert_list(&q->abandoned,
 					 &chunk->transmitted_list);
+			sctp_outq_abandon_unsent(q, chunk->msg, NULL);
 			continue;
 		}
 
@@ -1466,6 +1525,7 @@ static void sctp_check_transmitted(struct sctp_outq *q,
 		if (sctp_chunk_abandoned(tchunk)) {
 			/* Move the chunk to abandoned list. */
 			sctp_insert_list(&q->abandoned, lchunk);
+			sctp_outq_abandon_unsent(q, tchunk->msg, NULL);
 
 			/* If this chunk has not been acked, stop
 			 * considering it as 'outstanding'.
