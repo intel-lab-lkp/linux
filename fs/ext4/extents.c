@@ -4685,6 +4685,19 @@ static int ext4_alloc_file_blocks(struct file *file, loff_t offset, loff_t len,
 			return ret;
 	}
 
+	/*
+	 * When zeroing and converting blocks to written extents beyond
+	 * i_disksize, ext4_update_inode_size() must be able to advance
+	 * i_disksize before removing the inode from the orphan list.
+	 * Sync any pending zeroed EOF block first so that
+	 * EXT4_STATE_DISKSIZE_GROW_PENDING does not defer the update.
+	 */
+	if (alloc_zero && new_size) {
+		ret = ext4_iomap_sync_zeroed_eof(inode, 0, LLONG_MAX);
+		if (ret)
+			return ret;
+	}
+
 retry:
 	while (len_lblk) {
 		/*
