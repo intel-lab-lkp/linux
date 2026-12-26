@@ -185,6 +185,9 @@ static int liteuart_startup(struct uart_port *port)
 	int ret;
 
 	if (port->irq) {
+		/* The boot loader may have left interrupts enabled */
+		litex_write8(port->membase + OFF_EV_ENABLE, 0);
+
 		ret = request_irq(port->irq, liteuart_interrupt, 0,
 				  KBUILD_MODNAME, uart);
 		if (ret) {
