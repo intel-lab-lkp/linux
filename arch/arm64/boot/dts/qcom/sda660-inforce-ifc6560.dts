@@ -313,6 +313,11 @@
 	vdda-phy-dpdm-supply = <&vreg_l7b_3p125>;
 };
 
+&remoteproc_cdsp {
+	firmware-name = "qcom/sda660/cdsp.mbn";
+	status = "okay";
+};
+
 &remoteproc_mss {
 	firmware-name = "qcom/sda660/mba.mbn", "qcom/sda660/modem.mbn";
 	status = "okay";
