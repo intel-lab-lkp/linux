@@ -776,6 +776,7 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
 	ch->label = hwchan->datasheet_name;
 	fwnode_property_read_string(fwnode, "label", &ch->label);
 	ch->hwchan = hwchan;
+	ch->amux_ip_rsv = hwchan->amux_ip_rsv;
 	/* Everyone seems to use absolute calibration except in special cases */
 	ch->calibration = VADC_CALIB_ABSOLUTE;
 	/* Everyone seems to use default ("type 2") decimation */
@@ -791,6 +792,7 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
 			dev_err(dev, "%s invalid RSV value %d\n", name, rsv);
 			return -EINVAL;
 		}
+		ch->amux_ip_rsv = rsv;
 	}
 
 	/* Optional decimation, if omitted we use the default */
