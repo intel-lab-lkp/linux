@@ -246,11 +246,14 @@ static int rtl9300_i2c_read(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
 {
 	u32 vals[4] = {};
 	int i, ret;
+	u8 size;
 
 	if (WARN_ON_ONCE(len > sizeof(vals)))
 		return -EINVAL;
 
-	ret = regmap_bulk_read(i2c->regmap, i2c->rd_reg, vals, ARRAY_SIZE(vals));
+	size = DIV_ROUND_UP(len, 4);
+
+	ret = regmap_bulk_read(i2c->regmap, i2c->rd_reg, vals, size);
 	if (ret)
 		return ret;
 
@@ -265,6 +268,7 @@ static int rtl9300_i2c_read(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
 static int rtl9300_i2c_write(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
 {
 	u32 vals[4] = {};
+	u8 size;
 	int i;
 
 	if (WARN_ON_ONCE(len > sizeof(vals)))
@@ -277,7 +281,9 @@ static int rtl9300_i2c_write(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
 		vals[reg] |= buf[i] << shift;
 	}
 
-	return regmap_bulk_write(i2c->regmap, i2c->wd_reg, vals, ARRAY_SIZE(vals));
+	size = DIV_ROUND_UP(len, 4);
+
+	return regmap_bulk_write(i2c->regmap, i2c->wd_reg, vals, size);
 }
 
 static int rtl9300_i2c_writel(struct rtl9300_i2c *i2c, u32 data)
