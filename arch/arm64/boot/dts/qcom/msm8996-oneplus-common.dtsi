@@ -791,6 +791,7 @@
 };
 
 &usb3_dwc3 {
+	dr_mode = "peripheral";
 	phys = <&hsusb_phy1>;
 	phy-names = "usb2-phy";
 
