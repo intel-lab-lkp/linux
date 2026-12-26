@@ -34,7 +34,7 @@ int kvm_arm_vcpu_alloc_hdbss(struct kvm_vcpu *vcpu)
 		return -ENOMEM;
 
 	vcpu->arch.hdbss.hdbssbr_el2 = HDBSSBR_EL2(page_to_phys(hdbss_pg), sz_encoded);
-	vcpu->arch.hdbss.hdbssprod_el2 = 0;
+	vcpu->arch.hdbss.hdbssprod_el2 = vcpu->kvm->arch.hdbss_prod_offset;
 	vcpu->arch.hdbss.buddy_order = buddy_order;
 	/* Publish the buffer last: lockless readers gate on hdbss_pg. */
 	WRITE_ONCE(vcpu->arch.hdbss.hdbss_pg, hdbss_pg);
@@ -87,14 +87,15 @@ void kvm_flush_hdbss_buffer(struct kvm_vcpu *vcpu)
 	prod = read_sysreg_s(SYS_HDBSSPROD_EL2);
 	curr_idx = HDBSSPROD_IDX(prod);
 
-	if (curr_idx == 0)
+	if (curr_idx == kvm->arch.hdbss_prod_offset)
 		return;
 
 	hdbss_buf = page_address(pg);
 
+	/* Entries live at [offset, curr_idx). */
 	/* kvm_vcpu_mark_page_dirty() resolves the memslot under SRCU. */
 	srcu_idx = srcu_read_lock(&kvm->srcu);
-	for (idx = 0; idx < curr_idx; idx++) {
+	for (idx = kvm->arch.hdbss_prod_offset; idx < curr_idx; idx++) {
 		u64 gpa;
 
 		gpa = hdbss_buf[idx];
@@ -106,7 +107,8 @@ void kvm_flush_hdbss_buffer(struct kvm_vcpu *vcpu)
 	}
 	srcu_read_unlock(&kvm->srcu, srcu_idx);
 
-	prod &= ~HDBSSPROD_EL2_INDEX_MASK;
+	prod = (prod & ~HDBSSPROD_EL2_INDEX_MASK) |
+	       kvm->arch.hdbss_prod_offset;
 	write_sysreg_s(prod, SYS_HDBSSPROD_EL2);
 	vcpu->arch.hdbss.hdbssprod_el2 = prod;
 	isb();
@@ -135,4 +137,34 @@ int kvm_handle_hdbss_fault(struct kvm_vcpu *vcpu)
 	/* Clear FSC so hardware dirty state updates can resume. */
 	write_sysreg_s(prod & ~HDBSSPROD_EL2_FSC_MASK, SYS_HDBSSPROD_EL2);
 	return -EFAULT;
+}
+
+void kvm_arch_update_hdbss_buffer_size(struct kvm *kvm)
+{
+	unsigned long usable_entries;
+
+	if (!system_supports_hdbss())
+		return;
+
+	if (!kvm->dirty_ring_size)
+		return;
+
+	/*
+	 * Half the ring's entries, rounded down to keep the size a
+	 * power of two for the HDBSSBR_EL2.SZ encoding.
+	 */
+	usable_entries = rounddown_pow_of_two(kvm->dirty_ring_size /
+					      (2 * sizeof(struct kvm_dirty_gfn)));
+
+	kvm->arch.hdbss_buffer_size =
+		clamp(usable_entries * sizeof(u64), KVM_ARM_HDBSS_MIN_SIZE,
+		      KVM_ARM_HDBSS_MAX_SIZE);
+
+	/*
+	 * A small ring can reserve fewer entries than the 4KB minimum
+	 * buffer (512 entries), so start the producer at an offset and
+	 * keep the usable range equal to the reservation.
+	 */
+	kvm->arch.hdbss_prod_offset =
+		kvm->arch.hdbss_buffer_size / sizeof(u64) - usable_entries;
 }

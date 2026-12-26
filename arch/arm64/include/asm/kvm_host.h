@@ -515,6 +515,8 @@ struct kvm_arch {
 
 	/* HDBSS: per-VM buffer size in bytes (0 = system without HDBSS) */
 	u32 hdbss_buffer_size;
+	/* HDBSS: PROD start index - unused entries below it (ring mode) */
+	u32 hdbss_prod_offset;
 
 #ifdef CONFIG_PTDUMP_STAGE2_DEBUGFS
 	/* Nested virtualization info */

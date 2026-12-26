@@ -613,6 +613,13 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 	if (err)
 		kvm_vgic_vcpu_destroy(vcpu);
 
+	/*
+	 * Derive the HDBSS buffer size from the dirty ring size before
+	 * the generic ring allocation computes its soft limit from the
+	 * reservation.
+	 */
+	kvm_arch_update_hdbss_buffer_size(vcpu->kvm);
+
 	return err;
 }
 

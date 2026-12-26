@@ -3176,3 +3176,15 @@ static int kvm_vm_init_vm_s2_ops(struct kvm *kvm)
 		return -EINVAL;
 	return 0;
 }
+
+int kvm_cpu_dirty_log_size(struct kvm *kvm)
+{
+	if (!kvm->dirty_ring_size)
+		return 0;
+
+	if (!system_supports_hdbss())
+		return 0;
+
+	return kvm->arch.hdbss_buffer_size / sizeof(u64) -
+	       kvm->arch.hdbss_prod_offset;
+}
