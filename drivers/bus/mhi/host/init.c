@@ -468,10 +468,12 @@ error_alloc_chan_ctxt:
 int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 {
 	u32 val;
+	u64 db_size;
 	int i, ret;
 	struct mhi_chan *mhi_chan;
 	struct mhi_event *mhi_event;
 	void __iomem *base = mhi_cntrl->regs;
+	void __iomem *db_addr;
 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
 	struct {
 		u32 offset;
@@ -543,9 +545,12 @@ int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 	if (ret)
 		return ret;
 
-	if (val >= mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB)) {
-		dev_err(dev, "CHDB offset: 0x%x is out of range: 0x%zx\n",
-			val, mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB));
+	db_size = 8ULL * max_t(u32, mhi_cntrl->max_chan, MHI_DEV_WAKE_DB + 1);
+	if (db_size > mhi_cntrl->reg_len ||
+	    val > mhi_cntrl->reg_len - db_size) {
+		dev_err(dev,
+			"CHDB offset: 0x%x out of range (size: 0x%llx, reg_len: 0x%zx)\n",
+			val, db_size, mhi_cntrl->reg_len);
 		return -ERANGE;
 	}
 
@@ -555,8 +560,9 @@ int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 
 	/* Setup channel db address for each channel in tre_ring */
 	mhi_chan = mhi_cntrl->mhi_chan;
-	for (i = 0; i < mhi_cntrl->max_chan; i++, val += 8, mhi_chan++)
-		mhi_chan->tre_ring.db_addr = base + val;
+	db_addr = base + val;
+	for (i = 0; i < mhi_cntrl->max_chan; i++, db_addr += 8, mhi_chan++)
+		mhi_chan->tre_ring.db_addr = db_addr;
 
 	/* Read event ring db offset */
 	ret = mhi_read_reg(mhi_cntrl, base, ERDBOFF, &val);
@@ -565,19 +571,23 @@ int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 		return -EIO;
 	}
 
-	if (val >= mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings)) {
-		dev_err(dev, "ERDB offset: 0x%x is out of range: 0x%zx\n",
-			val, mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings));
+	db_size = 8ULL * mhi_cntrl->total_ev_rings;
+	if (db_size > mhi_cntrl->reg_len ||
+	    val > mhi_cntrl->reg_len - db_size) {
+		dev_err(dev,
+			"ERDB offset: 0x%x out of range (size: 0x%llx, reg_len: 0x%zx)\n",
+			val, db_size, mhi_cntrl->reg_len);
 		return -ERANGE;
 	}
 
 	/* Setup event db address for each ev_ring */
 	mhi_event = mhi_cntrl->mhi_event;
-	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, val += 8, mhi_event++) {
+	db_addr = base + val;
+	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, db_addr += 8, mhi_event++) {
 		if (mhi_event->offload_ev)
 			continue;
 
-		mhi_event->ring.db_addr = base + val;
+		mhi_event->ring.db_addr = db_addr;
 	}
 
 	/* Setup DB register for primary CMD rings */
