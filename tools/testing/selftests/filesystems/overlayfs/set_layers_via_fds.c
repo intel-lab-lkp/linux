@@ -288,7 +288,7 @@ TEST_F(set_layers_via_fds, set_override_creds)
 
 		_exit(EXIT_SUCCESS);
 	}
-	ASSERT_GE(sys_waitid(P_PID, pid, NULL, WEXITED), 0);
+	ASSERT_EQ(wait_for_pid(pid), 0);
 	ASSERT_GE(close(pidfd), 0);
 
 	pid = create_child(&pidfd, 0);
@@ -301,7 +301,7 @@ TEST_F(set_layers_via_fds, set_override_creds)
 
 		_exit(EXIT_SUCCESS);
 	}
-	ASSERT_GE(sys_waitid(P_PID, pid, NULL, WEXITED), 0);
+	ASSERT_EQ(wait_for_pid(pid), 0);
 	ASSERT_GE(close(pidfd), 0);
 
 	pid = create_child(&pidfd, 0);
@@ -314,7 +314,7 @@ TEST_F(set_layers_via_fds, set_override_creds)
 
 		_exit(EXIT_SUCCESS);
 	}
-	ASSERT_GE(sys_waitid(P_PID, pid, NULL, WEXITED), 0);
+	ASSERT_EQ(wait_for_pid(pid), 0);
 	ASSERT_GE(close(pidfd), 0);
 
 	ASSERT_EQ(sys_fsconfig(fd_context, FSCONFIG_CMD_CREATE, NULL, NULL, 0), 0);
@@ -510,7 +510,7 @@ TEST_F(set_layers_via_fds, set_override_creds_nomknod)
 
 		_exit(EXIT_SUCCESS);
 	}
-	ASSERT_EQ(sys_waitid(P_PID, pid, NULL, WEXITED), 0);
+	ASSERT_EQ(wait_for_pid(pid), 0);
 	ASSERT_GE(close(pidfd), 0);
 
 	ASSERT_EQ(sys_fsconfig(fd_context, FSCONFIG_CMD_CREATE, NULL, NULL, 0), 0);
