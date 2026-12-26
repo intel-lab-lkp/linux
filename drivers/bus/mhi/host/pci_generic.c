@@ -1348,6 +1348,7 @@ static void health_check(struct timer_list *t)
 
 static int mhi_pci_generic_edl_trigger(struct mhi_controller *mhi_cntrl)
 {
+	const size_t db_size = 8UL * (MHI_EDL_DB + 1);
 	void __iomem *base = mhi_cntrl->regs;
 	void __iomem *edl_db;
 	int ret;
@@ -1365,6 +1366,15 @@ static int mhi_pci_generic_edl_trigger(struct mhi_controller *mhi_cntrl)
 	ret = mhi_get_channel_doorbell_offset(mhi_cntrl, &val);
 	if (ret)
 		goto err_get_chdb;
+
+	if (db_size > mhi_cntrl->reg_len ||
+	    val > mhi_cntrl->reg_len - db_size) {
+		dev_err(mhi_cntrl->cntrl_dev,
+			"CHDB offset: 0x%x out of range (size: 0x%zx, reg_len: 0x%zx)\n",
+			val, db_size, mhi_cntrl->reg_len);
+		ret = -ERANGE;
+		goto err_get_chdb;
+	}
 
 	edl_db = base + val + (8 * MHI_EDL_DB);
 
