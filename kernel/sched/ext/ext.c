@@ -3601,22 +3601,30 @@ static void scx_start_task_running(struct rq *rq, struct task_struct *p)
 	p->scx.flags |= SCX_TASK_RUN_TRACKED;
 }
 
+void scx_set_proxy_idle(struct rq *rq, struct task_struct *prev_donor,
+			struct task_struct *donor)
+{
+	lockdep_assert_rq_held(rq);
+
+	rq->scx.flags |= SCX_RQ_PROXY_IDLE;
+	if (prev_donor == donor)
+		rq->scx.flags |= SCX_RQ_PROXY_IDLE_SAME_DONOR;
+	else
+		rq->scx.flags &= ~SCX_RQ_PROXY_IDLE_SAME_DONOR;
+}
+
+void scx_clear_proxy_idle(struct rq *rq)
+{
+	lockdep_assert_rq_held(rq);
+	rq->scx.flags &= ~(SCX_RQ_PROXY_IDLE | SCX_RQ_PROXY_IDLE_SAME_DONOR);
+}
+
 static void kick_sync_wait_bal_cb(struct rq *rq);
 
 static void set_next_task_scx(struct rq *rq, struct task_struct *p, enum snt_e type)
 {
 	bool first = type == SNT_PICK;
 	bool can_stop_tick;
-
-	/*
-	 * A blocked pick is provisional until proxy resolution completes, see
-	 * put_prev_task_scx(). A retry can repick the same donor, so
-	 * SNT_REPICK must set it again.
-	 */
-	rq->scx.flags &= ~SCX_RQ_PROXY_PENDING;
-	if (sched_proxy_exec() && p->is_blocked &&
-	    (type == SNT_PICK || type == SNT_REPICK))
-		rq->scx.flags |= SCX_RQ_PROXY_PENDING;
 
 	/*
 	 * Defer the kick_sync wait to a balance callback which can drop rq lock
@@ -3650,14 +3658,9 @@ static void set_next_task_scx(struct rq *rq, struct task_struct *p, enum snt_e t
 	/*
 	 * See dequeue_task_scx() for why we skip when !QUEUED.
 	 *
-	 * During a normal switch (@first), a blocked task is only a provisional
-	 * donor. Proxy resolution may fail or migrate the donor to another CPU,
-	 * so defer ops.running() until scx_proxy_donor_start() confirms that
-	 * resolution succeeded.
-	 *
-	 * !@first denotes restoration after a SAVE/RESTORE cycle. The matching
-	 * dequeue already issued ops.stopping(), so restart the session here
-	 * regardless of the donor state.
+	 * For picks still blocked after resolution, scx_proxy_donor_start()
+	 * starts the session after rq_set_donor(). SAVE/RESTORE must restart
+	 * the session after the matching ops.stopping().
 	 */
 	if ((p->scx.flags & SCX_TASK_QUEUED) && !(p->is_blocked && first))
 		scx_start_task_running(rq, p);
@@ -3711,7 +3714,6 @@ void scx_proxy_donor_start(struct rq *rq)
 	struct task_struct *donor = rq->donor;
 
 	lockdep_assert_rq_held(rq);
-	rq->scx.flags &= ~SCX_RQ_PROXY_PENDING;
 
 	if (donor->sched_class == &ext_sched_class && (donor->scx.flags & SCX_TASK_QUEUED))
 		scx_start_task_running(rq, donor);
@@ -3772,14 +3774,13 @@ static void put_prev_task_scx(struct rq *rq, struct task_struct *p,
 			      struct task_struct *next)
 {
 	struct scx_sched *sch = scx_task_sched(p);
-	bool proxy_put = p->is_blocked && next == rq->idle &&
-			 (rq->scx.flags & SCX_RQ_PROXY_PENDING);
+	bool proxy_idle = next == rq->idle && (rq->scx.flags & SCX_RQ_PROXY_IDLE);
+	bool proxy_put = proxy_idle && p->is_blocked &&
+			 (rq->scx.flags & SCX_RQ_PROXY_IDLE_SAME_DONOR);
 	bool proxy_block = rq->scx.flags & SCX_RQ_PROXY_BLOCKING;
 	bool rescue_keep = false;
-	bool going_idle = !proxy_put && next &&
+	bool going_idle = !proxy_idle && next &&
 			  sched_class_above(&ext_sched_class, next->sched_class);
-
-	rq->scx.flags &= ~SCX_RQ_PROXY_PENDING;
 
 	/* see kick_sync_wait_bal_cb() */
 	smp_store_release(&rq->scx.kick_sync, rq->scx.kick_sync + 1);
@@ -3835,9 +3836,9 @@ static void put_prev_task_scx(struct rq *rq, struct task_struct *p,
 		 * DSQ unless it was an IMMED task. IMMED tasks should not
 		 * linger on a busy CPU, reenqueue them to the BPF scheduler.
 		 *
-		 * The exception is an IMMED donor put by proxy_resched_idle():
-		 * the CPU isn't busy, proxy resolution is only retrying through
-		 * idle, so keep the donor where it can be picked again.
+		 * Keep a repicked blocked IMMED donor on the local DSQ
+		 * across a temporary proxy idle commit so it can be
+		 * picked again.
 		 *
 		 * A task with a kernel slice stays on the local DSQ even while
 		 * @sch bypasses. Under bypass, rescue runs @p when the host
@@ -4065,9 +4066,6 @@ do_pick_task_scx(struct rq *rq, struct rq_flags *rf, bool force_scx)
 	bool core_sched = sched_core_enabled(rq);
 	enum scx_dsp_verdict verdict;
 	struct task_struct *p;
-
-	/* A retry can abandon a provisional blocked-donor pick. */
-	rq->scx.flags &= ~SCX_RQ_PROXY_PENDING;
 
 	/* see kick_sync_wait_bal_cb() */
 	smp_store_release(&rq->scx.kick_sync, rq->scx.kick_sync + 1);

@@ -24,6 +24,9 @@ bool scx_allow_ttwu_queue(const struct task_struct *p);
 bool __scx_allow_proxy_exec(const struct task_struct *p);
 void scx_proxy_donor_start(struct rq *rq);
 void scx_proxy_reenqueue_retry(struct rq *rq, struct task_struct *next);
+void scx_set_proxy_idle(struct rq *rq, struct task_struct *prev_donor,
+			struct task_struct *donor);
+void scx_clear_proxy_idle(struct rq *rq);
 void init_sched_ext_class(void);
 void __scx_update_idle(struct rq *rq, bool idle, bool do_notify);
 
@@ -75,6 +78,10 @@ static inline void scx_prepare_setscheduler(struct task_struct *p, int policy) {
 static inline bool task_on_scx(const struct task_struct *p) { return false; }
 static inline bool scx_allow_ttwu_queue(const struct task_struct *p) { return true; }
 static inline bool scx_allow_proxy_exec(const struct task_struct *p) { return true; }
+static inline void scx_set_proxy_idle(struct rq *rq,
+				      struct task_struct *prev_donor,
+				      struct task_struct *donor) {}
+static inline void scx_clear_proxy_idle(struct rq *rq) {}
 static inline void scx_proxy_donor_start(struct rq *rq) {}
 static inline void scx_proxy_reenqueue_retry(struct rq *rq,
 					     struct task_struct *next) {}

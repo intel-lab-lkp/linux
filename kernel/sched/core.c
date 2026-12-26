@@ -5197,6 +5197,7 @@ static inline void finish_task(struct task_struct *prev)
 	smp_store_release(&prev->on_cpu, 0);
 }
 
+#ifdef CONFIG_SCHED_PROXY_EXEC
 /*
  * Only called from __schedule context
  *
@@ -5224,6 +5225,7 @@ static void zap_balance_callbacks(struct rq *rq)
 	}
 	rq->balance_callback = found ? &balance_push_callback : NULL;
 }
+#endif
 
 static void do_balance_callbacks(struct rq *rq, struct balance_callback *head)
 {
@@ -6294,7 +6296,6 @@ __pick_next_task(struct rq *rq, struct rq_flags *rf)
 		if (!p)
 			p = pick_task_idle(rq, rf);
 
-		put_prev_set_next_task(rq, rq->donor, p);
 		return p;
 	}
 
@@ -6305,10 +6306,8 @@ restart:
 		p = class->pick_task(rq, rf);
 		if (unlikely(p == RETRY_TASK))
 			goto restart;
-		if (p) {
-			put_prev_set_next_task(rq, rq->donor, p);
+		if (p)
 			return p;
-		}
 	}
 
 	BUG(); /* The idle class should always have a runnable task. */
@@ -6354,8 +6353,6 @@ static inline struct task_struct *pick_task(struct rq *rq, struct rq_flags *rf)
 }
 
 extern void task_vruntime_update(struct rq *rq, struct task_struct *p, bool in_fi);
-
-static void queue_core_balance(struct rq *rq);
 
 static struct task_struct *
 pick_next_task(struct rq *rq, struct rq_flags *rf)
@@ -6404,7 +6401,7 @@ pick_next_task(struct rq *rq, struct rq_flags *rf)
 		rq->dl_server = rq->core_dl_server;
 		rq->core_pick = NULL;
 		rq->core_dl_server = NULL;
-		goto out_set_next;
+		goto out_return_next;
 	}
 
 	prev_balance(rq, rf);
@@ -6465,7 +6462,7 @@ restart:
 			 */
 			WARN_ON_ONCE(fi_before);
 			task_vruntime_update(rq, next, false);
-			goto out_set_next;
+			goto out_return_next;
 		}
 	}
 
@@ -6612,12 +6609,8 @@ restart:
 		resched_curr(rq_i);
 	}
 
-out_set_next:
+out_return_next:
 	rq->core->core_pick_in_flight--;
-	put_prev_set_next_task(rq, rq->donor, next);
-	if (rq->core->core_forceidle_count && next == rq->idle)
-		queue_core_balance(rq);
-
 	return next;
 }
 
@@ -6725,13 +6718,10 @@ static DEFINE_PER_CPU(struct balance_callback, core_balance_head);
 
 static void queue_core_balance(struct rq *rq)
 {
-	if (!sched_core_enabled(rq))
+	if (!forced_idle_rq(rq) || cpu_is_offline(cpu_of(rq)))
 		return;
 
 	if (!rq->core->core_cookie)
-		return;
-
-	if (!rq->nr_running) /* not forced idle */
 		return;
 
 	queue_balance_callback(rq, &per_cpu(core_balance_head, rq->cpu), sched_core_balance);
@@ -6852,6 +6842,7 @@ static inline void sched_core_cpu_dying(unsigned int cpu)
 static inline void sched_core_cpu_starting(unsigned int cpu) {}
 static inline void sched_core_cpu_deactivate(unsigned int cpu) {}
 static inline void sched_core_cpu_dying(unsigned int cpu) {}
+static inline void queue_core_balance(struct rq *rq) {}
 
 static struct task_struct *
 pick_next_task(struct rq *rq, struct rq_flags *rf)
@@ -6934,32 +6925,45 @@ static inline void proxy_set_task_cpu(struct task_struct *p, int cpu)
 	p->wake_cpu = wake_cpu;
 }
 
-static inline struct task_struct *proxy_resched_idle(struct rq *rq)
+static inline struct task_struct *
+proxy_resched_idle(struct rq *rq, struct task_struct *donor)
 {
-	put_prev_set_next_task(rq, rq->donor, rq->idle);
+	struct task_struct *prev_donor = rq->donor;
+
+	/* Do not attach the candidate's DL server to idle. */
+	rq->dl_server = NULL;
+	scx_set_proxy_idle(rq, prev_donor, donor);
+	put_prev_set_next_task(rq, prev_donor, rq->idle);
+	scx_clear_proxy_idle(rq);
+
 	rq->next_class = &idle_sched_class;
 	rq_set_donor(rq, rq->idle);
 	set_tsk_need_resched(rq->idle);
+
+	/*
+	 * A proxy retry need not drop the rq lock. Zap callbacks here
+	 * rather than relying on proxy_release_rq_lock().
+	 */
+	zap_balance_callbacks(rq);
 	return rq->idle;
 }
 
-static void proxy_deactivate(struct rq *rq, struct task_struct *donor)
+static void proxy_deactivate(struct rq *rq, struct task_struct *p,
+			     struct task_struct *donor)
 {
-	unsigned long state = READ_ONCE(donor->__state);
+	unsigned long state = READ_ONCE(p->__state);
 
 	WARN_ON_ONCE(state == TASK_RUNNING);
-	WARN_ON_ONCE(donor->blocked_on);
+	WARN_ON_ONCE(p->blocked_on);
 	/*
-	 * Because we got donor from pick_next_task(), it is *crucial*
-	 * that we call proxy_resched_idle() before we deactivate it.
-	 * As once we deactivate donor, donor->on_rq is set to zero,
-	 * which allows ttwu() to immediately try to wake the task on
-	 * another rq. So we cannot use *any* references to donor
-	 * after that point. So things like cfs_rq->curr or rq->donor
-	 * need to be changed from next *before* we deactivate.
+	 * If @p is the current donor, drop rq and class-current
+	 * references before block_task(). Once p->on_rq is cleared,
+	 * ttwu() may move @p to another rq.
 	 */
-	proxy_resched_idle(rq);
-	block_task(rq, donor, state);
+	if (p == rq->donor)
+		proxy_resched_idle(rq, donor);
+
+	block_task(rq, p, state);
 }
 
 /*
@@ -6994,16 +6998,8 @@ static inline void proxy_release_rq_lock(struct rq *rq, struct rq_flags *rf)
 	__releases(__rq_lockp(rq))
 {
 	/*
-	 * The class scheduler may have queued a balance callback
-	 * from pick_next_task() called earlier.
-	 *
-	 * So here we have to zap callbacks before unlocking the rq
-	 * as another CPU may jump in and call sched_balance_rq
-	 * which can trip the warning in rq_pin_lock() if we
-	 * leave callbacks set.
-	 *
-	 * After we later reaquire the rq lock, we will force __schedule()
-	 * to pick_again, so the callbacks will get re-established.
+	 * Another CPU may take the rq lock before we repick. Do not
+	 * leave ordinary balance callbacks pending across the lock drop.
 	 */
 	zap_balance_callbacks(rq);
 	rq_unpin_lock(rq, rf);
@@ -7031,7 +7027,8 @@ static inline void proxy_reacquire_rq_lock(struct rq *rq, struct rq_flags *rf)
  * and leave that CPU to sort things out.
  */
 static void proxy_migrate_task(struct rq *rq, struct rq_flags *rf,
-			       struct task_struct *p, int target_cpu)
+			       struct task_struct *p, struct task_struct *donor,
+			       int target_cpu)
 	__must_hold(__rq_lockp(rq))
 {
 	struct rq *target_rq = cpu_rq(target_cpu);
@@ -7039,17 +7036,10 @@ static void proxy_migrate_task(struct rq *rq, struct rq_flags *rf,
 
 	lockdep_assert_rq_held(rq);
 	/*
-	 * Since we are migrating a blocked donor, it could be rq->donor,
-	 * and we want to make sure there aren't any references from this
-	 * rq to it before we drop the lock. This avoids another cpu
-	 * jumping in and grabbing the rq lock and referencing rq->donor
-	 * or cfs_rq->curr, etc after we have migrated it to another cpu,
-	 * and before we pick_again in __schedule.
-	 *
-	 * So call proxy_resched_idle() to drop the rq->donor references
-	 * before we release the lock.
+	 * Abandon the pick and commit idle before migrating the chain:
+	 * it may contain rq->donor, and we will drop the rq lock.
 	 */
-	proxy_resched_idle(rq);
+	proxy_resched_idle(rq, donor);
 	for (; p; p = p->blocked_donor) {
 		WARN_ON(p == rq->curr);
 		deactivate_task(rq, p, DEQUEUE_NOCLOCK);
@@ -7231,7 +7221,7 @@ find_proxy_task(struct rq *rq, struct task_struct *donor, struct rq_flags *rf)
 
 	if (owner && !sched_cpu_cookie_match(rq, owner)) {
 		if (curr_in_chain)
-			return proxy_resched_idle(rq);
+			return proxy_resched_idle(rq, donor);
 		p = donor; /* Deactivate the donor, not the runnable owner */
 		clear_task_blocked_on(p, NULL);
 		goto deactivate;
@@ -7239,12 +7229,12 @@ find_proxy_task(struct rq *rq, struct task_struct *donor, struct rq_flags *rf)
 	return owner;
 
 resched_idle:
-	return proxy_resched_idle(rq);
+	return proxy_resched_idle(rq, donor);
 deactivate:
-	proxy_deactivate(rq, p);
+	proxy_deactivate(rq, p, donor);
 	return NULL;
 migrate_task:
-	proxy_migrate_task(rq, rf, p, owner_cpu);
+	proxy_migrate_task(rq, rf, p, donor, owner_cpu);
 	return NULL;
 }
 #else /* SCHED_PROXY_EXEC */
@@ -7297,7 +7287,7 @@ find_proxy_task(struct rq *rq, struct task_struct *donor, struct rq_flags *rf)
  */
 static void __sched notrace __schedule(int sched_mode)
 {
-	struct task_struct *prev, *next;
+	struct task_struct *prev, *next, *donor;
 	/*
 	 * On PREEMPT_RT kernel, SM_RTLOCK_WAIT is noted
 	 * as a preemption by schedule_debug() and RCU.
@@ -7387,27 +7377,34 @@ static void __sched notrace __schedule(int sched_mode)
 
 pick_again:
 	assert_balance_callbacks_empty(rq);
-	next = pick_next_task(rq, &rf);
-	rq->next_class = next->sched_class;
+
+	donor = pick_next_task(rq, &rf);
+	next = donor;
+
 	if (sched_proxy_exec()) {
 		struct task_struct *prev_donor = rq->donor;
 
-		rq_set_donor(rq, next);
-		next->blocked_donor = NULL;
-		if (unlikely(next->is_blocked)) {
-			next = find_proxy_task(rq, next, &rf);
+		donor->blocked_donor = NULL;
+
+		if (unlikely(donor->is_blocked)) {
+			next = find_proxy_task(rq, donor, &rf);
 			if (!next) {
-				zap_balance_callbacks(rq);
+				rq->dl_server = NULL;
 				goto pick_again;
 			}
+
 			if (next == rq->idle) {
-				zap_balance_callbacks(rq);
 				scx_proxy_reenqueue_retry(rq, next);
 				goto keep_resched;
 			}
 		}
-		if (rq->donor == prev_donor && prev != next) {
-			struct task_struct *donor = rq->donor;
+
+		put_prev_set_next_task(rq, prev_donor, donor);
+		if (donor == rq->idle)
+			queue_core_balance(rq);
+		rq->next_class = donor->sched_class;
+
+		if (donor == prev_donor && prev != next) {
 			/*
 			 * When transitioning like:
 			 *
@@ -7415,18 +7412,25 @@ pick_again:
 			 * donor:    B            B
 			 * curr:     A          B or C
 			 *
-			 * then put_prev_set_next_task() will not have done
-			 * anything, since B == B. However, A might have
-			 * missed a RT/DL balance opportunity due to being
-			 * on_cpu.
+			 * put_prev_set_next_task() only called set_next_task()
+			 * with SNT_REPICK. Run the full put/set pair since A
+			 * might have missed an RT/DL balance opportunity due
+			 * to being on_cpu.
 			 */
 			donor->sched_class->put_prev_task(rq, donor, donor);
 			donor->sched_class->set_next_task(rq, donor, SNT_PICK);
 		}
+
+		rq_set_donor(rq, donor);
+
 		scx_proxy_donor_start(rq);
 		scx_proxy_reenqueue_retry(rq, next);
 	} else {
-		rq_set_donor(rq, next);
+		put_prev_set_next_task(rq, rq->donor, donor);
+		if (donor == rq->idle)
+			queue_core_balance(rq);
+		rq->next_class = donor->sched_class;
+		rq_set_donor(rq, donor);
 	}
 
 picked:
