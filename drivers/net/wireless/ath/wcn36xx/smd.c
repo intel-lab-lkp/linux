@@ -422,14 +422,18 @@ static void wcn36xx_smd_set_sta_params(struct wcn36xx *wcn,
 static int wcn36xx_smd_send_and_wait(struct wcn36xx *wcn, size_t len)
 {
 	int ret;
-	unsigned long start;
+	unsigned long start, flags;
 	struct wcn36xx_hal_msg_header *hdr =
 		(struct wcn36xx_hal_msg_header *)wcn->hal_buf;
 	u16 req_type = hdr->msg_type;
 
 	wcn36xx_dbg_dump(WCN36XX_DBG_SMD_DUMP, "HAL >>> ", wcn->hal_buf, len);
 
-	init_completion(&wcn->hal_rsp_compl);
+	spin_lock_irqsave(&wcn->hal_rx_lock, flags);
+	reinit_completion(&wcn->hal_rsp_compl);
+	wcn->hal_rsp_pending = true;
+	spin_unlock_irqrestore(&wcn->hal_rx_lock, flags);
+
 	start = jiffies;
 	ret = rpmsg_send(wcn->smd_channel, wcn->hal_buf, len);
 	if (ret) {
@@ -448,6 +452,11 @@ static int wcn36xx_smd_send_and_wait(struct wcn36xx *wcn, size_t len)
 		    req_type, hdr->msg_type,
 		    jiffies_to_msecs(jiffies - start));
 out:
+	/* A timed-out response must not race reuse of the HAL buffer. */
+	spin_lock_irqsave(&wcn->hal_rx_lock, flags);
+	wcn->hal_rsp_pending = false;
+	spin_unlock_irqrestore(&wcn->hal_rx_lock, flags);
+
 	return ret;
 }
 
@@ -3252,6 +3261,8 @@ int wcn36xx_smd_rsp_process(struct rpmsg_device *rpdev,
 	struct ieee80211_hw *hw = priv;
 	struct wcn36xx *wcn = hw->priv;
 	struct wcn36xx_hal_ind_msg *msg_ind;
+	unsigned long flags;
+
 	wcn36xx_dbg_dump(WCN36XX_DBG_SMD_DUMP, "SMD <<< ", buf, len);
 
 	if (len < sizeof(*msg_header)) {
@@ -3311,9 +3322,14 @@ int wcn36xx_smd_rsp_process(struct rpmsg_device *rpdev,
 			wcn36xx_warn("HAL response too large: %d\n", len);
 			break;
 		}
-		memcpy(wcn->hal_buf, buf, len);
-		wcn->hal_rsp_len = len;
-		complete(&wcn->hal_rsp_compl);
+		spin_lock_irqsave(&wcn->hal_rx_lock, flags);
+		if (wcn->hal_rsp_pending) {
+			wcn->hal_rsp_pending = false;
+			memcpy(wcn->hal_buf, buf, len);
+			wcn->hal_rsp_len = len;
+			complete(&wcn->hal_rsp_compl);
+		}
+		spin_unlock_irqrestore(&wcn->hal_rx_lock, flags);
 		break;
 
 	case WCN36XX_HAL_COEX_IND:
@@ -3334,10 +3350,15 @@ int wcn36xx_smd_rsp_process(struct rpmsg_device *rpdev,
 		msg_ind->msg_len = len;
 		memcpy(msg_ind->msg, buf, len);
 
-		spin_lock(&wcn->hal_ind_lock);
+		spin_lock_irqsave(&wcn->hal_rx_lock, flags);
+		if (!wcn->hal_ind_wq) {
+			spin_unlock_irqrestore(&wcn->hal_rx_lock, flags);
+			kfree(msg_ind);
+			break;
+		}
 		list_add_tail(&msg_ind->list, &wcn->hal_ind_queue);
 		queue_work(wcn->hal_ind_wq, &wcn->hal_ind_work);
-		spin_unlock(&wcn->hal_ind_lock);
+		spin_unlock_irqrestore(&wcn->hal_rx_lock, flags);
 		wcn36xx_dbg(WCN36XX_DBG_HAL, "indication arrived\n");
 		break;
 	default:
@@ -3358,10 +3379,10 @@ static void wcn36xx_ind_smd_work(struct work_struct *work)
 		struct wcn36xx_hal_ind_msg *hal_ind_msg;
 		unsigned long flags;
 
-		spin_lock_irqsave(&wcn->hal_ind_lock, flags);
+		spin_lock_irqsave(&wcn->hal_rx_lock, flags);
 
 		if (list_empty(&wcn->hal_ind_queue)) {
-			spin_unlock_irqrestore(&wcn->hal_ind_lock, flags);
+			spin_unlock_irqrestore(&wcn->hal_rx_lock, flags);
 			return;
 		}
 
@@ -3369,7 +3390,7 @@ static void wcn36xx_ind_smd_work(struct work_struct *work)
 					       struct wcn36xx_hal_ind_msg,
 					       list);
 		list_del(&hal_ind_msg->list);
-		spin_unlock_irqrestore(&wcn->hal_ind_lock, flags);
+		spin_unlock_irqrestore(&wcn->hal_rx_lock, flags);
 
 		msg_header = (struct wcn36xx_hal_msg_header *)hal_ind_msg->msg;
 
@@ -3413,13 +3434,18 @@ static void wcn36xx_ind_smd_work(struct work_struct *work)
 
 int wcn36xx_smd_open(struct wcn36xx *wcn)
 {
-	wcn->hal_ind_wq = create_freezable_workqueue("wcn36xx_smd_ind");
-	if (!wcn->hal_ind_wq)
+	struct workqueue_struct *wq;
+	unsigned long flags;
+
+	wq = create_freezable_workqueue("wcn36xx_smd_ind");
+	if (!wq)
 		return -ENOMEM;
 
 	INIT_WORK(&wcn->hal_ind_work, wcn36xx_ind_smd_work);
 	INIT_LIST_HEAD(&wcn->hal_ind_queue);
-	spin_lock_init(&wcn->hal_ind_lock);
+	spin_lock_irqsave(&wcn->hal_rx_lock, flags);
+	wcn->hal_ind_wq = wq;
+	spin_unlock_irqrestore(&wcn->hal_rx_lock, flags);
 
 	return 0;
 }
@@ -3427,10 +3453,20 @@ int wcn36xx_smd_open(struct wcn36xx *wcn)
 void wcn36xx_smd_close(struct wcn36xx *wcn)
 {
 	struct wcn36xx_hal_ind_msg *msg, *tmp;
+	struct workqueue_struct *wq;
+	unsigned long flags;
+
+	spin_lock_irqsave(&wcn->hal_rx_lock, flags);
+	wq = wcn->hal_ind_wq;
+	wcn->hal_ind_wq = NULL;
+	spin_unlock_irqrestore(&wcn->hal_rx_lock, flags);
 
 	cancel_work_sync(&wcn->hal_ind_work);
-	destroy_workqueue(wcn->hal_ind_wq);
+	if (wq)
+		destroy_workqueue(wq);
 
-	list_for_each_entry_safe(msg, tmp, &wcn->hal_ind_queue, list)
+	list_for_each_entry_safe(msg, tmp, &wcn->hal_ind_queue, list) {
+		list_del(&msg->list);
 		kfree(msg);
+	}
 }

@@ -251,10 +251,12 @@ struct wcn36xx {
 	u8			*hal_buf;
 	size_t			hal_rsp_len;
 	struct mutex		hal_mutex;
+	/* Serializes response handoff and indication queue lifetime. */
+	spinlock_t		hal_rx_lock;
+	bool			hal_rsp_pending;
 	struct completion	hal_rsp_compl;
 	struct workqueue_struct	*hal_ind_wq;
 	struct work_struct	hal_ind_work;
-	spinlock_t		hal_ind_lock;
 	struct list_head	hal_ind_queue;
 
 	struct cfg80211_scan_request *scan_req;

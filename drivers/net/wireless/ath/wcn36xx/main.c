@@ -1585,6 +1585,10 @@ static int wcn36xx_probe(struct platform_device *pdev)
 	mutex_init(&wcn->scan_lock);
 	__skb_queue_head_init(&wcn->amsdu);
 
+	/* WLAN_CTRL can deliver packets as soon as the endpoint opens. */
+	spin_lock_init(&wcn->hal_rx_lock);
+	init_completion(&wcn->hal_rsp_compl);
+
 	wcn->hal_buf = devm_kmalloc(wcn->dev, WCN36XX_HAL_BUF_SIZE, GFP_KERNEL);
 	if (!wcn->hal_buf) {
 		ret = -ENOMEM;
