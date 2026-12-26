@@ -487,6 +487,102 @@ static int jbd2_block_tag_csum_verify(journal_t *j, journal_block_tag_t *tag,
 		return tag->t_checksum == cpu_to_be16(csum32);
 }
 
+/* Is a data block of the journal already in its place in the file system? */
+static bool jbd2_data_block_in_place(journal_t *journal,
+				     journal_block_tag_t *tag,
+				     struct buffer_head *data_bh)
+{
+	unsigned int skip = 0;
+	struct buffer_head *fs_bh;
+	bool equal;
+
+	fs_bh = __bread(journal->j_fs_dev, read_tag_block(journal, tag),
+			journal->j_blocksize);
+	if (!fs_bh)
+		return false;
+	/* The first word of an escaped block is not the one in the journal. */
+	if (tag->t_flags & cpu_to_be16(JBD2_FLAG_ESCAPE))
+		skip = sizeof(__be32);
+	equal = !memcmp(fs_bh->b_data + skip, data_bh->b_data + skip,
+			journal->j_blocksize - skip);
+	brelse(fs_bh);
+	return equal;
+}
+
+/*
+ * Check the data blocks of the last transaction. Return true if one is bad and
+ * the good ones were not replayed yet: one of them is not in its place in the
+ * file system, or there are none.
+ *
+ * If all of them are in place, an older kernel may have replayed them before
+ * its mount failed. Return false then, so that PASS_REPLAY reports the error.
+ */
+static bool jbd2_trans_incomplete(journal_t *journal,
+				  unsigned long first_log_block,
+				  unsigned int sequence)
+{
+	int tag_bytes = journal_tag_bytes(journal);
+	unsigned long next_log_block = first_log_block;
+	struct buffer_head *bh, *data_bh;
+	journal_header_t *header;
+	journal_block_tag_t tag;
+	bool found_bad = false, found_good = false, not_in_place = false;
+	char *tagp;
+	int nr;
+
+again:
+	while (!not_in_place && !jread(&bh, journal, next_log_block)) {
+		cond_resched();
+		next_log_block++;
+		wrap(journal, next_log_block);
+
+		header = (journal_header_t *)bh->b_data;
+		if (header->h_blocktype == cpu_to_be32(JBD2_DESCRIPTOR_BLOCK)) {
+			nr = count_tags(journal, bh);
+		} else if (header->h_blocktype == cpu_to_be32(JBD2_REVOKE_BLOCK)) {
+			nr = 0;
+		} else {
+			brelse(bh);
+			break;
+		}
+
+		tagp = &bh->b_data[sizeof(journal_header_t)];
+		for (; nr > 0; nr--) {
+			memcpy(&tag, tagp, sizeof(tag));
+			if (!jread(&data_bh, journal, next_log_block)) {
+				if (!jbd2_block_tag_csum_verify(journal, &tag,
+						(journal_block_tag3_t *)tagp,
+						data_bh->b_data, sequence)) {
+					if (!found_bad) {
+						/* now check the good ones */
+						found_bad = true;
+						brelse(data_bh);
+						brelse(bh);
+						next_log_block = first_log_block;
+						goto again;
+					}
+				} else if (found_bad) {
+					/* second walk, this block is good */
+					found_good = true;
+					if (!jbd2_data_block_in_place(journal,
+							&tag, data_bh))
+						not_in_place = true;
+				}
+				brelse(data_bh);
+			}
+			next_log_block++;
+			wrap(journal, next_log_block);
+
+			tagp += tag_bytes;
+			if (!(tag.t_flags & cpu_to_be16(JBD2_FLAG_SAME_UUID)))
+				tagp += 16;
+		}
+		brelse(bh);
+	}
+
+	return found_bad && (not_in_place || !found_good);
+}
+
 static __always_inline int jbd2_do_replay(journal_t *journal,
 					  struct recovery_info *info,
 					  struct buffer_head *bh,
@@ -590,6 +686,7 @@ static int do_one_pass(journal_t *journal,
 {
 	unsigned int		first_commit_ID, next_commit_ID;
 	unsigned long		next_log_block, head_block;
+	unsigned long		last_trans_block = 0;
 	int			err, success = 0;
 	journal_superblock_t *	sb;
 	journal_header_t *	tmp;
@@ -598,6 +695,7 @@ static int do_one_pass(journal_t *journal,
 	int			blocktype;
 	__u32			crc32_sum = ~0; /* Transactional Checksums */
 	bool			need_check_commit_time = false;
+	bool			next_trans_started = false;
 	__u64			last_trans_commit_time = 0, commit_time;
 
 	/*
@@ -719,6 +817,8 @@ static int do_one_pass(journal_t *journal,
 				jbd2_debug(1,
 					"invalid descriptor block found in %lu\n",
 					next_log_block);
+			} else {
+				next_trans_started = true;
 			}
 
 			/* If it is a valid descriptor block, replay it
@@ -873,6 +973,8 @@ chksum_error:
 
 chksum_ok:
 			last_trans_commit_time = commit_time;
+			last_trans_block = head_block;
+			next_trans_started = false;
 			head_block = next_log_block;
 			next_commit_ID++;
 			continue;
@@ -895,6 +997,8 @@ chksum_ok:
 				jbd2_debug(1, "JBD2: invalid revoke block found in %lu\n",
 					  next_log_block);
 				need_check_commit_time = true;
+			} else {
+				next_trans_started = true;
 			}
 
 			err = scan_revoke_records(journal, pass, bh,
@@ -920,6 +1024,25 @@ chksum_ok:
 	 */
 
 	if (pass == PASS_SCAN) {
+		/*
+		 * With async commit, the commit block of the last transaction
+		 * can be on disk while some of its data blocks are missing. The
+		 * v2/v3 checksum covers only the commit block, so check the
+		 * data blocks here. If the next transaction was started, this
+		 * one was complete. A bad data block in it is then corruption,
+		 * and PASS_REPLAY reports it.
+		 */
+		if (!info->end_transaction && !next_trans_started &&
+		    next_commit_ID != first_commit_ID &&
+		    jbd2_has_feature_async_commit(journal) &&
+		    jbd2_journal_has_csum_v2or3(journal) &&
+		    jbd2_trans_incomplete(journal, last_trans_block,
+					  next_commit_ID - 1)) {
+			next_commit_ID--;
+			head_block = last_trans_block;
+			pr_notice("JBD2: Ignoring incomplete transaction %u block %lu\n",
+				  next_commit_ID, head_block);
+		}
 		if (!info->end_transaction)
 			info->end_transaction = next_commit_ID;
 		if (!info->head_block)
