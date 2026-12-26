@@ -164,6 +164,8 @@ struct rpmh_vreg_hw_data {
  *				only used by BOB rpmh-regulator resources.
  * @voltage_selector:		Selector used for get_voltage_sel() and
  *				set_voltage_sel() callbacks
+ * @voltage_pending:		Boolean flag indicating that voltage_selector
+ *				was cached during probe and not yet written
  * @mode:			RPMh VRM regulator current framework mode
  */
 struct rpmh_vreg {
@@ -176,6 +178,7 @@ struct rpmh_vreg {
 	int				enabled;
 	bool				bypassed;
 	int				voltage_selector;
+	bool				voltage_pending;
 	unsigned int			mode;
 };
 
@@ -235,8 +238,10 @@ static int _rpmh_regulator_vrm_set_voltage_sel(struct regulator_dev *rdev,
 							selector), 1000);
 
 	ret = rpmh_regulator_send_request(vreg, &cmd, wait_for_ack);
-	if (!ret)
+	if (!ret) {
 		vreg->voltage_selector = selector;
+		vreg->voltage_pending = false;
+	}
 
 	return ret;
 }
@@ -252,6 +257,7 @@ static int rpmh_regulator_vrm_set_voltage_sel(struct regulator_dev *rdev,
 		 * enabled or disabled.
 		 */
 		vreg->voltage_selector = selector;
+		vreg->voltage_pending = true;
 		return 0;
 	}
 
@@ -308,7 +314,8 @@ static int rpmh_regulator_set_enable_state(struct regulator_dev *rdev,
 	};
 	int ret;
 
-	if (vreg->enabled == -EINVAL &&
+	if ((vreg->enabled == -EINVAL ||
+	     (enable && vreg->voltage_pending)) &&
 	    vreg->voltage_selector != -ENOTRECOVERABLE) {
 		ret = _rpmh_regulator_vrm_set_voltage_sel(rdev,
 						vreg->voltage_selector, true);
@@ -634,7 +641,14 @@ static int rpmh_regulator_determine_initial_mode(struct rpmh_vreg *vreg)
 	}
 
 	sts = cmd.data & RPMH_REGULATOR_ENABLE_MASK;
+	if (vreg->enabled == -EINVAL)
+		vreg->enabled = sts;
+
 	if (!sts)
+		return 0;
+
+	/* Keep a mode already applied by set_machine_constraints() */
+	if (vreg->mode != REGULATOR_MODE_INVALID)
 		return 0;
 
 	if (vreg->hw_data->regulator_type == XOB)
@@ -2032,10 +2046,6 @@ static int rpmh_regulator_probe(struct platform_device *pdev)
 						vreg_data);
 		if (ret < 0)
 			return ret;
-
-		/* Keep a mode already applied by set_machine_constraints() */
-		if (vreg->mode != REGULATOR_MODE_INVALID)
-			continue;
 
 		ret = rpmh_regulator_determine_initial_mode(vreg);
 		if (ret < 0)
