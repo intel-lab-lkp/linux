@@ -166,6 +166,9 @@ struct scrub_stripe {
 	unsigned long bitmaps[BITS_TO_LONGS(scrub_bitmap_nr_last *
 					    (BTRFS_STRIPE_LEN / BTRFS_MIN_BLOCKSIZE))];
 
+	/* Sectors which failed the initial read, even if repaired later. */
+	unsigned long init_error_bitmap;
+
 	/*
 	 * For writeback (repair or replace) error reporting.
 	 * This one is protected by a spinlock, thus can not be packed into
@@ -200,6 +203,8 @@ struct scrub_ctx {
 	u64			throttle_sent;
 
 	bool			is_dev_replace;
+	/* Some P/Q sectors cannot be checked, see scrub_raid56_parity_stripe(). */
+	bool			parity_skipped;
 	u64			write_pointer;
 
 	struct mutex            wr_lock;
@@ -1205,6 +1210,7 @@ static void scrub_stripe_read_repair_worker(struct work_struct *work)
 	scrub_verify_one_stripe(stripe, scrub_bitmap_read_has_extent(stripe));
 	/* Save the initial failed bitmap for later repair and report usage. */
 	errors.init_error_bitmap = scrub_bitmap_read_error(stripe);
+	stripe->init_error_bitmap = errors.init_error_bitmap;
 	errors.nr_io_errors = scrub_bitmap_weight_io_error(stripe);
 	errors.nr_csum_errors = scrub_bitmap_weight_csum_error(stripe);
 	errors.nr_meta_errors = scrub_bitmap_weight_meta_error(stripe);
@@ -1809,6 +1815,7 @@ static void scrub_reset_stripe(struct scrub_stripe *stripe)
 	stripe->nr_meta_extents = 0;
 	stripe->nr_data_extents = 0;
 	stripe->state = 0;
+	stripe->init_error_bitmap = 0;
 	reinit_completion(&stripe->repair_done);
 
 	for (int i = 0; i < stripe->nr_sectors; i++) {
@@ -2203,6 +2210,8 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	const u32 stripe_len = map->stripe_len;
 	const int data_stripes = nr_data_stripes(map);
 	unsigned long extent_bitmap = 0;
+	unsigned long skip_bitmap = 0;
+	bool unrepaired = false;
 	int ret;
 
 	ASSERT(sctx->raid56_data_stripes);
@@ -2290,10 +2299,11 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 
 	/*
 	 * Now all data stripes are properly verified. Check if we have any
-	 * unrepaired, if so abort immediately or we could further corrupt the
-	 * P/Q stripes.
+	 * unrepaired sectors.  P/Q of their vertical stripes must not be
+	 * touched, as it may still be needed to repair them, e.g. after a
+	 * missing device is back.  Other vertical stripes are not affected.
 	 *
-	 * During the loop, also populate extent_bitmap.
+	 * During the loop, also populate extent_bitmap and skip_bitmap.
 	 */
 	for (int i = 0; i < data_stripes; i++) {
 		unsigned long error;
@@ -2310,14 +2320,28 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 		 */
 		bitmap_and(&error, &error, &has_extent, stripe->nr_sectors);
 		if (unlikely(!bitmap_empty(&error, stripe->nr_sectors))) {
-			btrfs_err(fs_info,
+			btrfs_err_rl(fs_info,
 "scrub: unrepaired sectors detected, full stripe %llu data stripe %u errors %*pbl",
-				  full_stripe_start, i, stripe->nr_sectors,
-				  &error);
-			return -EIO;
+				     full_stripe_start, i, stripe->nr_sectors,
+				     &error);
+			/* The target device must get all P/Q sectors. */
+			if (sctx->is_dev_replace)
+				return -EIO;
+			unrepaired = true;
 		}
 		bitmap_or(&extent_bitmap, &extent_bitmap, &has_extent,
 			  stripe->nr_sectors);
+		/*
+		 * Also skip repaired sectors.  Without a checksum, nobody
+		 * knows if the rebuild was correct.
+		 */
+		skip_bitmap |= stripe->init_error_bitmap;
+	}
+	if (unlikely(unrepaired)) {
+		sctx->parity_skipped = true;
+		if (!bitmap_andnot(&extent_bitmap, &extent_bitmap, &skip_bitmap,
+				   stripe->nr_sectors))
+			return 0;
 	}
 
 	/* Now we can check and regenerate the P/Q stripe. */
@@ -3251,6 +3275,9 @@ int btrfs_scrub_dev(struct btrfs_fs_info *fs_info, u64 devid, u64 start,
 
 	if (!ret)
 		ret = scrub_enumerate_chunks(sctx, dev, start, end);
+	/* Everything else is done, but do not report a complete scrub. */
+	if (!ret && sctx->parity_skipped)
+		ret = -EIO;
 	memalloc_nofs_restore(nofs_flag);
 
 	atomic_dec(&fs_info->scrubs_running);
