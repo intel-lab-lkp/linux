@@ -4707,6 +4707,12 @@ static void handle_stripe_expansion(struct r5conf *conf, struct stripe_head *sh)
 
 			set_bit(R5_Expanded, &sh2->dev[dd_idx].flags);
 			set_bit(R5_UPTODATE, &sh2->dev[dd_idx].flags);
+			/* Another thread can copy a block to this stripe now.
+			 * One of the two must see that all are there.  This
+			 * also pairs with reshape_request(): the marks of the
+			 * zeroed blocks are read after STRIPE_EXPANDING.
+			 */
+			smp_mb__after_atomic();
 			for (j = 0; j < conf->raid_disks; j++)
 				if (j != sh2->pd_idx &&
 				    j != sh2->qd_idx &&
@@ -6633,7 +6639,6 @@ static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr, int *sk
 		int skipped_disk = 0;
 		sh = raid5_get_active_stripe(conf, NULL, stripe_addr+i,
 					     R5_GAS_NOQUIESCE);
-		set_bit(STRIPE_EXPANDING, &sh->state);
 		atomic_inc(&conf->reshape_stripes);
 		/* If any of this stripe is beyond the end of the old
 		 * array, then we need to zero those blocks
@@ -6654,6 +6659,14 @@ static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr, int *sk
 			set_bit(R5_Expanded, &sh->dev[j].flags);
 			set_bit(R5_UPTODATE, &sh->dev[j].flags);
 		}
+		/* A source stripe that the previous call asked for can have
+		 * data for this one too, and handle_stripe_expansion() may be
+		 * looking for it already.  The last block to be copied sets
+		 * STRIPE_EXPAND_READY, so the zeroed ones have to be marked
+		 * before it finds this stripe.
+		 */
+		smp_mb__before_atomic();
+		set_bit(STRIPE_EXPANDING, &sh->state);
 		if (!skipped_disk) {
 			set_bit(STRIPE_EXPAND_READY, &sh->state);
 			set_bit(STRIPE_HANDLE, &sh->state);
