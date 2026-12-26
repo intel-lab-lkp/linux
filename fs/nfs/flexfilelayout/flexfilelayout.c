@@ -159,7 +159,7 @@ decode_name(struct xdr_stream *xdr, u32 *id)
 	if (unlikely(!p))
 		return -ENOBUFS;
 
-	if (!nfs_map_string_to_numeric((char *)p, len, id))
+	if (nfs_map_string_to_numeric((char *)p, len, id))
 		return -EINVAL;
 
 	return 0;

@@ -33,6 +33,7 @@
  *  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
  *  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+#include <linux/ctype.h>
 #include <linux/types.h>
 #include <linux/parser.h>
 #include <linux/fs.h>
@@ -162,19 +163,42 @@ void nfs_fattr_map_and_free_names(struct nfs_server *server, struct nfs_fattr *f
 		nfs_fattr_free_group_name(fattr);
 }
 
+/*
+ * A numeric owner is decimal (RFC 8881 5.9); accept leading zeros as well.
+ * Returns -EINVAL if @name is for the idmapper to look up, and -ERANGE if it
+ * has a number that is no 32-bit id.  nfsidmap could make another id of that:
+ * it skips colons and then uses strtol(), which skips blanks, takes a sign
+ * and stops at the first other character.
+ */
 int nfs_map_string_to_numeric(const char *name, size_t namelen, __u32 *res)
 {
-	unsigned long val;
-	char buf[16];
+	const char *p = name, *digits, *end;
+	bool negative;
+	u64 val = 0;
 
-	if (memchr(name, '@', namelen) != NULL || namelen >= sizeof(buf))
-		return 0;
-	memcpy(buf, name, namelen);
-	buf[namelen] = '\0';
-	if (kstrtoul(buf, 0, &val) != 0)
-		return 0;
+	/* The idmapper does not see what follows a NUL. */
+	end = name + strnlen(name, namelen);
+	if (memchr(name, '@', end - name))
+		return -EINVAL;
+
+	while (p < end && (*p == ':' || isspace(*p)))
+		p++;
+	negative = p < end && *p == '-';
+	if (p < end && (*p == '-' || *p == '+'))
+		p++;
+	for (digits = p; p < end && isdigit(*p); p++) {
+		/* Once it is too large, more digits do not matter. */
+		if (val <= U32_MAX)
+			val = val * 10 + (*p - '0');
+	}
+	if (p == digits)
+		return -EINVAL;
+	if (negative || val > U32_MAX)
+		return -ERANGE;
+	if (digits != name || p != end)
+		return -EINVAL;
 	*res = val;
-	return 1;
+	return 0;
 }
 EXPORT_SYMBOL_GPL(nfs_map_string_to_numeric);
 
@@ -733,9 +757,10 @@ int nfs_map_name_to_uid(const struct nfs_server *server, const char *name, size_
 {
 	struct idmap *idmap = server->nfs_client->cl_idmap;
 	__u32 id = -1;
-	int ret = 0;
+	int ret;
 
-	if (!nfs_map_string_to_numeric(name, namelen, &id))
+	ret = nfs_map_string_to_numeric(name, namelen, &id);
+	if (ret == -EINVAL)
 		ret = nfs_idmap_lookup_id(name, namelen, "uid", &id, idmap);
 	if (ret == 0) {
 		*uid = make_kuid(idmap_userns(idmap), id);
@@ -743,6 +768,12 @@ int nfs_map_name_to_uid(const struct nfs_server *server, const char *name, size_
 			ret = -ERANGE;
 	}
 	trace_nfs4_map_name_to_uid(name, namelen, id, ret);
+
+	/* As in nfs_fhget(); otherwise a known file keeps its old owner. */
+	if (ret == -ERANGE) {
+		*uid = make_kuid(&init_user_ns, -2);
+		ret = 0;
+	}
 	return ret;
 }
 
@@ -750,9 +781,10 @@ int nfs_map_group_to_gid(const struct nfs_server *server, const char *name, size
 {
 	struct idmap *idmap = server->nfs_client->cl_idmap;
 	__u32 id = -1;
-	int ret = 0;
+	int ret;
 
-	if (!nfs_map_string_to_numeric(name, namelen, &id))
+	ret = nfs_map_string_to_numeric(name, namelen, &id);
+	if (ret == -EINVAL)
 		ret = nfs_idmap_lookup_id(name, namelen, "gid", &id, idmap);
 	if (ret == 0) {
 		*gid = make_kgid(idmap_userns(idmap), id);
@@ -760,6 +792,11 @@ int nfs_map_group_to_gid(const struct nfs_server *server, const char *name, size
 			ret = -ERANGE;
 	}
 	trace_nfs4_map_group_to_gid(name, namelen, id, ret);
+
+	if (ret == -ERANGE) {
+		*gid = make_kgid(&init_user_ns, -2);
+		ret = 0;
+	}
 	return ret;
 }
 
