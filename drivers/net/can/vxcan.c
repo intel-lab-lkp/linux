@@ -68,8 +68,8 @@ static netdev_tx_t vxcan_xmit(struct sk_buff *oskb, struct net_device *dev)
 
 	/* the cloned skb points to the skb extension of the already cloned
 	 * oskb with an increased refcount. skb_ext_add() creates a copy to
-	 * separate the skb extension data which is needed to start with a
-	 * fresh can_gw_hops counter in the other namespace.
+	 * separate the skb extension data, as can_skb_uid and, in another
+	 * network namespace, can_gw_hops and can_iif are changed below.
 	 */
 	csx = skb_ext_add(skb, SKB_EXT_CAN);
 	if (!csx) {
