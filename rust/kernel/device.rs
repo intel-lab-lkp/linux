@@ -266,23 +266,29 @@ impl<Ctx: DeviceContext> Device<Ctx> {
         self.0.get()
     }
 
-    /// Returns a reference to the parent device, if any.
-    #[cfg_attr(not(CONFIG_AUXILIARY_BUS), expect(dead_code))]
-    pub(crate) fn parent(&self) -> Option<&Device> {
+    /// Returns a raw pointer to the parent device, if any.
+    ///
+    /// The pointer may be null or dangling.
+    #[cfg_attr(
+        not(any(
+            CONFIG_AUXILIARY_BUS,
+            CONFIG_RUST_FWCTL_ABSTRACTIONS,
+            CONFIG_RUST_PWM_ABSTRACTIONS
+        )),
+        expect(dead_code)
+    )]
+    pub(crate) fn parent_raw(&self) -> *mut bindings::device {
         // SAFETY:
         // - By the type invariant `self.as_raw()` is always valid.
-        // - The parent device is only ever set at device creation.
-        let parent = unsafe { (*self.as_raw()).parent };
+        // - For the device types using this method, the parent pointer is not
+        //   modified after initialization.
+        unsafe { (*self.as_raw()).parent }
+    }
 
-        if parent.is_null() {
-            None
-        } else {
-            // SAFETY:
-            // - Since `parent` is not NULL, it must be a valid pointer to a `struct device`.
-            // - `parent` is valid for the lifetime of `self`, since a `struct device` holds a
-            //   reference count of its parent.
-            Some(unsafe { Device::from_raw(parent) })
-        }
+    /// Returns whether the stored parent pointer matches `parent`.
+    #[cfg_attr(not(CONFIG_RUST_FWCTL_ABSTRACTIONS), expect(dead_code))]
+    pub(crate) fn is_child_of(&self, parent: &Device) -> bool {
+        core::ptr::eq(self.parent_raw(), parent.as_raw())
     }
 
     /// Convert a raw C `struct device` pointer to a `&'a Device`.

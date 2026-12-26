@@ -239,10 +239,8 @@ impl<Ctx: device::DeviceContext> Device<Ctx> {
 impl Device<device::Bound> {
     /// Returns a bound reference to the parent [`device::Device`].
     pub fn parent(&self) -> &device::Device<device::Bound> {
-        let parent = (**self).parent();
-
         // SAFETY: A bound auxiliary device always has a bound parent device.
-        unsafe { parent.as_bound() }
+        unsafe { device::Device::from_raw(self.as_ref().parent_raw()) }
     }
 
     /// Returns the stored registration data as a pinned reference.
@@ -334,12 +332,6 @@ impl Device<device::Bound> {
 }
 
 impl Device {
-    /// Returns a reference to the parent [`device::Device`].
-    pub fn parent(&self) -> &device::Device {
-        // SAFETY: A `struct auxiliary_device` always has a parent.
-        unsafe { self.as_ref().parent().unwrap_unchecked() }
-    }
-
     extern "C" fn release(dev: *mut bindings::device) {
         // SAFETY: By the type invariant `self.0.as_raw` is a pointer to the `struct device`
         // embedded in `struct auxiliary_device`.

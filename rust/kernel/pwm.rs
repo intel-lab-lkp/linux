@@ -562,12 +562,8 @@ impl<T: PwmOps> Chip<T> {
     /// The caller must guarantee that the parent device exists and is bound.
     /// This is guaranteed by the PWM core during `PwmOps` callbacks.
     unsafe fn bound_parent_device(&self) -> &device::Device<Bound> {
-        // SAFETY: Per the function's safety contract, the parent device exists.
-        let parent = unsafe { self.device().parent().unwrap_unchecked() };
-
-        // SAFETY: Per the function's safety contract, the parent device is bound.
-        // This is guaranteed by the PWM core during `PwmOps` callbacks.
-        unsafe { parent.as_bound() }
+        // SAFETY: Per the function's safety contract, the parent device exists and is bound.
+        unsafe { device::Device::from_raw(self.device().parent_raw()) }
     }
 
     /// Allocates and wraps a PWM chip using `bindings::pwmchip_alloc`.

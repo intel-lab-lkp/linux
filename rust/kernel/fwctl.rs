@@ -314,9 +314,7 @@ impl<'a, T: Operations> Registration<'a, T> {
         dev: &Device<T>,
         reg_data: impl PinInit<T::RegistrationData<'a>, Error>,
     ) -> Result<Self> {
-        let actual_parent = dev.as_ref().parent().ok_or(EINVAL)?;
-        let parent_device: &device::Device = parent;
-        if !core::ptr::eq(actual_parent, parent_device) {
+        if !dev.as_ref().is_child_of(parent) {
             return Err(EINVAL);
         }
 
