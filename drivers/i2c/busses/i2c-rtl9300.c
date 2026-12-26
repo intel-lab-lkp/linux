@@ -68,6 +68,8 @@ struct rtl9300_i2c_drv_data {
 	int (*config_chan)(struct rtl9300_i2c *i2c, struct rtl9300_i2c_chan *chan);
 	void (*config_clock)(u32 clock_freq, struct rtl9300_i2c_chan *chan);
 	int (*misc_init)(struct rtl9300_i2c *i2c);
+	const struct i2c_adapter_quirks *quirks;
+	const struct i2c_algorithm *algo;
 	u32 rd_reg;
 	u32 wd_reg;
 	u8 max_nchan;
@@ -448,7 +450,7 @@ static const struct i2c_algorithm rtl9300_i2c_algo = {
 	.functionality	= rtl9300_i2c_func,
 };
 
-static struct i2c_adapter_quirks rtl9300_i2c_quirks = {
+static const struct i2c_adapter_quirks rtl9300_i2c_quirks = {
 	.flags		= I2C_AQ_NO_CLK_STRETCH | I2C_AQ_NO_ZERO_LEN,
 	.max_read_len	= 16,
 	.max_write_len	= 16,
@@ -542,8 +544,8 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 
 		adap = &i2c->chans[i].adap;
 		adap->owner = THIS_MODULE;
-		adap->algo = &rtl9300_i2c_algo;
-		adap->quirks = &rtl9300_i2c_quirks;
+		adap->algo = drv_data->algo;
+		adap->quirks = drv_data->quirks;
 		adap->retries = 3;
 		adap->dev.parent = dev;
 		i2c_set_adapdata(adap, chan);
@@ -593,6 +595,8 @@ static const struct rtl9300_i2c_drv_data rtl9300_i2c_drv_data = {
 	.max_nchan = RTL9300_I2C_MUX_NCHAN,
 	.max_data_len = RTL9300_I2C_MAX_DATA_LEN,
 	.reg_addr_8bit_len = RTL9300_REG_ADDR_8BIT_LEN,
+	.algo = &rtl9300_i2c_algo,
+	.quirks = &rtl9300_i2c_quirks,
 };
 
 static const struct rtl9300_i2c_drv_data rtl9310_i2c_drv_data = {
@@ -620,6 +624,8 @@ static const struct rtl9300_i2c_drv_data rtl9310_i2c_drv_data = {
 	.max_nchan = RTL9310_I2C_MUX_NCHAN,
 	.max_data_len = RTL9300_I2C_MAX_DATA_LEN,
 	.reg_addr_8bit_len = RTL9300_REG_ADDR_8BIT_LEN,
+	.algo = &rtl9300_i2c_algo,
+	.quirks = &rtl9300_i2c_quirks,
 };
 
 static const struct rtl9300_i2c_drv_data rtl9607_i2c_drv_data = {
@@ -645,6 +651,8 @@ static const struct rtl9300_i2c_drv_data rtl9607_i2c_drv_data = {
 	.max_nchan = RTL9607_I2C_MUX_NCHAN,
 	.max_data_len = RTL9607_I2C_MAX_DATA_LEN,
 	.reg_addr_8bit_len = RTL9607_REG_ADDR_8BIT_LEN,
+	.algo = &rtl9300_i2c_algo,
+	.quirks = &rtl9300_i2c_quirks,
 };
 
 static const struct of_device_id i2c_rtl9300_dt_ids[] = {
