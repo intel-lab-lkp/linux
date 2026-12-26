@@ -7,6 +7,36 @@
 extern u64 sev_hv_features;
 extern u64 sev_secrets_pa;
 
+struct svsm_ca_runtime_data {
+	/*
+	 * The CA registered with the SVSM for this CPU: the boot CA for the
+	 * BSP, registered via SVSM_CORE_REMAP_CA during early boot, and the
+	 * CA for each AP via SVSM_CORE_CREATE_VCPU.
+	 *
+	 * Unlike the GHCB, whose GPA is handed to the hypervisor on every
+	 * VMGEXIT, the CA GPA is registered state inside the SVSM. It cannot
+	 * be swapped for another page on the fly, only its contents can be
+	 * saved and restored.
+	 */
+	struct svsm_ca *ca_page;
+	u64 caa_pa;
+
+	/*
+	 * Mark the per-cpu CAs as in-use to detect a nested SVSM call.
+	 * There is no need for it to be atomic, because nothing is written to
+	 * the CA between the read and the write of ca_active. So it is safe
+	 * to use it when a nested SVSM call happens before the write.
+	 *
+	 * This is necessary for example in the SVSM CALL->NMI->SVSM CALL case
+	 * when the NMI happens while the first SVSM call uses the CA. When the
+	 * NMI code raises a second SVSM call it might overwrite the contents of
+	 * the CA written by the first SVSM call. To avoid this the content of
+	 * the CA is saved and restored when the CA is detected to be in use
+	 * already.
+	 */
+	bool ca_active;
+};
+
 /* #VC handler runtime per-CPU data */
 struct sev_es_runtime_data {
 	struct ghcb ghcb_page;
@@ -42,10 +72,16 @@ struct sev_es_runtime_data {
 	 * is currently unsupported in SEV-ES guests.
 	 */
 	unsigned long dr7;
+
+	struct svsm_ca_runtime_data *ca_runtime_data;
 };
 
 struct ghcb_state {
 	struct ghcb *ghcb;
+};
+
+struct caa_state {
+	struct svsm_ca *caa;
 };
 
 extern struct svsm_ca boot_svsm_ca_page;
@@ -104,6 +140,9 @@ static inline u64 svsm_get_caa_pa(void)
 	else
 		return boot_svsm_caa_pa;
 }
+
+struct svsm_ca *__svsm_get_caa(struct caa_state *state);
+void __svsm_put_caa(struct caa_state *state);
 
 static inline void __pval_terminate(u64 pfn, bool action, unsigned int page_size,
 				    int ret, u64 svsm_ret)

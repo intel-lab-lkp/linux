@@ -190,3 +190,60 @@ noinstr void __sev_put_ghcb(struct ghcb_state *state)
 		data->ghcb_active = false;
 	}
 }
+
+/*
+ * Nothing shall interrupt this code path while holding the per-CPU
+ * CA. The backup CA is only for NMIs interrupting this path.
+ *
+ * Callers must disable interrupts around it.
+ */
+noinstr struct svsm_ca *__svsm_get_caa(struct caa_state *state)
+{
+	struct svsm_ca_runtime_data *data;
+	struct svsm_ca *caa;
+
+	WARN_ON(!irqs_disabled());
+
+	if (!sev_cfg.use_cas) {
+		state->caa = NULL;
+
+		return rip_rel_ptr(&boot_svsm_ca_page);
+	}
+
+	data = this_cpu_read(runtime_data)->ca_runtime_data;
+	caa = data->ca_page;
+
+	if (unlikely(data->ca_active)) {
+		/* CA is already in use - save its contents */
+		/* Backup CAA content */
+		*state->caa = *caa;
+	} else {
+		state->caa = NULL;
+		data->ca_active = true;
+	}
+
+	return caa;
+}
+
+noinstr void __svsm_put_caa(struct caa_state *state)
+{
+	struct svsm_ca_runtime_data *data;
+	struct svsm_ca *caa;
+
+	WARN_ON(!irqs_disabled());
+
+	if (!sev_cfg.use_cas)
+		return;
+
+	data = this_cpu_read(runtime_data)->ca_runtime_data;
+	caa = data->ca_page;
+
+	if (state->caa) {
+		/* Restore CAA from backup */
+		*caa = *state->caa;
+
+		state->caa = NULL;
+	} else {
+		data->ca_active = false;
+	}
+}
