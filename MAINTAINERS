@@ -17575,6 +17575,7 @@ F:	mm/gup_test.h
 F:	tools/mm/gup_bench.c
 F:	tools/testing/selftests/mm/gup.c
 F:	tools/testing/selftests/mm/gup_longterm.c
+K:	\bFOLL_FORCE\b
 
 MEMORY MANAGEMENT - KSM (Kernel Samepage Merging)
 M:	David Hildenbrand <david@kernel.org>
