@@ -552,6 +552,8 @@ struct wcd934x_codec {
 	struct wcd_mbhc_intr intr_ids;
 	bool mbhc_started;
 	struct mutex micb_lock;
+	struct mutex mbhc_mclk_lock; /* protects mbhc_mclk_users */
+	int mbhc_mclk_users;
 	u32 micb_ref[WCD934X_MAX_MICBIAS];
 	u32 pullup_ref[WCD934X_MAX_MICBIAS];
 };
@@ -2457,13 +2459,27 @@ static int wcd934x_mbhc_request_micbias(struct snd_soc_component *component,
 	struct wcd934x_codec *wcd = dev_get_drvdata(component->dev);
 	int ret;
 
-	if (req == MICB_ENABLE)
-		__wcd934x_cdc_mclk_enable(wcd, true);
+	if (req == MICB_ENABLE) {
+		mutex_lock(&wcd->mbhc_mclk_lock);
+		if (wcd->mbhc_mclk_users == 0) {
+			ret = __wcd934x_cdc_mclk_enable(wcd, true);
+			if (ret) {
+				mutex_unlock(&wcd->mbhc_mclk_lock);
+				return ret;
+			}
+		}
+		wcd->mbhc_mclk_users++;
+		mutex_unlock(&wcd->mbhc_mclk_lock);
+	}
 
 	ret = wcd934x_micbias_control(component, micb_num, req, false);
 
-	if (req == MICB_DISABLE)
-		__wcd934x_cdc_mclk_enable(wcd, false);
+	if (req == MICB_DISABLE) {
+		mutex_lock(&wcd->mbhc_mclk_lock);
+		if (wcd->mbhc_mclk_users > 0 && --wcd->mbhc_mclk_users == 0)
+			__wcd934x_cdc_mclk_enable(wcd, false);
+		mutex_unlock(&wcd->mbhc_mclk_lock);
+	}
 
 	return ret;
 }
@@ -5884,6 +5900,7 @@ static int wcd934x_codec_probe(struct platform_device *pdev)
 	wcd->sdev = to_slim_device(data->dev);
 	mutex_init(&wcd->sysclk_mutex);
 	mutex_init(&wcd->micb_lock);
+	mutex_init(&wcd->mbhc_mclk_lock);
 	wcd->common.dev = dev->parent;
 	wcd->common.max_bias = 4;
 
