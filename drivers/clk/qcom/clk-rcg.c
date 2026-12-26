@@ -691,7 +691,7 @@ static int clk_rcg_esc_determine_rate(struct clk_hw *hw,
 
 	src_rate = clk_hw_get_rate(req->best_parent_hw);
 
-	div = src_rate / req->rate;
+	div = DIV_ROUND_UP(src_rate, req->rate);
 
 	if (div >= 1 && div <= pre_div_max) {
 		req->best_parent_rate = src_rate;
@@ -728,7 +728,7 @@ static int clk_rcg_esc_set_rate(struct clk_hw *hw, unsigned long rate,
 		}
 	}
 
-	div = parent_rate / rate;
+	div = DIV_ROUND_UP(parent_rate, rate);
 
 	if (div >= 1 && div <= pre_div_max) {
 		f.pre_div = div;
