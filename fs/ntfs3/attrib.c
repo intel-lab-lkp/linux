@@ -1146,9 +1146,9 @@ again:
 			if (clen > *len)
 				clen = *len;
 		} else if (!new) {
-			/* Here we may return -ENOENT.
-			 * In any case caller gets zero length. */
-			goto ok;
+			/* Corrupted attribute: vcn < asize has no run entry. */
+			err = -EINVAL;
+			goto out;
 		}
 	}
 
