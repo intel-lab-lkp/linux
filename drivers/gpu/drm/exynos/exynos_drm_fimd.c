@@ -1148,8 +1148,11 @@ static int fimd_bind(struct device *dev, struct device *master, void *data)
 		ctx->crtc->pipe_clk = &ctx->dp_clk;
 	}
 
-	if (ctx->encoder)
-		exynos_dpi_bind(drm_dev, ctx->encoder);
+	if (ctx->encoder) {
+		ret = exynos_dpi_bind(drm_dev, ctx->encoder);
+		if (ret)
+			return ret;
+	}
 
 	if (is_drm_iommu_supported(drm_dev)) {
 		int ret;
