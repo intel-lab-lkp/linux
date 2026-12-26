@@ -116,17 +116,21 @@ msi_fail:
 
 	case RISCV_IOMMU_CAPABILITIES_IGS_WSI:
 		ret = platform_irq_count(pdev);
-		if (ret <= 0)
+		if (ret < 0)
+			return dev_err_probe(dev, ret,
+					     "failed to count IRQ resources\n");
+		if (!ret)
 			return dev_err_probe(dev, -ENODEV,
 					     "no IRQ resources provided\n");
 
-		iommu->irqs_count = ret;
+		iommu->irqs_count = min(ret, RISCV_IOMMU_INTR_COUNT);
 
-		if (iommu->irqs_count > RISCV_IOMMU_INTR_COUNT)
-			iommu->irqs_count = RISCV_IOMMU_INTR_COUNT;
-
-		for (vec = 0; vec < iommu->irqs_count; vec++)
-			iommu->irqs[vec] = platform_get_irq(pdev, vec);
+		for (vec = 0; vec < iommu->irqs_count; vec++) {
+			ret = platform_get_irq(pdev, vec);
+			if (ret < 0)
+				return ret;
+			iommu->irqs[vec] = ret;
+		}
 
 		/* Enable wire-signaled interrupts, fctl.WSI */
 		if (!(iommu->fctl & RISCV_IOMMU_FCTL_WSI)) {
