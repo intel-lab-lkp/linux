@@ -1249,8 +1249,10 @@ static void __init init_ghcb_and_ca(int cpu)
 	data->ghcb_active = false;
 	data->backup_ghcb_active = false;
 
-	if(snp_vmpl)
+	if (snp_vmpl) {
 		data->ca_runtime_data->ca_active = false;
+		data->ca_runtime_data->backup_ca_active = false;
+	}
 }
 
 void __init sev_es_init_vc_handling(void)

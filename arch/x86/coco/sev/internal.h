@@ -22,6 +22,15 @@ struct svsm_ca_runtime_data {
 	u64 caa_pa;
 
 	/*
+	 * Reserve one page per CPU as backup storage for CA.
+	 * It is needed when an NMI happens while the SVSM call uses the real
+	 * CA, and the NMI handler itself is causing another SVSM call. In
+	 * that case the CA content of the first SVSM call needs to be backed up
+	 * and restored.
+	 */
+	struct svsm_ca backup_ca;
+
+	/*
 	 * Mark the per-cpu CAs as in-use to detect a nested SVSM call.
 	 * There is no need for it to be atomic, because nothing is written to
 	 * the CA between the read and the write of ca_active. So it is safe
@@ -35,6 +44,7 @@ struct svsm_ca_runtime_data {
 	 * already.
 	 */
 	bool ca_active;
+	bool backup_ca_active;
 };
 
 /* #VC handler runtime per-CPU data */

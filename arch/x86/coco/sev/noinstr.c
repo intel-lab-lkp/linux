@@ -215,6 +215,24 @@ noinstr struct svsm_ca *__svsm_get_caa(struct caa_state *state)
 
 	if (unlikely(data->ca_active)) {
 		/* CA is already in use - save its contents */
+		if (unlikely(READ_ONCE(data->backup_ca_active))) {
+			/*
+			 * Backup-CA is also already in use. There is no way
+			 * to continue here so just kill the machine.
+			 */
+			data->ca_active        = false;
+			data->backup_ca_active = false;
+
+			instrumentation_begin();
+			panic("CA and backup CA already in use. Giving up");
+			instrumentation_end();
+		}
+
+		/* Mark backup_ca active before writing to it */
+		WRITE_ONCE(data->backup_ca_active, true);
+
+		state->caa = &data->backup_ca;
+
 		/* Backup CAA content */
 		*state->caa = *caa;
 	} else {
@@ -242,6 +260,7 @@ noinstr void __svsm_put_caa(struct caa_state *state)
 		/* Restore CAA from backup */
 		*caa = *state->caa;
 
+		WRITE_ONCE(data->backup_ca_active, false);
 		state->caa = NULL;
 	} else {
 		data->ca_active = false;
