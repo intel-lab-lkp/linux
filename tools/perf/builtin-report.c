@@ -50,7 +50,7 @@
 #include "util/auxtrace.h"
 #include "util/units.h"
 #include "util/unwind.h"
-#include "util/util.h" // perf_tip()
+#include "util/util.h" /* perf_exe(), perf_tip() */
 #include "ui/keysyms.h"
 #include "ui/ui.h"
 #include "ui/progress.h"
@@ -59,9 +59,12 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <regex.h>
 #include <linux/ctype.h>
 #include <signal.h>
+#include <stdio.h>
+#include <string.h>
 #include <linux/bitmap.h>
 #include <linux/list_sort.h>
 #include <linux/string.h>
@@ -667,11 +670,34 @@ static int report__browse_hists(struct report *rep)
 	char *help = NULL, *path = NULL;
 
 	path = system_path(TIPDIR);
-	if (perf_tip(&help, path) || help == NULL) {
+	if (perf_tip(&help, path) || !help) {
 		/* fallback for people who don't install perf ;-) */
-		free(path);
-		path = system_path(DOCDIR);
-		if (perf_tip(&help, path) || help == NULL)
+		static const char *const doc_dirs[] = {
+			"Documentation",
+			"source/Documentation",
+		};
+		char exe[PATH_MAX];
+		char *slash;
+		bool found = false;
+
+		perf_exe(exe, sizeof(exe));
+		slash = strrchr(exe, '/');
+		if (slash) {
+			*slash = '\0';
+			for (size_t i = 0; i < ARRAY_SIZE(doc_dirs); i++) {
+				free(path);
+				if (asprintf(&path, "%s/%s", exe,
+					     doc_dirs[i]) < 0) {
+					path = NULL;
+					break;
+				}
+				if (!perf_tip(&help, path) && help) {
+					found = true;
+					break;
+				}
+			}
+		}
+		if (!found)
 			help = strdup("Cannot load tips.txt file, please install perf!");
 	}
 	free(path);
