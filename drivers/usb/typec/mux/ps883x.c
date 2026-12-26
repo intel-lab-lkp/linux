@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pm.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/pd.h>
@@ -80,6 +81,7 @@ struct ps883x_retimer {
 
 	enum typec_orientation orientation;
 	bool in_reset;
+	bool clk_enabled;
 	bool disable_usb4;
 };
 
@@ -164,12 +166,40 @@ static void ps883x_disable_vregs(struct ps883x_retimer *retimer)
 	regulator_disable(retimer->vdd33_supply);
 }
 
+static int ps883x_enable_clk(struct ps883x_retimer *retimer)
+{
+	int ret;
+
+	if (retimer->clk_enabled)
+		return 0;
+
+	ret = clk_prepare_enable(retimer->xo_clk);
+	if (ret) {
+		dev_err(&retimer->client->dev, "failed to enable XO: %d\n", ret);
+		return ret;
+	}
+
+	retimer->clk_enabled = true;
+
+	return 0;
+}
+
+static void ps883x_disable_clk(struct ps883x_retimer *retimer)
+{
+	if (!retimer->clk_enabled)
+		return;
+
+	clk_disable_unprepare(retimer->xo_clk);
+	retimer->clk_enabled = false;
+}
+
 static void ps883x_reset(struct ps883x_retimer *retimer)
 {
 	if (retimer->in_reset)
 		return;
 
 	gpiod_set_value(retimer->reset_gpio, 1);
+	ps883x_disable_clk(retimer);
 	ps883x_disable_vregs(retimer);
 	retimer->in_reset = true;
 }
@@ -201,6 +231,12 @@ static int ps883x_configure(struct ps883x_retimer *retimer, int cfg0,
 		ret = ps883x_enable_vregs(retimer);
 		if (ret)
 			return ret;
+
+		ret = ps883x_enable_clk(retimer);
+		if (ret) {
+			ps883x_disable_vregs(retimer);
+			return ret;
+		}
 
 		ps883x_release_reset(retimer);
 
@@ -493,11 +529,9 @@ static int ps883x_retimer_probe(struct i2c_client *client)
 	if (ret)
 		goto err_mux_put;
 
-	ret = clk_prepare_enable(retimer->xo_clk);
-	if (ret) {
-		dev_err(dev, "failed to enable XO: %d\n", ret);
+	ret = ps883x_enable_clk(retimer);
+	if (ret)
 		goto err_vregs_disable;
-	}
 
 	/* skip resetting if already configured */
 	if (regmap_test_bits(retimer->regmap, REG_USB_PORT_CONN_STATUS_0,
@@ -515,7 +549,7 @@ static int ps883x_retimer_probe(struct i2c_client *client)
 			dev_err(dev, "failed to read conn_status_0: %d\n", ret);
 			if (ret == -ENXIO)
 				ret = -EIO;
-			goto err_clk_disable;
+			goto err_reset;
 		}
 	}
 
@@ -530,7 +564,7 @@ static int ps883x_retimer_probe(struct i2c_client *client)
 	if (IS_ERR(retimer->sw)) {
 		ret = PTR_ERR(retimer->sw);
 		dev_err(dev, "failed to register typec switch: %d\n", ret);
-		goto err_clk_disable;
+		goto err_reset;
 	}
 
 	rtmr_desc.drvdata = retimer;
@@ -549,8 +583,9 @@ static int ps883x_retimer_probe(struct i2c_client *client)
 
 err_switch_unregister:
 	typec_switch_unregister(retimer->sw);
-err_clk_disable:
-	clk_disable_unprepare(retimer->xo_clk);
+err_reset:
+	ps883x_reset(retimer);
+	goto err_mux_put;
 err_vregs_disable:
 	gpiod_set_value(retimer->reset_gpio, 1);
 	ps883x_disable_vregs(retimer);
@@ -569,15 +604,36 @@ static void ps883x_retimer_remove(struct i2c_client *client)
 	typec_retimer_unregister(retimer->retimer);
 	typec_switch_unregister(retimer->sw);
 
-	gpiod_set_value(retimer->reset_gpio, 1);
-
-	clk_disable_unprepare(retimer->xo_clk);
-
-	ps883x_disable_vregs(retimer);
+	ps883x_reset(retimer);
 
 	typec_mux_put(retimer->typec_mux);
 	typec_switch_put(retimer->typec_switch);
 }
+
+static int ps883x_suspend(struct device *dev)
+{
+	struct ps883x_retimer *retimer = dev_get_drvdata(dev);
+
+	guard(mutex)(&retimer->lock);
+
+	ps883x_disable_clk(retimer);
+
+	return 0;
+}
+
+static int ps883x_resume(struct device *dev)
+{
+	struct ps883x_retimer *retimer = dev_get_drvdata(dev);
+
+	guard(mutex)(&retimer->lock);
+
+	if (!retimer->in_reset)
+		return ps883x_enable_clk(retimer);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(ps883x_pm_ops, ps883x_suspend, ps883x_resume);
 
 static const struct of_device_id ps883x_retimer_of_table[] = {
 	{ .compatible = "parade,ps8830" },
@@ -589,6 +645,7 @@ static struct i2c_driver ps883x_retimer_driver = {
 	.driver = {
 		.name = "ps883x_retimer",
 		.of_match_table = ps883x_retimer_of_table,
+		.pm = pm_sleep_ptr(&ps883x_pm_ops),
 	},
 	.probe		= ps883x_retimer_probe,
 	.remove		= ps883x_retimer_remove,
