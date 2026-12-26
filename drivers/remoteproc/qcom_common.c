@@ -86,6 +86,9 @@ struct qcom_ssr_subsystem {
 	const char *name;
 	struct srcu_notifier_head notifier_list;
 	struct list_head list;
+	/* serializes the running state with notifier registration */
+	struct mutex lock;
+	bool running;
 };
 
 static LIST_HEAD(qcom_ssr_subsystem_list);
@@ -396,6 +399,7 @@ static struct qcom_ssr_subsystem *qcom_ssr_get_subsys(const char *name)
 	}
 	info->name = kstrdup_const(name, GFP_KERNEL);
 	srcu_init_notifier_head(&info->notifier_list);
+	mutex_init(&info->lock);
 
 	/* Add to global notification list */
 	list_add_tail(&info->list, &qcom_ssr_subsystem_list);
@@ -425,7 +429,22 @@ void *qcom_register_ssr_notifier(const char *name, struct notifier_block *nb)
 	if (IS_ERR(info))
 		return info;
 
+	mutex_lock(&info->lock);
 	srcu_notifier_chain_register(&info->notifier_list, nb);
+
+	/*
+	 * If the remoteproc is already running, the notifier has missed the
+	 * QCOM_SSR_AFTER_POWERUP event: report it now.
+	 */
+	if (info->running) {
+		struct qcom_ssr_notify_data data = {
+			.name = info->name,
+			.crashed = false,
+		};
+
+		nb->notifier_call(nb, QCOM_SSR_AFTER_POWERUP, &data);
+	}
+	mutex_unlock(&info->lock);
 
 	return &info->notifier_list;
 }
@@ -468,8 +487,11 @@ static int ssr_notify_start(struct rproc_subdev *subdev)
 		.crashed = false,
 	};
 
+	mutex_lock(&ssr->info->lock);
+	ssr->info->running = true;
 	srcu_notifier_call_chain(&ssr->info->notifier_list,
 				 QCOM_SSR_AFTER_POWERUP, &data);
+	mutex_unlock(&ssr->info->lock);
 	return 0;
 }
 
@@ -481,8 +503,11 @@ static void ssr_notify_stop(struct rproc_subdev *subdev, bool crashed)
 		.crashed = crashed,
 	};
 
+	mutex_lock(&ssr->info->lock);
+	ssr->info->running = false;
 	srcu_notifier_call_chain(&ssr->info->notifier_list,
 				 QCOM_SSR_BEFORE_SHUTDOWN, &data);
+	mutex_unlock(&ssr->info->lock);
 }
 
 static void ssr_notify_unprepare(struct rproc_subdev *subdev)
