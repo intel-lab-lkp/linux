@@ -986,7 +986,7 @@ static struct nullb_page *null_insert_page(struct nullb *nullb,
 	u64 idx = sector >> PAGE_SECTORS_SHIFT;
 	struct nullb_page *t_page, *cur;
 
-	t_page = null_lookup_page(nullb, sector, true, ignore_cache);
+	t_page = __null_lookup_page(nullb, sector, true, !ignore_cache);
 	if (t_page)
 		return t_page;
 
@@ -1019,7 +1019,7 @@ out_freepage:
 	null_free_page(t_page);
 out_lock:
 	spin_lock_irq(&nullb->lock);
-	return null_lookup_page(nullb, sector, true, ignore_cache);
+	return __null_lookup_page(nullb, sector, true, !ignore_cache);
 }
 
 static int null_flush_cache_page(struct nullb *nullb, struct nullb_page *c_page,
@@ -1161,7 +1161,9 @@ static blk_status_t copy_to_nullb(struct nullb *nullb, void *source,
 	while (count < n) {
 		temp = null_block_span(nullb->dev, pos, n - count, &sector);
 
-		if (null_cache_active(nullb) && !is_fua)
+		/* Don't evict a half-written block. */
+		if (null_cache_active(nullb) && !is_fua &&
+		    pos == sector << SECTOR_SHIFT)
 			null_make_cache_space(nullb, PAGE_SIZE);
 
 		t_page = null_insert_page(nullb, sector,
