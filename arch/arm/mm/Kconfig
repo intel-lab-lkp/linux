@@ -773,7 +773,6 @@ config CPU_LITTLE_ENDIAN
 config CPU_BIG_ENDIAN
 	bool "Build big-endian kernel (DEPRECATED)"
 	depends on ARCH_MULTI_V5 || BROKEN
-	depends on !LD_IS_LLD
 	help
 	  Say Y if you plan on running a kernel in big-endian mode.
 	  This works on many machines using ARMv6 or newer processors
