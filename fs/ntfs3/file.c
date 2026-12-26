@@ -452,8 +452,10 @@ static int ntfs_file_mmap_prepare(struct vm_area_desc *desc)
 	}
 
 	err = generic_file_mmap_prepare(desc);
-	if (!err && rw)
+	if (!err && rw) {
+		vma_desc_set_flags(desc, VMA_DONTEXPAND_BIT);
 		desc->vm_ops = &ntfs_file_vm_ops;
+	}
 out:
 	return err;
 }
