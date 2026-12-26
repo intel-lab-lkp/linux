@@ -1263,7 +1263,7 @@ acpi_status acpi_os_delete_semaphore(acpi_handle handle)
 
 	ACPI_DEBUG_PRINT((ACPI_DB_MUTEX, "Deleting semaphore[%p].\n", handle));
 
-	BUG_ON(sem->first_waiter);
+	BUG_ON(!clist_empty(&sem->wait_list));
 	kfree(sem);
 	sem = NULL;
 
