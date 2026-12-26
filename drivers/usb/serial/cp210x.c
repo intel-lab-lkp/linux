@@ -1571,7 +1571,7 @@ static int cp210x_gpio_direction_get(struct gpio_chip *gc, unsigned int gpio)
 	struct usb_serial *serial = gpiochip_get_data(gc);
 	struct cp210x_serial_private *priv = usb_get_serial_data(serial);
 
-	return priv->gpio_input & BIT(gpio);
+	return !!(priv->gpio_input & BIT(gpio));
 }
 
 static int cp210x_gpio_direction_input(struct gpio_chip *gc, unsigned int gpio)
