@@ -141,7 +141,13 @@ static int pm8xxx_irq_block_handler(struct pm_irq_chip *chip, int block)
 	for (i = 0; i < 8; i++) {
 		if (bits & (1 << i)) {
 			pmirq = block * 8 + i;
-			generic_handle_domain_irq(chip->irqdomain, pmirq);
+			if (generic_handle_domain_irq(chip->irqdomain, pmirq) < 0) {
+				u8 cfg = (i << PM_IRQF_BITS_SHIFT) |
+					 PM_IRQF_MASK_ALL | PM_IRQF_CLR;
+				pr_warn_ratelimited("masking unmapped pmirq %d (block %d bit %d)\n",
+						    pmirq, block, i);
+				pm8xxx_config_irq(chip, block, cfg);
+			}
 		}
 	}
 	return 0;
@@ -185,6 +191,8 @@ static irqreturn_t pm8xxx_irq_handler(int irq, void *data)
 
 	/* on pm8xxx series masters start from bit 1 of the root */
 	masters = root >> 1;
+	if (!masters)
+		return IRQ_NONE;
 
 	/* Read allowed masters for blocks. */
 	for (i = 0; i < chip->num_masters; i++)
@@ -563,6 +571,23 @@ static int pm8xxx_probe(struct platform_device *pdev)
 						   &pm8xxx_irq_domain_ops, chip);
 	if (!chip->irqdomain)
 		return -ENODEV;
+
+	/*
+	 * Boot firmware may leave PM8xxx hardware IRQs unmasked. Mask and
+	 * clear all lines before registering the level-triggered parent IRQ
+	 * so an unmapped sub-IRQ cannot trigger an interrupt storm.
+	 */
+	if (data->irq_handler == pm8xxx_irq_handler) {
+		unsigned int block, bit;
+
+		for (block = 0; block < chip->num_blocks; block++) {
+			for (bit = 0; bit < 8; bit++) {
+				u8 cfg = (bit << PM_IRQF_BITS_SHIFT) |
+					 PM_IRQF_MASK_ALL | PM_IRQF_CLR;
+				pm8xxx_config_irq(chip, block, cfg);
+			}
+		}
+	}
 
 	rc = devm_request_irq(&pdev->dev, irq, data->irq_handler, IRQF_NO_THREAD,
 			      dev_name(&pdev->dev), chip);
