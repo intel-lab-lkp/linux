@@ -419,9 +419,16 @@ static int nilfs_rename(const struct mnt_idmap *idmap,
 			goto out_dir;
 		nilfs_mark_inode_dirty(new_dir);
 		inode_set_ctime_current(new_inode);
-		if (old_is_dir)
+		if (old_is_dir) {
+			if (unlikely(new_inode->i_nlink != 2))
+				nilfs_warn(new_dir->i_sb,
+					   "inconsistent empty directory link count %u (ino=%llu)",
+					   new_inode->i_nlink,
+					   (unsigned long long)new_inode->i_ino);
+			clear_nlink(new_inode);
+		} else {
 			drop_nlink(new_inode);
-		drop_nlink(new_inode);
+		}
 		nilfs_mark_inode_dirty(new_inode);
 	} else {
 		err = nilfs_add_link(new_dentry, old_inode);
