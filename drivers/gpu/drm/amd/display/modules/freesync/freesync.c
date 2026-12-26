@@ -1246,12 +1246,14 @@ void mod_freesync_handle_v_update(struct mod_freesync *mod_freesync,
 		 */
 		if (in_out_vrr->btr.frames_to_insert ==
 				in_out_vrr->btr.frame_counter) {
+			/* A new flip may end an inserted frame early */
 			in_out_vrr->adjust.v_total_min =
+				mod_freesync_calc_v_total_from_refresh(stream,
+				in_out_vrr->max_refresh_in_uhz);
+			in_out_vrr->adjust.v_total_max =
 				calc_v_total_from_duration(stream,
 				in_out_vrr,
 				in_out_vrr->btr.inserted_duration_in_us);
-			in_out_vrr->adjust.v_total_max =
-				in_out_vrr->adjust.v_total_min;
 		}
 
 		if (in_out_vrr->btr.frame_counter > 0)
