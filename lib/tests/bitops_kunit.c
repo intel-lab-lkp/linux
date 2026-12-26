@@ -4,12 +4,14 @@
  * Copyright (C) 2026 Ryota Sakamoto <sakamo.ryota@gmail.com>
  */
 
+#include <linux/array_size.h>
 #include <linux/bitops.h>
 #ifdef CONFIG_BITREVERSE
 #include <linux/bitrev.h>
 #include <linux/build_bug.h>
-#include <linux/limits.h>
 #endif
+#include <linux/compiler.h>
+#include <linux/limits.h>
 #include <linux/module.h>
 #include <kunit/test.h>
 
@@ -578,6 +580,210 @@ static void test_bitrev_const(struct kunit *test)
 }
 #endif
 
+#define DEFINE_ROL_ROR_TEST(bits)					\
+static void test_rol_ror##bits(struct kunit *test)			\
+{									\
+	static const unsigned int extra_shifts[] = {			\
+		0x80000000U, UINT_MAX,					\
+	};								\
+	enum { width = bits, mask = width - 1 };			\
+	unsigned int i, s;						\
+									\
+	for (i = 0; i < ARRAY_SIZE(rol_ror##bits##_cases); i++) {	\
+		u##bits v = rol_ror##bits##_cases[i].val;		\
+		unsigned int sh = rol_ror##bits##_cases[i].shift;	\
+									\
+		OPTIMIZER_HIDE_VAR(v);					\
+		OPTIMIZER_HIDE_VAR(sh);					\
+		KUNIT_EXPECT_EQ(test, rol##bits(v, sh),			\
+				rol_ror##bits##_cases[i].rol);		\
+		KUNIT_EXPECT_EQ(test, ror##bits(v, sh),			\
+				rol_ror##bits##_cases[i].ror);		\
+	}								\
+									\
+	for (s = 0; s <= 2 * width; s++) {				\
+		u##bits one = 1;					\
+		unsigned int sh = s;					\
+									\
+		OPTIMIZER_HIDE_VAR(one);				\
+		OPTIMIZER_HIDE_VAR(sh);					\
+		KUNIT_EXPECT_EQ(test, rol##bits(one, sh),		\
+				(u##bits)BIT_ULL(s & mask));		\
+		KUNIT_EXPECT_EQ(test, ror##bits(one, sh),		\
+				(u##bits)BIT_ULL((-s) & mask));		\
+	}								\
+									\
+	for (i = 0; i < ARRAY_SIZE(rol_ror##bits##_vals); i++) {	\
+		for (s = 0; s <= 2 * width; s++) {			\
+			u##bits v = rol_ror##bits##_vals[i];		\
+			unsigned int sh = s;				\
+			unsigned int comp = width - (s & mask);		\
+			u##bits tmp;					\
+									\
+			OPTIMIZER_HIDE_VAR(v);				\
+			OPTIMIZER_HIDE_VAR(sh);				\
+			OPTIMIZER_HIDE_VAR(comp);			\
+			tmp = rol##bits(v, sh);				\
+			OPTIMIZER_HIDE_VAR(tmp);			\
+			KUNIT_EXPECT_EQ(test, ror##bits(tmp, sh),	\
+					rol_ror##bits##_vals[i]);	\
+			tmp = ror##bits(v, sh);				\
+			OPTIMIZER_HIDE_VAR(tmp);			\
+			KUNIT_EXPECT_EQ(test, rol##bits(tmp, sh),	\
+					rol_ror##bits##_vals[i]);	\
+			KUNIT_EXPECT_EQ(test, rol##bits(v, sh),		\
+					ror##bits(v, comp));		\
+		}							\
+		for (s = 0; s < ARRAY_SIZE(extra_shifts); s++) {	\
+			u##bits v = rol_ror##bits##_vals[i];		\
+			unsigned int sh = extra_shifts[s];		\
+			unsigned int masked = sh & mask;		\
+			u##bits tmp;					\
+									\
+			OPTIMIZER_HIDE_VAR(v);				\
+			OPTIMIZER_HIDE_VAR(sh);				\
+			OPTIMIZER_HIDE_VAR(masked);			\
+			tmp = rol##bits(v, sh);				\
+			KUNIT_EXPECT_EQ(test, tmp,			\
+					rol##bits(v, masked));		\
+			OPTIMIZER_HIDE_VAR(tmp);			\
+			KUNIT_EXPECT_EQ(test, ror##bits(tmp, sh),	\
+					rol_ror##bits##_vals[i]);	\
+			tmp = ror##bits(v, sh);				\
+			KUNIT_EXPECT_EQ(test, tmp,			\
+					ror##bits(v, masked));		\
+			OPTIMIZER_HIDE_VAR(tmp);			\
+			KUNIT_EXPECT_EQ(test, rol##bits(tmp, sh),	\
+					rol_ror##bits##_vals[i]);	\
+		}							\
+	}								\
+									\
+	/* Exercise immediate-shift codegen. */				\
+	{								\
+		const u##bits expected = (u##bits)(BIT_ULL(mask) | 2);	\
+		const u##bits rol1 = 5;					\
+		const u##bits ror1 = (u##bits)(BIT_ULL(mask - 1) | 1);	\
+		u##bits v = expected;					\
+									\
+		OPTIMIZER_HIDE_VAR(v);					\
+		KUNIT_EXPECT_EQ(test, rol##bits(v, 0), expected);	\
+		KUNIT_EXPECT_EQ(test, ror##bits(v, 0), expected);	\
+		KUNIT_EXPECT_EQ(test, rol##bits(v, width), expected);	\
+		KUNIT_EXPECT_EQ(test, ror##bits(v, width), expected);	\
+		KUNIT_EXPECT_EQ(test, rol##bits(v, 1), rol1);		\
+		KUNIT_EXPECT_EQ(test, ror##bits(v, 1), ror1);		\
+		KUNIT_EXPECT_EQ(test, rol##bits(v, mask), ror1);	\
+		KUNIT_EXPECT_EQ(test, ror##bits(v, mask), rol1);	\
+		KUNIT_EXPECT_EQ(test, rol##bits(v, width + 1), rol1);	\
+		KUNIT_EXPECT_EQ(test, ror##bits(v, width + 1), ror1);	\
+		KUNIT_EXPECT_EQ(test, rol##bits(v, UINT_MAX), ror1);	\
+		KUNIT_EXPECT_EQ(test, ror##bits(v, UINT_MAX), rol1);	\
+	}								\
+}
+
+static const struct {
+	u8 val;
+	unsigned int shift;
+	u8 rol;
+	u8 ror;
+} rol_ror8_cases[] = {
+	{ 0x12, 0, 0x12, 0x12 },
+	{ 0x12, 1, 0x24, 0x09 },
+	{ 0x12, 4, 0x21, 0x21 },
+	{ 0x81, 1, 0x03, 0xc0 },
+	{ 0x81, 8, 0x81, 0x81 },
+	{ 0x81, 9, 0x03, 0xc0 },
+	{ 0x81, 0x80000000U, 0x81, 0x81 },
+	{ 0x81, UINT_MAX, 0xc0, 0x03 },
+};
+
+static const u8 rol_ror8_vals[] = {
+	0x00, 0x01, 0x80, 0x81, 0x12, 0xa5, U8_MAX,
+};
+
+DEFINE_ROL_ROR_TEST(8)
+
+static const struct {
+	u16 val;
+	unsigned int shift;
+	u16 rol;
+	u16 ror;
+} rol_ror16_cases[] = {
+	{ 0x1234, 0, 0x1234, 0x1234 },
+	{ 0x1234, 4, 0x2341, 0x4123 },
+	{ 0x1234, 8, 0x3412, 0x3412 },
+	{ 0x8000, 0, 0x8000, 0x8000 },
+	{ 0x8001, 1, 0x0003, 0xc000 },
+	{ 0x8001, 16, 0x8001, 0x8001 },
+	{ 0x8001, 17, 0x0003, 0xc000 },
+	{ 0x8001, 0x80000000U, 0x8001, 0x8001 },
+	{ 0x8001, UINT_MAX, 0xc000, 0x0003 },
+};
+
+static const u16 rol_ror16_vals[] = {
+	0x0000, 0x0001, 0x8000, 0x8001, 0x1234, 0xa55a, U16_MAX,
+};
+
+DEFINE_ROL_ROR_TEST(16)
+
+static const struct {
+	u32 val;
+	unsigned int shift;
+	u32 rol;
+	u32 ror;
+} rol_ror32_cases[] = {
+	{ 0x12345678U, 0, 0x12345678U, 0x12345678U },
+	{ 0x12345678U, 4, 0x23456781U, 0x81234567U },
+	{ 0x12345678U, 16, 0x56781234U, 0x56781234U },
+	{ 0x80000001U, 1, 0x00000003U, 0xc0000000U },
+	{ 0x80000001U, 32, 0x80000001U, 0x80000001U },
+	{ 0x80000001U, 33, 0x00000003U, 0xc0000000U },
+	{ 0x80000001U, 0x80000000U, 0x80000001U, 0x80000001U },
+	{ 0x80000001U, UINT_MAX, 0xc0000000U, 0x00000003U },
+};
+
+static const u32 rol_ror32_vals[] = {
+	0x00000000U, 0x00000001U, 0x80000000U, 0x80000001U,
+	0x12345678U, 0xa55a5aa5U, U32_MAX,
+};
+
+DEFINE_ROL_ROR_TEST(32)
+
+static const struct {
+	u64 val;
+	unsigned int shift;
+	u64 rol;
+	u64 ror;
+} rol_ror64_cases[] = {
+	{ 0xf123456789abcdefULL, 0,
+	  0xf123456789abcdefULL, 0xf123456789abcdefULL },
+	{ 0xf123456789abcdefULL, 4,
+	  0x123456789abcdeffULL, 0xff123456789abcdeULL },
+	{ 0xf123456789abcdefULL, 32,
+	  0x89abcdeff1234567ULL, 0x89abcdeff1234567ULL },
+	{ 0x8000000000000001ULL, 1,
+	  0x0000000000000003ULL, 0xc000000000000000ULL },
+	{ 0xf123456789abcdefULL, 64,
+	  0xf123456789abcdefULL, 0xf123456789abcdefULL },
+	{ 0x8000000000000001ULL, 65,
+	  0x0000000000000003ULL, 0xc000000000000000ULL },
+	{ 0x8000000000000001ULL, 0x80000000U,
+	  0x8000000000000001ULL, 0x8000000000000001ULL },
+	{ 0x8000000000000001ULL, UINT_MAX,
+	  0xc000000000000000ULL, 0x0000000000000003ULL },
+};
+
+static const u64 rol_ror64_vals[] = {
+	0x0000000000000000ULL, 0x0000000000000001ULL,
+	0x8000000000000000ULL, 0x8000000000000001ULL,
+	0xf123456789abcdefULL, 0xa55a5aa55aa5a55aULL,
+	U64_MAX,
+};
+
+DEFINE_ROL_ROR_TEST(64)
+
+#undef DEFINE_ROL_ROR_TEST
+
 static struct kunit_case bitops_test_cases[] = {
 	KUNIT_CASE_PARAM(test_set_bit_clear_bit, bitops_gen_params),
 	KUNIT_CASE_PARAM(test_change_bit, bitops_gen_params),
@@ -600,6 +806,10 @@ static struct kunit_case bitops_test_cases[] = {
 	KUNIT_CASE(test_bitrev8x4),
 	KUNIT_CASE(test_bitrev_const),
 #endif
+	KUNIT_CASE(test_rol_ror8),
+	KUNIT_CASE(test_rol_ror16),
+	KUNIT_CASE(test_rol_ror32),
+	KUNIT_CASE(test_rol_ror64),
 	{},
 };
 
