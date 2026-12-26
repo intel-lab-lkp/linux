@@ -137,7 +137,9 @@ enum acer_wmi_predator_v4_sensor_id {
 	ACER_WMID_SENSOR_CPU_TEMPERATURE	= 0x01,
 	ACER_WMID_SENSOR_CPU_FAN_SPEED		= 0x02,
 	ACER_WMID_SENSOR_EXTERNAL_TEMPERATURE_2 = 0x03,
+	ACER_WMID_SENSOR_CPU_FAN_SPEED_2	= 0x04,
 	ACER_WMID_SENSOR_GPU_FAN_SPEED		= 0x06,
+	ACER_WMID_SENSOR_GPU_FAN_SPEED_2	= 0x08,
 	ACER_WMID_SENSOR_GPU_TEMPERATURE	= 0x0A,
 };
 
@@ -407,6 +409,7 @@ struct quirk_entry {
 	bool platform_profile;
 	bool pwm;
 	bool commun_bluetooth;
+	const enum acer_wmi_predator_v4_sensor_id *fan_sensors;
 };
 
 static struct quirk_entry *quirks;
@@ -517,6 +520,17 @@ static struct quirk_entry quirk_acer_predator_pt14_51 = {
 	.hwmon = true,
 	.platform_profile = true,
 	.pwm = true,
+};
+
+/* Fan sensor IDs used by the Predator Atlas 8 firmware instead of 0x02/0x06 */
+static const enum acer_wmi_predator_v4_sensor_id acer_wmi_fan_sensors_2[] = {
+	[0] = ACER_WMID_SENSOR_CPU_FAN_SPEED_2,
+	[1] = ACER_WMID_SENSOR_GPU_FAN_SPEED_2,
+};
+
+static struct quirk_entry quirk_acer_predator_pa08_i51 = {
+	.hwmon = true,
+	.fan_sensors = acer_wmi_fan_sensors_2,
 };
 
 static struct quirk_entry quirk_acer_predator_v4 = {
@@ -762,6 +776,15 @@ static const struct dmi_system_id acer_quirks[] __initconst = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "Nitro ANV16-71"),
 		},
 		.driver_data = &quirk_acer_nitro_anv16_71,
+	},
+	{
+		.callback = dmi_matched,
+		.ident = "Acer Predator PA08-I51",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Predator PA08-I51"),
+		},
+		.driver_data = &quirk_acer_predator_pa08_i51,
 	},
 	{
 		.callback = dmi_matched,
@@ -3031,6 +3054,14 @@ static const enum acer_wmi_predator_v4_sensor_id acer_wmi_fan_channel_to_sensor_
 	[1] = ACER_WMID_SENSOR_GPU_FAN_SPEED,
 };
 
+static enum acer_wmi_predator_v4_sensor_id acer_wmi_fan_sensor_id(int channel)
+{
+	if (quirks->fan_sensors)
+		return quirks->fan_sensors[channel];
+
+	return acer_wmi_fan_channel_to_sensor_id[channel];
+}
+
 static const enum acer_wmi_gaming_fan_id acer_wmi_fan_channel_to_fan_id[] = {
 	[0] = ACER_WMID_CPU_FAN,
 	[1] = ACER_WMID_GPU_FAN,
@@ -3058,7 +3089,7 @@ static umode_t acer_wmi_hwmon_is_visible(const void *data,
 
 		fallthrough;
 	case hwmon_fan:
-		sensor_id = acer_wmi_fan_channel_to_sensor_id[channel];
+		sensor_id = acer_wmi_fan_sensor_id(channel);
 		break;
 	default:
 		return 0;
@@ -3098,7 +3129,7 @@ static int acer_wmi_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 		return 0;
 	case hwmon_fan:
 		command |= FIELD_PREP(ACER_PREDATOR_V4_SENSOR_INDEX_BIT_MASK,
-				      acer_wmi_fan_channel_to_sensor_id[channel]);
+				      acer_wmi_fan_sensor_id(channel));
 
 		ret = WMID_gaming_get_sys_info(command, &result);
 		if (ret < 0)
