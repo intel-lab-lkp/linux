@@ -1077,6 +1077,7 @@ static const struct xattr_handler ntfs_other_xattr_handler = {
 	.prefix	= "",
 	.get	= ntfs_getxattr,
 	.set	= ntfs_setxattr,
+	.vfs_flags = XATTR_HANDLER_RESTRICT_SPECIAL_INODE,
 	.list	= ntfs_xattr_user_list,
 };
 

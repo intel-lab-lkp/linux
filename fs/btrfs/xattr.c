@@ -481,6 +481,7 @@ static const struct xattr_handler btrfs_btrfs_xattr_handler = {
 	.prefix = XATTR_BTRFS_PREFIX,
 	.get = btrfs_xattr_handler_get,
 	.set = btrfs_xattr_handler_set_prop,
+	.vfs_flags = XATTR_HANDLER_RESTRICT_SPECIAL_INODE,
 };
 
 const struct xattr_handler * const btrfs_xattr_handlers[] = {

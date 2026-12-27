@@ -241,6 +241,7 @@ static const struct xattr_handler ovl_other_xattr_handler = {
 	.prefix	= "", /* catch all */
 	.get = ovl_other_xattr_get,
 	.set = ovl_other_xattr_set,
+	.vfs_flags = XATTR_HANDLER_RESTRICT_SPECIAL_INODE,
 };
 
 static const struct xattr_handler * const ovl_trusted_xattr_handlers[] = {

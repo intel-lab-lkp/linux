@@ -1033,4 +1033,5 @@ const struct xattr_handler hfsplus_xattr_osx_handler = {
 	.prefix	= XATTR_MAC_OSX_PREFIX,
 	.get	= hfsplus_osx_getxattr,
 	.set	= hfsplus_osx_setxattr,
+	.vfs_flags = XATTR_HANDLER_RESTRICT_SPECIAL_INODE,
 };

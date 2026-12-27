@@ -118,6 +118,16 @@ static inline int xattr_permission_error(int mask)
 	return -ENODATA;
 }
 
+static bool xattr_handler_restrict_special_inode(struct inode *inode,
+						 const char *name)
+{
+	const struct xattr_handler *handler;
+
+	handler = xattr_resolve_name(inode, &name);
+	return !IS_ERR(handler) &&
+		(handler->vfs_flags & XATTR_HANDLER_RESTRICT_SPECIAL_INODE);
+}
+
 /*
  * Check permissions for extended attribute access.  This is a bit complicated
  * because different namespaces have very different rules.
@@ -152,11 +162,14 @@ xattr_permission(const struct mnt_idmap *idmap, struct inode *inode,
 	}
 
 	/*
-	 * In the user.* namespace, only regular files, directories, and
-	 * sockets can have extended attributes. For sticky directories and
-	 * sockets, only the owner and privileged users can write attributes.
+	 * In the user.* namespace, and in namespaces whose handlers request
+	 * these checks, only regular files, directories, and sockets can have
+	 * extended attributes. For sticky directories and sockets, only the
+	 * owner and privileged users can write attributes.
 	 */
-	if (!strncmp(name, XATTR_USER_PREFIX, XATTR_USER_PREFIX_LEN)) {
+	if (!strncmp(name, XATTR_USER_PREFIX, XATTR_USER_PREFIX_LEN) ||
+	    ((mask & MAY_WRITE) &&
+	     xattr_handler_restrict_special_inode(inode, name))) {
 		switch (inode->i_mode & S_IFMT) {
 		case S_IFREG:
 			break;

@@ -49,6 +49,7 @@ const struct xattr_handler ext4_xattr_hurd_handler = {
 	.list	= ext4_xattr_hurd_list,
 	.get	= ext4_xattr_hurd_get,
 	.set	= ext4_xattr_hurd_set,
+	.vfs_flags = XATTR_HANDLER_RESTRICT_SPECIAL_INODE,
 };
 
 #if IS_ENABLED(CONFIG_EXT4_KUNIT_TESTS)

@@ -998,6 +998,7 @@ static const struct xattr_handler jfs_os2_xattr_handler = {
 	.prefix = XATTR_OS2_PREFIX,
 	.get = jfs_xattr_get_os2,
 	.set = jfs_xattr_set_os2,
+	.vfs_flags = XATTR_HANDLER_RESTRICT_SPECIAL_INODE,
 };
 
 static const struct xattr_handler jfs_security_xattr_handler = {

@@ -50,7 +50,10 @@ struct xattr_handler {
 		   const struct mnt_idmap *idmap, struct dentry *dentry,
 		   struct inode *inode, const char *name, const void *buffer,
 		   size_t size, int flags);
+	unsigned int vfs_flags;
 };
+
+#define XATTR_HANDLER_RESTRICT_SPECIAL_INODE	BIT(0)
 
 /**
  * xattr_handler_can_list - check whether xattr can be listed
