@@ -1576,8 +1576,9 @@ static void bond_setup_by_slave(struct net_device *bond_dev,
 		slave_dev->addr_len);
 
 	if (slave_dev->flags & IFF_POINTOPOINT) {
-		bond_dev->flags &= ~(IFF_BROADCAST | IFF_MULTICAST);
-		bond_dev->flags |= (IFF_POINTOPOINT | IFF_NOARP);
+		WRITE_ONCE(bond_dev->flags,
+			   (bond_dev->flags & ~(IFF_BROADCAST | IFF_MULTICAST)) |
+			   IFF_POINTOPOINT | IFF_NOARP);
 	}
 	if (was_up)
 		dev_open(bond_dev, NULL);
@@ -1719,14 +1720,14 @@ static int bond_master_upper_dev_link(struct bonding *bond, struct slave *slave,
 	if (err)
 		return err;
 
-	slave->dev->flags |= IFF_SLAVE;
+	WRITE_ONCE(slave->dev->flags, slave->dev->flags | IFF_SLAVE);
 	return 0;
 }
 
 static void bond_upper_dev_unlink(struct bonding *bond, struct slave *slave)
 {
 	netdev_upper_dev_unlink(slave->dev, bond->dev);
-	slave->dev->flags &= ~IFF_SLAVE;
+	WRITE_ONCE(slave->dev->flags, slave->dev->flags & ~IFF_SLAVE);
 }
 
 static void slave_kobj_release(struct kobject *kobj)
@@ -1862,7 +1863,7 @@ static void bond_ether_setup(struct net_device *bond_dev)
 	unsigned int flags = bond_dev->flags & (IFF_SLAVE | IFF_UP);
 
 	ether_setup(bond_dev);
-	bond_dev->flags |= IFF_MASTER | flags;
+	WRITE_ONCE(bond_dev->flags, bond_dev->flags | IFF_MASTER | flags);
 	bond_dev->priv_flags &= ~IFF_TX_SKB_SHARING;
 }
 
