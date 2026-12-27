@@ -152,6 +152,7 @@ get_dfs_domain_radar_types(enum nl80211_dfs_regions region)
  * struct channel_detector - detector elements for a DFS channel
  * @head: list_head
  * @freq: frequency for this channel detector in MHz
+ * @num_detectors: number of elements in @detectors
  * @detectors: array of dynamically created detector elements for this freq
  *
  * Channel detectors are required to provide multi-channel DFS detection, e.g.
@@ -161,7 +162,8 @@ get_dfs_domain_radar_types(enum nl80211_dfs_regions region)
 struct channel_detector {
 	struct list_head head;
 	u16 freq;
-	struct pri_detector *detectors[];
+	u8 num_detectors;
+	struct pri_detector *detectors[] __counted_by(num_detectors);
 };
 
 /* channel_detector_reset() - reset detector lines for a given channel */
@@ -171,20 +173,19 @@ static void channel_detector_reset(struct dfs_pattern_detector *dpd,
 	u32 i;
 	if (cd == NULL)
 		return;
-	for (i = 0; i < dpd->num_radar_types; i++)
+	for (i = 0; i < cd->num_detectors; i++)
 		cd->detectors[i]->reset(cd->detectors[i], dpd->last_pulse_ts);
 }
 
 /* channel_detector_exit() - destructor */
-static void channel_detector_exit(struct dfs_pattern_detector *dpd,
-				  struct channel_detector *cd)
+static void channel_detector_exit(struct channel_detector *cd)
 {
 	u32 i;
 	if (cd == NULL)
 		return;
 	list_del(&cd->head);
 
-	for (i = 0; i < dpd->num_radar_types; i++) {
+	for (i = 0; i < cd->num_detectors; i++) {
 		struct pri_detector *de = cd->detectors[i];
 		if (de != NULL)
 			de->exit(de);
@@ -203,10 +204,11 @@ channel_detector_create(struct dfs_pattern_detector *dpd, u16 freq)
 	if (cd == NULL)
 		goto fail;
 
+	cd->num_detectors = dpd->num_radar_types;
 	INIT_LIST_HEAD(&cd->head);
 	cd->freq = freq;
 
-	for (i = 0; i < dpd->num_radar_types; i++) {
+	for (i = 0; i < cd->num_detectors; i++) {
 		const struct radar_detector_specs *rs = &dpd->radar_spec[i];
 		struct pri_detector *de = pri_detector_init(rs);
 		if (de == NULL)
@@ -219,7 +221,7 @@ channel_detector_create(struct dfs_pattern_detector *dpd, u16 freq)
 fail:
 	ath_dbg(dpd->common, DFS,
 		"failed to allocate channel_detector for freq=%d\n", freq);
-	channel_detector_exit(dpd, cd);
+	channel_detector_exit(cd);
 	return NULL;
 }
 
@@ -260,7 +262,7 @@ static void dpd_exit(struct dfs_pattern_detector *dpd)
 {
 	struct channel_detector *cd, *cd0;
 	list_for_each_entry_safe(cd, cd0, &dpd->channel_detectors, head)
-		channel_detector_exit(dpd, cd);
+		channel_detector_exit(cd);
 	kfree(dpd);
 }
 
@@ -288,7 +290,7 @@ dpd_add_pulse(struct dfs_pattern_detector *dpd, struct pulse_event *event,
 	dpd->last_pulse_ts = event->ts;
 
 	/* do type individual pattern matching */
-	for (i = 0; i < dpd->num_radar_types; i++) {
+	for (i = 0; i < cd->num_detectors; i++) {
 		struct pri_detector *pd = cd->detectors[i];
 		struct pri_sequence *ps = pd->add_pulse(pd, event);
 		if (ps != NULL) {
@@ -329,7 +331,7 @@ static bool dpd_set_domain(struct dfs_pattern_detector *dpd,
 
 	/* delete all channel detectors for previous DFS domain */
 	list_for_each_entry_safe(cd, cd0, &dpd->channel_detectors, head)
-		channel_detector_exit(dpd, cd);
+		channel_detector_exit(cd);
 	dpd->radar_spec = rt->radar_types;
 	dpd->num_radar_types = rt->num_radar_types;
 
