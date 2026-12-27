@@ -1540,6 +1540,19 @@ static int ocelot_netdevice_changeupper(struct net_device *dev,
 	return notifier_from_errno(err);
 }
 
+static bool ocelot_netdevice_offloads_lag(const struct net_device *dev,
+					  const struct net_device *bond)
+{
+	const struct ocelot_port_private *priv;
+
+	if (!ocelot_netdevice_dev_check(dev))
+		return false;
+
+	priv = netdev_priv(dev);
+
+	return priv->port.bond == bond;
+}
+
 /* Treat CHANGEUPPER events on an offloaded LAG as individual CHANGEUPPER
  * events for the lower physical ports of the LAG.
  * If the LAG upper isn't offloaded, ignore its CHANGEUPPER events.
@@ -1588,16 +1601,57 @@ ocelot_netdevice_prechangeupper(struct net_device *dev,
 	return NOTIFY_DONE;
 }
 
+/* Whether an ocelot port offloads the LAG and another lower of the LAG has
+ * the port parent ID of another switch. The driver of that switch can fail
+ * the bridge join of the LAG after ocelot joined, and ocelot then gets no
+ * event to undo its join.
+ */
+static bool ocelot_netdevice_lag_spans_switches(struct net_device *dev)
+{
+	struct netdev_phys_item_id ppid, lower_ppid;
+	struct net_device *lower, *port_dev = NULL;
+	struct list_head *iter;
+
+	netdev_for_each_lower_dev(dev, lower, iter) {
+		if (ocelot_netdevice_offloads_lag(lower, dev)) {
+			port_dev = lower;
+			break;
+		}
+	}
+
+	if (!port_dev || netif_get_port_parent_id(port_dev, &ppid, true))
+		return false;
+
+	netdev_for_each_lower_dev(dev, lower, iter) {
+		if (netif_get_port_parent_id(lower, &lower_ppid, true))
+			continue;
+
+		if (!netdev_phys_item_id_same(&ppid, &lower_ppid))
+			return true;
+	}
+
+	return false;
+}
+
 static int
 ocelot_netdevice_lag_prechangeupper(struct net_device *dev,
 				    struct netdev_notifier_changeupper_info *info)
 {
+	struct netlink_ext_ack *extack;
 	struct net_device *lower;
 	struct list_head *iter;
 	int err = NOTIFY_DONE;
 
 	if (netif_is_lag_master(info->upper_dev))
 		return NOTIFY_DONE;
+
+	if (netif_is_bridge_master(info->upper_dev) && info->linking &&
+	    ocelot_netdevice_lag_spans_switches(dev)) {
+		extack = netdev_notifier_info_to_extack(&info->info);
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Cannot bridge an offloaded LAG with ports of another switch");
+		return notifier_from_errno(-EOPNOTSUPP);
+	}
 
 	netdev_for_each_lower_dev(dev, lower, iter) {
 		struct ocelot_port_private *priv = netdev_priv(lower);
