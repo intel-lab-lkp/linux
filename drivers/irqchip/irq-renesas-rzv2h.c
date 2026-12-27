@@ -793,14 +793,17 @@ static irqreturn_t rzv2h_icu_swint_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static int rzv2h_icu_setup_irqs(struct platform_device *pdev, struct irq_domain *irq_domain)
+static int rzv2h_icu_setup_irqs(struct platform_device *pdev,
+				struct rzv2h_icu_priv *priv,
+				struct irq_domain *irq_domain)
 {
-	const struct rzv2h_hw_info *hw_info = rzv2h_icu_data->info;
 	bool irq_inject = IS_ENABLED(CONFIG_GENERIC_IRQ_INJECTION);
-	void __iomem *base = rzv2h_icu_data->base;
+	const struct rzv2h_hw_info *hw_info = priv->info;
+	void __iomem *base = priv->base;
 	struct device *dev = &pdev->dev;
+	unsigned int i, swint_cnt = 0;
 	struct irq_fwspec fwspec;
-	unsigned int i, virq;
+	unsigned int virq;
 	int ret;
 
 	for (i = 0; i < ICU_CA55_INT_COUNT && irq_inject; i++) {
@@ -811,14 +814,19 @@ static int rzv2h_icu_setup_irqs(struct platform_device *pdev, struct irq_domain 
 
 		virq = irq_create_fwspec_mapping(&fwspec);
 		if (!virq) {
-			return dev_err_probe(dev, -EINVAL,
-					     "failed to create int-ca55-%u IRQ mapping\n", i);
+			ret = dev_err_probe(dev, -EINVAL,
+					    "failed to create int-ca55-%u IRQ mapping\n", i);
+			goto err_free_swint;
 		}
 
 		ret = devm_request_irq(dev, virq, rzv2h_icu_swint_irq, 0, dev_name(dev),
 				       (void *)(uintptr_t)i);
-		if (ret)
-			return ret;
+		if (ret) {
+			irq_dispose_mapping(virq);
+			goto err_free_swint;
+		}
+
+		swint_cnt++;
 	}
 
 	/* Unmask and clear all IP/CA55 error interrupts */
@@ -841,14 +849,29 @@ static int rzv2h_icu_setup_irqs(struct platform_device *pdev, struct irq_domain 
 	fwspec.param[1] = IRQ_TYPE_LEVEL_HIGH;
 
 	virq = irq_create_fwspec_mapping(&fwspec);
-	if (!virq)
-		return dev_err_probe(dev, -EINVAL, "failed to create icu-error-ca55 IRQ mapping\n");
+	if (!virq) {
+		ret = dev_err_probe(dev, -EINVAL, "failed to create icu-error-ca55 IRQ mapping\n");
+		goto err_mask_err;
+	}
 
-	ret = devm_request_irq(dev, virq, rzv2h_icu_error_irq, 0, dev_name(dev), rzv2h_icu_data);
-	if (ret)
-		return ret;
+	ret = devm_request_irq(dev, virq, rzv2h_icu_error_irq, 0, dev_name(dev), priv);
+	if (ret) {
+		irq_dispose_mapping(virq);
+		goto err_mask_err;
+	}
 
 	return 0;
+
+err_mask_err:
+	for (i = 0; i < ICU_NUM_A55ERR; i++)
+		writel_relaxed(0xffffffff, base + ICU_ERINTA55MSK(i));
+err_free_swint:
+	while (swint_cnt--) {
+		virq = irq_find_mapping(irq_domain, ICU_CA55_INT_START + swint_cnt);
+		devm_free_irq(dev, virq, (void *)(uintptr_t)swint_cnt);
+		irq_dispose_mapping(virq);
+	}
+	return ret;
 }
 
 static int rzv2h_icu_probe_common(struct platform_device *pdev, struct device_node *parent,
@@ -856,6 +879,7 @@ static int rzv2h_icu_probe_common(struct platform_device *pdev, struct device_no
 {
 	struct irq_domain *irq_domain, *parent_domain;
 	struct device_node *node = pdev->dev.of_node;
+	struct rzv2h_icu_priv *priv;
 	struct device *dev = &pdev->dev;
 	struct reset_control *resetn;
 	int ret;
@@ -864,17 +888,17 @@ static int rzv2h_icu_probe_common(struct platform_device *pdev, struct device_no
 	if (!parent_domain)
 		return dev_err_probe(dev, -ENODEV, "cannot find parent domain\n");
 
-	rzv2h_icu_data = devm_kzalloc_obj(dev, *rzv2h_icu_data);
-	if (!rzv2h_icu_data)
+	priv = devm_kzalloc_obj(dev, *priv);
+	if (!priv)
 		return -ENOMEM;
 
-	platform_set_drvdata(pdev, rzv2h_icu_data);
+	platform_set_drvdata(pdev, priv);
 
-	rzv2h_icu_data->base = devm_of_iomap(dev, node, 0, NULL);
-	if (IS_ERR(rzv2h_icu_data->base))
-		return PTR_ERR(rzv2h_icu_data->base);
+	priv->base = devm_of_iomap(dev, node, 0, NULL);
+	if (IS_ERR(priv->base))
+		return PTR_ERR(priv->base);
 
-	ret = rzv2h_icu_parse_interrupts(rzv2h_icu_data, node);
+	ret = rzv2h_icu_parse_interrupts(priv, node);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot parse interrupts\n");
 
@@ -890,24 +914,25 @@ static int rzv2h_icu_probe_common(struct platform_device *pdev, struct device_no
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "pm_runtime_resume_and_get failed\n");
 
-	raw_spin_lock_init(&rzv2h_icu_data->lock);
+	raw_spin_lock_init(&priv->lock);
 
 	irq_domain = irq_domain_create_hierarchy(parent_domain, 0, ICU_NUM_IRQ,
 						 dev_fwnode(dev), &rzv2h_icu_domain_ops,
-						 rzv2h_icu_data);
+						 priv);
 	if (!irq_domain) {
 		dev_err(dev, "failed to add irq domain\n");
 		ret = -ENOMEM;
 		goto pm_put;
 	}
 
-	rzv2h_icu_data->info = hw_info;
+	priv->info = hw_info;
 
-	register_syscore(&rzv2h_irqc_syscore);
-
-	ret = rzv2h_icu_setup_irqs(pdev, irq_domain);
+	ret = rzv2h_icu_setup_irqs(pdev, priv, irq_domain);
 	if (ret)
-		goto pm_put;
+		goto err_remove_domain;
+
+	rzv2h_icu_data = priv;
+	register_syscore(&rzv2h_irqc_syscore);
 
 	/*
 	 * coccicheck complains about a missing put_device call before returning, but it's a false
@@ -915,6 +940,8 @@ static int rzv2h_icu_probe_common(struct platform_device *pdev, struct device_no
 	 */
 	return 0;
 
+err_remove_domain:
+	irq_domain_remove(irq_domain);
 pm_put:
 	pm_runtime_put_sync(dev);
 	return ret;
