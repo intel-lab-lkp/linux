@@ -2765,6 +2765,12 @@ they behave as follows:
 	events and the events preceding them against all po-later
 	events.
 
+The LKMM also uses a special fence event for smp_wmb__before_release().
+This fence is meant to be used just before a store-release.  Together,
+they order all po-earlier stores against the store-release and the stores
+following the store-release.  The LKMM guarantees no order for this fence
+without a store-release.
+
 Interestingly, RCU and locking each introduce the possibility of
 deadlock.  When faced with code sequences such as:
 

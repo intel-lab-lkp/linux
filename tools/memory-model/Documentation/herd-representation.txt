@@ -44,6 +44,7 @@
     |                         smp_mb | F[MB]                                     |
     |                        smp_rmb | F[rmb]                                    |
     |                        smp_wmb | F[wmb]                                    |
+    |        smp_wmb__before_release | F[wmb-before-release]                     |
     |          smp_mb__before_atomic | F[before-atomic]                          |
     |           smp_mb__after_atomic | F[after-atomic]                           |
     |                    spin_unlock | UL                                        |
