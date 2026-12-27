@@ -261,10 +261,14 @@ static int fujitsu_battery_charge_control_add(struct device *dev)
 	 */
 	s006_cc_return = call_fext_func(fext, FUNC_S006_METHOD,
 					CHARGE_CONTROL_RW, 0x21, 0x0);
+	/*
+	 * UNSUPPORTED_CMD is negative when stored in an int, so check for it
+	 * before checking for errors. Lacking charge control is not an error.
+	 */
+	if (s006_cc_return == UNSUPPORTED_CMD)
+		return 0;
 	if (s006_cc_return < 0)
 		return s006_cc_return;
-	if (s006_cc_return == UNSUPPORTED_CMD)
-		return -ENODEV;
 
 	priv->charge_control_supported = true;
 	acpi_battery_hook_register(&battery_hook);
