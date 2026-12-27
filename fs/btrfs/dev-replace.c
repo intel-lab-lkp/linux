@@ -21,6 +21,7 @@
 #include "block-group.h"
 #include "fs.h"
 #include "accessors.h"
+#include "raid56.h"
 #include "scrub.h"
 
 /*
@@ -914,6 +915,14 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 		}
 	}
 
+	/*
+	 * Drain all bios before switching to the target device. Otherwise a
+	 * RAID56 write mapped before the switch could run after a write mapped
+	 * after it, read old data from the source device, and write that data
+	 * to the target device.
+	 */
+	btrfs_rm_dev_replace_blocked(fs_info);
+
 	down_write(&dev_replace->rwsem);
 	dev_replace->replace_state =
 		scrub_ret ? BTRFS_IOCTL_DEV_REPLACE_STATE_CANCELED
@@ -945,7 +954,6 @@ error:
 		up_write(&dev_replace->rwsem);
 		mutex_unlock(&fs_info->chunk_mutex);
 		mutex_unlock(&fs_devices->device_list_mutex);
-		btrfs_rm_dev_replace_blocked(fs_info);
 		if (tgt_device)
 			btrfs_destroy_dev_replace_tgtdev(tgt_device, true);
 		/* The source stays a member; re-allow freezing it. */
@@ -981,7 +989,12 @@ error:
 
 	dev_replace->replace_task = NULL;
 	up_write(&dev_replace->rwsem);
-	btrfs_rm_dev_replace_blocked(fs_info);
+
+	/*
+	 * The cached RAID56 stripes have the content of the source device, also
+	 * for the sectors which were not copied.
+	 */
+	btrfs_clear_rbio_cache(fs_info);
 
 	btrfs_rm_dev_replace_remove_srcdev(src_device);
 
