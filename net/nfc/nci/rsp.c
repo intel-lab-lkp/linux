@@ -34,6 +34,10 @@ static void nci_core_reset_rsp_packet(struct nci_dev *ndev,
 
 	/* Handle NCI 1.x ver */
 	if (skb->len != 1) {
+		if (skb_headlen(skb) < sizeof(*rsp)) {
+			nci_req_complete(ndev, NCI_STATUS_SYNTAX_ERROR);
+			return;
+		}
 		if (rsp->status == NCI_STATUS_OK) {
 			ndev->nci_ver = rsp->nci_ver;
 			pr_debug("nci_ver 0x%x, config_status 0x%x\n",
@@ -311,6 +315,10 @@ static void nci_core_conn_create_rsp_packet(struct nci_dev *ndev,
 	pr_debug("status 0x%x\n", status);
 
 	if (status == NCI_STATUS_OK) {
+		if (skb_headlen(skb) < sizeof(*rsp)) {
+			status = NCI_STATUS_SYNTAX_ERROR;
+			goto exit;
+		}
 		rsp = (struct nci_core_conn_create_rsp *)skb->data;
 
 		conn_info = devm_kzalloc_obj(&ndev->nfc_dev->dev, *conn_info);
