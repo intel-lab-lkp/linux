@@ -92,6 +92,8 @@ struct ctx_rq_wait {
 	atomic_t count;
 };
 
+static struct workqueue_struct *aio_fsync_wq;
+
 struct kioctx {
 	struct percpu_ref	users;
 	atomic_t		dead;
@@ -310,6 +312,14 @@ static const struct super_operations aio_super_operations = {
 	.free_inode	= aio_free_inode,
 	.statfs		= simple_statfs,
 };
+
+static int __init aio_init(void)
+{
+	aio_fsync_wq = alloc_workqueue("aio_fsync", WQ_UNBOUND | WQ_MEM_RECLAIM,
+				       0);
+	return aio_fsync_wq ? 0 : -ENOMEM;
+}
+subsys_initcall(aio_init);
 
 static int aio_init_fs_context(struct fs_context *fc)
 {
@@ -954,30 +964,23 @@ static int kill_ioctx(struct mm_struct *mm, struct kioctx *ctx,
  * no way for any new requests to be submitted or any of the io_* syscalls to be
  * called on the context.
  *
- * There may be outstanding kiocbs, but free_ioctx() will explicitly wait on
- * them.
+ * Outstanding requests hold references to their context and ring until they
+ * complete, so process exit does not need to wait for potentially blocking I/O.
  */
 void exit_aio(struct mm_struct *mm)
 {
 	struct kioctx_table *table = rcu_dereference_raw(mm->ioctx_table);
-	struct ctx_rq_wait wait;
-	int i, skipped;
+	int i;
 
 	if (!table)
 		return;
 
-	atomic_set(&wait.count, table->nr + 1);
-	init_completion(&wait.comp);
-
-	skipped = 0;
 	for (i = 0; i < table->nr; ++i) {
 		struct kioctx *ctx =
 			rcu_dereference_protected(table->table[i], true);
 
-		if (!ctx) {
-			skipped++;
+		if (!ctx)
 			continue;
-		}
 
 		/*
 		 * We don't need to bother with munmap() here - exit_mmap(mm)
@@ -987,12 +990,7 @@ void exit_aio(struct mm_struct *mm)
 		 * that it needs to unmap the area, just set it to 0.
 		 */
 		ctx->mmap_size = 0;
-		kill_ioctx(mm, ctx, &wait);
-	}
-
-	if (!atomic_sub_and_test(skipped + 1, &wait.count)) {
-		/* Wait until all IO for the context are done. */
-		wait_for_completion(&wait.comp);
+		kill_ioctx(mm, ctx, NULL);
 	}
 
 	RCU_INIT_POINTER(mm->ioctx_table, NULL);
@@ -1725,6 +1723,8 @@ static int aio_fsync(struct fsync_iocb *req, const struct iocb *iocb,
 
 	if (unlikely(!req->file->f_op->fsync))
 		return -EINVAL;
+	if (unlikely(!aio_fsync_wq))
+		return -ENOMEM;
 
 	req->creds = prepare_creds();
 	if (!req->creds)
@@ -1732,7 +1732,7 @@ static int aio_fsync(struct fsync_iocb *req, const struct iocb *iocb,
 
 	req->datasync = datasync;
 	INIT_WORK(&req->work, aio_fsync_work);
-	schedule_work(&req->work);
+	queue_work(aio_fsync_wq, &req->work);
 	return 0;
 }
 
