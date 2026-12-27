@@ -2075,6 +2075,33 @@ static void raid56_scrub_wait_endio(struct bio *bio)
 	complete(bio->bi_private);
 }
 
+/* Return 0 to copy the free stripe, >0 if its full stripe has no extent. */
+static int fill_free_raid56_stripe(struct scrub_ctx *sctx,
+				   struct btrfs_block_group *bg,
+				   struct btrfs_device *dev,
+				   u64 logical, u64 physical,
+				   struct scrub_stripe *stripe)
+{
+	u32 offset;
+	int ret;
+
+	div_u64_rem(logical - bg->start, bg->full_stripe_len, &offset);
+	ret = find_first_extent_item(btrfs_extent_root(sctx->fs_info, bg->start),
+				     &sctx->extent_path, logical - offset,
+				     min(bg->full_stripe_len,
+					 btrfs_block_group_end(bg) - (logical - offset)));
+	if (ret)
+		return ret;
+
+	stripe->logical = logical;
+	stripe->physical = physical;
+	stripe->dev = dev;
+	stripe->bg = bg;
+	stripe->mirror_num = 1;
+	set_bit(SCRUB_STRIPE_FLAG_INITIALIZED, &stripe->state);
+	return 0;
+}
+
 static int finish_queue_scrub_stripe(struct scrub_ctx *sctx)
 {
 	sctx->cur_stripe++;
@@ -2354,6 +2381,7 @@ static int scrub_raid56_data_stripe(struct scrub_ctx *sctx,
 				    u64 logical, u64 physical)
 {
 	struct btrfs_fs_info *fs_info = sctx->fs_info;
+	const u64 bg_end = btrfs_block_group_end(bg);
 	struct scrub_stripe *stripe;
 	int ret;
 
@@ -2373,16 +2401,29 @@ static int scrub_raid56_data_stripe(struct scrub_ctx *sctx,
 	}
 	spin_unlock(&bg->lock);
 
+	/* The last full stripe of an unaligned chunk can be incomplete. */
+	if (logical >= bg_end)
+		return 0;
+
 	ASSERT(sctx->cur_stripe < SCRUB_TOTAL_STRIPES);
 	stripe = &sctx->stripes[sctx->cur_stripe];
 	scrub_reset_stripe(stripe);
 	ret = scrub_find_fill_first_stripe(bg, &sctx->extent_path, &sctx->csum_path,
 					   scrub_dev, physical, 1, logical,
-					   map->stripe_len, stripe);
+					   min(map->stripe_len, bg_end - logical),
+					   stripe);
+	if (ret > 0 && sctx->is_dev_replace)
+		ret = fill_free_raid56_stripe(sctx, bg, scrub_dev, logical,
+					      physical, stripe);
 	if (ret < 0)
 		return ret;
 	if (ret > 0)
 		return 0;
+
+	/* P/Q cover all sectors, so copy the free ones like data without csum. */
+	if (sctx->is_dev_replace)
+		scrub_bitmap_set_has_extent(stripe, 0,
+					    stripe_length(stripe) >> fs_info->sectorsize_bits);
 
 	return finish_queue_scrub_stripe(sctx);
 }
@@ -2740,12 +2781,17 @@ out:
 	return ret;
 }
 
-static int finish_extent_writes_for_zoned(struct btrfs_root *root,
-					  struct btrfs_block_group *cache)
+/*
+ * RAID56 dev-replace also copies sectors without an extent in the commit root,
+ * so the running transaction must not have new data there.
+ */
+static int finish_extent_writes(struct btrfs_root *root,
+				struct btrfs_block_group *cache)
 {
 	struct btrfs_fs_info *fs_info = cache->fs_info;
 
-	if (!btrfs_is_zoned(fs_info))
+	if (!btrfs_is_zoned(fs_info) &&
+	    !(cache->flags & BTRFS_BLOCK_GROUP_RAID56_MASK))
 		return 0;
 
 	btrfs_wait_block_group_reservations(cache);
@@ -2933,7 +2979,7 @@ int scrub_enumerate_chunks(struct scrub_ctx *sctx,
 		 */
 		ret = btrfs_inc_block_group_ro(cache, sctx->is_dev_replace);
 		if (!ret && sctx->is_dev_replace) {
-			ret = finish_extent_writes_for_zoned(root, cache);
+			ret = finish_extent_writes(root, cache);
 			if (ret) {
 				btrfs_dec_block_group_ro(cache);
 				btrfs_unfreeze_block_group(cache);
