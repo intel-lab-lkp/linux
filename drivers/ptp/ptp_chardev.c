@@ -37,6 +37,7 @@ int ptp_extts_enable(struct ptp_clock *ptp, struct ptp_clock_request *req,
 
 static int ptp_disable_pinfunc(struct ptp_clock *ptp,
 			       enum ptp_pin_function func, unsigned int chan)
+	__must_hold(&ptp->pincfg_mux)
 {
 	struct ptp_clock_info *ops = ptp->info;
 	struct ptp_clock_request rq;

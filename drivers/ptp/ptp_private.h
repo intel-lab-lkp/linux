@@ -149,13 +149,12 @@ extern const struct class ptp_class;
 
 void ptp_disable_all_events(struct ptp_clock *ptp);
 
-/* Caller must hold pincfg_mux. */
 int ptp_extts_enable(struct ptp_clock *ptp, struct ptp_clock_request *req,
-		     bool enable);
+		     bool enable) __must_hold(&ptp->pincfg_mux);
 
-/* caller must hold pincfg_mux */
 int ptp_set_pinfunc(struct ptp_clock *ptp, unsigned int pin,
-		    enum ptp_pin_function func, unsigned int chan);
+		    enum ptp_pin_function func, unsigned int chan)
+	__must_hold(&ptp->pincfg_mux);
 
 long ptp_ioctl(struct posix_clock_context *pccontext, unsigned int cmd,
 	       unsigned long arg);
