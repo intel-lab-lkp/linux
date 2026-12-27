@@ -13,6 +13,7 @@
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/rhashtable.h>
 #include <linux/slab.h>
 #include <linux/rtnetlink.h>
 #include <linux/of.h>
@@ -1097,6 +1098,11 @@ static struct dsa_port *dsa_port_touch(struct dsa_switch *ds, int index)
 	if (!dp)
 		return NULL;
 
+	if (dsa_port_mdb_ht_init(dp)) {
+		kfree(dp);
+		return NULL;
+	}
+
 	dp->ds = ds;
 	dp->index = index;
 
@@ -1505,6 +1511,11 @@ static void dsa_switch_release_ports(struct dsa_switch *ds)
 			list_del(&a->list);
 			kfree(a);
 		}
+
+		/* Stops the resizing, which looks at the entries, before they
+		 * are freed
+		 */
+		rhashtable_destroy(&dp->mdb_ht);
 
 		list_for_each_entry_safe(a, tmp, &dp->mdbs, list) {
 			dev_info(ds->dev,

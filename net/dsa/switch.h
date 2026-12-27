@@ -115,6 +115,8 @@ struct dsa_notifier_conduit_state_info {
 struct dsa_vlan *dsa_vlan_find(struct list_head *vlan_list,
 			       const struct switchdev_obj_port_vlan *vlan);
 
+int dsa_port_mdb_ht_init(struct dsa_port *dp);
+
 int dsa_tree_notify(struct dsa_switch_tree *dst, unsigned long e, void *v);
 int dsa_broadcast(unsigned long e, void *v);
 

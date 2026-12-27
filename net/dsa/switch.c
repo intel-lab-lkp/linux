@@ -6,10 +6,13 @@
  *	Vivien Didelot <vivien.didelot@savoirfairelinux.com>
  */
 
+#include <linux/hash.h>
 #include <linux/if_bridge.h>
+#include <linux/jhash.h>
 #include <linux/netdevice.h>
 #include <linux/notifier.h>
 #include <linux/if_vlan.h>
+#include <linux/rhashtable.h>
 #include <net/switchdev.h>
 
 #include "dsa.h"
@@ -164,6 +167,78 @@ static struct dsa_mac_addr *dsa_mac_addr_find(struct list_head *addr_list,
 	return NULL;
 }
 
+struct dsa_mdb_key {
+	const unsigned char *addr;
+	u16 vid;
+	const struct dsa_db *db;
+};
+
+/* Hash only what dsa_db_equal() compares: the rest of struct dsa_db, such as
+ * the refcount in struct dsa_bridge, can differ between equal databases.
+ */
+static u32 dsa_mdb_hash(const unsigned char *addr, u16 vid,
+			const struct dsa_db *db, u32 seed)
+{
+	u32 id = 0;
+
+	if (db->type == DSA_DB_PORT)
+		id = hash_ptr(db->dp, 32);
+	else if (db->type == DSA_DB_BRIDGE)
+		id = db->bridge.num;
+
+	return jhash_3words(vid, db->type, id, jhash(addr, ETH_ALEN, seed));
+}
+
+static u32 dsa_mdb_key_hashfn(const void *data, u32 len, u32 seed)
+{
+	const struct dsa_mdb_key *key = data;
+
+	return dsa_mdb_hash(key->addr, key->vid, key->db, seed);
+}
+
+static u32 dsa_mdb_obj_hashfn(const void *data, u32 len, u32 seed)
+{
+	const struct dsa_mac_addr *a = data;
+
+	return dsa_mdb_hash(a->addr, a->vid, &a->db, seed);
+}
+
+static int dsa_mdb_obj_cmpfn(struct rhashtable_compare_arg *arg,
+			     const void *obj)
+{
+	const struct dsa_mdb_key *key = arg->key;
+	const struct dsa_mac_addr *a = obj;
+
+	return !ether_addr_equal(a->addr, key->addr) || a->vid != key->vid ||
+	       !dsa_db_equal(&a->db, key->db);
+}
+
+static const struct rhashtable_params dsa_mdb_rht_params = {
+	.head_offset = offsetof(struct dsa_mac_addr, ht_node),
+	.hashfn = dsa_mdb_key_hashfn,
+	.obj_hashfn = dsa_mdb_obj_hashfn,
+	.obj_cmpfn = dsa_mdb_obj_cmpfn,
+	.automatic_shrinking = true,
+};
+
+int dsa_port_mdb_ht_init(struct dsa_port *dp)
+{
+	return rhashtable_init(&dp->mdb_ht, &dsa_mdb_rht_params);
+}
+
+static struct dsa_mac_addr *
+dsa_port_mdb_find(struct dsa_port *dp, const struct switchdev_obj_port_mdb *mdb,
+		  const struct dsa_db *db)
+{
+	struct dsa_mdb_key key = {
+		.addr = mdb->addr,
+		.vid = mdb->vid,
+		.db = db,
+	};
+
+	return rhashtable_lookup_fast(&dp->mdb_ht, &key, dsa_mdb_rht_params);
+}
+
 static int dsa_port_do_mdb_add(struct dsa_port *dp,
 			       const struct switchdev_obj_port_mdb *mdb,
 			       struct dsa_db db)
@@ -183,7 +258,7 @@ static int dsa_port_do_mdb_add(struct dsa_port *dp,
 
 	mutex_lock(&dp->addr_lists_lock);
 
-	a = dsa_mac_addr_find(&dp->mdbs, mdb->addr, mdb->vid, db);
+	a = dsa_port_mdb_find(dp, mdb, &db);
 	if (a) {
 		refcount_inc(&a->refcount);
 		trace_dsa_mdb_add_bump(dp, mdb->addr, mdb->vid, &db,
@@ -197,17 +272,28 @@ static int dsa_port_do_mdb_add(struct dsa_port *dp,
 		goto out;
 	}
 
-	err = ds->ops->port_mdb_add(ds, port, mdb, db);
-	trace_dsa_mdb_add_hw(dp, mdb->addr, mdb->vid, &db, err);
+	ether_addr_copy(a->addr, mdb->addr);
+	a->vid = mdb->vid;
+	a->db = db;
+	refcount_set(&a->refcount, 1);
+
+	/* Can fail, so do it while there is nothing to undo in the driver */
+	err = rhashtable_insert_fast(&dp->mdb_ht, &a->ht_node,
+				     dsa_mdb_rht_params);
 	if (err) {
 		kfree(a);
 		goto out;
 	}
 
-	ether_addr_copy(a->addr, mdb->addr);
-	a->vid = mdb->vid;
-	a->db = db;
-	refcount_set(&a->refcount, 1);
+	err = ds->ops->port_mdb_add(ds, port, mdb, db);
+	trace_dsa_mdb_add_hw(dp, mdb->addr, mdb->vid, &db, err);
+	if (err) {
+		rhashtable_remove_fast(&dp->mdb_ht, &a->ht_node,
+				       dsa_mdb_rht_params);
+		kfree(a);
+		goto out;
+	}
+
 	list_add_tail(&a->list, &dp->mdbs);
 
 out:
@@ -235,7 +321,7 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
 
 	mutex_lock(&dp->addr_lists_lock);
 
-	a = dsa_mac_addr_find(&dp->mdbs, mdb->addr, mdb->vid, db);
+	a = dsa_port_mdb_find(dp, mdb, &db);
 	if (!a) {
 		trace_dsa_mdb_del_not_found(dp, mdb->addr, mdb->vid, &db);
 		err = -ENOENT;
@@ -255,6 +341,7 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
 		goto out;
 	}
 
+	rhashtable_remove_fast(&dp->mdb_ht, &a->ht_node, dsa_mdb_rht_params);
 	list_del(&a->list);
 	kfree(a);
 
