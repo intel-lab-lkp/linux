@@ -3820,6 +3820,8 @@ static int do_sigtimedwait(const sigset_t *which, kernel_siginfo_t *info,
 		if (!timespec64_valid(ts))
 			return -EINVAL;
 		timeout = timespec64_to_ktime(*ts);
+		if (timeout)
+			timeout = ktime_add_safe(ktime_get(), timeout);
 		to = &timeout;
 	}
 
@@ -3831,7 +3833,7 @@ static int do_sigtimedwait(const sigset_t *which, kernel_siginfo_t *info,
 
 	spin_lock_irq(&tsk->sighand->siglock);
 	sig = dequeue_signal(&mask, info, &type);
-	if (!sig && timeout) {
+	while (!sig && timeout) {
 		/*
 		 * None ready, temporarily unblock those we're interested
 		 * while we are sleeping in so that we'll be awakened when
@@ -3845,11 +3847,17 @@ static int do_sigtimedwait(const sigset_t *which, kernel_siginfo_t *info,
 
 		__set_current_state(TASK_INTERRUPTIBLE|TASK_FREEZABLE);
 		ret = schedule_hrtimeout_range(to, tsk->timer_slack_ns,
-					       HRTIMER_MODE_REL);
+					       HRTIMER_MODE_ABS);
 		spin_lock_irq(&tsk->sighand->siglock);
 		__set_task_blocked(tsk, &tsk->real_blocked);
 		sigemptyset(&tsk->real_blocked);
 		sig = dequeue_signal(&mask, info, &type);
+		/*
+		 * Stop on timeout or a pending signal. Otherwise another
+		 * waiter took the signal, so sleep again.
+		 */
+		if (!ret || signal_pending(tsk))
+			break;
 	}
 	spin_unlock_irq(&tsk->sighand->siglock);
 
