@@ -1123,7 +1123,8 @@ static ssize_t reserve_space(struct btrfs_inode *inode,
 	size_t reserve_bytes;
 	int ret;
 
-	ret = btrfs_check_data_free_space(inode, data_reserved, start, *len, nowait);
+	ret = btrfs_check_data_free_space(inode, data_reserved, start, *len,
+					  nowait, nowait);
 	if (ret < 0) {
 		int can_nocow;
 
@@ -1908,7 +1909,7 @@ static vm_fault_t btrfs_page_mkwrite(struct vm_fault *vmf)
 	 * being processed by btrfs_page_mkwrite() function.
 	 */
 	ret = btrfs_check_data_free_space(inode, &data_reserved, page_start,
-					  reserved_space, false);
+					  reserved_space, false, false);
 	if (ret < 0) {
 		size_t write_bytes = reserved_space;
 
@@ -3106,7 +3107,7 @@ reserve_space:
 		btrfs_punch_hole_lock_range(inode, lockstart, lockend,
 					    &cached_state);
 		ret = btrfs_qgroup_reserve_data(BTRFS_I(inode), &data_reserved,
-						alloc_start, bytes_to_reserve);
+						alloc_start, bytes_to_reserve, false);
 		if (ret) {
 			btrfs_unlock_extent(&BTRFS_I(inode)->io_tree, lockstart,
 					    lockend, &cached_state);
@@ -3264,7 +3265,7 @@ static long btrfs_fallocate(struct file *file, int mode,
 				break;
 			}
 			ret = btrfs_qgroup_reserve_data(BTRFS_I(inode),
-					&data_reserved, cur_offset, range_len);
+					&data_reserved, cur_offset, range_len, false);
 			if (ret < 0) {
 				btrfs_free_extent_map(em);
 				break;

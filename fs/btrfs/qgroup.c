@@ -4179,69 +4179,6 @@ btrfs_qgroup_rescan_resume(struct btrfs_fs_info *fs_info)
 	}
 }
 
-#define rbtree_iterate_from_safe(node, next, start)				\
-       for (node = start; node && ({ next = rb_next(node); 1;}); node = next)
-
-static int qgroup_unreserve_range(struct btrfs_inode *inode,
-				  struct extent_changeset *reserved, u64 start,
-				  u64 len)
-{
-	struct rb_node *node;
-	struct rb_node *next;
-	struct ulist_node *entry;
-	int ret = 0;
-
-	node = reserved->range_changed.root.rb_node;
-	if (!node)
-		return 0;
-	while (node) {
-		entry = rb_entry(node, struct ulist_node, rb_node);
-		if (entry->val < start)
-			node = node->rb_right;
-		else
-			node = node->rb_left;
-	}
-
-	if (entry->val > start && rb_prev(&entry->rb_node))
-		entry = rb_entry(rb_prev(&entry->rb_node), struct ulist_node,
-				 rb_node);
-
-	rbtree_iterate_from_safe(node, next, &entry->rb_node) {
-		u64 entry_start;
-		u64 entry_end;
-		u64 entry_len;
-		int clear_ret;
-
-		entry = rb_entry(node, struct ulist_node, rb_node);
-		entry_start = entry->val;
-		entry_end = entry->aux;
-		entry_len = entry_end - entry_start + 1;
-
-		if (entry_start >= start + len)
-			break;
-		if (entry_start + entry_len <= start)
-			continue;
-		/*
-		 * Now the entry is in [start, start + len), revert the
-		 * EXTENT_QGROUP_RESERVED bit.
-		 */
-		clear_ret = btrfs_clear_extent_bit(&inode->io_tree, entry_start, entry_end,
-						   EXTENT_QGROUP_RESERVED, NULL);
-		if (!ret && clear_ret < 0)
-			ret = clear_ret;
-
-		ulist_del(&reserved->range_changed, entry->val, entry->aux);
-		if (likely(reserved->bytes_changed >= entry_len)) {
-			reserved->bytes_changed -= entry_len;
-		} else {
-			WARN_ON(1);
-			reserved->bytes_changed = 0;
-		}
-	}
-
-	return ret;
-}
-
 /*
  * Try to free some space for qgroup.
  *
@@ -4301,15 +4238,52 @@ out:
 	return ret;
 }
 
+#define QGROUP_RSV_SCAN_CHUNK	BIT_ULL(20)
+
+/*
+ * Count the bytes in [@start, @start + @len) that have EXTENT_QGROUP_RESERVED
+ * set. Holes in the extent state tree are not counted, i.e. they count as
+ * missing. The read-only scan is chunked to bound how long we hold the extent
+ * io tree spinlock.
+ */
+static u64 qgroup_count_reserved_data_bytes(struct btrfs_inode *inode,
+					    u64 start, u64 len)
+{
+	const u64 end = start + len - 1;
+	u64 cur = start;
+	u64 reserved = 0;
+
+	while (cur <= end) {
+		u64 scan_start = cur;
+		u64 chunk_end;
+
+		if (end - cur >= QGROUP_RSV_SCAN_CHUNK - 1)
+			chunk_end = cur + QGROUP_RSV_SCAN_CHUNK - 1;
+		else
+			chunk_end = end;
+
+		reserved += btrfs_count_range_bits(&inode->io_tree, &scan_start,
+						   chunk_end,
+						   chunk_end - cur + 1,
+						   EXTENT_QGROUP_RESERVED,
+						   false, NULL);
+		if (chunk_end == end)
+			break;
+		cur = chunk_end + 1;
+	}
+	return reserved;
+}
+
 static int qgroup_reserve_data(struct btrfs_inode *inode,
 			struct extent_changeset **reserved_ret, u64 start,
-			u64 len)
+			u64 len, bool nowait)
 {
 	struct btrfs_root *root = inode->root;
 	struct extent_changeset *reserved;
 	bool new_reserved = false;
 	u64 orig_reserved;
 	u64 to_reserve;
+	u64 missing;
 	int ret;
 
 	if (btrfs_qgroup_mode(root->fs_info) == BTRFS_QGROUP_MODE_DISABLED ||
@@ -4326,26 +4300,56 @@ static int qgroup_reserve_data(struct btrfs_inode *inode,
 			return -ENOMEM;
 	}
 	reserved = *reserved_ret;
-	/* Record already reserved space */
-	orig_reserved = reserved->bytes_changed;
-	ret = btrfs_set_record_extent_bits(&inode->io_tree, start,
-					   start + len - 1, EXTENT_QGROUP_RESERVED,
-					   reserved);
 
-	/* Newly reserved space */
-	to_reserve = reserved->bytes_changed - orig_reserved;
+	if (nowait) {
+		if (!mutex_trylock(&inode->qgroup_rsv_lock)) {
+			ret = -EAGAIN;
+			goto out;
+		}
+	} else {
+		mutex_lock(&inode->qgroup_rsv_lock);
+	}
+
+	/*
+	 * Charge the qgroups before setting EXTENT_QGROUP_RESERVED so that a
+	 * concurrent release can never clear bits and subtract bytes that were
+	 * not accounted yet. With @qgroup_rsv_lock held, no qgroup path can
+	 * change the bits, so the number of missing bytes is stable until we
+	 * set them below.
+	 */
+	missing = len - qgroup_count_reserved_data_bytes(inode, start, len);
 	trace_btrfs_qgroup_reserve_data(&inode->vfs_inode, start, len,
-					to_reserve, QGROUP_RESERVE);
-	if (ret < 0)
-		goto out;
-	ret = qgroup_reserve(root, to_reserve, true, BTRFS_QGROUP_RSV_DATA);
-	if (ret < 0)
-		goto cleanup;
+					missing, QGROUP_RESERVE);
+	if (missing > 0) {
+		ret = qgroup_reserve(root, missing, true, BTRFS_QGROUP_RSV_DATA);
+		if (ret < 0) {
+			mutex_unlock(&inode->qgroup_rsv_lock);
+			goto out;
+		}
 
-	return ret;
+		/* Record already reserved space */
+		orig_reserved = reserved->bytes_changed;
+		ret = btrfs_set_record_extent_bits(&inode->io_tree, start,
+						   start + len - 1,
+						   EXTENT_QGROUP_RESERVED,
+						   reserved);
+		/*
+		 * For non-locking bits btrfs_set_record_extent_bits() only fails
+		 * by panicking (btrfs_panic() -> BUG()), so it cannot return an
+		 * error here and no rollback is needed.
+		 */
+		if (ret < 0) {
+			mutex_unlock(&inode->qgroup_rsv_lock);
+			goto out;
+		}
 
-cleanup:
-	qgroup_unreserve_range(inode, reserved, start, len);
+		/* Newly reserved space */
+		to_reserve = reserved->bytes_changed - orig_reserved;
+		WARN_ON_ONCE(to_reserve != missing);
+	}
+	mutex_unlock(&inode->qgroup_rsv_lock);
+	return 0;
+
 out:
 	if (new_reserved) {
 		extent_changeset_free(reserved);
@@ -4360,26 +4364,34 @@ out:
  * This function will either reserve space from related qgroups or do nothing
  * if the range is already reserved.
  *
- * Return 0 for successful reservation
- * Return <0 for error (including -EQUOT)
+ * @nowait: if true, do not wait for the inode's qgroup reservation lock, do
+ *	    not flush or commit the transaction on -EDQUOT, and return -EAGAIN
+ *	    if the lock is contended.
  *
- * NOTE: This function may sleep for memory allocation, dirty page flushing and
- *	 commit transaction. So caller should not hold any dirty page locked.
+ * Return 0 for successful reservation
+ * Return <0 for error (including -EDQUOT and -EAGAIN when @nowait is true)
+ *
+ * NOTE: This function may sleep for memory allocation even when @nowait is
+ *	 true (extent_changeset_alloc() and GFP_NOFS extent-state allocations).
+ *	 Non-NOWAIT calls may also sleep for dirty page flushing and transaction
+ *	 commit. So caller should not hold any dirty page locked.
  */
 int btrfs_qgroup_reserve_data(struct btrfs_inode *inode,
 			struct extent_changeset **reserved_ret, u64 start,
-			u64 len)
+			u64 len, bool nowait)
 {
 	int ret;
 
-	ret = qgroup_reserve_data(inode, reserved_ret, start, len);
+	ret = qgroup_reserve_data(inode, reserved_ret, start, len, nowait);
 	if (ret <= 0 && ret != -EDQUOT)
+		return ret;
+	if (nowait)
 		return ret;
 
 	ret = try_flush_qgroup(inode->root);
 	if (ret < 0)
 		return ret;
-	return qgroup_reserve_data(inode, reserved_ret, start, len);
+	return qgroup_reserve_data(inode, reserved_ret, start, len, nowait);
 }
 
 /* Free ranges specified by @reserved, normally in error path */
@@ -4395,7 +4407,7 @@ static int qgroup_free_reserved_data(struct btrfs_inode *inode,
 	const u64 aligned_start = round_down(start, sectorsize);
 	const u64 aligned_len = round_up(start + len, sectorsize) - aligned_start;
 	u64 freed = 0;
-	int ret;
+	int ret = 0;
 
 	extent_changeset_init_bytes_only(&changeset);
 
@@ -4427,20 +4439,29 @@ static int qgroup_free_reserved_data(struct btrfs_inode *inode,
 		 * EXTENT_QGROUP_RESERVED, we won't double free.
 		 * So not need to rush.
 		 */
+		/*
+		 * Keep the clear and the matching qgroup release under the same
+		 * lock hold, but release the mutex between entries so that a
+		 * single call does not hold it across the whole range_changed
+		 * list.
+		 */
+		mutex_lock(&inode->qgroup_rsv_lock);
 		ret = btrfs_clear_record_extent_bits(&inode->io_tree, free_start,
 						     free_start + free_len - 1,
 						     EXTENT_QGROUP_RESERVED,
 						     &changeset);
-		if (ret < 0)
-			goto out;
+		if (ret < 0) {
+			mutex_unlock(&inode->qgroup_rsv_lock);
+			break;
+		}
 		freed += changeset.bytes_changed;
+		btrfs_qgroup_free_refroot(root->fs_info, btrfs_root_id(root),
+					  changeset.bytes_changed,
+					  BTRFS_QGROUP_RSV_DATA);
+		mutex_unlock(&inode->qgroup_rsv_lock);
 	}
-	btrfs_qgroup_free_refroot(root->fs_info, btrfs_root_id(root), freed,
-				  BTRFS_QGROUP_RSV_DATA);
-	if (freed_ret)
+	if (ret == 0 && freed_ret)
 		*freed_ret = freed;
-	ret = 0;
-out:
 	extent_changeset_release(&changeset);
 	return ret;
 }
@@ -4454,9 +4475,12 @@ static int __btrfs_qgroup_release_data(struct btrfs_inode *inode,
 	int ret;
 
 	if (btrfs_qgroup_mode(inode->root->fs_info) == BTRFS_QGROUP_MODE_DISABLED) {
-		return btrfs_clear_record_extent_bits(&inode->io_tree, start,
-						      start + len - 1,
-						      EXTENT_QGROUP_RESERVED, NULL);
+		mutex_lock(&inode->qgroup_rsv_lock);
+		ret = btrfs_clear_record_extent_bits(&inode->io_tree, start,
+						     start + len - 1,
+						     EXTENT_QGROUP_RESERVED, NULL);
+		mutex_unlock(&inode->qgroup_rsv_lock);
+		return ret;
 	}
 
 	/* In release case, we shouldn't have @reserved */
@@ -4464,6 +4488,7 @@ static int __btrfs_qgroup_release_data(struct btrfs_inode *inode,
 	if (free && reserved)
 		return qgroup_free_reserved_data(inode, reserved, start, len, released);
 	extent_changeset_init_bytes_only(&changeset);
+	mutex_lock(&inode->qgroup_rsv_lock);
 	ret = btrfs_clear_record_extent_bits(&inode->io_tree, start, start + len - 1,
 					     EXTENT_QGROUP_RESERVED, &changeset);
 	if (ret < 0)
@@ -4480,6 +4505,7 @@ static int __btrfs_qgroup_release_data(struct btrfs_inode *inode,
 	if (released)
 		*released = changeset.bytes_changed;
 out:
+	mutex_unlock(&inode->qgroup_rsv_lock);
 	extent_changeset_release(&changeset);
 	return ret;
 }

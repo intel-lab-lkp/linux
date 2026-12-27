@@ -157,7 +157,8 @@ static struct extent_map *btrfs_create_dio_extent(struct btrfs_inode *inode,
 
 	ordered = btrfs_alloc_ordered_extent(inode, start, file_extent,
 					     (1U << type) |
-					     (1U << BTRFS_ORDERED_DIRECT));
+					     (1U << BTRFS_ORDERED_DIRECT),
+					     dio_data->data_space_reserved);
 	if (IS_ERR(ordered)) {
 		if (em) {
 			btrfs_free_extent_map(em);
@@ -457,7 +458,7 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
 	if (write && !(flags & IOMAP_NOWAIT)) {
 		ret = btrfs_check_data_free_space(BTRFS_I(inode),
 						  &dio_data->data_reserved,
-						  start, data_alloc_len, false);
+						  start, data_alloc_len, false, false);
 		if (!ret)
 			dio_data->data_space_reserved = true;
 		else if (!(BTRFS_I(inode)->flags &

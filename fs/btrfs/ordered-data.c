@@ -148,7 +148,8 @@ static inline struct rb_node *ordered_tree_search(struct btrfs_inode *inode,
 static struct btrfs_ordered_extent *alloc_ordered_extent(
 			struct btrfs_inode *inode, u64 file_offset, u64 num_bytes,
 			u64 ram_bytes, u64 disk_bytenr, u64 disk_num_bytes,
-			u64 offset, unsigned long flags, int compress_type)
+			u64 offset, unsigned long flags, int compress_type,
+			bool qgroup_reserved)
 {
 	struct btrfs_ordered_extent *entry;
 	int ret;
@@ -177,11 +178,21 @@ static struct btrfs_ordered_extent *alloc_ordered_extent(
 	 * the qgroup reserved amount in the ordered extent, so that later after
 	 * completing the ordered extent, when running the data delayed ref it
 	 * creates, we free the reserved data with btrfs_qgroup_free_refroot().
+	 *
+	 * For a NOCOW write that did not reserve qgroup space (NOWAIT DIO, or a
+	 * split of an already accounted ordered extent), skip the free so that
+	 * NOWAIT paths do not take the qgroup reservation lock.
 	 */
-	if (is_nocow)
-		ret = btrfs_qgroup_free_data(inode, NULL, file_offset, num_bytes, &qgroup_rsv);
-	else
-		ret = btrfs_qgroup_release_data(inode, file_offset, num_bytes, &qgroup_rsv);
+	if (is_nocow) {
+		if (qgroup_reserved)
+			ret = btrfs_qgroup_free_data(inode, NULL, file_offset,
+						     num_bytes, &qgroup_rsv);
+		else
+			ret = 0;
+	} else {
+		ret = btrfs_qgroup_release_data(inode, file_offset, num_bytes,
+						&qgroup_rsv);
+	}
 
 	if (ret < 0)
 		return ERR_PTR(ret);
@@ -299,7 +310,8 @@ static void insert_ordered_extent(struct btrfs_ordered_extent *entry)
  */
 struct btrfs_ordered_extent *btrfs_alloc_ordered_extent(
 			struct btrfs_inode *inode, u64 file_offset,
-			const struct btrfs_file_extent *file_extent, unsigned long flags)
+			const struct btrfs_file_extent *file_extent, unsigned long flags,
+			bool qgroup_reserved)
 {
 	struct btrfs_ordered_extent *entry;
 
@@ -323,7 +335,7 @@ struct btrfs_ordered_extent *btrfs_alloc_ordered_extent(
 					     file_extent->num_bytes,
 					     file_extent->disk_bytenr + file_extent->offset,
 					     file_extent->num_bytes, 0, flags,
-					     file_extent->compression);
+					     file_extent->compression, qgroup_reserved);
 	} else {
 		entry = alloc_ordered_extent(inode, file_offset,
 					     file_extent->num_bytes,
@@ -331,7 +343,7 @@ struct btrfs_ordered_extent *btrfs_alloc_ordered_extent(
 					     file_extent->disk_bytenr,
 					     file_extent->disk_num_bytes,
 					     file_extent->offset, flags,
-					     file_extent->compression);
+					     file_extent->compression, qgroup_reserved);
 		WRITE_ONCE(inode->last_alloc,
 			file_extent->disk_bytenr + file_extent->disk_num_bytes - 1);
 	}
@@ -1254,7 +1266,7 @@ struct btrfs_ordered_extent *btrfs_split_ordered_extent(
 		return ERR_PTR(-EINVAL);
 
 	new = alloc_ordered_extent(inode, file_offset, len, len, disk_bytenr,
-				   len, 0, flags, ordered->compress_type);
+				   len, 0, flags, ordered->compress_type, false);
 	if (IS_ERR(new))
 		return new;
 

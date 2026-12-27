@@ -1091,7 +1091,7 @@ static void submit_one_async_extent(struct async_chunk *async_chunk,
 	btrfs_free_extent_map(em);
 
 	ordered = btrfs_alloc_ordered_extent(inode, start, &file_extent,
-					     1U << BTRFS_ORDERED_COMPRESSED);
+					     1U << BTRFS_ORDERED_COMPRESSED, true);
 	if (IS_ERR(ordered)) {
 		btrfs_drop_extent_map_range(inode, start, end, false);
 		ret = PTR_ERR(ordered);
@@ -1236,7 +1236,7 @@ static int cow_one_range(struct btrfs_inode *inode, struct folio *locked_folio,
 	btrfs_free_extent_map(em);
 
 	ordered = btrfs_alloc_ordered_extent(inode, file_offset, &file_extent,
-					     1U << BTRFS_ORDERED_REGULAR);
+					     1U << BTRFS_ORDERED_REGULAR, true);
 	if (IS_ERR(ordered)) {
 		btrfs_drop_extent_map_range(inode, file_offset, cur_end, false);
 		ret = PTR_ERR(ordered);
@@ -1934,7 +1934,7 @@ static int nocow_one_range(struct btrfs_inode *inode, struct folio *locked_folio
 	ordered = btrfs_alloc_ordered_extent(inode, file_pos, &nocow_args->file_extent,
 					     is_prealloc
 					     ? (1U << BTRFS_ORDERED_PREALLOC)
-					     : (1U << BTRFS_ORDERED_NOCOW));
+					     : (1U << BTRFS_ORDERED_NOCOW), true);
 	if (IS_ERR(ordered)) {
 		if (is_prealloc)
 			btrfs_drop_extent_map_range(inode, file_pos, end, false);
@@ -5112,7 +5112,7 @@ int btrfs_truncate_block(struct btrfs_inode *inode, u64 offset, u64 start, u64 e
 	block_end = block_start + blocksize - 1;
 
 	ret = btrfs_check_data_free_space(inode, &data_reserved, block_start,
-					  blocksize, false);
+					  blocksize, false, false);
 	if (ret < 0) {
 		size_t write_bytes = blocksize;
 
@@ -8122,6 +8122,7 @@ struct inode *btrfs_alloc_inode(struct super_block *sb)
 	ei->file_extent_tree = NULL;
 
 	mutex_init(&ei->log_mutex);
+	mutex_init(&ei->qgroup_rsv_lock);
 	spin_lock_init(&ei->ordered_tree_lock);
 	ei->ordered_tree = RB_ROOT;
 	ei->ordered_tree_last = NULL;
@@ -10067,7 +10068,8 @@ ssize_t btrfs_do_encoded_write(struct kiocb *iocb, struct iov_iter *from,
 	ret = btrfs_alloc_data_chunk_ondemand(inode, disk_num_bytes);
 	if (ret)
 		goto out_unlock;
-	ret = btrfs_qgroup_reserve_data(inode, &data_reserved, start, num_bytes);
+	ret = btrfs_qgroup_reserve_data(inode, &data_reserved, start, num_bytes,
+					false);
 	if (ret)
 		goto out_free_data_space;
 	ret = btrfs_delalloc_reserve_metadata(inode, num_bytes, disk_num_bytes,
@@ -10111,7 +10113,7 @@ ssize_t btrfs_do_encoded_write(struct kiocb *iocb, struct iov_iter *from,
 
 	ordered = btrfs_alloc_ordered_extent(inode, start, &file_extent,
 				       (1U << BTRFS_ORDERED_ENCODED) |
-				       (1U << BTRFS_ORDERED_COMPRESSED));
+				       (1U << BTRFS_ORDERED_COMPRESSED), true);
 	if (IS_ERR(ordered)) {
 		btrfs_drop_extent_map_range(inode, start, end, false);
 		ret = PTR_ERR(ordered);
