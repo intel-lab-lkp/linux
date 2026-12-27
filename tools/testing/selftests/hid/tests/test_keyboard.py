@@ -483,3 +483,43 @@ class TestLEDKeyboard(BaseTest.TestKeyboard):
 class TestPrimaxKeyboard(BaseTest.TestKeyboard):
     def create_device(self):
         return PrimaxKeyboard()
+
+
+class TestSystemControlRange(base.BaseTestCase.TestUhid):
+    """
+    Some keyboards declare a range of System Control usages that includes the
+    D-pad. The D-pad must be ignored there, or userspace takes the keyboard for
+    a joystick.
+    """
+
+    def create_device(self):
+        # fmt: off
+        # Taken from a Keychron Q6 Max
+        report_descriptor = [
+            0x05, 0x01,                    # Usage Page (Generic Desktop)
+            0x09, 0x80,                    # Usage (System Control)
+            0xA1, 0x01,                    # Collection (Application)
+            0x85, 0x03,                    # .Report ID (3)
+            0x19, 0x01,                    # .Usage Minimum (1)
+            0x2A, 0xB7, 0x00,              # .Usage Maximum (183)
+            0x15, 0x01,                    # .Logical Minimum (1)
+            0x26, 0xB7, 0x00,              # .Logical Maximum (183)
+            0x95, 0x01,                    # .Report Count (1)
+            0x75, 0x10,                    # .Report Size (16)
+            0x81, 0x00,                    # .Input (Data,Arr,Abs)
+            0xC0,                          # End Collection
+        ]
+        # fmt: on
+        return base.UHIDTestDevice(
+            name=None, rdesc=report_descriptor, application="System Control"
+        )
+
+    def test_dpad_is_ignored(self):
+        evdev = self.uhdev.get_evdev()
+
+        assert not evdev.has(libevdev.EV_ABS.ABS_HAT0X)
+        assert not evdev.has(libevdev.EV_ABS.ABS_HAT0Y)
+
+        assert evdev.has(libevdev.EV_KEY.KEY_POWER)
+        # libevdev before 1.13.3 does not know the name KEY_DO_NOT_DISTURB
+        assert evdev.has(libevdev.evbit("EV_KEY", 0x24F))
