@@ -43,7 +43,7 @@ static bool mem_profiling_support;
  */
 bool mem_alloc_profiling_permanently_disabled(void)
 {
-	return !mem_profiling_support;
+	return !READ_ONCE(mem_profiling_support);
 }
 
 static struct codetag_type *alloc_tag_cttype;
@@ -784,7 +784,7 @@ static void shutdown_mem_profiling(bool remove_file)
 
 	if (remove_file)
 		remove_proc_entry(ALLOCINFO_FILE_NAME, NULL);
-	mem_profiling_support = false;
+	WRITE_ONCE(mem_profiling_support, false);
 }
 
 void __init alloc_tag_sec_init(void)
@@ -1500,7 +1500,7 @@ static int proc_mem_profiling_handler(const struct ctl_table *table, int write,
 		/* User can't toggle profiling while debugging */
 		return -EACCES;
 #endif
-		if (!mem_profiling_support)
+		if (!READ_ONCE(mem_profiling_support))
 			return -EINVAL;
 	}
 
