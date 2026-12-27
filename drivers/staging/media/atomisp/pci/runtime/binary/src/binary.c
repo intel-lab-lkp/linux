@@ -345,7 +345,6 @@ ia_css_binary_dvs_stat_grid_info(
 {
 	(void)pipe;
 	sh_css_binary_common_grid_info(binary, info);
-	return;
 }
 
 int ia_css_binary_3a_grid_info(const struct ia_css_binary *binary,
