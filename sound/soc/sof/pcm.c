@@ -314,6 +314,35 @@ static int sof_pcm_hw_free(struct snd_soc_component *component,
 }
 
 static int sof_pcm_prepare(struct snd_soc_component *component,
+			   struct snd_pcm_substream *substream);
+
+/*
+ * The BE is prepared before its FEs and that powers up the codec, which may
+ * need clocks from the DSP side DAI. The DSP configures the DAI when its widget
+ * is set up, so set up the widgets of the connected FEs now.
+ */
+static int sof_pcm_be_prepare(struct snd_soc_component *component,
+			      struct snd_soc_pcm_runtime *be, int dir)
+{
+	struct snd_soc_dpcm *dpcm;
+	struct snd_sof_pcm *spcm;
+	int ret;
+
+	for_each_dpcm_fe(be, dir, dpcm) {
+		/* skip the FEs without hw_params, they are not being prepared */
+		spcm = snd_sof_find_spcm_dai(component, dpcm->fe);
+		if (!spcm || dpcm->fe->compr || !spcm->stream[dir].list)
+			continue;
+
+		ret = sof_pcm_prepare(component, snd_soc_dpcm_get_substream(dpcm->fe, dir));
+		if (ret < 0)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int sof_pcm_prepare(struct snd_soc_component *component,
 			   struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
@@ -326,9 +355,8 @@ static int sof_pcm_prepare(struct snd_soc_component *component,
 	int dir = substream->stream;
 	int ret;
 
-	/* nothing to do for BE */
 	if (rtd->dai_link->no_pcm)
-		return 0;
+		return sof_pcm_be_prepare(component, rtd, dir);
 
 	spcm = snd_sof_find_spcm_dai(component, rtd);
 	if (!spcm)
