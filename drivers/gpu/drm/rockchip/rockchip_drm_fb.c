@@ -24,6 +24,29 @@ static const struct drm_framebuffer_funcs rockchip_drm_fb_funcs = {
 	.dirty	       = drm_atomic_helper_dirtyfb,
 };
 
+/*
+ * Without self refresh nothing has to be woken up on DIRTYFB: the CRTC
+ * scans out the framebuffer continuously. Don't expose .dirty in that
+ * case, otherwise every DIRTYFB call from userspace (the Xorg modesetting
+ * driver issues one after each damaged frame) becomes a blocking atomic
+ * commit that waits for the next vblank.
+ */
+static const struct drm_framebuffer_funcs rockchip_drm_fb_funcs_no_dirty = {
+	.destroy       = drm_gem_fb_destroy,
+	.create_handle = drm_gem_fb_create_handle,
+};
+
+static bool rockchip_drm_needs_dirtyfb(struct drm_device *dev)
+{
+	struct drm_crtc *crtc;
+
+	drm_for_each_crtc(crtc, dev)
+		if (crtc->self_refresh_data)
+			return true;
+
+	return false;
+}
+
 static const struct drm_mode_config_helper_funcs rockchip_mode_config_helpers = {
 	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
 };
@@ -42,7 +65,9 @@ rockchip_fb_create(struct drm_device *dev, struct drm_file *file,
 
 	ret = drm_gem_fb_init_with_funcs(dev, &afbc_fb->base,
 					 file, info, mode_cmd,
-					 &rockchip_drm_fb_funcs);
+					 rockchip_drm_needs_dirtyfb(dev) ?
+					 &rockchip_drm_fb_funcs :
+					 &rockchip_drm_fb_funcs_no_dirty);
 	if (ret) {
 		kfree(afbc_fb);
 		return ERR_PTR(ret);
