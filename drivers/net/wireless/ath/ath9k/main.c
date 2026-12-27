@@ -231,6 +231,20 @@ static bool ath_prepare_reset(struct ath_softc *sc)
 	return ret;
 }
 
+static void ath_restore_spectral_scan(struct ath_softc *sc)
+{
+	struct ath_common *common = ath9k_hw_common(sc->sc_ah);
+
+	lockdep_assert_held(&sc->spec_priv.lock);
+
+	if (sc->cur_chan->offchannel || sc->hw->conf.radar_enabled ||
+	    sc->spec_priv.spectral_mode != SPECTRAL_BACKGROUND ||
+	    !sc->spec_priv.triggered)
+		return;
+
+	ath9k_cmn_spectral_scan_trigger(common, &sc->spec_priv);
+}
+
 static bool ath_complete_reset(struct ath_softc *sc, bool start)
 {
 	struct ath_hw *ah = sc->sc_ah;
@@ -269,6 +283,7 @@ static bool ath_complete_reset(struct ath_softc *sc, bool start)
 		ath_restart_work(sc);
 		ath_txq_schedule_all(sc);
 	}
+	ath_restore_spectral_scan(sc);
 
 	sc->gtt_cnt = 0;
 
@@ -293,6 +308,8 @@ static int ath_reset_internal(struct ath_softc *sc, struct ath9k_channel *hchan)
 	disable_irq(sc->irq);
 	tasklet_disable(&sc->intr_tq);
 	tasklet_disable(&sc->bcon_tasklet);
+	/* no command from spectral_scan_ctl while the chip is reset */
+	mutex_lock(&sc->spec_priv.lock);
 	spin_lock_bh(&sc->sc_pcu_lock);
 
 	if (!sc->cur_chan->offchannel) {
@@ -344,6 +361,7 @@ static int ath_reset_internal(struct ath_softc *sc, struct ath9k_channel *hchan)
 out:
 	enable_irq(sc->irq);
 	spin_unlock_bh(&sc->sc_pcu_lock);
+	mutex_unlock(&sc->spec_priv.lock);
 	tasklet_enable(&sc->bcon_tasklet);
 	tasklet_enable(&sc->intr_tq);
 
@@ -680,6 +698,7 @@ static int ath9k_start(struct ieee80211_hw *hw)
 	 * be followed by initialization of the appropriate bits
 	 * and then setup of the interrupt mask.
 	 */
+	mutex_lock(&sc->spec_priv.lock);
 	spin_lock_bh(&sc->sc_pcu_lock);
 
 	atomic_set(&ah->intr_ref_cnt, -1);
@@ -740,6 +759,7 @@ static int ath9k_start(struct ieee80211_hw *hw)
 	ath9k_hw_reset_tsf(ah);
 
 	spin_unlock_bh(&sc->sc_pcu_lock);
+	mutex_unlock(&sc->spec_priv.lock);
 
 	ath9k_rng_start(sc);
 

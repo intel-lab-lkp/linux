@@ -385,6 +385,11 @@ u32 ath_calcrxfilter(struct ath_softc *sc)
 	if (sc->hw->conf.radar_enabled)
 		rfilt |= ATH9K_RX_FILTER_PHYRADAR | ATH9K_RX_FILTER_PHYERR;
 
+	/* a running background spectral scan delivers its samples as PHY errors */
+	if (sc->spec_priv.spectral_mode == SPECTRAL_BACKGROUND &&
+	    sc->spec_priv.triggered)
+		rfilt |= ATH9K_RX_FILTER_PHYRADAR | ATH9K_RX_FILTER_PHYERR;
+
 	spin_lock_bh(&sc->chan_lock);
 
 	if (sc->cur_chan->rxfilter & FIF_PROBE_REQ)

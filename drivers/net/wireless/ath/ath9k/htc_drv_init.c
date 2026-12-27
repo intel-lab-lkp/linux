@@ -598,6 +598,7 @@ static void ath9k_init_misc(struct ath9k_htc_priv *priv)
 	priv->ah->opmode = NL80211_IFTYPE_STATION;
 
 	priv->spec_priv.ah = priv->ah;
+	mutex_init(&priv->spec_priv.lock);
 	priv->spec_priv.spec_config.enabled = 0;
 	priv->spec_priv.spec_config.short_repeat = true;
 	priv->spec_priv.spec_config.count = 8;

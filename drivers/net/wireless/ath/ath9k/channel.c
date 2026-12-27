@@ -91,6 +91,8 @@ static int ath_set_channel(struct ath_softc *sc)
 		ath_dbg(common, DFS, "DFS enabled at freq %d\n",
 			chan->center_freq);
 	} else {
+		guard(mutex)(&sc->spec_priv.lock);
+
 		/* perform spectral scan if requested. */
 		if (test_bit(ATH_OP_SCANNING, &common->op_flags) &&
 			sc->spec_priv.spectral_mode == SPECTRAL_CHANSCAN)

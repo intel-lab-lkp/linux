@@ -746,6 +746,7 @@ void ath9k_cmn_spectral_scan_trigger(struct ath_common *common,
 	 */
 	ath9k_cmn_spectral_scan_config(common, spec_priv, spec_priv->spectral_mode);
 	ath9k_hw_ops(ah)->spectral_scan_trigger(ah);
+	spec_priv->triggered = true;
 	ath_ps_ops(common)->restore(common);
 }
 EXPORT_SYMBOL(ath9k_cmn_spectral_scan_trigger);
@@ -790,6 +791,8 @@ int ath9k_cmn_spectral_scan_config(struct ath_common *common,
 					      ATH9K_RX_FILTER_PHYERR);
 	ath_ps_ops(common)->restore(common);
 
+	if (spectral_mode != spec_priv->spectral_mode)
+		spec_priv->triggered = false;
 	spec_priv->spectral_mode = spectral_mode;
 
 	return 0;
@@ -813,6 +816,8 @@ static ssize_t write_file_spec_scan_ctl(struct file *file,
 		return -EFAULT;
 
 	buf[len] = '\0';
+
+	guard(mutex)(&spec_priv->lock);
 
 	/*
 	 * Every command below drives PHY register writes. Refuse them while

@@ -103,6 +103,10 @@ struct ath_spec_scan_priv {
 	enum spectral_mode spectral_mode;
 	struct ath_spec_scan spec_config;
 	struct ath_rx_stats *rx_stats;
+	/* a scan was triggered since spectral_mode last changed */
+	bool triggered;
+	/* keeps spectral_scan_ctl and the restore after a reset apart */
+	struct mutex lock;
 };
 
 #define SPECTRAL_HT20_40_TOTAL_DATA_LEN	(sizeof(struct ath_ht20_40_fft_packet))
