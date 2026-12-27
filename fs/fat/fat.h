@@ -390,6 +390,7 @@ static inline bool fat_valid_entry(struct msdos_sb_info *sbi, int entry)
 }
 
 extern void fat_ent_access_init(struct super_block *sb);
+int __fat_ent_read(struct inode *inode, struct fat_entry *fatent, int entry);
 extern int fat_ent_read(struct inode *inode, struct fat_entry *fatent,
 			int entry);
 extern int fat_ent_write(struct inode *inode, struct fat_entry *fatent,

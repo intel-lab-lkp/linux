@@ -350,19 +350,13 @@ static inline int fat_ent_update_ptr(struct super_block *sb,
 	return 1;
 }
 
-int fat_ent_read(struct inode *inode, struct fat_entry *fatent, int entry)
+int __fat_ent_read(struct inode *inode, struct fat_entry *fatent, int entry)
 {
 	struct super_block *sb = inode->i_sb;
 	struct msdos_sb_info *sbi = MSDOS_SB(inode->i_sb);
 	const struct fatent_operations *ops = sbi->fatent_ops;
 	int err, offset;
 	sector_t blocknr;
-
-	if (!fat_valid_entry(sbi, entry)) {
-		fatent_brelse(fatent);
-		fat_fs_error_ratelimit(sb, "invalid access to FAT (entry 0x%08x)", entry);
-		return -EIO;
-	}
 
 	fatent_set_entry(fatent, entry);
 	ops->ent_blocknr(sb, entry, &offset, &blocknr);
@@ -374,6 +368,19 @@ int fat_ent_read(struct inode *inode, struct fat_entry *fatent, int entry)
 			return err;
 	}
 	return ops->ent_get(fatent);
+}
+
+int fat_ent_read(struct inode *inode, struct fat_entry *fatent, int entry)
+{
+	struct super_block *sb = inode->i_sb;
+
+	if (!fat_valid_entry(MSDOS_SB(sb), entry)) {
+		fatent_brelse(fatent);
+		fat_fs_error_ratelimit(sb, "invalid access to FAT (entry 0x%08x)", entry);
+		return -EIO;
+	}
+
+	return __fat_ent_read(inode, fatent, entry);
 }
 
 /* FIXME: We can write the blocks as a bigger chunk. */

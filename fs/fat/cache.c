@@ -258,7 +258,7 @@ int fat_get_cluster(struct inode *inode, int cluster, int *fclus, int *dclus)
 			goto out;
 		}
 
-		nr = fat_ent_read(inode, &fatent, *dclus);
+		nr = __fat_ent_read(inode, &fatent, *dclus);
 		if (nr < 0)
 			goto out;
 		else if (nr == FAT_ENT_FREE) {
@@ -269,6 +269,12 @@ int fat_get_cluster(struct inode *inode, int cluster, int *fclus, int *dclus)
 			goto out;
 		} else if (nr == FAT_ENT_EOF) {
 			fat_cache_add(inode, &cid);
+			goto out;
+		} else if (!fat_valid_entry(sbi, nr)) {
+			fat_fs_error_ratelimit(sb,
+				"%s: invalid cluster entry (i_pos %lld, entry %08x)",
+				__func__, MSDOS_I(inode)->i_pos, nr);
+			nr = -EIO;
 			goto out;
 		}
 		(*fclus)++;
