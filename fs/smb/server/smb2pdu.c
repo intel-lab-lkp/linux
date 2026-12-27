@@ -3928,10 +3928,14 @@ static noinline int smb2_set_stream_name_xattr(const struct path *path,
  */
 static loff_t ksmbd_stream_eof(struct ksmbd_file *fp)
 {
-	ssize_t slen = ksmbd_vfs_casexattr_len(file_mnt_idmap(fp->filp),
-					       fp->filp->f_path.dentry,
-					       fp->stream.name,
-					       fp->stream.size, NULL);
+	ssize_t slen;
+
+	down_read(&fp->f_ci->m_stream_lock);
+	slen = ksmbd_vfs_casexattr_len(file_mnt_idmap(fp->filp),
+				       fp->filp->f_path.dentry,
+				       fp->stream.name,
+				       fp->stream.size, NULL);
+	up_read(&fp->f_ci->m_stream_lock);
 	return slen < 0 ? 0 : (loff_t)slen;
 }
 
@@ -4591,10 +4595,12 @@ static int smb2_app_instance_stream_matches(struct ksmbd_file *fp,
 	if (rc)
 		return rc;
 
+	down_read(&fp->f_ci->m_stream_lock);
 	*matches = fp->stream.name && fp->stream.size >= 0 &&
 		   (size_t)fp->stream.size == xattr_stream_size &&
 		   !strncasecmp(fp->stream.name, xattr_stream_name,
 				xattr_stream_size);
+	up_read(&fp->f_ci->m_stream_lock);
 	kfree(xattr_stream_name);
 	return 0;
 }
@@ -5538,6 +5544,8 @@ resolve_path:
 	if (stream_name) {
 		struct stream stream = {};
 
+		/* A rename changes stream.name only of handles in m_stream_list */
+		down_read(&fp->f_ci->m_stream_lock);
 		rc = smb2_set_stream_name_xattr(&path,
 						fp,
 						stream_name,
@@ -5545,6 +5553,7 @@ resolve_path:
 						&stream,
 						&stream_created);
 		if (rc) {
+			up_read(&fp->f_ci->m_stream_lock);
 			kfree(stream.name);
 			goto err_out;
 		}
@@ -5580,7 +5589,11 @@ resolve_path:
 	 */
 	down_write(&fp->f_ci->m_lock);
 	list_add(&fp->node, &fp->f_ci->m_fp_list);
+	if (stream_name)
+		list_add(&fp->stream_node, &fp->f_ci->m_stream_list);
 	up_write(&fp->f_ci->m_lock);
+	if (stream_name)
+		up_read(&fp->f_ci->m_stream_lock);
 
 	/* Check delete pending among previous fp before oplock break */
 	if (ksmbd_inode_pending_delete(fp)) {
@@ -7769,6 +7782,8 @@ static char *smb2_get_normalized_stream_name(struct ksmbd_file *fp)
 	if (!ksmbd_stream_fd(fp))
 		return NULL;
 
+	/* A rename must not come between the list and the name of fp */
+	down_read(&fp->f_ci->m_stream_lock);
 	xattr_list_len = ksmbd_vfs_listxattr(fp->filp->f_path.dentry,
 					     &xattr_list);
 	if (xattr_list_len <= 0)
@@ -7790,6 +7805,7 @@ static char *smb2_get_normalized_stream_name(struct ksmbd_file *fp)
 		break;
 	}
 out:
+	up_read(&fp->f_ci->m_stream_lock);
 	kvfree(xattr_list);
 	return stream_name;
 }
@@ -9125,9 +9141,7 @@ static int smb2_rename(struct ksmbd_work *work,
 	if (fp->is_posix_ctxt == false && strchr(new_name, ':')) {
 		int s_type = 0;
 		char *xattr_stream_name, *stream_name = NULL;
-		char *stream_buf = NULL;
 		size_t xattr_stream_size;
-		ssize_t stream_buf_len = 0;
 		int len;
 
 		rc = parse_stream_name(new_name, &stream_name, &s_type);
@@ -9152,34 +9166,9 @@ static int smb2_rename(struct ksmbd_work *work,
 		if (rc)
 			goto out;
 
-		/* A handle opened without a stream has no source to copy. */
-		if (ksmbd_stream_fd(fp)) {
-			if (!strcasecmp(xattr_stream_name, fp->stream.name)) {
-				kfree(xattr_stream_name);
-				goto out;
-			}
-
-			stream_buf_len = ksmbd_vfs_getcasexattr(file_mnt_idmap(fp->filp),
-								fp->filp->f_path.dentry,
-								fp->stream.name,
-								fp->stream.size,
-								&stream_buf);
-			if (stream_buf_len < 0) {
-				rc = stream_buf_len;
-				kfree(xattr_stream_name);
-				goto out;
-			}
-		}
-
-		rc = ksmbd_vfs_setxattr(file_mnt_idmap(fp->filp),
-					&fp->filp->f_path,
-					xattr_stream_name,
-					stream_buf, stream_buf_len, 0, true);
-		kfree(stream_buf);
-		if (rc < 0)
-			pr_err("failed to store stream name in xattr: %d\n",
-			       rc);
-
+		rc = ksmbd_vfs_stream_rename(fp, xattr_stream_name,
+					     xattr_stream_size,
+					     file_info->ReplaceIfExists);
 		kfree(xattr_stream_name);
 		goto out;
 	}

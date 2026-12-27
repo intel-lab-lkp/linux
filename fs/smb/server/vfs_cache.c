@@ -550,7 +550,9 @@ static int ksmbd_inode_init(struct ksmbd_inode *ci, struct ksmbd_file *fp)
 	ci->m_fattr = 0;
 	INIT_LIST_HEAD(&ci->m_fp_list);
 	INIT_LIST_HEAD(&ci->m_op_list);
+	INIT_LIST_HEAD(&ci->m_stream_list);
 	init_rwsem(&ci->m_lock);
+	init_rwsem(&ci->m_stream_lock);
 	ci->m_de = fp->filp->f_path.dentry;
 	return 0;
 }
@@ -659,6 +661,12 @@ static void __ksmbd_inode_close(struct ksmbd_file *fp)
 		}
 		spin_unlock(&fp->f_lock);
 
+		/*
+		 * fp has left m_fp_list already. Keep it in m_stream_list until
+		 * the stream is removed, so that a rename cannot move another
+		 * stream to its name in between.
+		 */
+		down_read(&ci->m_stream_lock);
 		if (remove_stream_xattr) {
 			const struct cred *saved_cred;
 
@@ -667,11 +675,15 @@ static void __ksmbd_inode_close(struct ksmbd_file *fp)
 						     &filp->f_path,
 						     fp->stream.name,
 						     true);
-			revert_creds(saved_cred);
 			if (err)
 				pr_err("remove xattr failed : %s\n",
 				       fp->stream.name);
+			revert_creds(saved_cred);
 		}
+		down_write(&ci->m_lock);
+		list_del_init(&fp->stream_node);
+		up_write(&ci->m_lock);
+		up_read(&ci->m_stream_lock);
 	}
 
 	down_write(&ci->m_lock);
@@ -1625,6 +1637,7 @@ struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp)
 
 	INIT_LIST_HEAD(&fp->blocked_works);
 	INIT_LIST_HEAD(&fp->node);
+	INIT_LIST_HEAD(&fp->stream_node);
 	INIT_LIST_HEAD(&fp->lock_list);
 	spin_lock_init(&fp->f_lock);
 	mutex_init(&fp->readdir_lock);

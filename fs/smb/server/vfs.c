@@ -274,11 +274,13 @@ static int ksmbd_vfs_stream_read(struct ksmbd_file *fp, char *buf, loff_t *pos,
 		    *pos, count);
 
 	saved_cred = override_creds(fp->filp->f_cred);
+	down_read(&fp->f_ci->m_stream_lock);
 	v_len = ksmbd_vfs_getcasexattr(file_mnt_idmap(fp->filp),
 				       fp->filp->f_path.dentry,
 				       fp->stream.name,
 				       fp->stream.size,
 				       &stream_buf);
+	up_read(&fp->f_ci->m_stream_lock);
 	revert_creds(saved_cred);
 	if ((int)v_len <= 0)
 		return (int)v_len;
@@ -424,6 +426,7 @@ static int ksmbd_vfs_stream_write(struct ksmbd_file *fp, char *buf, loff_t *pos,
 	write_end = *pos + count;
 
 	saved_cred = override_creds(fp->filp->f_cred);
+	down_read(&fp->f_ci->m_stream_lock);
 	v_len = ksmbd_vfs_getcasexattr(idmap,
 				       fp->filp->f_path.dentry,
 				       fp->stream.name,
@@ -460,6 +463,7 @@ static int ksmbd_vfs_stream_write(struct ksmbd_file *fp, char *buf, loff_t *pos,
 				 0,
 				 true);
 out_revert:
+	up_read(&fp->f_ci->m_stream_lock);
 	revert_creds(saved_cred);
 	if (err < 0)
 		goto out;
@@ -494,6 +498,7 @@ int ksmbd_vfs_stream_truncate(struct ksmbd_file *fp, loff_t newsize)
 		return -EFBIG;
 
 	saved_cred = override_creds(fp->filp->f_cred);
+	down_read(&fp->f_ci->m_stream_lock);
 	v_len = ksmbd_vfs_getcasexattr(idmap, fp->filp->f_path.dentry,
 				       fp->stream.name, fp->stream.size,
 				       &stream_buf);
@@ -522,8 +527,129 @@ int ksmbd_vfs_stream_truncate(struct ksmbd_file *fp, loff_t newsize)
 	if (new_buf != stream_buf)
 		kvfree(new_buf);
 out:
+	up_read(&fp->f_ci->m_stream_lock);
 	kvfree(stream_buf);
 	revert_creds(saved_cred);
+	return err;
+}
+
+/**
+ * ksmbd_vfs_stream_rename() - rename a named stream of a file
+ * @fp:		handle of the stream, or of the file itself
+ * @name:	xattr name of the new stream
+ * @size:	size of @name, including the terminating NUL
+ * @replace:	whether an existing empty stream may be replaced
+ *
+ * See MS-FSA 2.1.5.15.12.1. For a handle of the file itself, this only
+ * creates an empty stream, as ksmbd has always done. The caller has overridden
+ * the credentials.
+ *
+ * Return:	0 on success, otherwise error
+ */
+int ksmbd_vfs_stream_rename(struct ksmbd_file *fp, char *name, size_t size,
+			    bool replace)
+{
+	const struct mnt_idmap *idmap = file_mnt_idmap(fp->filp);
+	const struct path *path = &fp->filp->f_path;
+	struct ksmbd_inode *ci = fp->f_ci;
+	char **names = NULL, *buf = NULL;
+	ssize_t target_len, len = 0;
+	unsigned int i, nr = 1;
+	struct ksmbd_file *lfp;
+	int err = 0;
+
+	down_write(&ci->m_stream_lock);
+	if (ksmbd_stream_fd(fp) && !strcasecmp(name, fp->stream.name))
+		goto out;
+
+	/* An existing stream keeps the case of its name */
+	target_len = ksmbd_vfs_casexattr_len(idmap, path->dentry, name, size,
+					     name);
+	if (target_len >= 0 && !replace)
+		err = -EEXIST;
+	else if (target_len > 0)
+		err = -EINVAL;
+	else if (target_len < 0 && target_len != -ENOENT &&
+		 target_len != -ENODATA)
+		err = target_len;
+	if (err)
+		goto out;
+
+	/* The target must not be open. Count fp and other source handles. */
+	down_read(&ci->m_lock);
+	list_for_each_entry(lfp, &ci->m_stream_list, stream_node) {
+		if (!strcasecmp(lfp->stream.name, name))
+			err = -EINVAL;
+		else if (lfp != fp && ksmbd_stream_fd(fp) &&
+			 !strcasecmp(lfp->stream.name, fp->stream.name))
+			nr++;
+	}
+	up_read(&ci->m_lock);
+	if (err)
+		goto out;
+
+	if (!ksmbd_stream_fd(fp)) {
+		err = ksmbd_vfs_setxattr(idmap, path, name, NULL, 0, 0, true);
+		goto out;
+	}
+
+	/* m_stream_lock keeps out new handles, so nr names are enough */
+	names = kcalloc(nr, sizeof(*names), KSMBD_DEFAULT_GFP);
+	if (!names) {
+		err = -ENOMEM;
+		goto out;
+	}
+	for (i = 0; i < nr; i++) {
+		names[i] = kmemdup(name, size, KSMBD_DEFAULT_GFP);
+		if (!names[i]) {
+			err = -ENOMEM;
+			goto out;
+		}
+	}
+
+	len = ksmbd_vfs_getcasexattr(idmap, path->dentry, fp->stream.name,
+				     fp->stream.size, &buf);
+	if (len < 0) {
+		err = len;
+		goto out;
+	}
+
+	err = ksmbd_vfs_setxattr(idmap, path, name, buf, len,
+				 target_len < 0 ? XATTR_CREATE : 0, true);
+	if (err)
+		goto out;
+
+	err = ksmbd_vfs_remove_xattr(idmap, path, fp->stream.name, true);
+	if (err) {
+		/* The source is still there, undo the change of the target */
+		if (target_len < 0)
+			ksmbd_vfs_remove_xattr(idmap, path, name, true);
+		else
+			ksmbd_vfs_setxattr(idmap, path, name, NULL, 0, 0, true);
+		goto out;
+	}
+
+	down_write(&ci->m_lock);
+	i = 0;
+	list_for_each_entry(lfp, &ci->m_stream_list, stream_node) {
+		if (lfp == fp ||
+		    strcasecmp(lfp->stream.name, fp->stream.name))
+			continue;
+		swap(lfp->stream.name, names[i]);
+		lfp->stream.size = size;
+		i++;
+	}
+	/* The others were compared with the name of fp, so fp comes last */
+	swap(fp->stream.name, names[i]);
+	fp->stream.size = size;
+	up_write(&ci->m_lock);
+out:
+	up_write(&ci->m_stream_lock);
+	/* Names that were not used, or that have been replaced */
+	for (i = 0; names && i < nr; i++)
+		kfree(names[i]);
+	kfree(names);
+	kfree(buf);
 	return err;
 }
 
@@ -2244,10 +2370,12 @@ int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
 		const struct cred *saved_cred;
 
 		saved_cred = override_creds(src_fp->filp->f_cred);
+		down_read(&src_fp->f_ci->m_stream_lock);
 		src_file_size = ksmbd_vfs_casexattr_len(
 				file_mnt_idmap(src_fp->filp),
 				src_fp->filp->f_path.dentry,
 				src_fp->stream.name, src_fp->stream.size, NULL);
+		up_read(&src_fp->f_ci->m_stream_lock);
 		revert_creds(saved_cred);
 		if (src_file_size < 0)
 			return src_file_size;

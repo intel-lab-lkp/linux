@@ -68,6 +68,11 @@ struct stream {
 
 struct ksmbd_inode {
 	struct rw_semaphore		m_lock;
+	/*
+	 * A stream rename holds it for write to move the data and to change
+	 * stream.name of the open handles. Taken before m_lock.
+	 */
+	struct rw_semaphore		m_stream_lock;
 	atomic_t			m_count;
 	atomic_t			op_count;
 	/* opinfo count for streams */
@@ -77,6 +82,8 @@ struct ksmbd_inode {
 	struct hlist_node		m_hash;
 	struct list_head		m_fp_list;
 	struct list_head		m_op_list;
+	/* stream handles, also closing ones, under both locks above */
+	struct list_head		m_stream_list;
 	struct oplock_info		*m_opinfo;
 	__le32				m_fattr;
 };
@@ -146,6 +153,8 @@ struct ksmbd_file {
 	 */
 	atomic64_t			pos;
 	struct list_head		node;
+	/* in m_stream_list until a delete on close of the stream is done */
+	struct list_head		stream_node;
 	struct list_head		blocked_works;
 	struct list_head		lock_list;
 	/*
