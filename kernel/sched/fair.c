@@ -1389,6 +1389,7 @@ static s64 update_se(struct rq *rq, struct sched_entity *se)
 		 */
 		running->se.exec_start = now;
 		running->se.sum_exec_runtime += delta_exec;
+		running->se.delta_exec += delta_exec;
 
 		trace_sched_stat_runtime(running, delta_exec);
 		account_group_exec_runtime(running, delta_exec);
@@ -1407,7 +1408,6 @@ static s64 update_se(struct rq *rq, struct sched_entity *se)
 		__schedstat_set(stats->exec_max,
 				max(delta_exec, stats->exec_max));
 	}
-
 	return delta_exec;
 }
 
@@ -6097,6 +6097,10 @@ done:
 #define DO_DETACH	0x08
 #define UPDATE_UTIL_EST	0x10
 
+static inline void util_perf_update(struct cfs_rq *cfs_rq,
+				    struct task_struct *p,
+				    bool running, bool unchanged);
+
 /* Update task and its cfs_rq load average */
 static inline void update_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 {
@@ -6139,8 +6143,12 @@ static inline void update_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *s
 			update_tg_load_avg(cfs_rq);
 	}
 
-	if (flags & UPDATE_UTIL_EST)
+	if (flags & UPDATE_UTIL_EST) {
+		bool unchanged = READ_ONCE(se->avg.util_est) & UTIL_AVG_UNCHANGED;
+
 		util_est_update(se);
+		util_perf_update(cfs_rq, task_of(se), false, unchanged);
+	}
 }
 
 /*
@@ -6204,9 +6212,14 @@ static inline unsigned long _task_util_est(struct task_struct *p)
 	return READ_ONCE(p->se.avg.util_est) & ~UTIL_AVG_UNCHANGED;
 }
 
+static inline unsigned long _task_perf_est(struct task_struct *p)
+{
+	return READ_ONCE(p->se.avg.perf_est);
+}
+
 static inline unsigned long task_util_est(struct task_struct *p)
 {
-	return max(task_util(p), _task_util_est(p));
+	return max3(task_util(p), _task_util_est(p), _task_perf_est(p));
 }
 
 static inline void util_est_enqueue(struct cfs_rq *cfs_rq,
@@ -6239,6 +6252,109 @@ static inline void util_est_dequeue(struct cfs_rq *cfs_rq,
 	WRITE_ONCE(cfs_rq->avg.util_est, enqueued);
 
 	trace_sched_util_est_cfs_tp(cfs_rq);
+}
+
+static inline void util_perf_enqueue(struct cfs_rq *cfs_rq,
+				     struct task_struct *p)
+{
+	unsigned int enqueued;
+
+	if (!sched_feat(UTIL_EST))
+		return;
+
+	enqueued  = cfs_rq->avg.perf_est;
+	enqueued += _task_perf_est(p);
+	WRITE_ONCE(cfs_rq->avg.perf_est, enqueued);
+
+	trace_sched_perf_est_cfs_tp(cfs_rq);
+}
+
+static inline void util_perf_dequeue(struct cfs_rq *cfs_rq,
+				     struct task_struct *p)
+{
+	unsigned int enqueued;
+
+	if (!sched_feat(UTIL_EST))
+		return;
+
+	enqueued  = cfs_rq->avg.perf_est;
+	enqueued -= min_t(unsigned int, enqueued, _task_perf_est(p));
+	WRITE_ONCE(cfs_rq->avg.perf_est, enqueued);
+
+	trace_sched_perf_est_cfs_tp(cfs_rq);
+}
+
+/*
+ * Update perf_est for a running task ignoring utilization invariance so that
+ * if the task suddenly becomes busy it will rampup quickly to settle down to
+ * its new util_avg. It has a constant rampup time on all systems.
+ *
+ * When @running is false (sleep dequeue), slowly decay perf_est like util_est.
+ */
+static inline void util_perf_update(struct cfs_rq *cfs_rq,
+				    struct task_struct *p,
+				    bool running, bool unchanged)
+{
+	unsigned int prev_perf = _task_perf_est(p);
+	struct sched_entity *se = &p->se;
+	unsigned int base, perf, rq_perf;
+	u64 delta;
+
+	if (!sched_feat(UTIL_EST))
+		return;
+
+	if (!running) {
+		unsigned int util = max(task_util(p), _task_util_est(p));
+
+		if (unchanged)
+			return;
+
+		perf = prev_perf;
+		/* Slowly decay like util_est */
+		if (perf <= util || perf - util < UTIL_EST_MARGIN) {
+			perf = 0;
+		} else {
+			unsigned int diff = perf - task_util(p);
+
+			perf <<= UTIL_EST_WEIGHT_SHIFT;
+			perf  -= diff;
+			perf >>= UTIL_EST_WEIGHT_SHIFT;
+			if (perf <= util || perf - util < UTIL_EST_MARGIN)
+				perf = 0;
+		}
+		WRITE_ONCE(se->avg.perf_est, perf);
+		se->delta_exec = 0;
+
+		trace_sched_perf_est_se_tp(se);
+		return;
+	}
+
+	delta = se->delta_exec / 1024; /* PELT 1ms = 1024us */
+	base = max(prev_perf, _task_util_est(p));
+	perf = approximate_util_avg(base, delta);
+
+	/*
+	 * Keep accumulating delta_exec if it is too small to cause
+	 * a change, unless perf_est is already saturated.
+	 */
+	if (perf != base || base >= SCHED_CAPACITY_SCALE)
+		se->delta_exec = 0;
+
+	/* Update root cfs_rq perf_est */
+	if (perf != prev_perf) {
+		WRITE_ONCE(se->avg.perf_est, perf);
+		trace_sched_perf_est_se_tp(se);
+
+		rq_perf = cfs_rq->avg.perf_est;
+		rq_perf -= min_t(unsigned int, rq_perf, prev_perf);
+		rq_perf += perf;
+		WRITE_ONCE(cfs_rq->avg.perf_est, rq_perf);
+
+		trace_sched_perf_est_cfs_tp(cfs_rq);
+
+		/* Trigger cpufreq update */
+		cfs_rq_util_change(cfs_rq, 0);
+	}
 }
 
 static inline unsigned long get_actual_cpu_capacity(int cpu)
@@ -8264,8 +8380,10 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	 * Let's add the task's estimated utilization to the cfs_rq's
 	 * estimated utilization, before we update schedutil.
 	 */
-	if (!p->se.sched_delayed || (flags & ENQUEUE_DELAYED))
+	if (!p->se.sched_delayed || (flags & ENQUEUE_DELAYED)) {
 		util_est_enqueue(cfs_rq, p);
+		util_perf_enqueue(cfs_rq, p);
+	}
 
 	update_curr_eevdf(cfs_rq);
 
@@ -8464,8 +8582,10 @@ static bool dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 		return true;
 	}
 
-	if (!p->se.sched_delayed)
+	if (!p->se.sched_delayed) {
 		util_est_dequeue(&rq->cfs, p);
+		util_perf_dequeue(&rq->cfs, p);
+	}
 
 	if (!__dequeue_task(rq, p, flags))
 		return false;
@@ -9461,9 +9581,8 @@ cpu_util(int cpu, struct task_struct *p, int dst_cpu, int boost)
 	}
 
 	if (sched_feat(UTIL_EST)) {
-		unsigned long util_est;
-
-		util_est = READ_ONCE(cfs_rq->avg.util_est);
+		unsigned long util_est = READ_ONCE(cfs_rq->avg.util_est);
+		unsigned long perf_est = READ_ONCE(cfs_rq->avg.perf_est);
 
 		/*
 		 * During wake-up @p isn't enqueued yet and doesn't contribute
@@ -9491,12 +9610,15 @@ cpu_util(int cpu, struct task_struct *p, int dst_cpu, int boost)
 		 * The additional check "current == p" is required to further
 		 * reduce the race window.
 		 */
-		if (dst_cpu == cpu)
+		if (dst_cpu == cpu) {
 			util_est += _task_util_est(p);
-		else if (p && unlikely(task_on_rq_queued(p) || current == p))
+			perf_est += _task_perf_est(p);
+		} else if (p && unlikely(task_on_rq_queued(p) || current == p)) {
 			lsub_positive(&util_est, _task_util_est(p));
+			lsub_positive(&perf_est, _task_perf_est(p));
+		}
 
-		util = max(util, util_est);
+		util = max3(util, util_est, perf_est);
 	}
 
 	return min(util, arch_scale_cpu_capacity(cpu));
@@ -10459,8 +10581,11 @@ static void put_prev_task_fair(struct rq *rq, struct task_struct *prev, struct t
 	se = &prev->se;
 	WARN_ON_ONCE(cfs_rq->curr != se);
 	cfs_rq->curr = NULL;
-	if (se->on_rq)
+	if (se->on_rq) {
 		__enqueue_entity(cfs_rq, se);
+		if (!se->sched_delayed)
+			util_perf_update(cfs_rq, prev, true, false);
+	}
 }
 
 /*
@@ -15442,6 +15567,10 @@ static void task_tick_fair(struct rq *rq, struct task_struct *curr, int hrtick)
 
 		se = &curr->se;
 		reweight_eevdf(cfs_rq, se, weight, se->on_rq);
+
+		/* Update perf_est after entity_tick() updates delta_exec and util_avg */
+		if (!se->sched_delayed)
+			util_perf_update(&rq->cfs, curr, true, false);
 
 		if (!hrtick) {
 			for_each_sched_entity_bl(se, cfs_rq)
