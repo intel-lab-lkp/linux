@@ -1,0 +1,37 @@
+What:		/sys/class/leds/<led>/pi
+Date:		Jan 2027
+KernelVersion:	7.6
+Contact:	netdev@vger.kernel.org
+Description:
+		The PSE PI the LED shows, as "<controller>:pi<index>".
+		<controller> is the device name of the PSE controller, for
+		example "1-0026:pi3". Write an empty string to stop showing a
+		PI. A write of an unknown PI fails with ENODEV and changes
+		nothing.
+
+		A board can also set the PI in device tree, with a
+		trigger-sources phandle to the PI node. Writing this file
+		replaces it.
+
+		When the PSE controller goes away, the LED turns off and this
+		file is empty. A PI from device tree is shown again when the
+		controller comes back.
+
+What:		/sys/class/leds/<led>/delivering
+Date:		Jan 2027
+KernelVersion:	7.6
+Contact:	netdev@vger.kernel.org
+Description:
+		If set to 1 (default), the LED is on while the PI delivers
+		power to a PD.
+
+What:		/sys/class/leds/<led>/enabled
+Date:		Jan 2027
+KernelVersion:	7.6
+Contact:	netdev@vger.kernel.org
+Description:
+		If set to 1, the LED is on while the PI is admin enabled, as
+		ethtool reports it. Default is 0.
+
+		If both delivering and enabled are 1, the LED is on while
+		either is true.

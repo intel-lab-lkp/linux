@@ -224,6 +224,7 @@ struct device_node;
 struct of_phandle_args;
 struct pse_control;
 struct pse_poll;
+struct pse_pi_leds;
 struct ethtool_pse_control_status;
 
 /* PSE PI pairset pinout can either be Alternative A or Alternative B */
@@ -261,6 +262,7 @@ struct pse_pi_pairset {
  *		     budget evaluation strategy.
  * @pw_allocated_mW: Power allocated to a PSE PI to manage power budget in
  *		     static budget evaluation strategy.
+ * @leds: LED state of the PI, only used by the PSE core
  */
 struct pse_pi {
 	struct pse_pi_pairset pairset[2];
@@ -272,6 +274,7 @@ struct pse_pi {
 	int prio;
 	bool isr_pd_detected;
 	int pw_allocated_mW;
+	struct pse_pi_leds *leds;
 };
 
 /**
@@ -305,10 +308,14 @@ struct pse_ntf {
  * @supp_budget_eval_strategies: budget evaluation strategies supported
  *				 by the PSE
  * @ntf_work: workqueue for PSE notification management
+ * @led_work: reads "delivering" again while an LED shows it, and
+ *	      "enabled" after a failed read, only used by the core
+ * @led_next: PI where the next @led_work round starts, only used by the
+ *	      core
  * @ntf_fifo: PSE notifications FIFO
  * @ntf_fifo_lock: protect @ntf_fifo writer
  * @unregistering: set under @lock when unregistering starts; the PSE
- *		   core switches no PI on after that
+ *		   core then switches no PI on and stops the LED refresh
  */
 struct pse_controller_dev {
 	const struct pse_controller_ops *ops;
@@ -327,6 +334,8 @@ struct pse_controller_dev {
 	unsigned int pis_prio_max;
 	u32 supp_budget_eval_strategies;
 	struct work_struct ntf_work;
+	struct delayed_work led_work;
+	unsigned int led_next;
 	DECLARE_KFIFO_PTR(ntf_fifo, struct pse_ntf);
 	spinlock_t ntf_fifo_lock; /* Protect @ntf_fifo writer */
 	bool unregistering;

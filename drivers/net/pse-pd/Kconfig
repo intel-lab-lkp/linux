@@ -13,6 +13,16 @@ menuconfig PSE_CONTROLLER
 
 if PSE_CONTROLLER
 
+config PSE_LED_TRIGGERS
+	bool "LED trigger for PSE PIs"
+	depends on LEDS_TRIGGERS
+	help
+	  Adds the "pse" LED trigger. An LED with this trigger shows if a
+	  PSE PI powers a PD, or if it is admin enabled. The PI is set in
+	  sysfs or with trigger-sources in device tree.
+
+	  If unsure, say no.
+
 config PSE_REALTEK_MCU
 	tristate
 	help

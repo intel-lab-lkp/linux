@@ -8,6 +8,7 @@
 #include <linux/device.h>
 #include <linux/ethtool.h>
 #include <linux/ethtool_netlink.h>
+#include <linux/leds.h>
 #include <linux/of.h>
 #include <linux/phy.h>
 #include <linux/pse-pd/pse.h>
@@ -21,6 +22,11 @@
 
 /* Fast enough for PD events, low load on the I2C bus */
 #define PSE_POLL_INTERVAL_MS 500
+
+/* Fast enough for a person looking at an LED */
+#define PSE_LED_REFRESH_MS 1000
+/* Retry later after a failed read, a person can wait for that */
+#define PSE_LED_RETRY_MS 10000
 
 /**
  * struct pse_poll - poll state of a PSE controller
@@ -369,6 +375,7 @@ pse_pi_is_admin_enable_pending(struct pse_controller_dev *pcdev, int id)
 static int _pse_pi_delivery_power_sw_pw_ctrl(struct pse_controller_dev *pcdev,
 					     int id,
 					     struct netlink_ext_ack *extack);
+static void pse_led_update(struct pse_controller_dev *pcdev, int id);
 
 /**
  * pse_pw_d_retry_power_delivery - Retry power delivery for pending ports in a
@@ -406,6 +413,9 @@ static void pse_pw_d_retry_power_delivery(struct pse_controller_dev *pcdev,
 		ret = _pse_pi_delivery_power_sw_pw_ctrl(pcdev, i, &extack);
 		if (ret == -ERANGE)
 			prio_max = pcdev->pi[i].prio;
+		/* No event comes for this, so update the LEDs here */
+		if (!ret)
+			pse_led_update(pcdev, i);
 	}
 }
 
@@ -521,6 +531,8 @@ static int pse_disable_pi_pol(struct pse_controller_dev *pcdev, int id)
 	ret = _pse_pi_disable(pcdev, id);
 	if (ret)
 		notifs |= ETHTOOL_PSE_EVENT_SW_PW_CONTROL_ERROR;
+	else
+		pse_led_update(pcdev, id);
 
 	ntf.notifs = notifs;
 	ntf.id = id;
@@ -698,6 +710,679 @@ static int _pse_pi_delivery_power_sw_pw_ctrl(struct pse_controller_dev *pcdev,
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_PSE_LED_TRIGGERS)
+/**
+ * struct pse_pi_leds - LED state of a PSE PI
+ * @list: the LEDs that show this PI, struct pse_led_data
+ * @nr_delivering: number of LEDs in @list that show "delivering"
+ * @nr_enabled: number of LEDs in @list that show "enabled"
+ * @delivering: last delivering state read from the PI
+ * @enabled: last enabled state read from the PI
+ * @enabled_retry: the last read of @enabled failed, so the refresh
+ *		   reads it again
+ *
+ * All fields are changed under pcdev->lock.
+ */
+struct pse_pi_leds {
+	struct list_head list;
+	unsigned int nr_delivering;
+	unsigned int nr_enabled;
+	bool delivering;
+	bool enabled;
+	bool enabled_retry;
+};
+
+/**
+ * struct pse_led_data - an LED that uses the "pse" trigger
+ * @led_cdev: the LED
+ * @node: entry in pse_led_list
+ * @pi_node: entry in the LED list of the PI
+ * @pcdev: controller of the PI the LED shows, NULL if none
+ * @id: index of the PI the LED shows
+ * @np: PI node from the trigger-sources of the LED, or NULL. The LED
+ *	shows this PI while its controller is registered.
+ * @delivering: the LED is on while the PI delivers power
+ * @enabled: the LED is on while the PI is admin enabled
+ *
+ * Changed under pse_led_mutex. While the LED shows a PI, @pi_node,
+ * @delivering and @enabled are also changed under pcdev->lock.
+ */
+struct pse_led_data {
+	struct led_classdev *led_cdev;
+	struct list_head node;
+	struct list_head pi_node;
+	struct pse_controller_dev *pcdev;
+	unsigned int id;
+	struct device_node *np;
+	bool delivering;
+	bool enabled;
+};
+
+/* All LEDs that use the "pse" trigger. Nests outside pse_list_mutex. */
+static DEFINE_MUTEX(pse_led_mutex);
+static LIST_HEAD(pse_led_list);
+
+/**
+ * pse_pi_get_states - Read the delivering and enabled state of a PI
+ * @pcdev: PSE controller device
+ * @id: PI index
+ * @delivering: out, true if the PI delivers power. NULL to not read it.
+ * @enabled: out, true if the PI is admin enabled. Under software power
+ *	     control this is the state the core keeps, else the hardware
+ *	     state. NULL to not read it.
+ *
+ * Reading a state can be slow, so read only the ones asked for.
+ *
+ * Return: 0 on success, negative errno on failure.
+ */
+static int pse_pi_get_states(struct pse_controller_dev *pcdev, int id,
+			     bool *delivering, bool *enabled)
+{
+	struct pse_admin_state admin_state = {};
+	struct pse_pw_status pw_status = {};
+	int ret;
+
+	lockdep_assert_held(&pcdev->lock);
+
+	if (delivering) {
+		ret = pcdev->ops->pi_get_pw_status(pcdev, id, &pw_status);
+		if (ret)
+			return ret;
+
+		*delivering = pw_status.c33_pw_status ==
+			      ETHTOOL_C33_PSE_PW_D_STATUS_DELIVERING ||
+			      pw_status.podl_pw_status ==
+			      ETHTOOL_PODL_PSE_PW_D_STATUS_DELIVERING;
+	}
+
+	if (!enabled)
+		return 0;
+
+	/* Under software power control, the hardware is off until a PD
+	 * is detected, so use the admin state the core keeps.
+	 */
+	if (pse_pw_d_is_sw_pw_control(pcdev, pcdev->pi[id].pw_d)) {
+		*enabled = pcdev->pi[id].admin_state_enabled;
+		return 0;
+	}
+
+	ret = pcdev->ops->pi_get_admin_state(pcdev, id, &admin_state);
+	if (ret)
+		return ret;
+
+	*enabled = admin_state.c33_admin_state ==
+		   ETHTOOL_C33_PSE_ADMIN_STATE_ENABLED ||
+		   admin_state.podl_admin_state ==
+		   ETHTOOL_PODL_PSE_ADMIN_STATE_ENABLED;
+
+	return 0;
+}
+
+static void pse_led_show(struct pse_led_data *d, struct pse_pi_leds *leds)
+{
+	bool on = (d->delivering && leds->delivering) ||
+		  (d->enabled && leds->enabled);
+
+	led_set_brightness(d->led_cdev, on ? LED_FULL : LED_OFF);
+}
+
+/* Store a new state of the PI and update its LEDs if it changed */
+static void pse_led_set_state(struct pse_pi_leds *leds, bool *state,
+			      bool new)
+{
+	struct pse_led_data *d;
+
+	if (*state == new)
+		return;
+
+	*state = new;
+	list_for_each_entry(d, &leds->list, pi_node)
+		pse_led_show(d, leds);
+}
+
+/* Read the "enabled" state of PI @id. After a failed read, the
+ * refresh tries again later, as nothing else reads it again.
+ */
+static int pse_led_read_enabled(struct pse_controller_dev *pcdev, int id,
+				bool *enabled)
+{
+	struct pse_pi_leds *leds = pcdev->pi[id].leds;
+	int ret;
+
+	ret = pse_pi_get_states(pcdev, id, NULL, enabled);
+	leds->enabled_retry = ret;
+	if (ret && !pcdev->unregistering)
+		queue_delayed_work(system_freezable_power_efficient_wq,
+				   &pcdev->led_work,
+				   msecs_to_jiffies(PSE_LED_RETRY_MS));
+
+	return ret;
+}
+
+/* Update the "enabled" LEDs of PI @id. Under software power control
+ * this reads no hardware.
+ */
+static void pse_led_update_enabled(struct pse_controller_dev *pcdev, int id)
+{
+	struct pse_pi_leds *leds = pcdev->pi[id].leds;
+	bool state;
+
+	lockdep_assert_held(&pcdev->lock);
+
+	/* No LED state for a PI that is not described */
+	if (leds && leds->nr_enabled &&
+	    !pse_led_read_enabled(pcdev, id, &state))
+		pse_led_set_state(leds, &leds->enabled, state);
+}
+
+/**
+ * pse_led_update - Update the LEDs of a PI
+ * @pcdev: PSE controller device
+ * @id: PI index
+ *
+ * Reads each state that an LED shows, and updates the LEDs if it
+ * changed. Each state is read on its own, so one failed read does not
+ * stop the other one.
+ */
+static void pse_led_update(struct pse_controller_dev *pcdev, int id)
+{
+	struct pse_pi_leds *leds = pcdev->pi[id].leds;
+	bool state;
+
+	lockdep_assert_held(&pcdev->lock);
+
+	if (leds && leds->nr_delivering &&
+	    !pse_pi_get_states(pcdev, id, &state, NULL))
+		pse_led_set_state(leds, &leds->delivering, state);
+
+	pse_led_update_enabled(pcdev, id);
+}
+
+/* An LED starts to show a state. Read it, as it is old if no other LED
+ * showed it.
+ */
+static void pse_led_add_state(struct pse_controller_dev *pcdev, int id,
+			      unsigned int *nr, bool *state,
+			      bool is_delivering)
+{
+	struct pse_pi_leds *leds = pcdev->pi[id].leds;
+	bool new;
+	int ret;
+
+	(*nr)++;
+	if (is_delivering)
+		ret = pse_pi_get_states(pcdev, id, &new, NULL);
+	else
+		ret = pse_led_read_enabled(pcdev, id, &new);
+	if (ret && *nr > 1)
+		return;
+
+	pse_led_set_state(leds, state, ret ? false : new);
+}
+
+/* Let LED @d show PI @id of @pcdev. Called with pse_led_mutex held. */
+static void pse_led_bind(struct pse_led_data *d,
+			 struct pse_controller_dev *pcdev, unsigned int id)
+{
+	struct pse_pi_leds *leds = pcdev->pi[id].leds;
+
+	mutex_lock(&pcdev->lock);
+	d->pcdev = pcdev;
+	d->id = id;
+	list_add_tail(&d->pi_node, &leds->list);
+	if (d->delivering)
+		pse_led_add_state(pcdev, id, &leds->nr_delivering,
+				  &leds->delivering, true);
+	if (d->enabled)
+		pse_led_add_state(pcdev, id, &leds->nr_enabled,
+				  &leds->enabled, false);
+	pse_led_show(d, leds);
+	/* Does not move a refresh that is already queued */
+	if (d->delivering && !pcdev->unregistering)
+		queue_delayed_work(system_freezable_power_efficient_wq,
+				   &pcdev->led_work,
+				   msecs_to_jiffies(PSE_LED_REFRESH_MS));
+	mutex_unlock(&pcdev->lock);
+}
+
+/* Stop LED @d from showing its PI. Called with pse_led_mutex held. */
+static void pse_led_unbind(struct pse_led_data *d)
+{
+	struct pse_controller_dev *pcdev = d->pcdev;
+	struct pse_pi_leds *leds = pcdev->pi[d->id].leds;
+
+	mutex_lock(&pcdev->lock);
+	list_del(&d->pi_node);
+	if (d->delivering)
+		leds->nr_delivering--;
+	if (d->enabled)
+		leds->nr_enabled--;
+	d->pcdev = NULL;
+	mutex_unlock(&pcdev->lock);
+}
+
+/* Bind LED @d to the PI of @d->np if its controller is registered.
+ * Called with pse_led_mutex held.
+ */
+static void pse_led_bind_np(struct pse_led_data *d)
+{
+	struct pse_controller_dev *pcdev, *found = NULL;
+	unsigned int i, id = 0;
+
+	mutex_lock(&pse_list_mutex);
+	list_for_each_entry(pcdev, &pse_controller_list, list) {
+		for (i = 0; i < pcdev->nr_lines; i++) {
+			if (pcdev->pi[i].leds && pcdev->pi[i].np == d->np) {
+				found = pcdev;
+				id = i;
+				goto out;
+			}
+		}
+	}
+out:
+	mutex_unlock(&pse_list_mutex);
+
+	/* Bind without pse_list_mutex, as it reads the hardware. The
+	 * controller stays, as pse_led_detach() waits for pse_led_mutex.
+	 */
+	if (found)
+		pse_led_bind(d, found, id);
+}
+
+/* A controller was registered. Bind the LEDs whose trigger-sources
+ * point to one of its PIs.
+ */
+static void pse_led_bind_pending(struct pse_controller_dev *pcdev)
+{
+	struct pse_led_data *d;
+	unsigned int i;
+
+	mutex_lock(&pse_led_mutex);
+	list_for_each_entry(d, &pse_led_list, node) {
+		if (!d->np || d->pcdev)
+			continue;
+
+		for (i = 0; i < pcdev->nr_lines; i++) {
+			if (pcdev->pi[i].leds && pcdev->pi[i].np == d->np) {
+				pse_led_bind(d, pcdev, i);
+				break;
+			}
+		}
+	}
+	mutex_unlock(&pse_led_mutex);
+}
+
+/* A controller goes away. Its LEDs stop showing its PIs and turn off.
+ * An LED from DT shows its PI again when the controller comes back.
+ */
+static void pse_led_detach(struct pse_controller_dev *pcdev)
+{
+	struct pse_led_data *d;
+
+	mutex_lock(&pse_led_mutex);
+	list_for_each_entry(d, &pse_led_list, node) {
+		if (d->pcdev != pcdev)
+			continue;
+
+		pse_led_unbind(d);
+		led_set_brightness(d->led_cdev, LED_OFF);
+	}
+	mutex_unlock(&pse_led_mutex);
+}
+
+/* Refresh the LED states of PI @i. Called with pcdev->lock held. */
+static int pse_led_refresh_pi(struct pse_controller_dev *pcdev,
+			      unsigned int i)
+{
+	struct pse_pi_leds *leds = pcdev->pi[i].leds;
+	bool state;
+	int ret;
+
+	if (leds->nr_delivering) {
+		ret = pse_pi_get_states(pcdev, i, &state, NULL);
+		if (ret)
+			return ret;
+		pse_led_set_state(leds, &leds->delivering, state);
+	}
+
+	if (leds->nr_enabled && leds->enabled_retry) {
+		ret = pse_pi_get_states(pcdev, i, NULL, &state);
+		if (ret)
+			return ret;
+		leds->enabled_retry = false;
+		pse_led_set_state(leds, &leds->enabled, state);
+	}
+
+	return 0;
+}
+
+/* Most drivers report no event when the power of a PI comes on. So while
+ * an LED shows "delivering", read it again every second. Also read
+ * "enabled" again after a failed read. Take the lock per PI, as reads
+ * can be slow.
+ */
+static void pse_led_refresh_worker(struct work_struct *work)
+{
+	struct pse_controller_dev *pcdev =
+		container_of(work, struct pse_controller_dev, led_work.work);
+	unsigned long start = jiffies, delay;
+	bool bound = false, failed = false;
+	unsigned int n;
+
+	for (n = 0; n < pcdev->nr_lines && !failed; n++) {
+		unsigned int i = (pcdev->led_next + n) % pcdev->nr_lines;
+		struct pse_pi_leds *leds;
+
+		mutex_lock(&pcdev->lock);
+		leds = pcdev->pi[i].leds;
+		if (leds && !pcdev->unregistering &&
+		    (leds->nr_delivering ||
+		     (leds->nr_enabled && leds->enabled_retry))) {
+			bound = true;
+			if (pse_led_refresh_pi(pcdev, i)) {
+				/* Start the next round after this PI, so
+				 * one bad PI does not block the others.
+				 */
+				pcdev->led_next = (i + 1) % pcdev->nr_lines;
+				failed = true;
+			}
+		}
+		mutex_unlock(&pcdev->lock);
+	}
+
+	/* Stop when no LED shows "delivering" and no "enabled" read waits
+	 * for a retry. Binding an LED or a failed read starts it again.
+	 */
+	if (!bound)
+		return;
+
+	/* A failed read can take long and fail again, for example while
+	 * the controller updates its firmware. So wait longer after it.
+	 * Else wait at least as long as this round took, so on a slow
+	 * controller with many PIs, at most half of the time goes to the
+	 * LEDs.
+	 */
+	if (failed)
+		delay = msecs_to_jiffies(PSE_LED_RETRY_MS);
+	else
+		delay = max(msecs_to_jiffies(PSE_LED_REFRESH_MS),
+			    jiffies - start);
+	mod_delayed_work(system_freezable_power_efficient_wq,
+			 &pcdev->led_work, delay);
+}
+
+static ssize_t pi_show(struct device *dev, struct device_attribute *attr,
+		       char *buf)
+{
+	struct pse_led_data *d = led_trigger_get_drvdata(dev);
+	ssize_t len;
+
+	mutex_lock(&pse_led_mutex);
+	if (d->pcdev)
+		len = sysfs_emit(buf, "%s:pi%u\n", dev_name(d->pcdev->dev),
+				 d->id);
+	else
+		len = sysfs_emit(buf, "\n");
+	mutex_unlock(&pse_led_mutex);
+
+	return len;
+}
+
+/* Find PI "<controller device name>:pi<index>". Called with
+ * pse_list_mutex held.
+ */
+static struct pse_controller_dev *pse_led_find_pi(char *name,
+						  unsigned int *id)
+{
+	struct pse_controller_dev *pcdev;
+	char *sep = strrchr(name, ':');
+
+	if (!sep || strncmp(sep, ":pi", 3) || kstrtouint(sep + 3, 10, id))
+		return NULL;
+	*sep = '\0';
+
+	list_for_each_entry(pcdev, &pse_controller_list, list) {
+		if (!strcmp(dev_name(pcdev->dev), name) &&
+		    *id < pcdev->nr_lines && pcdev->pi[*id].leds)
+			return pcdev;
+	}
+
+	return NULL;
+}
+
+static ssize_t pi_store(struct device *dev, struct device_attribute *attr,
+			const char *buf, size_t size)
+{
+	struct pse_led_data *d = led_trigger_get_drvdata(dev);
+	struct pse_controller_dev *pcdev = NULL;
+	unsigned int id;
+	char *buf_copy, *name;
+	int ret = size;
+
+	buf_copy = kstrndup(buf, size, GFP_KERNEL);
+	if (!buf_copy)
+		return -ENOMEM;
+	name = strim(buf_copy);
+
+	/* Keeps the controller until the LED is bound, as
+	 * pse_led_detach() waits for it
+	 */
+	mutex_lock(&pse_led_mutex);
+	if (*name) {
+		mutex_lock(&pse_list_mutex);
+		pcdev = pse_led_find_pi(name, &id);
+		mutex_unlock(&pse_list_mutex);
+		if (!pcdev) {
+			/* A wrong name changes nothing */
+			ret = -ENODEV;
+			goto unlock;
+		}
+	}
+
+	if (d->pcdev)
+		pse_led_unbind(d);
+	/* A PI set by hand replaces the one from DT */
+	of_node_put(d->np);
+	d->np = NULL;
+
+	if (pcdev)
+		pse_led_bind(d, pcdev, id);
+	else
+		led_set_brightness(d->led_cdev, LED_OFF);
+unlock:
+	mutex_unlock(&pse_led_mutex);
+
+	kfree(buf_copy);
+	return ret;
+}
+static DEVICE_ATTR_RW(pi);
+
+static ssize_t pse_led_mode_show(struct device *dev, char *buf,
+				 bool is_delivering)
+{
+	struct pse_led_data *d = led_trigger_get_drvdata(dev);
+	bool val;
+
+	mutex_lock(&pse_led_mutex);
+	val = is_delivering ? d->delivering : d->enabled;
+	mutex_unlock(&pse_led_mutex);
+
+	return sysfs_emit(buf, "%u\n", val);
+}
+
+static ssize_t pse_led_mode_store(struct device *dev, const char *buf,
+				  size_t size, bool is_delivering)
+{
+	struct pse_led_data *d = led_trigger_get_drvdata(dev);
+	struct pse_controller_dev *pcdev;
+	unsigned int id;
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	mutex_lock(&pse_led_mutex);
+	/* Unbind and bind again, so the counters and the LED follow */
+	pcdev = d->pcdev;
+	id = d->id;
+	if (pcdev)
+		pse_led_unbind(d);
+	if (is_delivering)
+		d->delivering = val;
+	else
+		d->enabled = val;
+	if (pcdev)
+		pse_led_bind(d, pcdev, id);
+	mutex_unlock(&pse_led_mutex);
+
+	return size;
+}
+
+static ssize_t delivering_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	return pse_led_mode_show(dev, buf, true);
+}
+
+static ssize_t delivering_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t size)
+{
+	return pse_led_mode_store(dev, buf, size, true);
+}
+static DEVICE_ATTR_RW(delivering);
+
+static ssize_t enabled_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	return pse_led_mode_show(dev, buf, false);
+}
+
+static ssize_t enabled_store(struct device *dev,
+			     struct device_attribute *attr,
+			     const char *buf, size_t size)
+{
+	return pse_led_mode_store(dev, buf, size, false);
+}
+static DEVICE_ATTR_RW(enabled);
+
+static struct attribute *pse_led_trigger_attrs[] = {
+	&dev_attr_pi.attr,
+	&dev_attr_delivering.attr,
+	&dev_attr_enabled.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(pse_led_trigger);
+
+static int pse_led_activate(struct led_classdev *led_cdev)
+{
+	struct of_phandle_args args;
+	struct pse_led_data *d;
+
+	d = kzalloc_obj(*d);
+	if (!d)
+		return -ENOMEM;
+
+	d->led_cdev = led_cdev;
+	d->delivering = true;
+	/* A board can name the PI of the LED in DT */
+	if (!of_parse_phandle_with_optional_args(led_cdev->dev->of_node,
+						 "trigger-sources",
+						 "#trigger-source-cells", 0,
+						 &args))
+		d->np = args.np;
+	led_set_trigger_data(led_cdev, d);
+
+	mutex_lock(&pse_led_mutex);
+	list_add_tail(&d->node, &pse_led_list);
+	if (d->np)
+		pse_led_bind_np(d);
+	mutex_unlock(&pse_led_mutex);
+
+	return 0;
+}
+
+static void pse_led_deactivate(struct led_classdev *led_cdev)
+{
+	struct pse_led_data *d = led_get_trigger_data(led_cdev);
+
+	mutex_lock(&pse_led_mutex);
+	if (d->pcdev)
+		pse_led_unbind(d);
+	list_del(&d->node);
+	mutex_unlock(&pse_led_mutex);
+
+	of_node_put(d->np);
+	kfree(d);
+}
+
+static struct led_trigger pse_led_trigger = {
+	.name = "pse",
+	.activate = pse_led_activate,
+	.deactivate = pse_led_deactivate,
+	.groups = pse_led_trigger_groups,
+};
+
+static int __init pse_led_trigger_init(void)
+{
+	return led_trigger_register(&pse_led_trigger);
+}
+device_initcall(pse_led_trigger_init);
+
+/* Allocate the LED state of each described PI */
+static int pse_led_alloc(struct pse_controller_dev *pcdev)
+{
+	struct pse_pi_leds *leds;
+	int i;
+
+	for (i = 0; i < pcdev->nr_lines; i++) {
+		if (!pcdev->no_of_pse_pi && !pcdev->pi[i].np)
+			continue;
+
+		leds = devm_kzalloc(pcdev->dev, sizeof(*leds), GFP_KERNEL);
+		if (!leds)
+			return -ENOMEM;
+
+		INIT_LIST_HEAD(&leds->list);
+		pcdev->pi[i].leds = leds;
+	}
+
+	return 0;
+}
+
+/* Software power control has just started for some PIs. Their "enabled"
+ * LED must now show the admin state that the core keeps.
+ */
+static void pse_led_sync_sw_pw_control(struct pse_controller_dev *pcdev)
+{
+	int i;
+
+	/* Not registered yet, so no LED shows a PI */
+	if (!pcdev->pi)
+		return;
+
+	for (i = 0; i < pcdev->nr_lines; i++) {
+		mutex_lock(&pcdev->lock);
+		if (pse_pw_d_is_sw_pw_control(pcdev, pcdev->pi[i].pw_d))
+			pse_led_update(pcdev, i);
+		mutex_unlock(&pcdev->lock);
+	}
+}
+#else
+static void pse_led_update(struct pse_controller_dev *pcdev, int id) {}
+static void pse_led_refresh_worker(struct work_struct *work) {}
+static int pse_led_alloc(struct pse_controller_dev *pcdev) { return 0; }
+static void pse_led_bind_pending(struct pse_controller_dev *pcdev) {}
+static void pse_led_detach(struct pse_controller_dev *pcdev) {}
+static void pse_led_sync_sw_pw_control(struct pse_controller_dev *pcdev) {}
+static void pse_led_update_enabled(struct pse_controller_dev *pcdev,
+				   int id)
+{
+}
+#endif /* CONFIG_PSE_LED_TRIGGERS */
+
 static int pse_pi_enable(struct regulator_dev *rdev)
 {
 	struct pse_controller_dev *pcdev = rdev_get_drvdata(rdev);
@@ -726,6 +1411,7 @@ static int pse_pi_enable(struct regulator_dev *rdev)
 		}
 		if (!ret || ret == -ERANGE) {
 			pcdev->pi[id].admin_state_enabled = 1;
+			pse_led_update(pcdev, id);
 			ret = 0;
 		}
 		mutex_unlock(&pcdev->lock);
@@ -733,8 +1419,10 @@ static int pse_pi_enable(struct regulator_dev *rdev)
 	}
 
 	ret = ops->pi_enable(pcdev, id);
-	if (!ret)
+	if (!ret) {
 		pcdev->pi[id].admin_state_enabled = 1;
+		pse_led_update(pcdev, id);
+	}
 	mutex_unlock(&pcdev->lock);
 
 	return ret;
@@ -750,8 +1438,10 @@ static int pse_pi_disable(struct regulator_dev *rdev)
 	pi = &pcdev->pi[id];
 	mutex_lock(&pcdev->lock);
 	ret = _pse_pi_disable(pcdev, id);
-	if (!ret)
+	if (!ret) {
 		pi->admin_state_enabled = 0;
+		pse_led_update(pcdev, id);
+	}
 
 	mutex_unlock(&pcdev->lock);
 	return 0;
@@ -1134,6 +1824,7 @@ int pse_controller_register(struct pse_controller_dev *pcdev)
 		return ret;
 	}
 	INIT_WORK(&pcdev->ntf_work, pse_send_ntf_worker);
+	INIT_DELAYED_WORK(&pcdev->led_work, pse_led_refresh_worker);
 
 	if (!pcdev->ops->pi_get_admin_state ||
 	    !pcdev->ops->pi_get_pw_status) {
@@ -1174,6 +1865,13 @@ int pse_controller_register(struct pse_controller_dev *pcdev)
 			goto free_kfifo;
 	}
 
+	/* The PI regulator ops update the LEDs, so devres must free the LED
+	 * state after the regulators.
+	 */
+	ret = pse_led_alloc(pcdev);
+	if (ret)
+		goto free_kfifo;
+
 	/* Each regulator name len is pcdev dev name + 7 char +
 	 * int max digit number (10) + 1
 	 */
@@ -1208,6 +1906,9 @@ int pse_controller_register(struct pse_controller_dev *pcdev)
 	mutex_lock(&pse_list_mutex);
 	list_add(&pcdev->list, &pse_controller_list);
 	mutex_unlock(&pse_list_mutex);
+
+	/* An LED can only find the controller once it is in the list */
+	pse_led_bind_pending(pcdev);
 
 	if (pcdev->poll)
 		queue_delayed_work(system_freezable_power_efficient_wq,
@@ -1247,6 +1948,9 @@ void pse_controller_unregister(struct pse_controller_dev *pcdev)
 	mutex_lock(&pse_list_mutex);
 	list_del(&pcdev->list);
 	mutex_unlock(&pse_list_mutex);
+	/* No LED can find the controller now, so none starts the refresh */
+	pse_led_detach(pcdev);
+	cancel_delayed_work_sync(&pcdev->led_work);
 	cancel_work_sync(&pcdev->ntf_work);
 	pse_flush_pw_ds(pcdev);
 	kfifo_free(&pcdev->ntf_fifo);
@@ -1396,6 +2100,9 @@ static void pse_handle_events(struct pse_controller_dev *pcdev,
 				notifs |= ETHTOOL_PSE_EVENT_SW_PW_CONTROL_ERROR;
 		}
 
+		/* After pse_set_config_isr(), which can switch the PI */
+		pse_led_update(pcdev, i);
+
 		dev_dbg(pcdev->dev,
 			"Sending PSE notification EVT 0x%lx\n", notifs);
 
@@ -1533,6 +2240,11 @@ int devm_pse_irq_helper(struct pse_controller_dev *pcdev, int irq,
 		return ret;
 	}
 
+	/* With the "disabled" strategy, the IRQ starts software power
+	 * control
+	 */
+	pse_led_sync_sw_pw_control(pcdev);
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(devm_pse_irq_helper);
@@ -1659,11 +2371,22 @@ pse_control_get_internal(struct pse_controller_dev *pcdev, unsigned int index,
 	 * aims to have the right value reported in the first is_enabled
 	 * call in case of control managed by software.
 	 */
+	mutex_lock(&pcdev->lock);
 	ret = pse_pi_is_hw_enabled(pcdev, index);
+	if (ret >= 0) {
+		pcdev->pi[index].admin_state_enabled = ret;
+		/* The "enabled" LED shows this value only under software
+		 * power control. Otherwise it reads the hardware, which did
+		 * not change here. This needs no read, which matters as
+		 * pse_list_mutex is held.
+		 */
+		if (pse_pw_d_is_sw_pw_control(pcdev, pcdev->pi[index].pw_d))
+			pse_led_update_enabled(pcdev, index);
+	}
+	mutex_unlock(&pcdev->lock);
 	if (ret < 0)
 		goto put_module;
 
-	pcdev->pi[index].admin_state_enabled = ret;
 	psec->ps = regulator_get_exclusive(pcdev->dev,
 					   rdev_get_name(pcdev->pi[index].rdev));
 	if (IS_ERR(psec->ps)) {
