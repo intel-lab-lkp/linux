@@ -549,6 +549,9 @@ static int amdgpu_bo_move(struct ttm_buffer_object *bo, bool evict,
 
 	if (!old_mem || (old_mem->mem_type == TTM_PL_SYSTEM &&
 			 bo->ttm == NULL)) {
+		/* Only BO creation (no old_mem, no ttm) clears new_mem */
+		if (new_mem->mem_type == TTM_PL_VRAM && (old_mem || bo->ttm))
+			amdgpu_vram_mgr_free_dirty_ranges(new_mem);
 		amdgpu_bo_move_notify(bo, evict, new_mem);
 		ttm_bo_move_null(bo, new_mem);
 		return 0;
@@ -640,6 +643,10 @@ static int amdgpu_bo_move(struct ttm_buffer_object *bo, bool evict,
 		if (r)
 			return r;
 	}
+
+	/* Moves overwrite new_mem without clearing, so drop any dirty ranges */
+	if (new_mem->mem_type == TTM_PL_VRAM)
+		amdgpu_vram_mgr_free_dirty_ranges(new_mem);
 
 	/* update statistics after the move */
 	if (evict)
@@ -2652,6 +2659,108 @@ static int amdgpu_ttm_fill_mem(struct amdgpu_device *adev,
 	return 0;
 }
 
+static void amdgpu_ttm_emit_fill(struct amdgpu_device *adev,
+				 struct amdgpu_ib *ib, u64 addr, u64 size,
+				 u32 max_bytes)
+{
+	while (size) {
+		u32 len = min_t(u64, size, max_bytes);
+
+		amdgpu_emit_fill_buffer(adev, ib, 0, addr, len);
+		addr += len;
+		size -= len;
+	}
+}
+
+/*
+ * Fill the dirty ranges from @cursor inside [start, start + size) with one
+ * job, advancing @cursor past the ranges that end before @start. If
+ * selective filling would take more packets than both one IB pool slot
+ * and filling the whole window, fill the whole window instead. @fence is
+ * set to NULL if nothing in the window is dirty.
+ */
+static int amdgpu_ttm_fill_dirty(struct amdgpu_device *adev,
+				 struct amdgpu_ttm_buffer_entity *entity,
+				 struct gpu_dirty_range *cursor,
+				 u64 start, u64 size,
+				 struct dma_resv *resv,
+				 struct dma_fence **fence,
+				 u64 k_job_id)
+{
+	const struct amdgpu_buffer_funcs *funcs = adev->mman.buffer_funcs;
+	unsigned int num_packets, window_packets, max_packets, num_dw;
+	u64 range_start, range_end, base, end;
+	struct gpu_dirty_range range;
+	struct amdgpu_job *job = NULL;
+	bool fill_window;
+	u32 max_bytes;
+	int r;
+
+	*fence = NULL;
+
+	base = amdgpu_ttm_domain_start(adev, TTM_PL_VRAM);
+	end = start + size;
+	max_bytes = ALIGN_DOWN(funcs->fill_max_bytes, SZ_256);
+	window_packets = DIV_ROUND_UP_ULL(size, max_bytes);
+	max_packets = max_t(unsigned int, SZ_256 / (funcs->fill_num_dw * 4),
+			    window_packets);
+
+	/* Skip the dirty ranges that end before this window */
+	while (cursor->start < cursor->end && cursor->end <= start)
+		gpu_buddy_dirty_range_next(cursor);
+
+	/* Count the fill packets, stop once they exceed max_packets */
+	num_packets = 0;
+	for (range = *cursor; range.start < range.end && range.start < end;
+	     gpu_buddy_dirty_range_next(&range)) {
+		range_start = max(range.start, start);
+		range_end = min(range.end, end);
+		num_packets += DIV_ROUND_UP_ULL(range_end - range_start,
+						max_bytes);
+		if (num_packets > max_packets)
+			break;
+	}
+
+	if (!num_packets)
+		return 0;
+
+	/* Too many packets, fill the whole window instead */
+	fill_window = num_packets > max_packets;
+	if (fill_window)
+		num_packets = window_packets;
+
+	num_dw = ALIGN(num_packets * funcs->fill_num_dw, 8);
+	r = amdgpu_ttm_prepare_job(adev, entity, num_dw, resv,
+				   false, &job, k_job_id);
+	if (r) {
+		/* job is NULL if allocating it failed */
+		if (job)
+			amdgpu_job_free(job);
+		return r;
+	}
+
+	if (fill_window) {
+		/* Fill the whole window */
+		amdgpu_ttm_emit_fill(adev, &job->ibs[0], base + start, size,
+				     max_bytes);
+	} else {
+		/* Fill only the dirty ranges inside the window */
+		for (range = *cursor;
+		     range.start < range.end && range.start < end;
+		     gpu_buddy_dirty_range_next(&range)) {
+			range_start = max(range.start, start);
+			range_end = min(range.end, end);
+			amdgpu_ttm_emit_fill(adev, &job->ibs[0],
+					     base + range_start,
+					     range_end - range_start,
+					     max_bytes);
+		}
+	}
+
+	*fence = amdgpu_ttm_job_submit(adev, entity, job, num_dw);
+	return 0;
+}
+
 /**
  * amdgpu_ttm_clear_buffer - fill a buffer with 0
  * @entity: entity to use
@@ -2672,6 +2781,9 @@ int amdgpu_ttm_clear_buffer(struct amdgpu_ttm_buffer_entity *entity,
 			    u64 k_job_id)
 {
 	struct amdgpu_device *adev = amdgpu_ttm_adev(bo->tbo.bdev);
+	struct gpu_buddy *mm = &adev->mman.vram_mgr.mm;
+	struct gpu_buddy_block *dirty_block = NULL;
+	struct gpu_dirty_range dirty = {};
 	struct dma_fence *fence = NULL;
 	struct amdgpu_res_cursor dst;
 	bool vm_needs_flush = false;
@@ -2685,7 +2797,7 @@ int amdgpu_ttm_clear_buffer(struct amdgpu_ttm_buffer_entity *entity,
 	mutex_lock(&entity->lock);
 	while (dst.remaining) {
 		struct dma_fence *next;
-		uint64_t cur_size, to;
+		u64 cur_size, to;
 
 		if (consider_clear_status && amdgpu_res_cleared(&dst)) {
 			amdgpu_res_next(&dst, dst.size);
@@ -2695,24 +2807,50 @@ int amdgpu_ttm_clear_buffer(struct amdgpu_ttm_buffer_entity *entity,
 		/* Never fill more than 256MiB at once to avoid timeouts */
 		cur_size = min(dst.size, 256ULL << 20);
 
-		r = amdgpu_ttm_map_buffer(entity, &bo->tbo, bo->tbo.resource, &dst,
-					  0, false, &cur_size, &to, &vm_needs_flush, false);
-		if (r)
-			goto error;
+		/* Only clear the dirty parts of a partially clear block */
+		if (consider_clear_status && dst.mem_type == TTM_PL_VRAM) {
+			/* Carry one dirty-range cursor across a block's windows */
+			if (dst.node != dirty_block) {
+				dirty_block = dst.node;
+				gpu_buddy_dirty_range_first(mm, dirty_block,
+							    &dirty);
+			}
 
-		r = amdgpu_ttm_fill_mem(adev, entity,
-					0, to, cur_size, resv,
-					&next, vm_needs_flush, k_job_id);
-		if (r)
-			goto error;
+			r = amdgpu_ttm_fill_dirty(adev, entity, &dirty,
+						  dst.start, cur_size, resv,
+						  &next, k_job_id);
+			if (r)
+				goto error;
+		} else {
+			r = amdgpu_ttm_map_buffer(entity, &bo->tbo,
+						  bo->tbo.resource, &dst, 0,
+						  false, &cur_size, &to,
+						  &vm_needs_flush, false);
+			if (r)
+				goto error;
 
-		dma_fence_put(fence);
-		fence = next;
+			r = amdgpu_ttm_fill_mem(adev, entity,
+						0, to, cur_size, resv,
+						&next, vm_needs_flush, k_job_id);
+			if (r)
+				goto error;
+		}
+
+		if (next) {
+			dma_fence_put(fence);
+			fence = next;
+		}
 
 		amdgpu_res_next(&dst, cur_size);
 	}
 error:
 	mutex_unlock(&entity->lock);
+
+	/* The BO owns its dirty ranges, free them outside entity->lock */
+	if (consider_clear_status &&
+	    bo->tbo.resource->mem_type == TTM_PL_VRAM)
+		amdgpu_vram_mgr_free_dirty_ranges(bo->tbo.resource);
+
 	*out_fence = fence;
 	return r;
 }
