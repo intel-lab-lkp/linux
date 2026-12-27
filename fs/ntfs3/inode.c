@@ -7,6 +7,7 @@
 
 #include <linux/buffer_head.h>
 #include <linux/fs.h>
+#include <linux/jhash.h>
 #include <linux/mpage.h>
 #include <linux/namei.h>
 #include <linux/nls.h>
@@ -635,7 +636,9 @@ ok:
 	inode->i_mode = nb->vfs_inode.i_mode;
 	inode->i_uid = nb->vfs_inode.i_uid;
 	inode->i_gid = nb->vfs_inode.i_gid;
-	inode->i_generation = nb->vfs_inode.i_generation;
+	inode->i_generation = NTFS_ADS_GENERATION |
+			      jhash(ni->file.ads.name, ads_len * sizeof(u16),
+				    nb->vfs_inode.i_generation);
 
 	spin_lock(&nb->vfs_inode.i_lock);
 	list_add(&ni->ads_list, &nb->ads_list);

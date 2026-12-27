@@ -926,6 +926,10 @@ static struct inode *ntfs_export_get_inode(struct super_block *sb, u64 ino,
 	struct MFT_REF ref;
 	struct inode *inode;
 
+	/* The handle of an ADS. The ADS cannot be found by it. */
+	if (generation & NTFS_ADS_GENERATION)
+		return ERR_PTR(-ESTALE);
+
 	ref.low = cpu_to_le32(ino);
 #ifdef CONFIG_NTFS3_64BIT_CLUSTER
 	ref.high = cpu_to_le16(ino >> 32);

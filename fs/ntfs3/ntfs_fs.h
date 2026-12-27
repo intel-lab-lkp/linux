@@ -471,6 +471,14 @@ enum REPARSE_SIGN {
 	REPARSE_LINK = 3
 };
 
+/*
+ * Set in i_generation of an ADS inode, and never in the one of a base inode,
+ * which is the 16 bit sequence number of the MFT record. A file handle has
+ * only the inode number and the generation. The other bits are a hash of the
+ * name, so that the handles of two ADS of a file differ.
+ */
+#define NTFS_ADS_GENERATION BIT(31)
+
 static inline bool is_ni_base(const struct ntfs_inode *ni)
 {
 	return ni == ni->base;
