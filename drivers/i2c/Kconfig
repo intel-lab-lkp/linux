@@ -149,6 +149,16 @@ config I2C_DYNAMIC_TIMEOUT
 
 	  If unsure, say N.
 
+config I2C_RECOVERY_KUNIT_TEST
+	tristate "KUnit tests for I2C bus recovery" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  Exercise generic SCL recovery with simulated GPIO callbacks.
+	  Check the return value, clock pulses and cleanup when a GPIO
+	  read fails, when either line is held low, or when the adapter
+	  cannot read back the bus status.
+
 config I2C_DEBUG_CORE
 	bool "I2C Core debugging messages"
 	help
