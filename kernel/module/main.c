@@ -3980,8 +3980,14 @@ struct module *__module_address(unsigned long addr)
 lookup:
 	mod = mod_find(addr, &mod_tree);
 	if (mod) {
-		BUG_ON(!within_module(addr, mod));
-		if (mod->state == MODULE_STATE_UNFORMED)
+		/*
+		 * do_init_module() takes the init ranges of a module out of
+		 * the tree and clears them right away. It does not wait for
+		 * a lookup that already found the module by one of them, and
+		 * for that one the address is in no module anymore.
+		 */
+		if (!within_module(addr, mod) ||
+		    mod->state == MODULE_STATE_UNFORMED)
 			mod = NULL;
 	}
 	return mod;
