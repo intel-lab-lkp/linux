@@ -36,6 +36,7 @@
 #include <linux/sched.h>
 #include <linux/device.h>
 #include <linux/netdevice.h>
+#include <linux/kdb.h>
 
 #include <rdma/ib_verbs.h>
 
@@ -918,23 +919,30 @@ static noinline void __dynamic_pr_debug_prefix(struct _ddebug *descriptor,
 	       __dynamic_emit_prefix(descriptor, buf), &vaf);
 }
 
+static inline bool dyndbg_kdb_trapping(void)
+{
+#ifdef CONFIG_KGDB_KDB
+	/* Keep kdb printk trapping intact via printk() -> vprintk(). */
+	return unlikely(kdb_trap_printk && kdb_printf_cpu < 0);
+#else
+	return false;
+#endif
+}
+
 void __dynamic_pr_debug(struct _ddebug *descriptor, const char *fmt, ...)
 {
 	va_list args;
-	struct va_format vaf;
 
 	BUG_ON(!descriptor);
 	BUG_ON(!fmt);
 
 	va_start(args, fmt);
 
-	if (likely(!(descriptor->flags & _DPRINTK_FLAGS_INCL_ANY))) {
-		vaf.fmt = fmt;
-		vaf.va = &args;
-		printk(KERN_DEBUG "%pV", &vaf);
-	} else {
+	if (likely(!(descriptor->flags & _DPRINTK_FLAGS_INCL_ANY)) &&
+	    !dyndbg_kdb_trapping())
+		vprintk_emit(0, LOGLEVEL_DEBUG, NULL, fmt, args);
+	else
 		__dynamic_pr_debug_prefix(descriptor, fmt, &args);
-	}
 
 	va_end(args);
 }
