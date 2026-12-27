@@ -22,6 +22,7 @@
 #include "fs.h"
 #include "accessors.h"
 #include "scrub.h"
+#include "space-info.h"
 
 /*
  * Device replace overview
@@ -1017,6 +1018,9 @@ error:
 	 * update on-disk dev stats value during commit transaction
 	 */
 	atomic_inc(&tgt_device->dev_stats_ccnt);
+
+	btrfs_clear_space_info_full(fs_info);
+	btrfs_update_per_profile_avail(fs_info);
 
 	/*
 	 * this is again a consistent state where no dev_replace procedure
