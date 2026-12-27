@@ -119,6 +119,9 @@ struct mvebu_gpio_chip {
 	struct irq_domain *domain;
 	int		   soc_variant;
 
+	/* Set on teardown to keep the GPIO interrupts masked, under gc->lock */
+	bool		   irqs_off;
+
 	/* Used for PWM support */
 	struct clk	  *clk;
 	struct mvebu_pwm  *mvpwm;
@@ -439,6 +442,9 @@ static void mvebu_gpio_edge_irq_unmask(struct irq_data *d)
 	u32 mask = d->mask;
 
 	guard(raw_spinlock)(&gc->lock);
+	if (mvchip->irqs_off)
+		return;
+
 	mvebu_gpio_write_edge_cause(mvchip, ~mask);
 	ct->mask_cache_priv |= mask;
 	mvebu_gpio_write_edge_mask(mvchip, ct->mask_cache_priv);
@@ -464,6 +470,9 @@ static void mvebu_gpio_level_irq_unmask(struct irq_data *d)
 	u32 mask = d->mask;
 
 	guard(raw_spinlock)(&gc->lock);
+	if (mvchip->irqs_off)
+		return;
+
 	ct->mask_cache_priv |= mask;
 	mvebu_gpio_write_level_mask(mvchip, ct->mask_cache_priv);
 }
@@ -1241,13 +1250,102 @@ static int mvebu_gpio_probe_syscon(struct platform_device *pdev,
 	return 0;
 }
 
+/*
+ * Mask and clear all GPIO interrupts of the bank. Mask before clearing the
+ * edge cause, so that no edge latches in between.
+ */
+static void mvebu_gpio_mask_irqs(struct mvebu_gpio_chip *mvchip)
+{
+	int cpu;
+
+	switch (mvchip->soc_variant) {
+	case MVEBU_GPIO_SOC_VARIANT_ORION:
+	case MVEBU_GPIO_SOC_VARIANT_A8K:
+		regmap_write(mvchip->regs,
+			     GPIO_EDGE_MASK_OFF + mvchip->offset, 0);
+		regmap_write(mvchip->regs,
+			     GPIO_LEVEL_MASK_OFF + mvchip->offset, 0);
+		regmap_write(mvchip->regs,
+			     GPIO_EDGE_CAUSE_OFF + mvchip->offset, 0);
+		break;
+	case MVEBU_GPIO_SOC_VARIANT_MV78200:
+		for (cpu = 0; cpu < 2; cpu++) {
+			regmap_write(mvchip->regs,
+				     GPIO_EDGE_MASK_MV78200_OFF(cpu), 0);
+			regmap_write(mvchip->regs,
+				     GPIO_LEVEL_MASK_MV78200_OFF(cpu), 0);
+		}
+		regmap_write(mvchip->regs, GPIO_EDGE_CAUSE_OFF, 0);
+		break;
+	case MVEBU_GPIO_SOC_VARIANT_ARMADAXP:
+		regmap_write(mvchip->regs, GPIO_EDGE_MASK_OFF, 0);
+		regmap_write(mvchip->regs, GPIO_LEVEL_MASK_OFF, 0);
+		for (cpu = 0; cpu < 4; cpu++) {
+			regmap_write(mvchip->percpu_regs,
+				     GPIO_EDGE_MASK_ARMADAXP_OFF(cpu), 0);
+			regmap_write(mvchip->percpu_regs,
+				     GPIO_LEVEL_MASK_ARMADAXP_OFF(cpu), 0);
+		}
+		regmap_write(mvchip->regs, GPIO_EDGE_CAUSE_OFF, 0);
+		for (cpu = 0; cpu < 4; cpu++)
+			regmap_write(mvchip->percpu_regs,
+				     GPIO_EDGE_CAUSE_ARMADAXP_OFF(cpu), 0);
+		break;
+	default:
+		BUG();
+	}
+}
+
 static void mvebu_gpio_remove_irq_domain(void *data)
 {
 	struct mvebu_gpio_chip *mvchip = data;
 	struct irq_domain *domain = mvchip->domain;
+	struct irq_chip_generic *gc;
+	unsigned int i;
 
 	if (!domain)
 		return;
+
+	/*
+	 * Mask the GPIO interrupts of all CPUs first, and keep them masked
+	 * even if a handler still running or enable_irq() tries to unmask
+	 * one. The mask callbacks write back the whole mask cache, so clear
+	 * that too. Nothing can raise the bank interrupts after that.
+	 */
+	gc = irq_get_domain_generic_chip(domain, 0);
+	scoped_guard(raw_spinlock_irqsave, &gc->lock) {
+		mvchip->irqs_off = true;
+		for (i = 0; i < gc->num_ct; i++)
+			gc->chip_types[i].mask_cache_priv = 0;
+		mvebu_gpio_mask_irqs(mvchip);
+		/* Read back to flush the posted writes. */
+		mvebu_gpio_read_level_mask(mvchip);
+	}
+
+	/*
+	 * Wait for the chained handlers still running on other CPUs before
+	 * removing them, as chained_irq_exit() may unmask the bank interrupt.
+	 * synchronize_irq() cannot be used, as chained handlers do not mark
+	 * the interrupt in progress, but they run with interrupts disabled.
+	 */
+	synchronize_rcu();
+
+	for (i = 0; i < ARRAY_SIZE(mvchip->bank_irq); i++) {
+		if (mvchip->bank_irq[i])
+			irq_set_chained_handler(mvchip->bank_irq[i], NULL);
+	}
+
+	/*
+	 * A bank interrupt that was already pending may have entered the
+	 * handler just before it was removed. Keep the handler data until it
+	 * is done, as it needs mvchip to complete the interrupt.
+	 */
+	synchronize_rcu();
+
+	for (i = 0; i < ARRAY_SIZE(mvchip->bank_irq); i++) {
+		if (mvchip->bank_irq[i])
+			irq_set_handler_data(mvchip->bank_irq[i], NULL);
+	}
 
 	irq_domain_remove_generic_chips(domain);
 	irq_domain_remove(domain);
@@ -1263,7 +1361,7 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	unsigned int ngpios;
 	bool have_irqs;
 	int soc_variant;
-	int i, cpu, id;
+	int i, id;
 	int err;
 
 	soc_variant = (unsigned long)device_get_match_data(&pdev->dev);
@@ -1325,44 +1423,7 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	if (err)
 		return err;
 
-	/*
-	 * Mask and clear GPIO interrupts.
-	 */
-	switch (soc_variant) {
-	case MVEBU_GPIO_SOC_VARIANT_ORION:
-	case MVEBU_GPIO_SOC_VARIANT_A8K:
-		regmap_write(mvchip->regs,
-			     GPIO_EDGE_CAUSE_OFF + mvchip->offset, 0);
-		regmap_write(mvchip->regs,
-			     GPIO_EDGE_MASK_OFF + mvchip->offset, 0);
-		regmap_write(mvchip->regs,
-			     GPIO_LEVEL_MASK_OFF + mvchip->offset, 0);
-		break;
-	case MVEBU_GPIO_SOC_VARIANT_MV78200:
-		regmap_write(mvchip->regs, GPIO_EDGE_CAUSE_OFF, 0);
-		for (cpu = 0; cpu < 2; cpu++) {
-			regmap_write(mvchip->regs,
-				     GPIO_EDGE_MASK_MV78200_OFF(cpu), 0);
-			regmap_write(mvchip->regs,
-				     GPIO_LEVEL_MASK_MV78200_OFF(cpu), 0);
-		}
-		break;
-	case MVEBU_GPIO_SOC_VARIANT_ARMADAXP:
-		regmap_write(mvchip->regs, GPIO_EDGE_CAUSE_OFF, 0);
-		regmap_write(mvchip->regs, GPIO_EDGE_MASK_OFF, 0);
-		regmap_write(mvchip->regs, GPIO_LEVEL_MASK_OFF, 0);
-		for (cpu = 0; cpu < 4; cpu++) {
-			regmap_write(mvchip->percpu_regs,
-				     GPIO_EDGE_CAUSE_ARMADAXP_OFF(cpu), 0);
-			regmap_write(mvchip->percpu_regs,
-				     GPIO_EDGE_MASK_ARMADAXP_OFF(cpu), 0);
-			regmap_write(mvchip->percpu_regs,
-				     GPIO_LEVEL_MASK_ARMADAXP_OFF(cpu), 0);
-		}
-		break;
-	default:
-		BUG();
-	}
+	mvebu_gpio_mask_irqs(mvchip);
 
 	/*
 	 * The IRQ domain is set up after the gpiochip is registered, but has
