@@ -21,6 +21,8 @@
 
 #include <linux/kernel.h>
 #include <linux/errno.h>
+#include <linux/completion.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/tty.h>
 #include <linux/tty_flip.h>
@@ -101,6 +103,9 @@ static struct usb_serial_driver * const serial_drivers[] = {
 };
 
 struct kobil_private {
+	struct mutex write_lock; /* serializes buf and interrupt_out_urb */
+	struct completion write_done;
+	int write_status;
 	unsigned char buf[KOBIL_BUF_LENGTH]; /* buffer for the APDU to send */
 	int filled;  /* index of the last char in buf */
 	int cur_pos; /* index of the next char to send in buf */
@@ -132,6 +137,8 @@ static int kobil_port_probe(struct usb_serial_port *port)
 	if (!priv)
 		return -ENOMEM;
 
+	mutex_init(&priv->write_lock);
+	init_completion(&priv->write_done);
 	priv->filled = 0;
 	priv->cur_pos = 0;
 	priv->device_type = le16_to_cpu(serial->dev->descriptor.idProduct);
@@ -161,6 +168,7 @@ static void kobil_port_remove(struct usb_serial_port *port)
 	struct kobil_private *priv;
 
 	priv = usb_get_serial_port_data(port);
+	mutex_destroy(&priv->write_lock);
 	kfree(priv);
 }
 
@@ -264,6 +272,11 @@ static void kobil_read_int_callback(struct urb *urb)
 
 static void kobil_write_int_callback(struct urb *urb)
 {
+	struct usb_serial_port *port = urb->context;
+	struct kobil_private *priv = usb_get_serial_port_data(port);
+
+	priv->write_status = urb->status;
+	complete(&priv->write_done);
 }
 
 
@@ -271,7 +284,7 @@ static int kobil_write(struct tty_struct *tty, struct usb_serial_port *port,
 			const unsigned char *buf, int count)
 {
 	struct kobil_private *priv;
-	int length, todo, result;
+	int length, todo, result, err = 0;
 
 	if (count == 0) {
 		dev_dbg(&port->dev, "%s - write request of 0 bytes\n", __func__);
@@ -280,9 +293,12 @@ static int kobil_write(struct tty_struct *tty, struct usb_serial_port *port,
 
 	priv = usb_get_serial_port_data(port);
 
+	mutex_lock(&priv->write_lock);
+
 	if (count > (KOBIL_BUF_LENGTH - priv->filled)) {
 		dev_dbg(&port->dev, "%s - Error: write request bigger than buffer size\n", __func__);
-		return -ENOMEM;
+		result = -ENOMEM;
+		goto out_unlock;
 	}
 
 	/* Copy data to buffer */
@@ -311,9 +327,27 @@ static int kobil_write(struct tty_struct *tty, struct usb_serial_port *port,
 			port->interrupt_out_urb->transfer_buffer_length = length;
 
 			priv->cur_pos = priv->cur_pos + length;
+			reinit_completion(&priv->write_done);
 			result = usb_submit_urb(port->interrupt_out_urb,
 					GFP_ATOMIC);
 			dev_dbg(&port->dev, "%s - Send write URB returns: %i\n", __func__, result);
+			if (result) {
+				err = result;
+				break;
+			}
+			if (!wait_for_completion_timeout(&priv->write_done,
+							 msecs_to_jiffies(KOBIL_TIMEOUT))) {
+				usb_kill_urb(port->interrupt_out_urb);
+				dev_dbg(&port->dev, "%s - Write URB timed out\n", __func__);
+				err = -ETIMEDOUT;
+				break;
+			}
+			if (priv->write_status) {
+				dev_dbg(&port->dev, "%s - Write URB status: %d\n",
+					__func__, priv->write_status);
+				err = priv->write_status;
+				break;
+			}
 			todo = priv->filled - priv->cur_pos;
 
 			if (todo > 0)
@@ -324,14 +358,19 @@ static int kobil_write(struct tty_struct *tty, struct usb_serial_port *port,
 		priv->cur_pos = 0;
 
 		/* start reading (except TWIN and KAAN SIM) */
-		if (priv->device_type == KOBIL_ADAPTER_B_PRODUCT_ID ||
-				priv->device_type == KOBIL_ADAPTER_K_PRODUCT_ID) {
+		if ((priv->device_type == KOBIL_ADAPTER_B_PRODUCT_ID ||
+		     priv->device_type == KOBIL_ADAPTER_K_PRODUCT_ID) &&
+		    err != -ENOENT && err != -ECONNRESET && err != -ESHUTDOWN) {
 			result = usb_submit_urb(port->interrupt_in_urb,
 					GFP_ATOMIC);
 			dev_dbg(&port->dev, "%s - Send read URB returns: %i\n", __func__, result);
 		}
 	}
-	return count;
+
+	result = err ? err : count;
+out_unlock:
+	mutex_unlock(&priv->write_lock);
+	return result;
 }
 
 
