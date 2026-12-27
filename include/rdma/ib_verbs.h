@@ -1909,7 +1909,6 @@ struct ib_port_pkey {
 	u16			pkey_index;
 	u32			port_num;
 	struct list_head	qp_list;
-	struct list_head	to_error_list;
 	struct ib_qp_security  *sec;
 };
 
@@ -1930,6 +1929,8 @@ struct ib_qp_security {
 	struct list_head        shared_qp_list;
 	void                   *security;
 	bool			destroying;
+	/* Entry in the list of a PKey recheck that sends this QP to error. */
+	struct list_head	to_error_list;
 	atomic_t		error_list_count;
 	struct completion	error_complete;
 	int			error_comps_pending;

@@ -196,7 +196,8 @@ static inline void check_pkey_qps(struct pkey_index_qp_list *pkey,
 				  u32 port_num,
 				  u64 subnet_prefix)
 {
-	struct ib_port_pkey *pp, *tmp_pp;
+	struct ib_qp_security *sec, *tmp_sec;
+	struct ib_port_pkey *pp;
 	bool comp;
 	LIST_HEAD(to_error_list);
 	u16 pkey_val;
@@ -207,33 +208,40 @@ static inline void check_pkey_qps(struct pkey_index_qp_list *pkey,
 				&pkey_val)) {
 		spin_lock(&pkey->qp_list_lock);
 		list_for_each_entry(pp, &pkey->qp_list, qp_list) {
-			if (atomic_read(&pp->sec->error_list_count))
+			sec = pp->sec;
+			if (atomic_read(&sec->error_list_count))
 				continue;
 
+			/*
+			 * Queue the security structure and not *pp, which a
+			 * modify can free at any time. A QP is on several
+			 * PKey lists, so a recheck of another list can find it
+			 * at the same time: only one of them gets the entry.
+			 */
 			if (enforce_qp_pkey_security(pkey_val,
 						     subnet_prefix,
-						     pp->sec)) {
-				atomic_inc(&pp->sec->error_list_count);
-				list_add(&pp->to_error_list,
+						     sec) &&
+			    !atomic_cmpxchg(&sec->error_list_count, 0, 1))
+				list_add(&sec->to_error_list,
 					 &to_error_list);
-			}
 		}
 		spin_unlock(&pkey->qp_list_lock);
 	}
 
-	list_for_each_entry_safe(pp,
-				 tmp_pp,
+	list_for_each_entry_safe(sec,
+				 tmp_sec,
 				 &to_error_list,
 				 to_error_list) {
-		mutex_lock(&pp->sec->mutex);
-		qp_to_error(pp->sec);
-		list_del(&pp->to_error_list);
-		atomic_dec(&pp->sec->error_list_count);
-		comp = pp->sec->destroying;
-		mutex_unlock(&pp->sec->mutex);
+		mutex_lock(&sec->mutex);
+		qp_to_error(sec);
+		list_del(&sec->to_error_list);
+		/* Pairs with atomic_cmpxchg() above: the entry is free again. */
+		atomic_set_release(&sec->error_list_count, 0);
+		comp = sec->destroying;
+		mutex_unlock(&sec->mutex);
 
 		if (comp)
-			complete(&pp->sec->error_complete);
+			complete(&sec->error_complete);
 	}
 }
 
