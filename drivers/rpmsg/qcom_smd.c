@@ -816,14 +816,10 @@ static int qcom_smd_channel_open(struct qcom_smd_channel *channel,
 				 rpmsg_rx_cb_t cb)
 {
 	struct qcom_smd_edge *edge = channel->edge;
-	size_t bb_size;
 	int ret;
 
-	/*
-	 * Packets are maximum 4k, but reduce if the fifo is smaller
-	 */
-	bb_size = min(channel->fifo_size, SZ_4K);
-	channel->bounce_buffer = kmalloc(bb_size, GFP_KERNEL);
+	/* A packet is only copied out once all of it is in the fifo */
+	channel->bounce_buffer = kmalloc(channel->fifo_size, GFP_KERNEL);
 	if (!channel->bounce_buffer)
 		return -ENOMEM;
 
