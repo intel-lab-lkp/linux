@@ -89,6 +89,27 @@ int vfs_truncate(const struct path *path, loff_t length)
 	if (error)
 		return error;
 
+	error = security_path_truncate(path);
+	if (error)
+		return error;
+
+	/* Preflight without holding write access across the fsnotify wait. */
+	error = mnt_get_write_access(path->mnt);
+	if (error)
+		return error;
+
+	if (IS_APPEND(inode)) {
+		mnt_put_write_access(path->mnt);
+		return -EPERM;
+	}
+
+	error = get_write_access(inode);
+	if (!error)
+		put_write_access(inode);
+	mnt_put_write_access(path->mnt);
+	if (error)
+		return error;
+
 	error = fsnotify_truncate_perm(path, length);
 	if (error)
 		return error;
@@ -113,9 +134,7 @@ int vfs_truncate(const struct path *path, loff_t length)
 	if (error)
 		goto put_write_and_out;
 
-	error = security_path_truncate(path);
-	if (!error)
-		error = do_truncate(idmap, path->dentry, length, 0, NULL);
+	error = do_truncate(idmap, path->dentry, length, 0, NULL);
 
 put_write_and_out:
 	put_write_access(inode);
