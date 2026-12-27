@@ -502,6 +502,8 @@ static int bit_doAddress(struct i2c_adapter *i2c_adap, struct i2c_msg *msg)
 		bit_dbg(2, &i2c_adap->dev, "addr0: %d\n", addr);
 		/* try extended address code...*/
 		ret = try_address(i2c_adap, addr, retries);
+		if (ret < 0)
+			return ret;
 		if ((ret != 1) && !nak_ok)  {
 			dev_err(&i2c_adap->dev,
 				"died at extended address code\n");
@@ -509,6 +511,8 @@ static int bit_doAddress(struct i2c_adapter *i2c_adap, struct i2c_msg *msg)
 		}
 		/* the remaining 8 bit address */
 		ret = i2c_outb(i2c_adap, msg->addr & 0xff);
+		if (ret < 0)
+			return ret;
 		if ((ret != 1) && !nak_ok) {
 			/* the chip did not ack / xmission error occurred */
 			dev_err(&i2c_adap->dev, "died at 2nd address code\n");
@@ -523,6 +527,8 @@ static int bit_doAddress(struct i2c_adapter *i2c_adap, struct i2c_msg *msg)
 			/* okay, now switch into reading mode */
 			addr |= 0x01;
 			ret = try_address(i2c_adap, addr, retries);
+			if (ret < 0)
+				return ret;
 			if ((ret != 1) && !nak_ok) {
 				dev_err(&i2c_adap->dev,
 					"died at repeated address code\n");
@@ -534,6 +540,8 @@ static int bit_doAddress(struct i2c_adapter *i2c_adap, struct i2c_msg *msg)
 		if (flags & I2C_M_REV_DIR_ADDR)
 			addr ^= 1;
 		ret = try_address(i2c_adap, addr, retries);
+		if (ret < 0)
+			return ret;
 		if ((ret != 1) && !nak_ok)
 			return -ENXIO;
 	}
@@ -547,7 +555,6 @@ static int bit_xfer(struct i2c_adapter *i2c_adap,
 	struct i2c_msg *pmsg;
 	struct i2c_algo_bit_data *adap = i2c_adap->algo_data;
 	int i, ret;
-	unsigned short nak_ok;
 
 	if (adap->pre_xfer) {
 		ret = adap->pre_xfer(i2c_adap);
@@ -559,7 +566,6 @@ static int bit_xfer(struct i2c_adapter *i2c_adap,
 	i2c_start(adap);
 	for (i = 0; i < num; i++) {
 		pmsg = &msgs[i];
-		nak_ok = pmsg->flags & I2C_M_IGNORE_NAK;
 		if (!(pmsg->flags & I2C_M_NOSTART)) {
 			if (i) {
 				if (msgs[i - 1].flags & I2C_M_STOP) {
@@ -576,7 +582,7 @@ static int bit_xfer(struct i2c_adapter *i2c_adap,
 				}
 			}
 			ret = bit_doAddress(i2c_adap, pmsg);
-			if ((ret != 0) && !nak_ok) {
+			if (ret < 0) {
 				bit_dbg(1, &i2c_adap->dev,
 					"NAK from device addr 0x%02x msg #%d\n",
 					msgs[i].addr, i);
