@@ -230,7 +230,7 @@ static int bd71815_get_temp(struct bd71828_power *pwr, int *temp)
 		return -ENODATA;
 	}
 
-	*temp = 200 - t;
+	*temp = (200 - t) * 10;
 
 	return 0;
 }
