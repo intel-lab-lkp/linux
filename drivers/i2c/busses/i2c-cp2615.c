@@ -136,11 +136,15 @@ cp2615_i2c_send(struct usb_interface *usbif, struct cp2615_i2c_transfer *i2c_w)
 }
 
 static int
-cp2615_i2c_recv(struct usb_interface *usbif, unsigned char tag, void *buf)
+cp2615_i2c_recv(struct usb_interface *usbif, unsigned char tag, void *buf,
+		u8 read_len)
 {
 	struct usb_device *usbdev = interface_to_usbdev(usbif);
 	struct cp2615_iop_msg *msg;
 	struct cp2615_i2c_transfer_result *i2c_r;
+	const int header_len = offsetof(struct cp2615_iop_msg, data) +
+			       offsetof(struct cp2615_i2c_transfer_result, data);
+	int actual_len;
 	int res;
 
 	msg = kzalloc_obj(*msg);
@@ -148,10 +152,15 @@ cp2615_i2c_recv(struct usb_interface *usbif, unsigned char tag, void *buf)
 		return -ENOMEM;
 
 	res = usb_bulk_msg(usbdev, usb_rcvbulkpipe(usbdev, IOP_EP_IN), msg,
-			   sizeof(struct cp2615_iop_msg), NULL, 0);
+			   sizeof(struct cp2615_iop_msg), &actual_len, 0);
 	if (res < 0) {
 		kfree(msg);
 		return res;
+	}
+
+	if (actual_len < header_len) {
+		kfree(msg);
+		return -EIO;
 	}
 
 	i2c_r = (struct cp2615_i2c_transfer_result *)&msg->data;
@@ -161,8 +170,15 @@ cp2615_i2c_recv(struct usb_interface *usbif, unsigned char tag, void *buf)
 	}
 
 	res = cp2615_check_status(i2c_r->status);
-	if (!res)
-		memcpy(buf, &i2c_r->data, i2c_r->read_len);
+	if (!res) {
+		if (i2c_r->read_len != read_len ||
+		    actual_len < header_len + read_len) {
+			kfree(msg);
+			return -EIO;
+		}
+		if (read_len)
+			memcpy(buf, &i2c_r->data, read_len);
+	}
 
 	kfree(msg);
 	return res;
@@ -236,7 +252,7 @@ cp2615_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
 		ret = cp2615_i2c_send(usbif, &i2c_w);
 		if (ret)
 			break;
-		ret = cp2615_i2c_recv(usbif, i2c_w.tag, msg->buf);
+		ret = cp2615_i2c_recv(usbif, i2c_w.tag, msg->buf, i2c_w.read_len);
 	}
 	if (ret < 0)
 		return ret;
