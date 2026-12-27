@@ -7,10 +7,11 @@
 # editor (currently defaulting to "vi"), allowing the user to get an
 # idea of what to search for in the console.log file.
 #
-# Usage: kvm-find-errors.sh directory
+# Usage: kvm-find-errors.sh directory [scenario]
 #
 # The "directory" above should end with the date/time directory, for example,
 # "tools/testing/selftests/rcutorture/res/2018.02.25-14:27:27".
+# Specify a scenario name to check only that directory within the run.
 # Returns error status reflecting the success (or not) of the specified run.
 #
 # Copyright (C) IBM Corporation, 2018
@@ -21,20 +22,64 @@ rundir="${1}"
 if test -z "$rundir" -o ! -d "$rundir"
 then
 	echo Directory "$rundir" not found.
-	echo Usage: $0 directory
+	echo "Usage: $0 directory [scenario]"
 	exit 1
 fi
 editor=${EDITOR-vi}
 
+if test -n "$2"
+then
+	set -- "$rundir/$2"
+else
+	set -- "$rundir"/*
+fi
+
 # Find builds with errors
 files=
-for i in ${rundir}/*/Make.out
+for scenariodir
 do
-	scenariodir="`dirname $i`"
-	scenariobasedir="`echo ${scenariodir} | sed -e 's/\.[0-9]*$//'`"
-	if grep -E -q "error:|warning:|^ld: .*undefined reference to" < $i
+	i="$scenariodir/Make.out"
+	if ! test -f "$i"
 	then
-		grep -E "error:|warning:|^ld: .*undefined reference to" < $i > $i.diags
+		# A missing build log must not hide the saved make status.
+		if test "${scenariodir##*/}" = allmodconfig && test -f "$scenariodir/Make.exitcode"
+		then
+			echo "Missing allmodconfig build log" > "$i.diags"
+			files="$files $i.diags $scenariodir/Make.exitcode"
+		elif test -f "$scenariodir/Make.defconfig.out" ||
+		     test -f "$scenariodir/builtkernel" ||
+		     test -f "$scenariodir/kvm-test-1-run.sh.out"
+		then
+			# A console imported without build records needs no build log.
+			echo "Missing build log" > "$i.diags"
+			files="$files $i.diags"
+		fi
+		continue
+	fi
+	scenariobasedir="`echo ${scenariodir} | sed -e 's/\.[0-9]*$//'`"
+	pattern='error:|warning:|^ld: .*undefined reference to'
+	if test "${scenariodir##*/}" = allmodconfig
+	then
+		pattern="$pattern|Stop|ERROR|Error"
+	fi
+	# Only grep status 1 means that the whole log was clean.
+	if grep -E "$pattern" "$i" > /dev/null
+	then
+		grep -E "$pattern" "$i" > "$i.diags"
+		files="$files $i.diags $i"
+	elif test "$?" -ne 1
+	then
+		echo "Cannot read build log" > "$i.diags"
+		files="$files $i.diags"
+	elif test "${scenariodir##*/}" = allmodconfig
+	then
+		# torture.sh records the make status without copying vmlinux.
+		if test -s "$i" && test -f "$scenariodir/Make.exitcode" &&
+		   awk 'END { exit (NR != 1 || $0 != "0") }' "$scenariodir/Make.exitcode"
+		then
+			continue
+		fi
+		echo "allmodconfig build failed or incomplete" > "$i.diags"
 		files="$files $i.diags $i"
 	elif ! test -f ${scenariobasedir}/vmlinux && ! test -f ${scenariobasedir}/vmlinux.xz && ! test -f "${rundir}/re-run"
 	then
@@ -52,12 +97,11 @@ fi
 # In-place reruns can leave new console logs under an old --buildonly log.
 files=
 have_console=
-for i in "$rundir"/*/console.log
+for scenariodir
 do
-	if test -f "$i"
-	then
-		have_console=1
-	fi
+	i="$scenariodir/console.log"
+	test -f "$i" || continue
+	have_console=1
 	if test -r "$i.diags"
 	then
 		files="$files $i.diags $i"

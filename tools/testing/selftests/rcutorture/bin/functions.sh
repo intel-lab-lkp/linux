@@ -361,6 +361,28 @@ extract_ftrace_from_console() {
 	capture == 2'
 }
 
+# Read make options from stdin or the kvm.sh command in a saved log.
+# Only short options without arguments can precede s in a group like -ksj2.
+kvm_silent_make ()
+{
+	awk '
+	/^Silent kernel build$/ { silent = 1; exit }
+	NR == 1 {
+		kmake = (FILENAME == "-");
+		for (i = 1; i <= NF; i++) {
+			if ($i ~ /^--kmake-args?$/)
+				kmake = 1;
+			else if (kmake && $i ~ /^(-[bBdehikLmnpqrRsStvw]*s|--silent$|--quiet$)/)
+				silent = 1;
+			else if (kmake && $i == "--no-silent")
+				silent = 0;
+			else if (FILENAME != "-" && $i ~ /^--/)
+				kmake = 0;
+		}
+	}
+	END { exit !silent }' "$@"
+}
+
 # Create parents as needed, but never reuse an existing run.
 kvm_create_run_dir ()
 {
@@ -374,5 +396,6 @@ kvm_result_dirs ()
 	find -H "$@" \( -name Make.defconfig.out -o -name Make.out -o -name qemu-cmd \
 		-o -name qemu-pid -o -name qemu-retval -o -name console.log \
 		-o -name kvm-test-1-run.sh.out -o -name builtkernel \
+		-o -path '*/allmodconfig/Make.exitcode' \
 		-o -name kvm-test-1-run-qemu.sh.out \) -printf '%h\n'
 }

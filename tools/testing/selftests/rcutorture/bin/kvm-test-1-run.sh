@@ -43,6 +43,11 @@ then
 fi
 echo ' ---' `date`: Starting build, PID $$
 echo ' ---' Kconfig fragment at: $config_template >> $resdir/log
+# A rerun replaces the top-level log, so record silent make here too.
+if test -n "$TORTURE_KMAKE_ARG" && kvm_silent_make <<< "$TORTURE_KMAKE_ARG"
+then
+	echo "Silent kernel build" >> "$resdir/log"
+fi
 touch $resdir/ConfigFragment.input
 
 # Combine additional Kconfig options into an existing set such that

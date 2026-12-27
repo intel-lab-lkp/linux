@@ -298,6 +298,11 @@ then
 	touch "$rundir/log"
 	echo $scriptname $args | tee -a "$rundir/log"
 	printf '%s\n' "$oldrun" > "$rundir/re-run" || exit 1
+	# Older builds recorded -s only in the original top-level log.
+	if test -f "$oldrun/log" && kvm_silent_make "$oldrun/log"
+	then
+		echo "Silent kernel build" >> "$rundir/log" || exit 1
+	fi
 	# An old run can be several levels below res/.
 	if test -n "$arg_remote" && ! test -d "$rundir/../../bin"
 	then

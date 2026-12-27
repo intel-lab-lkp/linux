@@ -20,7 +20,13 @@ trap 'rm -rf $T' 0
 
 . functions.sh
 
-if grep -q CC < $F || test -n "$TORTURE_TRUST_MAKE" || grep -qe --trust-make < `dirname $F`/../log
+# A copied rerun has a new log, but keeps the original build settings.
+dir=$(dirname "$F")
+if grep -q CC "$F" || test -n "$TORTURE_TRUST_MAKE" ||
+   grep -qs -e --trust-make "$dir/../log" ||
+   grep -qsx 'Silent kernel build' "$dir/log" ||
+   { test -f "$dir/../log" && kvm_silent_make "$dir/../log"; } ||
+   { test -f "$dir/qemu-cmd" && grep -q '^# TORTURE_TRUST_MAKE="y";' "$dir/qemu-cmd"; }
 then
 	:
 else
