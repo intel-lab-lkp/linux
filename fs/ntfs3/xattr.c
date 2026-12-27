@@ -554,7 +554,7 @@ struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
 	struct posix_acl *acl;
 	size_t req;
 	int err;
-	void *buf;
+	void *buf = NULL;
 
 	if (rcu)
 		return ERR_PTR(-ECHILD);
@@ -568,10 +568,6 @@ struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
 		return get_inode_acl(&ni->base->vfs_inode, type);
 	}
 
-	buf = kmalloc(PATH_MAX, GFP_KERNEL);
-	if (!buf)
-		return ERR_PTR(-ENOMEM);
-
 	/* Possible values of 'type' was already checked above. */
 	if (type == ACL_TYPE_ACCESS) {
 		name = XATTR_NAME_POSIX_ACL_ACCESS;
@@ -583,7 +579,13 @@ struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
 
 	ni_lock(ni);
 
-	err = ntfs_get_ea(inode, name, name_len, buf, PATH_MAX, &req);
+	err = ntfs_get_ea(inode, name, name_len, NULL, 0, &req);
+	if (err > 0) {
+		buf = kmalloc(err, GFP_NOFS);
+		err = buf ? ntfs_get_ea(inode, name, name_len, buf, err,
+					&req) :
+			    -ENOMEM;
+	}
 
 	ni_unlock(ni);
 
