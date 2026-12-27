@@ -1324,6 +1324,8 @@ struct rq {
 	unsigned char		nohz_idle_balance;
 	unsigned char		idle_balance;
 
+	unsigned long		cpu_capacity_orig;
+	unsigned long		fits_capacity_threshold;
 	unsigned long		misfit_task_load;
 
 	/* For active balancing */
@@ -3780,6 +3782,42 @@ unsigned long sugov_effective_cpu_perf(int cpu, unsigned long actual,
 
 unsigned long approximate_util_avg(unsigned long util, u64 delta);
 u64 approximate_runtime(unsigned long util);
+
+static inline void update_fits_capacity_threshold(int cpu)
+{
+	unsigned long cap = min_t(unsigned long, arch_scale_cpu_capacity(cpu),
+				  SCHED_CAPACITY_SCALE);
+	struct rq *rq = cpu_rq(cpu);
+	u64 limit;
+
+	if (likely(rq->cpu_capacity_orig == cap))
+		return;
+
+	rq->cpu_capacity_orig = cap;
+
+	/*
+	 * Calculate the util at which the task must be considered a misfit.
+	 *
+	 * We must ensure that a task experiences the same ramp-up time to
+	 * reach max performance point of the system regardless of the CPU it
+	 * is running on (due to invariance, time will stretch and task will
+	 * take longer to achieve the same util value compared to a task
+	 * running on a big CPU) and a delay in misfit migration which depends
+	 * on TICK doesn't end up hurting it as it can happen after we would
+	 * have crossed this threshold.
+	 *
+	 * If capacity is too small that limit <= TICK_USEC, fall back to the
+	 * old ~20% margin (4/5) otherwise those CPUs will never be selected as
+	 * part of EAS/CAS. This is wrong setup - WARN_ON_ONCE() to warn users
+	 * that they likely have a large TICK value combined with a super small
+	 * CPU and likely to run into perf issues.
+	 */
+	limit = approximate_runtime(cap);
+	if (WARN_ON_ONCE(limit <= TICK_USEC))
+		rq->fits_capacity_threshold = max(1UL, (cap * 4) / 5);
+	else
+		rq->fits_capacity_threshold = approximate_util_avg(0, limit - TICK_USEC);
+}
 
 /*
  * Verify the fitness of task @p to run on @cpu taking into account the
