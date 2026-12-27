@@ -286,7 +286,8 @@
 		nvmem-cells = <&wifi_mac>;
 		nvmem-cell-names = "mac-address";
 		interrupt-parent = <&gpio_intc>;
-		interrupts = <GPIOX_7 IRQ_TYPE_LEVEL_HIGH>;
+		/* WLAN_HOST_WAKE on GPIOX_7 */
+		interrupts = <96 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-names = "host-wake";
 	};
 };
