@@ -83,6 +83,7 @@ static inline void mmc_delay_us(unsigned int us)
 }
 
 void mmc_rescan(struct work_struct *work);
+void mmc_block_host_start(void);
 void mmc_start_host(struct mmc_host *host);
 void __mmc_stop_host(struct mmc_host *host);
 void mmc_stop_host(struct mmc_host *host);

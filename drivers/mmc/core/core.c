@@ -2355,13 +2355,32 @@ void mmc_rescan(struct work_struct *work)
 		mmc_schedule_delayed_work(&host->detect, HZ);
 }
 
+/* Serializes starting and stopping card detection, for all hosts */
+static DEFINE_MUTEX(mmc_detect_lock);
+static bool mmc_shutting_down;
+
+/* From now on, mmc_start_host() leaves card detection disabled */
+void mmc_block_host_start(void)
+{
+	mutex_lock(&mmc_detect_lock);
+	mmc_shutting_down = true;
+	mutex_unlock(&mmc_detect_lock);
+}
+
 void mmc_start_host(struct mmc_host *host)
 {
 	bool power_up = !(host->caps2 &
 			 (MMC_CAP2_NO_PRESCAN_POWERUP | MMC_CAP2_SD_UHS2));
 
 	host->f_init = max(min(freqs[0], host->f_max), host->f_min);
+
+	mutex_lock(&mmc_detect_lock);
+	if (mmc_shutting_down) {
+		mutex_unlock(&mmc_detect_lock);
+		return;
+	}
 	host->rescan_disable = 0;
+	mutex_unlock(&mmc_detect_lock);
 
 	if (power_up) {
 		mmc_claim_host(host);
@@ -2375,15 +2394,20 @@ void mmc_start_host(struct mmc_host *host)
 
 void __mmc_stop_host(struct mmc_host *host)
 {
-	if (host->rescan_disable)
-		return;
-
-	if (host->slot.cd_irq >= 0) {
-		mmc_gpio_set_cd_wake(host, false);
-		disable_irq(host->slot.cd_irq);
+	mutex_lock(&mmc_detect_lock);
+	if (!host->rescan_disable) {
+		if (host->slot.cd_irq >= 0) {
+			mmc_gpio_set_cd_wake(host, false);
+			disable_irq(host->slot.cd_irq);
+		}
+		host->rescan_disable = 1;
 	}
+	mutex_unlock(&mmc_detect_lock);
 
-	host->rescan_disable = 1;
+	/*
+	 * Host drivers may still queue the work, which then does nothing. Hence
+	 * cancel it on every call, as the host may be about to be freed.
+	 */
 	cancel_delayed_work_sync(&host->detect);
 }
 

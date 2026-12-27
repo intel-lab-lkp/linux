@@ -150,6 +150,7 @@ static void mmc_bus_shutdown(struct device *dev)
 	if (dev->driver && drv->shutdown)
 		drv->shutdown(card);
 
+	/* Fallback, in case mmc_host_reboot_notify() was not called */
 	__mmc_stop_host(host);
 
 	if (host->bus_ops->shutdown) {
