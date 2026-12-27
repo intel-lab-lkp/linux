@@ -85,6 +85,10 @@ restart:
 
 		set_bit(TTY_DO_WRITE_WAKEUP, &tty->flags);
 		len = tty->ops->write(tty, skb->data, skb->len);
+		if (len < 0 || len > skb->len) {
+			kfree_skb(skb);
+			continue;
+		}
 		skb_pull(skb, len);
 		if (skb->len) {
 			nu->tx_skb = skb;
