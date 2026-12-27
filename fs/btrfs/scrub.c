@@ -2075,6 +2075,23 @@ static void raid56_scrub_wait_endio(struct bio *bio)
 	complete(bio->bi_private);
 }
 
+static int finish_queue_scrub_stripe(struct scrub_ctx *sctx)
+{
+	sctx->cur_stripe++;
+
+	/* We filled one group, submit it. */
+	if (sctx->cur_stripe % SCRUB_STRIPES_PER_GROUP == 0) {
+		const int first_slot = sctx->cur_stripe - SCRUB_STRIPES_PER_GROUP;
+
+		submit_initial_group_read(sctx, first_slot, SCRUB_STRIPES_PER_GROUP);
+	}
+
+	/* Last slot used, flush them all. */
+	if (sctx->cur_stripe == SCRUB_TOTAL_STRIPES)
+		return flush_scrub_stripes(sctx);
+	return 0;
+}
+
 static int queue_scrub_stripe(struct scrub_ctx *sctx, struct btrfs_block_group *bg,
 			      struct btrfs_device *dev, int mirror_num,
 			      u64 logical, u32 length, u64 physical,
@@ -2101,19 +2118,7 @@ static int queue_scrub_stripe(struct scrub_ctx *sctx, struct btrfs_block_group *
 	if (ret)
 		return ret;
 	*found_logical_ret = stripe->logical;
-	sctx->cur_stripe++;
-
-	/* We filled one group, submit it. */
-	if (sctx->cur_stripe % SCRUB_STRIPES_PER_GROUP == 0) {
-		const int first_slot = sctx->cur_stripe - SCRUB_STRIPES_PER_GROUP;
-
-		submit_initial_group_read(sctx, first_slot, SCRUB_STRIPES_PER_GROUP);
-	}
-
-	/* Last slot used, flush them all. */
-	if (sctx->cur_stripe == SCRUB_TOTAL_STRIPES)
-		return flush_scrub_stripes(sctx);
-	return 0;
+	return finish_queue_scrub_stripe(sctx);
 }
 
 /*
@@ -2340,6 +2345,46 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	/* Now we can check and regenerate the P/Q stripe. */
 	return scrub_raid56_cached_parity(sctx, scrub_dev, map, full_stripe_start,
 					  &extent_bitmap);
+}
+
+static int scrub_raid56_data_stripe(struct scrub_ctx *sctx,
+				    struct btrfs_device *scrub_dev,
+				    struct btrfs_block_group *bg,
+				    struct btrfs_chunk_map *map,
+				    u64 logical, u64 physical)
+{
+	struct btrfs_fs_info *fs_info = sctx->fs_info;
+	struct scrub_stripe *stripe;
+	int ret;
+
+	cond_resched();
+
+	ret = should_cancel_scrub(sctx);
+	if (ret < 0)
+		return ret;
+
+	if (atomic_read(&fs_info->scrub_pause_req))
+		scrub_blocked_if_needed(sctx);
+
+	spin_lock(&bg->lock);
+	if (test_bit(BLOCK_GROUP_FLAG_REMOVED, &bg->runtime_flags)) {
+		spin_unlock(&bg->lock);
+		return 0;
+	}
+	spin_unlock(&bg->lock);
+
+	ASSERT(sctx->cur_stripe < SCRUB_TOTAL_STRIPES);
+	stripe = &sctx->stripes[sctx->cur_stripe];
+	scrub_reset_stripe(stripe);
+	ret = scrub_find_fill_first_stripe(bg, &sctx->extent_path, &sctx->csum_path,
+					   scrub_dev, physical, 1, logical,
+					   map->stripe_len, stripe);
+	if (ret < 0)
+		return ret;
+	if (ret > 0)
+		return 0;
+
+	return finish_queue_scrub_stripe(sctx);
 }
 
 /*
@@ -2612,16 +2657,8 @@ static noinline_for_stack int scrub_stripe(struct scrub_ctx *sctx,
 			goto next;
 		}
 
-		/*
-		 * Now we're at a data stripe, scrub each extents in the range.
-		 *
-		 * At this stage, if we ignore the repair part, inside each data
-		 * stripe it is no different than SINGLE profile.
-		 * We can reuse scrub_simple_mirror() here, as the repair part
-		 * is still based on @mirror_num.
-		 */
-		ret = scrub_simple_mirror(sctx, bg, logical, stripe_len,
-					  stripe_len, scrub_dev, physical, 1);
+		ret = scrub_raid56_data_stripe(sctx, scrub_dev, bg, map, logical,
+					       physical);
 		if (ret < 0)
 			goto out;
 next:
