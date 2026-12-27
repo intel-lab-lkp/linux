@@ -2339,9 +2339,11 @@ void pinctrl_unregister(struct pinctrl_dev *pctldev)
 	if (!pctldev)
 		return;
 
-	mutex_lock(&pctldev->mutex);
+	/*
+	 * Not under pctldev->mutex: this waits for the readers of the debugfs
+	 * files that are running, and they take that mutex.
+	 */
 	pinctrl_remove_device_debugfs(pctldev);
-	mutex_unlock(&pctldev->mutex);
 
 	if (!IS_ERR_OR_NULL(pctldev->p))
 		pinctrl_put(pctldev->p);
