@@ -6207,6 +6207,11 @@ static inline unsigned long task_util(struct task_struct *p)
 	return READ_ONCE(p->se.avg.util_avg);
 }
 
+static inline unsigned long task_util_dequeued(struct task_struct *p)
+{
+	return READ_ONCE(p->util_avg_dequeued);
+}
+
 static inline unsigned long _task_util_est(struct task_struct *p)
 {
 	return READ_ONCE(p->se.avg.util_est) & ~UTIL_AVG_UNCHANGED;
@@ -6284,6 +6289,7 @@ static inline void util_perf_dequeue(struct cfs_rq *cfs_rq,
 	trace_sched_perf_est_cfs_tp(cfs_rq);
 }
 
+static inline unsigned long task_util_dequeued(struct task_struct *p);
 /*
  * Update perf_est for a running task ignoring utilization invariance so that
  * if the task suddenly becomes busy it will rampup quickly to settle down to
@@ -6325,9 +6331,22 @@ static inline void util_perf_update(struct cfs_rq *cfs_rq,
 		WRITE_ONCE(se->avg.perf_est, perf);
 		se->delta_exec = 0;
 
+		/*
+		 * Record max(util, perf) rather than raw task_util(p) so that
+		 * when perf_est or util_est is still decaying from a prior
+		 * burst while task_util(p) has dropped, small jitter on the
+		 * next activation cannot re-trigger util_perf_update() and
+		 * re-inflate the decaying estimate upward.
+		 */
+		p->util_avg_dequeued = max(util, perf);
+
 		trace_sched_perf_est_se_tp(se);
 		return;
 	}
+
+	if (task_util(p) <= task_util_dequeued(p) ||
+	    task_util(p) - task_util_dequeued(p) <= UTIL_EST_MARGIN)
+		return;
 
 	delta = se->delta_exec / 1024; /* PELT 1ms = 1024us */
 	base = max(prev_perf, _task_util_est(p));
