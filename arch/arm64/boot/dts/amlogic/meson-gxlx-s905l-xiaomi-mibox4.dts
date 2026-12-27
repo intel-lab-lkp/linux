@@ -232,6 +232,10 @@
 	status = "disabled";
 };
 
+&eth_phy_mux {
+	status = "disabled";
+};
+
 &hdmi_tx {
 	status = "okay";
 	pinctrl-0 = <&hdmi_hpd_pins>, <&hdmi_i2c_pins>;
