@@ -180,6 +180,7 @@ int __ext4_handle_dirty_metadata(const char *where, unsigned int line,
 handle_t *__ext4_journal_start_sb(struct inode *inode, struct super_block *sb,
 				  unsigned int line, int type, int blocks,
 				  int rsv_blocks, int revoke_creds);
+int ext4_journal_check_start(struct super_block *sb);
 int __ext4_journal_stop(const char *where, unsigned int line, handle_t *handle);
 
 /* Note:  Do not use this for NULL handles.  This is only to determine if

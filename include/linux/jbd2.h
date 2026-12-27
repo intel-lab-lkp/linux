@@ -1523,6 +1523,22 @@ static inline handle_t *journal_current_handle(void)
  * Register buffer modifications against the current transaction.
  */
 
+/**
+ * jbd2_journal_check_start - check whether a handle fits the journal limits
+ * @journal: initialized, live journal
+ * @blocks: requested buffer credits
+ * @rsv_blocks: requested reserved buffer credits
+ * @revoke_records: requested revoke records
+ *
+ * Checks the same per-handle limits as jbd2__journal_start(), including
+ * converting revoke records to revoke descriptor blocks.  Returns 0 if the
+ * request fits, or -ENOSPC otherwise.  The check does not reserve credits,
+ * start a handle, or check the journal's health.  A subsequent journal start
+ * may still fail for other reasons.  The journal's credit limits are fixed
+ * while it is live, so callers do not need to hold j_state_lock.
+ */
+int jbd2_journal_check_start(journal_t *journal, int blocks, int rsv_blocks,
+			     int revoke_records);
 extern handle_t *jbd2_journal_start(journal_t *, int nblocks);
 extern handle_t *jbd2__journal_start(journal_t *, int blocks, int rsv_blocks,
 				     int revoke_records, gfp_t gfp_mask,
@@ -1811,6 +1827,13 @@ static inline tid_t  jbd2_get_latest_transaction(journal_t *journal)
 		tid = journal->j_running_transaction->t_tid;
 	read_unlock(&journal->j_state_lock);
 	return tid;
+}
+
+static inline int jbd2_revoke_records_to_blocks(journal_t *journal,
+						int revoke_records)
+{
+	return DIV_ROUND_UP(revoke_records,
+			    journal->j_revoke_records_per_block);
 }
 
 static inline int jbd2_handle_buffer_credits(handle_t *handle)

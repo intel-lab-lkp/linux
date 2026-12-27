@@ -1084,6 +1084,15 @@ struct inode *__ext4_new_inode(const struct mnt_idmap *idmap,
 			goto out;
 		}
 		nblocks += ret2;
+		if (!(sbi->s_mount_state & EXT4_FC_REPLAY)) {
+			err = ext4_journal_check_start(sb);
+			if (err)
+				goto out;
+			err = jbd2_journal_check_start(sbi->s_journal, nblocks, 0,
+						       ext4_trans_default_revoke_credits(sb));
+			if (err)
+				goto out;
+		}
 	}
 
 	if (!goal)
@@ -1165,7 +1174,8 @@ got_group:
 				 ext4_trans_default_revoke_credits(sb));
 			if (IS_ERR(handle)) {
 				err = PTR_ERR(handle);
-				ext4_std_error(sb, err);
+				if (err != -ENOSPC && err != -ENOMEM)
+					ext4_std_error(sb, err);
 				goto out;
 			}
 		}

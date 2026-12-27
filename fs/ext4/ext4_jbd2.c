@@ -76,7 +76,7 @@ static void ext4_put_nojournal(handle_t *handle)
 /*
  * Wrappers for jbd2_journal_start/end.
  */
-static int ext4_journal_check_start(struct super_block *sb)
+int ext4_journal_check_start(struct super_block *sb)
 {
 	int ret;
 	journal_t *journal;

@@ -194,6 +194,23 @@ static int jbd2_max_user_trans_buffers(journal_t *journal)
 				journal->j_transaction_overhead_buffers;
 }
 
+static int jbd2_check_start(journal_t *journal, int blocks, int rsv_blocks)
+{
+	int max = jbd2_max_user_trans_buffers(journal);
+
+	if (rsv_blocks > max / 2 || rsv_blocks + blocks > max)
+		return -ENOSPC;
+	return 0;
+}
+
+int jbd2_journal_check_start(journal_t *journal, int blocks, int rsv_blocks,
+			     int revoke_records)
+{
+	blocks += jbd2_revoke_records_to_blocks(journal, revoke_records);
+	return jbd2_check_start(journal, blocks, rsv_blocks);
+}
+EXPORT_SYMBOL_GPL(jbd2_journal_check_start);
+
 /*
  * Wait until we can add credits for handle to the running transaction.  Called
  * with j_state_lock held for reading. Returns 0 if handle joined the running
@@ -325,8 +342,7 @@ static int start_this_handle(journal_t *journal, handle_t *handle,
 	 * size and limit the number of total credits to not exceed maximum
 	 * transaction size per operation.
 	 */
-	if (rsv_blocks > jbd2_max_user_trans_buffers(journal) / 2 ||
-	    rsv_blocks + blocks > jbd2_max_user_trans_buffers(journal)) {
+	if (jbd2_check_start(journal, blocks, rsv_blocks)) {
 		printk(KERN_ERR "JBD2: %s wants too many credits "
 		       "credits:%d rsv_credits:%d max:%d\n",
 		       current->comm, blocks, rsv_blocks,
@@ -480,8 +496,7 @@ handle_t *jbd2__journal_start(journal_t *journal, int nblocks, int rsv_blocks,
 		return handle;
 	}
 
-	nblocks += DIV_ROUND_UP(revoke_records,
-				journal->j_revoke_records_per_block);
+	nblocks += jbd2_revoke_records_to_blocks(journal, revoke_records);
 	handle = new_handle(nblocks);
 	if (!handle)
 		return ERR_PTR(-ENOMEM);
