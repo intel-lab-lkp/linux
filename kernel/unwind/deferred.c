@@ -176,10 +176,12 @@ static void process_unwind_deferred(struct task_struct *task)
 	guard(srcu)(&unwind_srcu);
 	list_for_each_entry_srcu(work, &callbacks, list,
 				 srcu_read_lock_held(&unwind_srcu)) {
-		if (test_bit(work->bit, &bits)) {
+		int bit = READ_ONCE(work->bit);
+
+		if (bit >= 0 && test_bit(bit, &bits)) {
 			work->func(work, &trace, cookie);
 			if (info->cache)
-				info->cache->unwind_completed |= BIT(work->bit);
+				info->cache->unwind_completed |= BIT(bit);
 		}
 	}
 }
@@ -232,7 +234,7 @@ int unwind_deferred_request(struct unwind_work *work, u64 *cookie)
 	int twa_mode = TWA_RESUME;
 	unsigned long old, bits;
 	unsigned long bit;
-	int ret;
+	int bit_nr, ret;
 
 	*cookie = 0;
 
@@ -252,12 +254,12 @@ int unwind_deferred_request(struct unwind_work *work, u64 *cookie)
 	}
 
 	/* Do not allow cancelled works to request again */
-	bit = READ_ONCE(work->bit);
-	if (WARN_ON_ONCE(bit < 0))
+	bit_nr = READ_ONCE(work->bit);
+	if (WARN_ON_ONCE(bit_nr < 0))
 		return -EINVAL;
 
 	/* Only need the mask now */
-	bit = BIT(bit);
+	bit = BIT(bit_nr);
 
 	guard(irqsave)();
 
@@ -303,17 +305,18 @@ void unwind_deferred_cancel(struct unwind_work *work)
 	if (!work)
 		return;
 
+	guard(mutex)(&callback_mutex);
+
 	bit = work->bit;
 
-	/* No work should be using a reserved bit */
-	if (WARN_ON_ONCE(BIT(bit) & RESERVED_BITS))
+	/* No work should be cancelled twice or using a reserved bit */
+	if (WARN_ON_ONCE(bit < 0 || (BIT(bit) & RESERVED_BITS)))
 		return;
 
-	guard(mutex)(&callback_mutex);
 	list_del_rcu(&work->list);
 
 	/* Do not allow any more requests and prevent callbacks */
-	work->bit = -1;
+	WRITE_ONCE(work->bit, -1);
 
 	__clear_bit(bit, &unwind_mask);
 
