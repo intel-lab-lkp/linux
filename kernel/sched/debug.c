@@ -743,6 +743,26 @@ static __init void debugfs_cpu_init(void)
 	}
 }
 
+static int rampup_multiplier_get(void *data, u64 *val)
+{
+	*val = (s64)READ_ONCE(sysctl_sched_qos_default_rampup_multiplier);
+	return 0;
+}
+
+static int rampup_multiplier_set(void *data, u64 val)
+{
+	s64 sval = (s64)val;
+
+	if (sval < -1 || sval > INT_MAX)
+		return -EINVAL;
+
+	WRITE_ONCE(sysctl_sched_qos_default_rampup_multiplier, (int)sval);
+	return 0;
+}
+
+DEFINE_DEBUGFS_ATTRIBUTE_SIGNED(rampup_multiplier_fops, rampup_multiplier_get,
+				rampup_multiplier_set, "%lld\n");
+
 static __init int sched_init_debug(void)
 {
 	struct dentry __maybe_unused *numa, *llc, *fct;
@@ -764,6 +784,8 @@ static __init int sched_init_debug(void)
 	debugfs_create_file("tunable_scaling", 0644, debugfs_sched, NULL, &sched_scaling_fops);
 	debugfs_create_u32("migration_cost_ns", 0644, debugfs_sched, &sysctl_sched_migration_cost);
 	debugfs_create_u32("nr_migrate", 0644, debugfs_sched, &sysctl_sched_nr_migrate);
+
+	debugfs_create_file("rampup_multiplier", 0644, debugfs_sched, NULL, &rampup_multiplier_fops);
 
 	sched_domains_mutex_lock();
 	update_sched_domain_debugfs();

@@ -87,6 +87,8 @@ static unsigned int normalized_sysctl_sched_base_slice	= 700000ULL;
 
 __read_mostly unsigned int sysctl_sched_migration_cost	= 500000UL;
 
+__read_mostly int sysctl_sched_qos_default_rampup_multiplier	= 4;
+
 static int __init setup_sched_thermal_decay_shift(char *str)
 {
 	pr_warn("Ignoring the deprecated sched_thermal_decay_shift= option\n");
@@ -6020,6 +6022,7 @@ static void detach_entity_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *s
 
 static inline void util_est_update(struct sched_entity *se)
 {
+	int rampup_multiplier = READ_ONCE(sysctl_sched_qos_default_rampup_multiplier);
 	unsigned int ewma, dequeued, last_ewma_diff;
 
 	if (!sched_feat(UTIL_EST))
@@ -6079,6 +6082,10 @@ static inline void util_est_update(struct sched_entity *se)
 	 * 0.25, thus making w=1/4 ( >>= UTIL_EST_WEIGHT_SHIFT)
 	 */
 	ewma <<= UTIL_EST_WEIGHT_SHIFT;
+	if (rampup_multiplier > 0) {
+		/* Avoid truncating to 0 and stalling decay when multiplier > diff */
+		last_ewma_diff = DIV_ROUND_UP(last_ewma_diff, rampup_multiplier);
+	}
 	ewma  -= last_ewma_diff;
 	ewma >>= UTIL_EST_WEIGHT_SHIFT;
 done:
@@ -6301,6 +6308,7 @@ static inline void util_perf_update(struct cfs_rq *cfs_rq,
 				    struct task_struct *p,
 				    bool running, bool unchanged)
 {
+	int rampup_multiplier = READ_ONCE(sysctl_sched_qos_default_rampup_multiplier);
 	unsigned int prev_perf = _task_perf_est(p);
 	struct sched_entity *se = &p->se;
 	unsigned int base, perf, rq_perf;
@@ -6312,17 +6320,19 @@ static inline void util_perf_update(struct cfs_rq *cfs_rq,
 	if (!running) {
 		unsigned int util = max(task_util(p), _task_util_est(p));
 
-		if (unchanged)
+		if (unchanged && rampup_multiplier > 0)
 			return;
 
 		perf = prev_perf;
 		/* Slowly decay like util_est */
-		if (perf <= util || perf - util < UTIL_EST_MARGIN) {
+		if (rampup_multiplier <= 0 || perf <= util || perf - util < UTIL_EST_MARGIN) {
 			perf = 0;
 		} else {
 			unsigned int diff = perf - task_util(p);
 
 			perf <<= UTIL_EST_WEIGHT_SHIFT;
+			/* Avoid truncating to 0 and stalling decay when multiplier > diff */
+			diff = DIV_ROUND_UP(diff, rampup_multiplier);
 			perf  -= diff;
 			perf >>= UTIL_EST_WEIGHT_SHIFT;
 			if (perf <= util || perf - util < UTIL_EST_MARGIN)
@@ -6344,13 +6354,19 @@ static inline void util_perf_update(struct cfs_rq *cfs_rq,
 		return;
 	}
 
+	if (rampup_multiplier <= 0) {
+		se->delta_exec = 0;
+		perf = 0;
+		goto update;
+	}
+
 	if (task_util(p) <= task_util_dequeued(p) ||
 	    task_util(p) - task_util_dequeued(p) <= UTIL_EST_MARGIN)
 		return;
 
 	delta = se->delta_exec / 1024; /* PELT 1ms = 1024us */
 	base = max(prev_perf, _task_util_est(p));
-	perf = approximate_util_avg(base, delta);
+	perf = approximate_util_avg(base, delta * rampup_multiplier);
 
 	/*
 	 * Keep accumulating delta_exec if it is too small to cause
@@ -6359,6 +6375,7 @@ static inline void util_perf_update(struct cfs_rq *cfs_rq,
 	if (perf != base || base >= SCHED_CAPACITY_SCALE)
 		se->delta_exec = 0;
 
+update:
 	/* Update root cfs_rq perf_est */
 	if (perf != prev_perf) {
 		WRITE_ONCE(se->avg.perf_est, perf);
