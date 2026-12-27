@@ -208,6 +208,8 @@ int ieee80211_ocb_join(struct ieee80211_sub_if_data *sdata,
 	if (err)
 		return err;
 
+	ieee80211_check_rate_mask(&sdata->deflink);
+
 	ieee80211_bss_info_change_notify(sdata, changed);
 
 	ifocb->joined = true;

@@ -296,6 +296,7 @@ void ieee80211_check_rate_mask(struct ieee80211_link_data *link)
 	struct ieee80211_local *local = sdata->local;
 	struct ieee80211_supported_band *sband;
 	u32 user_mask, basic_rates = link->conf->basic_rates;
+	u32 all_rates, req_rates;
 	enum nl80211_band band;
 
 	if (WARN_ON(!link->conf->chanreq.oper.chan))
@@ -307,19 +308,22 @@ void ieee80211_check_rate_mask(struct ieee80211_link_data *link)
 		return;
 	}
 
-	if (WARN_ON_ONCE(!basic_rates))
+	sband = local->hw.wiphy->bands[band];
+	if (WARN_ON_ONCE(!sband || !sband->n_bitrates))
 		return;
 
+	all_rates = (1 << sband->n_bitrates) - 1;
+	req_rates = basic_rates ?: all_rates;
 	user_mask = sdata->rc_rateidx_mask[band];
-	sband = local->hw.wiphy->bands[band];
 
-	if (user_mask & basic_rates)
+	if (user_mask & req_rates)
 		return;
 
 	sdata_dbg(sdata,
-		  "no overlap between basic rates (0x%x) and user mask (0x%x on band %d) - clearing the latter",
-		  basic_rates, user_mask, band);
-	sdata->rc_rateidx_mask[band] = (1 << sband->n_bitrates) - 1;
+		  "no overlap between %s rates (0x%x) and user mask (0x%x on band %d) - clearing the latter",
+		  basic_rates ? "basic" : "supported",
+		  req_rates, user_mask, band);
+	sdata->rc_rateidx_mask[band] = all_rates;
 }
 
 static bool rc_no_data_or_no_ack_use_min(struct ieee80211_tx_rate_control *txrc)

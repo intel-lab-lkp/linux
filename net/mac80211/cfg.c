@@ -2037,6 +2037,8 @@ static int ieee80211_start_ap(struct wiphy *wiphy, struct net_device *dev,
 			goto error;
 	}
 
+	ieee80211_check_rate_mask(link);
+
 	err = drv_start_ap(sdata->local, sdata, link_conf);
 	if (err) {
 		ap_tmpl_replace(link, link->u.ap.beacon, NULL);
@@ -3647,6 +3649,8 @@ static int ieee80211_join_mesh(struct wiphy *wiphy, struct net_device *dev,
 					 IEEE80211_CHANCTX_SHARED);
 	if (err)
 		return err;
+
+	ieee80211_check_rate_mask(&sdata->deflink);
 
 	err = ieee80211_start_mesh(sdata);
 	if (err)
