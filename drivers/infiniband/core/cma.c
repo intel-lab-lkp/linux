@@ -1904,6 +1904,9 @@ cma_ib_id_from_event(struct ib_cm_id *cm_id,
 				rdma_ps_from_service_id(req->service_id),
 				cma_port_from_service_id(req->service_id));
 	id_priv = cma_find_listener(bind_list, cm_id, ib_event, req, *net_dev);
+	/* The IB CM ID does not keep this rdma_cm_id alive */
+	if (!IS_ERR(id_priv))
+		cma_id_get(id_priv);
 err:
 	rcu_read_unlock();
 	mutex_unlock(&lock);
@@ -2419,7 +2422,7 @@ static int cma_ib_req_handler(struct ib_cm_id *cm_id,
 	trace_cm_req_handler(listen_id, ib_event->event);
 	if (!cma_ib_check_req_qp_type(&listen_id->id, ib_event)) {
 		ret = -EINVAL;
-		goto net_dev_put;
+		goto put_listen_id;
 	}
 
 	mutex_lock(&listen_id->handler_mutex);
@@ -2461,6 +2464,8 @@ static int cma_ib_req_handler(struct ib_cm_id *cm_id,
 		/* Destroy the CM ID by returning a non-zero value. */
 		conn_id->cm_id.ib = NULL;
 		mutex_unlock(&listen_id->handler_mutex);
+		/* Destroying conn_id can wait, so do not hold listen_id here */
+		cma_id_put(listen_id);
 		destroy_id_handler_unlock(conn_id);
 		goto net_dev_put;
 	}
@@ -2474,6 +2479,9 @@ static int cma_ib_req_handler(struct ib_cm_id *cm_id,
 
 err_unlock:
 	mutex_unlock(&listen_id->handler_mutex);
+
+put_listen_id:
+	cma_id_put(listen_id);
 
 net_dev_put:
 	dev_put(net_dev);
