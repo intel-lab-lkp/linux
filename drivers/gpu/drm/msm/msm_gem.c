@@ -53,8 +53,11 @@ static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
 static void put_iova_spaces(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 			    bool close, const char *reason);
 
+static struct drm_gpuvm *msm_gem_shared_gpu_vm(struct msm_drm_private *priv);
+
 static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 {
+	struct msm_drm_private *priv = obj->dev->dev_private;
 	struct msm_context *ctx = file->driver_priv;
 	struct drm_exec exec;
 
@@ -75,6 +78,10 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	 * is closed (see msm_gem_vm_close())
 	 */
 	if (msm_context_is_vmbind(ctx))
+		return;
+
+	/* The shared VM is torn down by the last msm_gem_vma_put() instead */
+	if (msm_gem_shared_gpu_vm(priv) == ctx->vm)
 		return;
 
 	/*
@@ -98,12 +105,40 @@ void msm_gem_vma_get(struct drm_gem_object *obj)
 	atomic_inc(&to_msm_bo(obj)->vma_ref);
 }
 
+/*
+ * Without per-process address spaces (a2xx..a5xx) all contexts use gpu->vm, and
+ * userspace of any of them may have cached the iova of a shared buffer.  So one
+ * context closing its handle must not unmap the buffer for the others.
+ */
+static struct drm_gpuvm *msm_gem_shared_gpu_vm(struct msm_drm_private *priv)
+{
+	struct msm_gpu *gpu = priv->gpu;
+
+	if (!gpu || gpu->funcs->create_private_vm)
+		return NULL;
+
+	return gpu->vm;
+}
+
 void msm_gem_vma_put(struct drm_gem_object *obj)
 {
 	struct msm_drm_private *priv = obj->dev->dev_private;
+	struct drm_gpuvm *vm;
 
 	if (atomic_dec_return(&to_msm_bo(obj)->vma_ref))
 		return;
+
+	vm = msm_gem_shared_gpu_vm(priv);
+	if (vm) {
+		struct drm_exec exec;
+
+		dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
+				      MAX_SCHEDULE_TIMEOUT);
+
+		msm_gem_lock_vm_and_obj(&exec, obj, vm);
+		put_iova_spaces(obj, vm, true, "vma_put");
+		drm_exec_fini(&exec);     /* drop locks */
+	}
 
 	if (!priv->kms)
 		return;
