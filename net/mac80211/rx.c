@@ -3261,6 +3261,8 @@ ieee80211_rx_h_data(struct ieee80211_rx_data *rx)
 	__le16 fc = hdr->frame_control;
 	ieee80211_rx_result res;
 	bool port_control;
+	struct ieee80211_sub_if_data *orig_sdata = sdata;
+	bool restore_sdata = false;
 
 	if (unlikely(!ieee80211_is_data(hdr->frame_control)))
 		return RX_CONTINUE;
@@ -3314,6 +3316,7 @@ ieee80211_rx_h_data(struct ieee80211_rx_data *rx)
 				     u.ap);
 		dev = sdata->dev;
 		rx->sdata = sdata;
+		restore_sdata = true;
 	}
 
 	rx->skb->dev = dev;
@@ -3328,6 +3331,8 @@ ieee80211_rx_h_data(struct ieee80211_rx_data *rx)
 			  msecs_to_jiffies(local->hw.conf.dynamic_ps_timeout));
 
 	ieee80211_deliver_skb(rx);
+	if (restore_sdata)
+		rx->sdata = orig_sdata;
 
 	return RX_QUEUED;
 }
