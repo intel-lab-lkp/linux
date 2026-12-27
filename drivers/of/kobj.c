@@ -170,7 +170,6 @@ void __of_detach_node_sysfs(struct device_node *np)
 		for_each_property_of_node(np, pp)
 			__of_sysfs_remove_bin_file(np, pp);
 		kobject_del(&np->kobj);
+		of_node_put(np);
 	}
-
-	of_node_put(np);
 }
