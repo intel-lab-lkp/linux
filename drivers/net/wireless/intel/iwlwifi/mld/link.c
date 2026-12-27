@@ -514,6 +514,7 @@ int iwl_mld_add_link(struct iwl_mld *mld,
 	struct iwl_mld_vif *mld_vif = iwl_mld_vif_from_mac80211(bss_conf->vif);
 	struct iwl_mld_link *link = iwl_mld_link_from_mac80211(bss_conf);
 	bool is_deflink = bss_conf == &bss_conf->vif->bss_conf;
+	bool allocated = false;
 	int ret;
 
 	if (!link) {
@@ -523,14 +524,18 @@ int iwl_mld_add_link(struct iwl_mld *mld,
 			link = kzalloc_obj(*link);
 			if (!link)
 				return -ENOMEM;
+			allocated = true;
 		}
 	} else {
 		WARN_ON(!mld->fw_status.in_hw_restart);
 	}
 
 	ret = iwl_mld_init_link(mld, bss_conf, link);
-	if (ret)
-		goto free;
+	if (ret) {
+		if (allocated)
+			kfree(link);
+		return ret;
+	}
 
 	rcu_assign_pointer(mld_vif->link[bss_conf->link_id], link);
 
@@ -538,15 +543,12 @@ int iwl_mld_add_link(struct iwl_mld *mld,
 	if (ret) {
 		RCU_INIT_POINTER(mld->fw_id_to_bss_conf[link->fw_id], NULL);
 		RCU_INIT_POINTER(mld_vif->link[bss_conf->link_id], NULL);
-		goto free;
+		if (!is_deflink)
+			kfree_rcu(link, rcu_head);
+		return ret;
 	}
 
-	return ret;
-
-free:
-	if (!is_deflink)
-		kfree(link);
-	return ret;
+	return 0;
 }
 
 /* Remove link from fw, unmap the bss_conf, and destroy the link structure */
