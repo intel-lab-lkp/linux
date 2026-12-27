@@ -1984,13 +1984,16 @@ static enum sctp_disposition sctp_sf_do_dupcook_a(
 		goto nomem_ev;
 
 	sctp_add_cmd_sf(commands, SCTP_CMD_EVENT_ULP, SCTP_ULPEVENT(ev));
-	if ((sctp_state(asoc, SHUTDOWN_PENDING) ||
-	     sctp_state(asoc, SHUTDOWN_SENT)) &&
-	    (sctp_sstate(asoc->base.sk, CLOSING) ||
-	     sock_flag(asoc->base.sk, SOCK_DEAD))) {
+	if (((sctp_state(asoc, SHUTDOWN_PENDING) ||
+	      sctp_state(asoc, SHUTDOWN_SENT)) &&
+	     (sctp_sstate(asoc->base.sk, CLOSING) ||
+	      sock_flag(asoc->base.sk, SOCK_DEAD))) ||
+	    (sctp_state(asoc, SHUTDOWN_RECEIVED) &&
+	     (asoc->base.sk->sk_shutdown & SEND_SHUTDOWN))) {
 		/* If the socket has been closed by user, don't
 		 * transition to ESTABLISHED. Instead trigger SHUTDOWN
-		 * bundled with COOKIE_ACK.
+		 * bundled with COOKIE_ACK. In SHUTDOWN_RECEIVED state,
+		 * CLOSING can be the peer's doing: check sk_shutdown.
 		 */
 		sctp_add_cmd_sf(commands, SCTP_CMD_REPLY, SCTP_CHUNK(repl));
 		return sctp_sf_do_9_2_start_shutdown(net, ep, asoc,
