@@ -62,6 +62,9 @@ properties:
           "#pse-cells":
             const: 0
 
+          "#trigger-source-cells":
+            const: 0
+
           pairset-names:
             $ref: /schemas/types.yaml#/definitions/string-array
             description:
