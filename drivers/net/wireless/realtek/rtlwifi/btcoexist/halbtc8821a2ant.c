@@ -2541,19 +2541,9 @@ static void btc8821a2ant_tdma_duration_adjust(struct btc_coexist *btcoexist,
 							true, 3);
 						coex_dm->ps_tdma_du_adj_type =
 							3;
-					} else if (coex_dm->cur_ps_tdma == 12) {
-						btc8821a2ant_ps_tdma(
-							btcoexist, NORMAL_EXEC,
-							true, 11);
-						coex_dm->ps_tdma_du_adj_type =
-							11;
-					} else if (coex_dm->cur_ps_tdma == 11) {
-						btc8821a2ant_ps_tdma(
-							btcoexist, NORMAL_EXEC,
-							true, 11);
-						coex_dm->ps_tdma_du_adj_type =
-							11;
-					} else if (coex_dm->cur_ps_tdma == 10) {
+					} else if (coex_dm->cur_ps_tdma == 12 ||
+						   coex_dm->cur_ps_tdma == 11 ||
+						   coex_dm->cur_ps_tdma == 10) {
 						btc8821a2ant_ps_tdma(
 							btcoexist, NORMAL_EXEC,
 							true, 11);
