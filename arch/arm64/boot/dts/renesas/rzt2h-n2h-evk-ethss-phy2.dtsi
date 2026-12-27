@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+#if defined(ETHSS_EVK_RZT2H)
+#define ETHSS_PHY2_IRQ		29
+#define ETHSS_PHY2_RESET	RZT2H_GPIO(17, 5)
+#elif defined(ETHSS_EVK_RZN2H)
+#define ETHSS_PHY2_IRQ		30
+#define ETHSS_PHY2_RESET	RZT2H_GPIO(3, 1)
+#else
+#error "Select an ETHSS EVK"
+#endif

@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * RZ/T2H EVK ETHSS mode 7: GMAC0, GMAC1 and GMAC2 use ETH0, ETH1
+ * and ETH2 respectively. ETH3 is unavailable.
+ * Apply to r9a09g077m44-rzt2h-evk-ethss-base.dtb.
+ *
+ * Setting                       | DIP switches           | Jumpers
+ * ------------------------------|------------------------|----------
+ * ETH0 MII I/O (3.3 V)          | -                      | CN37: 2-3
+ * ETH1 MII I/O (3.3 V)          | -                      | CN38: 2-3
+ * ETH1 CRS (P27_0)              | SW4[1,2]: ON/OFF       | -
+ * ETH1 COL (P27_1)              | SW4[3,4]: ON/OFF       | -
+ * PHY0/1 reset (P11_0)          | SW6[4,5]: OFF/ON       | -
+ * ETH2 RGMII data pins          | SW2[7]: ON             | -
+ * ETH2 RGMII I/O (1.8 V)        | -                      | CN39: 1-2
+ * ETH2 GMAC2 MDIO (P30_5/P30_6) | SW2[6]: OFF            | CN9: 2-3
+ * PHY2 reset (P17_5)            | SW6[1,2,3]: OFF/ON/OFF | -
+ *
+ * Keep the factory PHY interface straps: R191/R155 fitted, R23 not fitted.
+ *
+ * Copyright (C) 2026 Renesas Electronics Corp.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#define ETHSS_EVK_RZT2H
+#include "rzt2h-n2h-evk-ethss-mode7.dtsi"

@@ -188,6 +188,107 @@
 };
 
 &pinctrl {
+	gmac0_pins: gmac0-group {
+		irq-pins {
+			pinmux = <RZT2H_PORT_PINMUX(22, 0, 0x0)>; /* IRQ11 */
+			drive-strength-microamp = <5000>;
+			slew-rate = <0>;
+			input-schmitt-disable;
+		};
+
+		refclk-pins {
+			pinmux = <RZT2H_PORT_PINMUX(21, 7, 0x2)>; /* ETH0_REFCLK */
+			drive-strength-microamp = <5000>;
+			slew-rate = <1>;
+		};
+
+		rx-pins {
+			pinmux = <RZT2H_PORT_PINMUX(20, 6, 0xf)>, /* ETH0_RXCLK */
+				 <RZT2H_PORT_PINMUX(20, 7, 0xf)>, /* ETH0_RXD0 */
+				 <RZT2H_PORT_PINMUX(21, 0, 0xf)>, /* ETH0_RXD1 */
+				 <RZT2H_PORT_PINMUX(21, 1, 0xf)>, /* ETH0_RXD2 */
+				 <RZT2H_PORT_PINMUX(21, 2, 0xf)>, /* ETH0_RXD3 */
+				 <RZT2H_PORT_PINMUX(21, 3, 0xf)>, /* ETH0_RXDV */
+				 <RZT2H_PORT_PINMUX(22, 2, 0xf)>, /* ETH0_RXER */
+				 <RZT2H_PORT_PINMUX(22, 3, 0xf)>, /* ETH0_CRS */
+				 <RZT2H_PORT_PINMUX(22, 4, 0xf)>; /* ETH0_COL */
+			input-schmitt-disable;
+		};
+
+		txclk-pins {
+			pinmux = <RZT2H_PORT_PINMUX(20, 0, 0xf)>; /* ETH0_TXCLK */
+			drive-strength-microamp = <11800>;
+			slew-rate = <1>;
+			input-schmitt-disable;
+		};
+
+		txd-en-er-pins {
+			pinmux = <RZT2H_PORT_PINMUX(20, 1, 0xf)>, /* ETH0_TXD0 */
+				 <RZT2H_PORT_PINMUX(20, 2, 0xf)>, /* ETH0_TXD1 */
+				 <RZT2H_PORT_PINMUX(20, 3, 0xf)>, /* ETH0_TXD2 */
+				 <RZT2H_PORT_PINMUX(20, 4, 0xf)>, /* ETH0_TXD3 */
+				 <RZT2H_PORT_PINMUX(20, 5, 0xf)>, /* ETH0_TXEN */
+				 <RZT2H_PORT_PINMUX(22, 1, 0xf)>; /* ETH0_TXER */
+			drive-strength-microamp = <5000>;
+			slew-rate = <1>;
+		};
+	};
+
+	/* GMAC0 uses function 0x10; ETHSW uses function 0x11 on these pads. */
+	gmac0_mdio_pins: gmac0-mdio-pins {
+		pinmux = <RZT2H_PORT_PINMUX(21, 4, 0x10)>, /* GMAC0_MDC */
+			 <RZT2H_PORT_PINMUX(21, 5, 0x10)>; /* GMAC0_MDIO */
+		drive-strength-microamp = <5000>;
+		slew-rate = <0>;
+		input-schmitt-disable;
+	};
+
+	gmac1_eth1_pins: gmac1-eth1-group {
+		irq-pins {
+			pinmux = <RZT2H_PORT_PINMUX(26, 5, 0x0)>; /* IRQ12 */
+			drive-strength-microamp = <5000>;
+			slew-rate = <0>;
+			input-schmitt-disable;
+		};
+
+		refclk-pins {
+			pinmux = <RZT2H_PORT_PINMUX(26, 4, 0x2)>; /* ETH1_REFCLK */
+			drive-strength-microamp = <5000>;
+			slew-rate = <1>;
+		};
+
+		rx-pins {
+			pinmux = <RZT2H_PORT_PINMUX(25, 3, 0xf)>, /* ETH1_RXCLK */
+				 <RZT2H_PORT_PINMUX(25, 4, 0xf)>, /* ETH1_RXD0 */
+				 <RZT2H_PORT_PINMUX(25, 5, 0xf)>, /* ETH1_RXD1 */
+				 <RZT2H_PORT_PINMUX(25, 6, 0xf)>, /* ETH1_RXD2 */
+				 <RZT2H_PORT_PINMUX(25, 7, 0xf)>, /* ETH1_RXD3 */
+				 <RZT2H_PORT_PINMUX(26, 0, 0xf)>, /* ETH1_RXDV */
+				 <RZT2H_PORT_PINMUX(26, 7, 0xf)>, /* ETH1_RXER */
+				 <RZT2H_PORT_PINMUX(27, 0, 0xf)>, /* ETH1_CRS */
+				 <RZT2H_PORT_PINMUX(27, 1, 0xf)>; /* ETH1_COL */
+			input-schmitt-disable;
+		};
+
+		txclk-pins {
+			pinmux = <RZT2H_PORT_PINMUX(24, 5, 0xf)>; /* ETH1_TXCLK */
+			drive-strength-microamp = <11800>;
+			slew-rate = <1>;
+			input-schmitt-disable;
+		};
+
+		txd-en-er-pins {
+			pinmux = <RZT2H_PORT_PINMUX(24, 6, 0xf)>, /* ETH1_TXD0 */
+				 <RZT2H_PORT_PINMUX(24, 7, 0xf)>, /* ETH1_TXD1 */
+				 <RZT2H_PORT_PINMUX(25, 0, 0xf)>, /* ETH1_TXD2 */
+				 <RZT2H_PORT_PINMUX(25, 1, 0xf)>, /* ETH1_TXD3 */
+				 <RZT2H_PORT_PINMUX(25, 2, 0xf)>, /* ETH1_TXEN */
+				 <RZT2H_PORT_PINMUX(26, 6, 0xf)>; /* ETH1_TXER */
+			drive-strength-microamp = <5000>;
+			slew-rate = <1>;
+		};
+	};
+
 	/*
 	 * GMAC1 Pin Configuration:
 	 * ------------------------
