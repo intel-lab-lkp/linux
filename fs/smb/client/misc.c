@@ -994,7 +994,7 @@ int match_target_ip(struct TCP_Server_Info *server,
 
 	*result = false;
 
-	rc = dns_resolve_name(server->dns_dom, host, hostlen,
+	rc = dns_resolve_name(cifs_net_ns(server), server->dns_dom, host, hostlen,
 			      (struct sockaddr *)&ss);
 	if (rc < 0)
 		return rc;

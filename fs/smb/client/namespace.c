@@ -226,6 +226,15 @@ static struct vfsmount *cifs_do_automount(struct path *path)
 	if (IS_ERR(fc))
 		return ERR_CAST(fc);
 
+	/*
+	 * Connect from the network namespace of the parent mount, not from that
+	 * of the task that happens to walk into the mountpoint.
+	 */
+	if (fc->net_ns != cifs_net_ns(ses->server)) {
+		put_net(fc->net_ns);
+		fc->net_ns = get_net(cifs_net_ns(ses->server));
+	}
+
 	ctx = smb3_fc2context(fc);
 
 	page = alloc_dentry_path();

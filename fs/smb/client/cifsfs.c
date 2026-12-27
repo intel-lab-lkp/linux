@@ -1124,6 +1124,8 @@ cifs_smb3_do_mount(struct fs_context *fc, struct smb3_fs_context *old_ctx)
 		goto out;
 	}
 
+	cifs_sb->ctx->net = fc->net_ns;
+
 	rc = cifs_setup_cifs_sb(cifs_sb);
 	if (rc) {
 		root = ERR_PTR(rc);
@@ -1159,6 +1161,7 @@ cifs_smb3_do_mount(struct fs_context *fc, struct smb3_fs_context *old_ctx)
 	fc->s_fs_info = cifs_sb;
 	fc->sget_key = &mnt_data;
 	sb = sget_fc(fc, cifs_match_super, set_anon_super_fc);
+	cifs_sb->ctx->net = NULL;
 	fc->sget_key = NULL;
 	fc->s_fs_info = NULL;
 	fc->sb_flags = saved_sb_flags;

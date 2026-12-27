@@ -1143,7 +1143,7 @@ static bool target_share_equal(struct cifs_tcon *tcon, const char *s1)
 	 * Resolve share's hostname and check if server address matches.  Otherwise just ignore it
 	 * as we could not have upcall to resolve hostname or failed to convert ip address.
 	 */
-	rc = dns_resolve_unc(server->dns_dom, s1, (struct sockaddr *)&ss);
+	rc = dns_resolve_unc(cifs_net_ns(server), server->dns_dom, s1, (struct sockaddr *)&ss);
 	if (rc < 0)
 		return true;
 

@@ -89,7 +89,7 @@ static int reconn_set_ipaddr_from_hostname(struct TCP_Server_Info *server)
 	ss = server->dstaddr;
 	spin_unlock(&server->srv_lock);
 
-	rc = dns_resolve_name(server->dns_dom, server->hostname,
+	rc = dns_resolve_name(cifs_net_ns(server), server->dns_dom, server->hostname,
 			      strlen(server->hostname),
 			      (struct sockaddr *)&ss);
 	if (!rc) {
@@ -1671,7 +1671,7 @@ static int match_server(struct TCP_Server_Info *server,
 	} else if ((server->vals != ctx->vals) || (server->ops != ctx->ops))
 		return 0;
 
-	if (!net_eq(cifs_net_ns(server), current->nsproxy->net_ns))
+	if (!net_eq(cifs_net_ns(server), ctx->net))
 		return 0;
 
 	if (!cifs_match_ipaddr((struct sockaddr *)&ctx->srcaddr,
@@ -1822,7 +1822,7 @@ cifs_get_tcp_session(struct smb3_fs_context *ctx,
 	tcp_ses->vals = ctx->vals;
 	cifs_set_net_ns(tcp_ses, get_net(primary_server ?
 					 cifs_net_ns(primary_server) :
-					 current->nsproxy->net_ns));
+					 ctx->net));
 
 	tcp_ses->sign = ctx->sign;
 	tcp_ses->conn_id = atomic_inc_return(&tcpSesNextId);

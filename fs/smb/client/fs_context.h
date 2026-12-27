@@ -332,6 +332,7 @@ struct smb3_fs_context {
 	int unicode;
 	char *leaf_fullpath;
 	struct cifs_ses *dfs_root_ses;
+	struct net *net; /* borrowed from fc->net_ns, set during cifs_smb3_do_mount() only */
 	bool dfs_automount:1; /* set for dfs automount only */
 	enum cifs_reparse_type reparse_type;
 	enum cifs_symlink_type symlink_type;

@@ -20,12 +20,12 @@
 #include "cifsproto.h"
 #include "cifs_debug.h"
 
-static int resolve_name(const char *name, size_t namelen, struct sockaddr *addr)
+static int resolve_name(struct net *net, const char *name, size_t namelen, struct sockaddr *addr)
 {
 	char *ip;
 	int rc;
 
-	rc = dns_query(current->nsproxy->net_ns, NULL, name,
+	rc = dns_query(net, NULL, name,
 		       namelen, NULL, &ip, NULL, false);
 	if (rc < 0) {
 		cifs_dbg(FYI, "%s: unable to resolve: %*.*s\n",
@@ -49,6 +49,7 @@ static int resolve_name(const char *name, size_t namelen, struct sockaddr *addr)
 
 /**
  * dns_resolve_name - Perform an upcall to resolve hostname to an ip address.
+ * @net: Network namespace to look the name up in
  * @dom: DNS domain name (or NULL)
  * @name: Name to look up
  * @namelen: Length of name
@@ -56,7 +57,7 @@ static int resolve_name(const char *name, size_t namelen, struct sockaddr *addr)
  *
  * Returns zero on success, -ve code otherwise.
  */
-int dns_resolve_name(const char *dom, const char *name,
+int dns_resolve_name(struct net *net, const char *dom, const char *name,
 		     size_t namelen, struct sockaddr *ip_addr)
 {
 	size_t len;
@@ -87,10 +88,10 @@ int dns_resolve_name(const char *dom, const char *name,
 			return -ENOMEM;
 
 		scnprintf(s, len, "%.*s.%s", (int)namelen, name, dom);
-		rc = resolve_name(s, len - 1, ip_addr);
+		rc = resolve_name(net, s, len - 1, ip_addr);
 		kfree(s);
 		if (!rc)
 			return 0;
 	}
-	return resolve_name(name, namelen, ip_addr);
+	return resolve_name(net, name, namelen, ip_addr);
 }
