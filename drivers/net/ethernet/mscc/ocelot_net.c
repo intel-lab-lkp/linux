@@ -1339,14 +1339,12 @@ static int ocelot_switchdev_unsync(struct ocelot *ocelot, int port)
 	int err;
 
 	err = ocelot_port_vlan_filtering(ocelot, port, false, NULL);
-	if (err)
-		return err;
 
 	ocelot_clear_brport_flags(ocelot, port);
 
 	ocelot_bridge_stp_state_set(ocelot, port, BR_STATE_FORWARDING);
 
-	return 0;
+	return err;
 }
 
 static int ocelot_bridge_num_get(struct ocelot *ocelot,
@@ -1441,7 +1439,8 @@ static int ocelot_netdevice_bridge_leave(struct net_device *dev,
 
 	err = ocelot_switchdev_unsync(ocelot, port);
 	if (err)
-		return err;
+		netdev_err(dev, "Failed to disable VLAN filtering: %pe\n",
+			   ERR_PTR(err));
 
 	ocelot_port_bridge_leave(ocelot, port, bridge);
 	ocelot_bridge_num_put(ocelot, bridge, bridge_num);
