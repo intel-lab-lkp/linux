@@ -1137,14 +1137,15 @@ iwl_dump_ini_mon_smem_get_size(struct iwl_fw_runtime *fwrt,
 			       struct iwl_dump_ini_region_data *reg_data)
 {
 	struct iwl_fw_ini_region_tlv *reg = (void *)reg_data->reg_tlv->data;
-	u32 size;
+	u32 size = le32_to_cpu(reg->internal_buffer.size);
 
-	size = le32_to_cpu(reg->internal_buffer.size);
-	if (!size)
-		return 0;
-
-	size += sizeof(struct iwl_fw_ini_monitor_dump) +
-		sizeof(struct iwl_fw_ini_error_dump_range);
+	if (size) {
+		if (check_add_overflow(size,
+				       (u32)(sizeof(struct iwl_fw_ini_monitor_dump) +
+					     sizeof(struct iwl_fw_ini_error_dump_range)),
+				       &size))
+			return 0;
+	}
 
 	return size;
 }
@@ -1220,9 +1221,13 @@ iwl_dump_ini_err_table_get_size(struct iwl_fw_runtime *fwrt,
 	struct iwl_fw_ini_region_tlv *reg = (void *)reg_data->reg_tlv->data;
 	u32 size = le32_to_cpu(reg->err_table.size);
 
-	if (size)
-		size += sizeof(struct iwl_fw_ini_err_table_dump) +
-			sizeof(struct iwl_fw_ini_error_dump_range);
+	if (size) {
+		if (check_add_overflow(size,
+				       (u32)(sizeof(struct iwl_fw_ini_err_table_dump) +
+					     sizeof(struct iwl_fw_ini_error_dump_range)),
+				       &size))
+			return 0;
+	}
 
 	return size;
 }
@@ -1234,9 +1239,13 @@ iwl_dump_ini_special_mem_get_size(struct iwl_fw_runtime *fwrt,
 	struct iwl_fw_ini_region_tlv *reg = (void *)reg_data->reg_tlv->data;
 	u32 size = le32_to_cpu(reg->special_mem.size);
 
-	if (size)
-		size += sizeof(struct iwl_fw_ini_special_device_memory) +
-			sizeof(struct iwl_fw_ini_error_dump_range);
+	if (size) {
+		if (check_add_overflow(size,
+				       (u32)(sizeof(struct iwl_fw_ini_special_device_memory) +
+					     sizeof(struct iwl_fw_ini_error_dump_range)),
+				       &size))
+			return 0;
+	}
 
 	return size;
 }
@@ -1327,7 +1336,8 @@ static void iwl_dump_ini_mem_prep(struct iwl_fw_runtime *fwrt,
 	struct iwl_fw_ini_error_dump_header *header;
 	u32 type = reg->type;
 	u32 id = le32_get_bits(reg->id, IWL_FW_INI_REGION_ID_MASK);
-	u32 num_of_ranges, size;
+	u32 num_of_ranges, size, entry_size;
+	size_t alloc_size;
 	u32 dump_policy = IWL_FW_INI_DUMP_VERBOSE;
 	u32 dp;
 
@@ -1373,11 +1383,22 @@ static void iwl_dump_ini_mem_prep(struct iwl_fw_runtime *fwrt,
 		return;
 	}
 
-	entry = vzalloc(sizeof(*entry) + sizeof(*tlv) + size);
+	if (check_add_overflow(size, (u32)sizeof(*tlv), &entry_size)) {
+		IWL_DEBUG_FW(fwrt, "WRT: size overflow\n");
+		return;
+	}
+
+	alloc_size = size_add(sizeof(*entry), entry_size);
+	if (alloc_size == SIZE_MAX) {
+		IWL_DEBUG_FW(fwrt, "WRT: allocation size overflow\n");
+		return;
+	}
+
+	entry = vzalloc(alloc_size);
 	if (!entry)
 		return;
 
-	entry->size = sizeof(*tlv) + size;
+	entry->size = entry_size;
 	entry->reg_data = *reg_data;
 	entry->region_dump_policy = dp;
 
