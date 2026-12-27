@@ -2899,6 +2899,7 @@ int scrub_enumerate_chunks(struct scrub_ctx *sctx,
 			ret = finish_extent_writes_for_zoned(root, cache);
 			if (ret) {
 				btrfs_dec_block_group_ro(cache);
+				btrfs_unfreeze_block_group(cache);
 				scrub_pause_off(fs_info);
 				btrfs_put_block_group(cache);
 				break;
