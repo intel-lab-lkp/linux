@@ -205,7 +205,13 @@ static int __init mem_sleep_default_setup(char *str)
 		if (mem_sleep_labels[state] &&
 		    !strcmp(str, mem_sleep_labels[state])) {
 			mem_sleep_default = state;
-			mem_sleep_current = state;
+			/*
+			 * If the platform has not registered its suspend_ops
+			 * yet, suspend_set_ops() selects the state later, if
+			 * it is supported.
+			 */
+			if (state == PM_SUSPEND_TO_IDLE || valid_state(state))
+				mem_sleep_current = state;
 			break;
 		}
 
