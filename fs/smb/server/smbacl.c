@@ -1144,9 +1144,9 @@ static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
 					      bool authenticated,
 					      unsigned int want);
 
-int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
-			__le32 *pdaccess, __le32 raw_daccess, int uid,
-			bool authenticated, bool strict)
+static int __smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
+				 __le32 *pdaccess, __le32 raw_daccess, int uid,
+				 bool authenticated, bool strict)
 {
 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
 	struct ksmbd_sd *sd = NULL;
@@ -1160,7 +1160,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 	unsigned int access_bits = 0, denied = 0, grp_granted = 0;
 	unsigned int grp_allowed = 0, grp_denied = 0, bits;
 	const struct ksmbd_ace *others_ace = NULL;
-	bool or_ace = false, obj_deny = false, au_ace = false, member, counted;
+	bool obj_deny = false, au_ace = false, member, counted;
 	bool grp_ace = false;
 	struct posix_acl_entry *pa_entry;
 	unsigned int sid_type = SIDOWNER;
@@ -1168,22 +1168,22 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 	bool maximal = *pdaccess & FILE_MAXIMAL_ACCESS_LE;
 	/*
 	 * MAXIMUM_ALLOWED requests that are not strict match every session
-	 * against Authenticated Users and do not count ACEs for the
-	 * caller's groups. Strict ones match SIDs as explicit requests do.
+	 * against Authenticated Users. Strict ones match SIDs as explicit
+	 * requests do.
 	 */
 	bool open_max = maximal && !strict;
 	bool authusers = authenticated || open_max;
+	/* MAXIMUM_ALLOWED can include DELETE without requiring it. */
+	unsigned int parent_want = requested | (open_max ? DELETE : 0);
+	unsigned int dacl_only = strict ? 0 : (WRITE_DAC | DELETE);
+	unsigned int dacl_remaining = open_max ? dacl_only : 0;
+	unsigned int dacl_granted = 0;
 	vfsuid_t vfsuid;
 
 	ksmbd_debug(SMB, "check permission using windows acl\n");
 	rc = ksmbd_vfs_get_sd_xattr(conn, idmap, path->dentry, &sd);
-	if (rc) {
-		if (smb_no_stored_sd(rc))
-			rc = 0;
-		else if (rc != -ENOMEM)
-			rc = -EACCES;
+	if (rc)
 		goto err_out;
-	}
 
 	if (sd->dacl != KSMBD_ACL_PRESENT)
 		goto err_out;
@@ -1209,7 +1209,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 		if (!strict)
 			allowed |= smb_parent_derived_rights(conn, path, uid,
 							     authenticated,
-							     requested & ~allowed);
+							     parent_want & ~allowed);
 		if (maximal)
 			requested |= allowed;
 		if (!allowed || requested & ~allowed)
@@ -1220,12 +1220,11 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 	}
 
 	/*
-	 * Evaluate the DACL in order (MS-DTYP 2.5.3.2). access_bits collects
-	 * the result for the ACEs that apply to the caller, without its groups
-	 * for a MAXIMUM_ALLOWED request that is not strict. grp_granted
-	 * collects what ACEs for the caller's groups, or OWNER RIGHTS for the
-	 * owner, grant. It is used when the SID lookup and POSIX ACL fallback
-	 * below do not decide.
+	 * Evaluate the DACL in order (MS-DTYP 2.5.3.2). For non-strict
+	 * MAXIMUM_ALLOWED opens, access_bits skips groups. dacl_granted
+	 * counts them for DELETE and WRITE_DAC. The first matching ACE decides
+	 * each of those bits. grp_granted is used when neither the SID
+	 * lookup nor the POSIX ACL fallback decides.
 	 */
 	for (i = 0; i < sd->num_aces; i++) {
 		ace = &sd->aces[i];
@@ -1238,9 +1237,9 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 			continue;
 
 		if (smb_sid_is_owner_rights(ace->sid)) {
-			owner_rights = true;
-			if (!is_owner)
+			if (!is_owner || ace->flags & INHERIT_ONLY_ACE)
 				continue;
+			owner_rights = true;
 		}
 
 		member = smb_sid_in_group(ace->sid);
@@ -1262,10 +1261,11 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 		bits = ace->mask;
 		switch (ace->type) {
 		case ACCESS_ALLOWED_ACE_TYPE:
+			dacl_granted |= bits & dacl_remaining;
+			dacl_remaining &= ~bits;
 			grp_ace |= counted;
 			if (counted)
 				grp_allowed |= bits;
-			/* An open's MAXIMUM_ALLOWED takes no group grants */
 			if (open_max && member)
 				break;
 			if (counted)
@@ -1274,10 +1274,10 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 			break;
 		case ACCESS_DENIED_ACE_TYPE:
 		case ACCESS_DENIED_CALLBACK_ACE_TYPE:
+			dacl_remaining &= ~bits;
 			grp_ace |= counted;
 			if (counted)
 				grp_denied |= ~grp_allowed & bits;
-			/* nor group denials */
 			if (!(open_max && member))
 				denied |= ~access_bits & bits;
 			break;
@@ -1289,8 +1289,18 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 	if (maximal) {
 		if (is_owner && !owner_rights)
 			access_bits |= READ_CONTROL | WRITE_DAC |
-				FILE_READ_ATTRIBUTES | DELETE;
+				FILE_READ_ATTRIBUTES;
 		access_bits &= ~denied;
+		if (open_max) {
+			unsigned int ungranted = dacl_only & ~dacl_granted;
+			unsigned int extra = 0;
+
+			/* An object deny ACE may limit the group's grant. */
+			if (!obj_deny)
+				extra = dacl_granted & requested;
+			access_bits = (access_bits & ~ungranted) | extra;
+			grp_granted = (grp_granted & ~ungranted) | extra;
+		}
 		/* An object deny ACE could deny the parent's rights */
 		if (!open_max && obj_deny)
 			access_bits = 0;
@@ -1319,9 +1329,6 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 			found = 1;
 			break;
 		}
-		if (smb_sid_is_owner_rights(ace->sid) &&
-		    !(ace->flags & INHERIT_ONLY_ACE))
-			or_ace = true;
 		if (smb_sid_equal(&sid_everyone, ace->sid) ||
 		    (authusers &&
 		     smb_sid_equal(&sid_authusers, ace->sid)))
@@ -1357,20 +1364,21 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 				    (pa_entry->e_tag == ACL_USER ||
 				     in_group_p(make_kgid(&init_user_ns, id)))) {
 					mode_to_access_flags(pa_entry->e_perm,
-							     0777,
-							     &access_bits);
-					if (!access_bits)
-						access_bits =
-							SET_MINIMUM_RIGHTS;
+							     0777, &bits);
+					if (!bits)
+						bits = SET_MINIMUM_RIGHTS;
 					/*
 					 * Only ACEs for the caller's groups,
 					 * or OWNER RIGHTS for the owner, apply
 					 * here. The POSIX ACL entry does not
 					 * grant an explicitly requested right
 					 * that they deny first in DACL order.
+					 * POSIX mode alone grants neither
+					 * WRITE_DAC nor DELETE.
 					 */
-					access_bits &= ~(grp_denied &
-							 requested);
+					bits &= ~(grp_denied & requested);
+					access_bits &= dacl_only;
+					access_bits |= bits & ~dacl_only;
 					posix_acl_release(posix_acls);
 					goto check_access_bits;
 				}
@@ -1391,7 +1399,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 			 * change the DACL unless OWNER RIGHTS applies
 			 * (MS-DTYP 2.5.3.2).
 			 */
-			if (is_owner && !or_ace)
+			if (is_owner && !owner_rights)
 				allowed = READ_CONTROL | WRITE_DAC;
 			/*
 			 * Add what ACEs for the caller's groups, or OWNER
@@ -1404,7 +1412,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 			if (!strict)
 				allowed |= smb_parent_derived_rights(conn, path, uid,
 								     authenticated,
-								     requested & ~allowed);
+								     parent_want & ~allowed);
 			if (maximal)
 				requested |= allowed;
 			if (!allowed || requested & ~allowed) {
@@ -1424,7 +1432,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 			break;
 		case ACCESS_DENIED_ACE_TYPE:
 		case ACCESS_DENIED_CALLBACK_ACE_TYPE:
-			access_bits = ~ace->mask;
+			access_bits = ~(ace->mask | dacl_only);
 			break;
 		}
 	}
@@ -1433,8 +1441,14 @@ check_access_bits:
 	if (strict) {
 		access_bits &= granted;
 	} else {
-		access_bits |= FILE_READ_ATTRIBUTES | READ_CONTROL |
-			WRITE_DAC | DELETE;
+		access_bits |= FILE_READ_ATTRIBUTES | READ_CONTROL;
+		if (is_owner && !owner_rights)
+			access_bits |= WRITE_DAC;
+		access_bits |= smb_parent_derived_rights(conn, path, uid,
+							 authenticated,
+							 parent_want & ~access_bits);
+		if (maximal)
+			granted |= access_bits & dacl_only;
 	}
 
 	if (granted & ~access_bits) {
@@ -1449,15 +1463,29 @@ err_out:
 	kvfree(sd);
 	return rc;
 }
+
+int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
+			__le32 *pdaccess, __le32 raw_daccess, int uid,
+			bool authenticated, bool strict)
+{
+	int rc;
+
+	rc = __smb_check_perm_dacl(conn, path, pdaccess, raw_daccess, uid,
+				   authenticated, strict);
+	if (smb_no_stored_sd(rc))
+		return 0;
+	if (rc && rc != -ENOMEM)
+		return -EACCES;
+	return rc;
+}
 EXPORT_SYMBOL_IF_KUNIT(smb_check_perm_dacl);
 
 /*
  * Return the rights in @want that @path gets from its parent directory:
  * DELETE if the parent's DACL grants FILE_DELETE_CHILD, and
  * FILE_READ_ATTRIBUTES if it grants FILE_LIST_DIRECTORY
- * (MS-FSA 2.1.5.1.2.1). A parent with no DACL, or with one that ksmbd
- * cannot read, gives nothing. Callers pass only rights that the request
- * names.
+ * (MS-FSA 2.1.5.1.2.1). If the parent has no NT ACL xattr, check its
+ * POSIX permissions for DELETE. An unreadable DACL grants no rights.
  */
 static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
 					      const struct path *path, int uid,
@@ -1478,15 +1506,21 @@ static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
 
 	parent.dentry = dget_parent(path->dentry);
 	/* Strict, so the parent's own parent is not consulted */
-	rc = smb_check_perm_dacl(conn, &parent, &granted, 0, uid,
-				 authenticated, true);
+	rc = __smb_check_perm_dacl(conn, &parent, &granted, 0, uid,
+				   authenticated, true);
+	if (rc == -ENODATA && (want & DELETE)) {
+		struct inode *dir = d_inode(parent.dentry);
+
+		if (!IS_APPEND(dir) && !path_permission(&parent, MAY_WRITE | MAY_EXEC) &&
+		    !check_sticky(mnt_idmap(parent.mnt), dir, d_inode(path->dentry)))
+			rights |= DELETE;
+	} else if (!rc && granted != FILE_MAXIMAL_ACCESS_LE) {
+		if (granted & FILE_DELETE_CHILD_LE)
+			rights |= DELETE;
+		if (granted & FILE_LIST_DIRECTORY_LE)
+			rights |= FILE_READ_ATTRIBUTES;
+	}
 	dput(parent.dentry);
-	if (rc || granted == FILE_MAXIMAL_ACCESS_LE)
-		return 0;
-	if (granted & FILE_DELETE_CHILD_LE)
-		rights |= DELETE;
-	if (granted & FILE_LIST_DIRECTORY_LE)
-		rights |= FILE_READ_ATTRIBUTES;
 	return rights & want;
 }
 
