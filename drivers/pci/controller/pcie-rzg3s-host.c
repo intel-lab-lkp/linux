@@ -103,6 +103,7 @@
 
 #define RZG3S_PCI_PCSTAT1			0x408
 #define RZG3S_PCI_PCSTAT1_LTSSM_STATE		GENMASK(14, 10)
+#define RZG3S_PCI_PCSTAT1_VC0_NEG_PENDING	BIT(1)
 #define RZG3S_PCI_PCSTAT1_DL_DOWN_STS		BIT(0)
 
 #define RZG3S_PCI_PCCTRL2			0x410
@@ -1517,9 +1518,15 @@ rzg3s_pcie_host_init(struct rzg3s_pcie_host *host,
 	if (ret)
 		goto teardown_irqdomain;
 
-	/* Wait for link up */
+	/*
+	 * According to the RZ/G3S HW manual (Rev.1.10, section 34.3.1.35 PCIe
+	 * Core Status 1 Registers) no transaction must be initiated from the
+	 * AXI side until the RZG3S_PCI_PCSTAT1_VC0_NEG_PENDING and
+	 * RZG3S_PCI_PCSTAT1_DL_DOWN_STS bits are cleared.
+	 */
 	ret = readl_poll_timeout(host->axi + RZG3S_PCI_PCSTAT1, val,
-				 !(val & RZG3S_PCI_PCSTAT1_DL_DOWN_STS),
+				 !(val & (RZG3S_PCI_PCSTAT1_DL_DOWN_STS |
+					  RZG3S_PCI_PCSTAT1_VC0_NEG_PENDING)),
 				 PCIE_LINK_WAIT_SLEEP_MS * MILLI,
 				 PCIE_LINK_WAIT_SLEEP_MS * MILLI *
 				 PCIE_LINK_WAIT_MAX_RETRIES);
