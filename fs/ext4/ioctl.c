@@ -1377,6 +1377,48 @@ static void ext4_sb_setparams(struct ext4_sb_info *sbi,
 	if (params->set_flags & EXT4_TUNE_FL_MOUNT_OPTS)
 		strscpy_pad(es->s_mount_opts, params->mount_opts);
 	if (params->set_flags & EXT4_TUNE_FL_EDIT_FEATURES) {
+		if (params->set_feature_compat_mask &
+		    EXT4_FEATURE_COMPAT_DIR_INDEX) {
+			uuid_t uu;
+			int i;
+
+			memcpy(&uu, sbi->s_hash_seed, UUID_SIZE);
+			if (uuid_is_null(&uu))
+				generate_random_uuid((char *)&sbi->s_hash_seed);
+			if (params->set_flags & EXT4_TUNE_FL_DEF_HASH_ALG)
+				sbi->s_def_hash_version = params->def_hash_alg;
+			else if (!sbi->s_def_hash_version)
+				sbi->s_def_hash_version = DX_HASH_HALF_MD4;
+
+			if (le32_to_cpu(es->s_flags) & EXT2_FLAGS_UNSIGNED_HASH) {
+				sbi->s_hash_unsigned = 3;
+			} else if (le32_to_cpu(es->s_flags) &
+				   EXT2_FLAGS_SIGNED_HASH) {
+				sbi->s_hash_unsigned = 0;
+			} else {
+#ifdef __CHAR_UNSIGNED__
+				es->s_flags |= cpu_to_le32(EXT2_FLAGS_UNSIGNED_HASH);
+				sbi->s_hash_unsigned = 3;
+#else
+				es->s_flags |= cpu_to_le32(EXT2_FLAGS_SIGNED_HASH);
+				sbi->s_hash_unsigned = 0;
+#endif
+			}
+			for (i = 0; i < 4; i++)
+				es->s_hash_seed[i] = cpu_to_le32(sbi->s_hash_seed[i]);
+			es->s_def_hash_version = sbi->s_def_hash_version;
+		}
+		if (params->set_feature_incompat_mask &
+		    EXT4_FEATURE_INCOMPAT_EA_INODE) {
+			u32 metadata_csum = le32_to_cpu(es->s_feature_ro_compat) &
+					    EXT4_FEATURE_RO_COMPAT_METADATA_CSUM;
+			u32 csum_seed = le32_to_cpu(es->s_feature_incompat) &
+					EXT4_FEATURE_INCOMPAT_CSUM_SEED;
+
+			if (!metadata_csum && !csum_seed)
+				sbi->s_csum_seed = ext4_chksum(~0, es->s_uuid,
+							       sizeof(es->s_uuid));
+		}
 		es->s_feature_compat |=
 			cpu_to_le32(params->set_feature_compat_mask);
 		es->s_feature_incompat |=
@@ -1389,9 +1431,6 @@ static void ext4_sb_setparams(struct ext4_sb_info *sbi,
 			~cpu_to_le32(params->clear_feature_incompat_mask);
 		es->s_feature_ro_compat &=
 			~cpu_to_le32(params->clear_feature_ro_compat_mask);
-		if (params->set_feature_compat_mask &
-		    EXT4_FEATURE_COMPAT_DIR_INDEX)
-			es->s_def_hash_version = sbi->s_def_hash_version;
 		if (params->set_feature_incompat_mask &
 		    EXT4_FEATURE_INCOMPAT_CSUM_SEED)
 			es->s_checksum_seed = cpu_to_le32(sbi->s_csum_seed);
@@ -1491,28 +1530,10 @@ static int ext4_validate_tune_sb_params(struct super_block *sb,
 					EXT4_TUNE_FL_ENCODING_FLAGS;
 			}
 		}
-		if (params->set_feature_compat_mask &
-		    EXT4_FEATURE_COMPAT_DIR_INDEX) {
-			uuid_t uu;
-
-			memcpy(&uu, sbi->s_hash_seed, UUID_SIZE);
-			if (uuid_is_null(&uu))
-				generate_random_uuid((char *)&sbi->s_hash_seed);
-			if (params->set_flags & EXT4_TUNE_FL_DEF_HASH_ALG)
-				sbi->s_def_hash_version = params->def_hash_alg;
-			else if (sbi->s_def_hash_version == 0)
-				sbi->s_def_hash_version = DX_HASH_HALF_MD4;
-			if (!(es->s_flags &
-			      cpu_to_le32(EXT2_FLAGS_UNSIGNED_HASH)) &&
-			    !(es->s_flags &
-			      cpu_to_le32(EXT2_FLAGS_SIGNED_HASH))) {
-#ifdef __CHAR_UNSIGNED__
-				sbi->s_hash_unsigned = 3;
-#else
-				sbi->s_hash_unsigned = 0;
-#endif
-			}
-		}
+		if ((params->set_feature_incompat_mask &
+		     EXT4_FEATURE_INCOMPAT_EA_INODE) &&
+		    le32_to_cpu(es->s_creator_os) == EXT4_OS_HURD)
+			return -EOPNOTSUPP;
 	}
 	if (params->set_flags & EXT4_TUNE_FL_ENCODING) {
 		if (!enabling_casefold)

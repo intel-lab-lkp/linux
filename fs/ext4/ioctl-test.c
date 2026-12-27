@@ -558,6 +558,9 @@ static void test_sb_callbacks_and_setparams(struct kunit *test)
 	params.set_feature_compat_mask = EXT4_FEATURE_COMPAT_DIR_INDEX;
 	params.set_feature_incompat_mask = EXT4_FEATURE_INCOMPAT_CSUM_SEED;
 	params.set_feature_ro_compat_mask = EXT4_FEATURE_RO_COMPAT_PROJECT;
+	memset(sbi->s_hash_seed, 0, sizeof(sbi->s_hash_seed));
+	sbi->s_hash_unsigned = 0;
+	es->s_flags = 0;
 
 	ext4_sb_setparams_test(sbi, es, &params);
 
@@ -571,8 +574,13 @@ static void test_sb_callbacks_and_setparams(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ext4_get_resgid(es), 0x87654321U);
 	KUNIT_EXPECT_EQ(test, le32_to_cpu(es->s_default_mount_opts),
 			(u32)(EXT4_DEFM_ACL | EXT4_DEFM_XATTR_USER));
-	/* EDIT_FEATURES + DIR_INDEX overrides s_def_hash_version from sbi */
+	/* EDIT_FEATURES + DIR_INDEX persists the hash state used in memory. */
 	KUNIT_EXPECT_EQ(test, es->s_def_hash_version, DX_HASH_TEA);
+	for (i = 0; i < 4; i++)
+		KUNIT_EXPECT_EQ(test, le32_to_cpu(es->s_hash_seed[i]),
+				sbi->s_hash_seed[i]);
+	KUNIT_EXPECT_NE(test, le32_to_cpu(es->s_flags) &
+			(EXT2_FLAGS_UNSIGNED_HASH | EXT2_FLAGS_SIGNED_HASH), 0U);
 	KUNIT_EXPECT_EQ(test, le16_to_cpu(es->s_raid_stride), 16);
 	KUNIT_EXPECT_EQ(test, le32_to_cpu(es->s_raid_stripe_width), 128U);
 	KUNIT_EXPECT_EQ(test, le16_to_cpu(es->s_encoding), EXT4_ENC_UTF8_12_1);
@@ -591,6 +599,17 @@ static void test_sb_callbacks_and_setparams(struct kunit *test)
 			le32_to_cpu(es->s_feature_ro_compat) &
 			EXT4_FEATURE_RO_COMPAT_PROJECT, 0U);
 	KUNIT_EXPECT_NE(test, le16_to_cpu(es->s_state) & EXT4_ERROR_FS, 0);
+
+	/* Enabling EA_INODE initializes the seed used again on the next mount. */
+	memset(&params, 0, sizeof(params));
+	es->s_feature_ro_compat = 0;
+	es->s_feature_incompat = 0;
+	sbi->s_csum_seed = 0;
+	params.set_flags = EXT4_TUNE_FL_EDIT_FEATURES;
+	params.set_feature_incompat_mask = EXT4_FEATURE_INCOMPAT_EA_INODE;
+	ext4_sb_setparams_test(sbi, es, &params);
+	KUNIT_EXPECT_EQ(test, sbi->s_csum_seed,
+			ext4_chksum(~0, es->s_uuid, sizeof(es->s_uuid)));
 }
 
 /*
@@ -605,7 +624,6 @@ static void test_validate_tune_sb_params(struct kunit *test)
 	struct ext4_sb_info *sbi = &ctx->sbi;
 	struct ext4_super_block *es = ctx->es;
 	struct ext4_tune_sb_params params;
-	uuid_t uu;
 
 	/* Unterminated mount_opts -> -E2BIG */
 	memset(&params, 0, sizeof(params));
@@ -664,7 +682,7 @@ static void test_validate_tune_sb_params(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ext4_validate_tune_sb_params_test(sb, &params),
 			-EOPNOTSUPP);
 
-	/* Enabling DIR_INDEX via FEATURES initializes hash seed & default alg */
+	/* Enabling DIR_INDEX validates without changing live hash state. */
 	memset(sbi->s_hash_seed, 0, sizeof(sbi->s_hash_seed));
 	sbi->s_def_hash_version = 0;
 	memset(&params, 0, sizeof(params));
@@ -682,9 +700,18 @@ static void test_validate_tune_sb_params(struct kunit *test)
 			(u32)EXT4_FEATURE_COMPAT_DIR_INDEX);
 	KUNIT_EXPECT_EQ(test, params.set_feature_ro_compat_mask,
 			(u32)EXT4_FEATURE_RO_COMPAT_DIR_NLINK);
-	memcpy(&uu, sbi->s_hash_seed, UUID_SIZE);
-	KUNIT_EXPECT_FALSE(test, uuid_is_null(&uu));
-	KUNIT_EXPECT_EQ(test, sbi->s_def_hash_version, DX_HASH_HALF_MD4);
+	KUNIT_EXPECT_EQ(test, sbi->s_hash_seed[0], 0U);
+	KUNIT_EXPECT_EQ(test, sbi->s_def_hash_version, 0);
+
+	/* EA_INODE is supported online except for Hurd filesystems. */
+	memset(&params, 0, sizeof(params));
+	params.set_flags = EXT4_TUNE_FL_EDIT_FEATURES;
+	params.set_feature_incompat_mask = EXT4_FEATURE_INCOMPAT_EA_INODE;
+	KUNIT_EXPECT_EQ(test, ext4_validate_tune_sb_params_test(sb, &params), 0);
+	es->s_creator_os = cpu_to_le32(EXT4_OS_HURD);
+	KUNIT_EXPECT_EQ(test, ext4_validate_tune_sb_params_test(sb, &params),
+			-EOPNOTSUPP);
+	es->s_creator_os = cpu_to_le32(EXT4_OS_LINUX);
 
 	/* Encoding without CASEFOLD -> -EINVAL; with CASEFOLD -> UTF8_12_1 */
 	memset(&params, 0, sizeof(params));
