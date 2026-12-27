@@ -12,6 +12,7 @@
 
 #include "gt/intel_gt.h"
 #include "i915_drv.h"
+#include "i915_gem_mman.h"
 #include "i915_gem_object.h"
 #include "i915_gem_object_frontbuffer.h"
 #include "i915_gem_region.h"
@@ -202,6 +203,12 @@ static int i915_gem_object_shmem_to_phys(struct drm_i915_gem_object *obj)
 {
 	struct sg_table *pages;
 	int err;
+
+	/*
+	 * The shmem pages are released below, so revoke any userspace mmaps
+	 * of them first. The next access faults in the phys pages instead.
+	 */
+	i915_gem_object_release_mmap_offset(obj);
 
 	pages = __i915_gem_object_unset_pages(obj);
 
