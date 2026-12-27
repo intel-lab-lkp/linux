@@ -446,6 +446,9 @@ struct ntfs_inode {
 	size_t ni_flags; // NI_FLAG_XXX
 	struct ntfs_inode *base; /* ADS: points to base inode. Other: this. */
 
+	/* Base: list of its ADS inodes. ADS: entry. Uses i_lock of the base. */
+	struct list_head ads_list;
+
 	struct inode vfs_inode;
 };
 

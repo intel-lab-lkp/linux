@@ -138,6 +138,9 @@ void ni_clear(struct ntfs_inode *ni)
 	}
 
 	if (ni->base && ni->base != ni) {
+		spin_lock(&ni->base->vfs_inode.i_lock);
+		list_del_init(&ni->ads_list);
+		spin_unlock(&ni->base->vfs_inode.i_lock);
 		iput(&ni->base->vfs_inode);
 		ni->base = NULL;
 	}

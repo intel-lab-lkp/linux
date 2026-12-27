@@ -680,6 +680,7 @@ static struct inode *ntfs_alloc_inode(struct super_block *sb)
 
 	memset(ni, 0, offsetof(struct ntfs_inode, vfs_inode));
 	mutex_init(&ni->ni_lock);
+	INIT_LIST_HEAD(&ni->ads_list);
 	return &ni->vfs_inode;
 }
 

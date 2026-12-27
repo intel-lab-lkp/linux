@@ -72,6 +72,98 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
 }
 
 /*
+ * ntfs_get_alias - Find a name of an ADS inode in the dcache.
+ *
+ * @parent: directory of the name, or NULL for any.
+ * @skip: dentry to ignore, or NULL.
+ *
+ * The caller holds i_lock of the inode and drops the reference.
+ */
+static struct dentry *ntfs_get_alias(struct inode *inode,
+				     const struct dentry *parent,
+				     const struct dentry *skip)
+{
+	struct dentry *alias;
+
+	for_each_alias(alias, inode) {
+		if (alias == skip)
+			continue;
+
+		spin_lock(&alias->d_lock);
+		if (!d_unhashed(alias) &&
+		    (!parent || alias->d_parent == parent)) {
+			dget_dlock(alias);
+			spin_unlock(&alias->d_lock);
+			return alias;
+		}
+		spin_unlock(&alias->d_lock);
+	}
+
+	return NULL;
+}
+
+/*
+ * ntfs_drop_ads_names - Forget the names of the streams of a file.
+ *
+ * "f:s" is a dentry of its own beside "f". When "f" goes away, "f:s" has to go
+ * too, or it still leads to the old file after another one gets the name "f".
+ * The caller holds i_rwsem of the directory, so they cannot come back.
+ *
+ * This takes all names in the directory. If "g" is a link to "f" there, "g:s"
+ * is only looked up again.
+ */
+static void ntfs_drop_ads_names(struct inode *inode, struct dentry *parent)
+{
+	struct ntfs_inode *ads;
+	struct dentry *alias;
+
+	do {
+		alias = NULL;
+
+		spin_lock(&inode->i_lock);
+		list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list) {
+			spin_lock_nested(&ads->vfs_inode.i_lock,
+					 SINGLE_DEPTH_NESTING);
+			alias = ntfs_get_alias(&ads->vfs_inode, parent, NULL);
+			spin_unlock(&ads->vfs_inode.i_lock);
+			if (alias) {
+				/* Do not look at the ones before it again. */
+				list_rotate_to_front(&ads->ads_list,
+						     &ntfs_i(inode)->ads_list);
+				break;
+			}
+		}
+		spin_unlock(&inode->i_lock);
+
+		if (alias) {
+			d_invalidate(alias);
+			dput(alias);
+		}
+	} while (alias);
+}
+
+/*
+ * ntfs_drop_other_names - Forget the other names of a removed stream.
+ *
+ * If "g" is a link to "f", "g:s" is the same stream as "f:s".
+ */
+static void ntfs_drop_other_names(struct inode *inode, struct dentry *dentry)
+{
+	struct dentry *alias;
+
+	do {
+		spin_lock(&inode->i_lock);
+		alias = ntfs_get_alias(inode, NULL, dentry);
+		spin_unlock(&inode->i_lock);
+
+		if (alias) {
+			d_invalidate(alias);
+			dput(alias);
+		}
+	} while (alias);
+}
+
+/*
  * ntfs_lookup - inode_operations::lookup
  */
 static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
@@ -80,6 +172,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
 	struct ntfs_inode *ni = ntfs_i(dir);
 	struct cpu_str *uni = kmalloc(PATH_MAX, GFP_KERNEL);
 	struct inode *inode;
+	bool ads;
 	int err;
 
 	trace_ntfs3_lookup(dir, dentry);
@@ -100,6 +193,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
 	inode = dir_search_flags(dir, uni, NULL, flags);
 	ni_unlock(ni);
 
+	ads = uni->ads_len;
 	kfree(uni);
 
 	/*
@@ -111,6 +205,13 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
 		iput(inode);
 		return ERR_PTR(-EINVAL);
 	}
+
+	/*
+	 * Do not hash the name of a missing stream. It can get one without a
+	 * change of this name, by a rename or through another link of the file.
+	 */
+	if (!inode && ads)
+		return NULL;
 
 	return d_splice_alias(inode, dentry);
 }
@@ -204,6 +305,9 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
 		/* Remove general file/dir. */
 		err = ntfs_unlink_inode(dir, dentry);
 		ni_unlock(dir_ni);
+
+		if (!err)
+			ntfs_drop_ads_names(inode, dentry->d_parent);
 	} else {
 		ni_lock(ni);
 		/* Remove ADS. */
@@ -211,8 +315,10 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
 				     ni->file.ads.len, false, NULL);
 		ni_unlock(ni);
 
-		if (!err)
+		if (!err) {
 			drop_nlink(inode);
+			ntfs_drop_other_names(inode, dentry);
+		}
 	}
 
 	return err;
@@ -369,6 +475,8 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 		dput(new_dentry);
 		if (err)
 			goto out;
+
+		ntfs_drop_ads_names(new_inode, new_dentry->d_parent);
 	}
 
 	ni_lock_dir(dir_ni);
@@ -395,6 +503,9 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 		ni_unlock(new_dir_ni);
 	ni_unlock(ni);
 	ni_unlock(dir_ni);
+
+	if (!err)
+		ntfs_drop_ads_names(inode, dentry->d_parent);
 
 	if (err && target_de) {
 		/* The target must survive a rename that failed. */

@@ -637,6 +637,10 @@ ok:
 	inode->i_gid = nb->vfs_inode.i_gid;
 	inode->i_generation = nb->vfs_inode.i_generation;
 
+	spin_lock(&nb->vfs_inode.i_lock);
+	list_add(&ni->ads_list, &nb->ads_list);
+	spin_unlock(&nb->vfs_inode.i_lock);
+
 	return 0;
 }
 
