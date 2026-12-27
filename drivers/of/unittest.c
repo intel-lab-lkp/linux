@@ -1036,6 +1036,59 @@ static void __init of_unittest_changeset(void)
 #endif
 }
 
+static void __init of_unittest_update_detached(void)
+{
+#ifdef CONFIG_OF_DYNAMIC
+	struct property padd = { .name = "prop", .length = 4, .value = "old" };
+	struct property pupdate = { .name = "prop", .length = 4, .value = "new" };
+	struct property *ppadd, *ppupdate;
+	struct device_node *parent, *np;
+	const char *propstr = NULL;
+	int ret;
+
+	parent = of_find_node_by_path("/testcase-data/changeset");
+	np = __of_node_dup(NULL, "update-detached");
+	ppadd = __of_prop_dup(&padd, GFP_KERNEL);
+	ppupdate = __of_prop_dup(&pupdate, GFP_KERNEL);
+	if (!parent || !np || !ppadd || !ppupdate) {
+		unittest(0, "testcase setup failure\n");
+		goto out;
+	}
+
+	np->parent = parent;
+	ret = of_attach_node(np);
+	if (unittest(!ret, "fail attach node\n"))
+		goto out;
+
+	ret = of_add_property(np, ppadd);
+	unittest(!ret, "fail add prop\n");
+	if (ret)
+		__of_prop_free(ppadd);
+	ppadd = NULL;
+
+	ret = of_detach_node(np);
+	unittest(!ret, "fail detach node\n");
+
+	ret = of_update_property(np, ppupdate);
+	unittest(!ret, "fail update prop of detached node\n");
+	if (ret)
+		__of_prop_free(ppupdate);
+	ppupdate = NULL;
+
+	ret = of_property_read_string(np, "prop", &propstr);
+	unittest(!ret && !strcmp(propstr, "new"),
+		 "detached node does not have the updated prop\n");
+
+out:
+	if (ppadd)
+		__of_prop_free(ppadd);
+	if (ppupdate)
+		__of_prop_free(ppupdate);
+	of_node_put(np);
+	of_node_put(parent);
+#endif
+}
+
 static void __init __maybe_unused changeset_check_string(struct device_node *np,
 							 const char *prop_name,
 							 const char *expected_str)
@@ -4565,6 +4618,7 @@ static int __init of_unittest(void)
 	of_unittest_property_string();
 	of_unittest_property_copy();
 	of_unittest_changeset();
+	of_unittest_update_detached();
 	of_unittest_changeset_prop();
 	of_unittest_parse_interrupts();
 	of_unittest_parse_interrupts_extended();
