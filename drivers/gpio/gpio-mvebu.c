@@ -117,6 +117,8 @@ struct mvebu_gpio_chip {
 	struct regmap     *percpu_regs;
 	int		   bank_irq[4];
 	struct irq_domain *domain;
+	/* Reference held until the IRQ domain is removed */
+	struct gpio_device *gdev;
 	int		   soc_variant;
 
 	/* Set on teardown to keep the GPIO interrupts masked, under gc->lock */
@@ -412,6 +414,34 @@ static int mvebu_gpio_to_irq(struct gpio_chip *chip, unsigned int pin)
 /*
  * Functions implementing the irq_chip methods
  */
+static int mvebu_gpio_irq_reqres(struct irq_data *d)
+{
+	struct irq_chip_generic *gc = irq_data_get_irq_chip_data(d);
+	struct mvebu_gpio_chip *mvchip = gc->private;
+	int ret;
+
+	ret = gpiochip_reqres_irq(&mvchip->chip, irqd_to_hwirq(d));
+	if (ret)
+		return ret;
+
+	/*
+	 * Only mark the line as used for an interrupt. disable_irq() is lazy
+	 * and does not call ->irq_mask(), so a line marked as enabled would
+	 * refuse to become an output even with its interrupt disabled.
+	 */
+	gpiochip_disable_irq(&mvchip->chip, irqd_to_hwirq(d));
+
+	return 0;
+}
+
+static void mvebu_gpio_irq_relres(struct irq_data *d)
+{
+	struct irq_chip_generic *gc = irq_data_get_irq_chip_data(d);
+	struct mvebu_gpio_chip *mvchip = gc->private;
+
+	gpiochip_relres_irq(&mvchip->chip, irqd_to_hwirq(d));
+}
+
 static void mvebu_gpio_irq_ack(struct irq_data *d)
 {
 	struct irq_chip_generic *gc = irq_data_get_irq_chip_data(d);
@@ -1349,6 +1379,8 @@ static void mvebu_gpio_remove_irq_domain(void *data)
 
 	irq_domain_remove_generic_chips(domain);
 	irq_domain_remove(domain);
+
+	gpio_device_put(mvchip->gdev);
 }
 
 static int mvebu_gpio_probe(struct platform_device *pdev)
@@ -1484,6 +1516,8 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	ct->chip.irq_unmask = mvebu_gpio_level_irq_unmask;
 	ct->chip.irq_set_type = mvebu_gpio_irq_set_type;
 	ct->chip.irq_set_wake = mvebu_gpio_set_wake_irq;
+	ct->chip.irq_request_resources = mvebu_gpio_irq_reqres;
+	ct->chip.irq_release_resources = mvebu_gpio_irq_relres;
 	ct->chip.flags = IRQCHIP_SET_TYPE_MASKED | IRQCHIP_MASK_ON_SUSPEND;
 	ct->chip.name = mvchip->chip.label;
 
@@ -1494,9 +1528,17 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	ct->chip.irq_unmask = mvebu_gpio_edge_irq_unmask;
 	ct->chip.irq_set_type = mvebu_gpio_irq_set_type;
 	ct->chip.irq_set_wake = mvebu_gpio_set_wake_irq;
+	ct->chip.irq_request_resources = mvebu_gpio_irq_reqres;
+	ct->chip.irq_release_resources = mvebu_gpio_irq_relres;
 	ct->chip.flags = IRQCHIP_SET_TYPE_MASKED | IRQCHIP_MASK_ON_SUSPEND;
 	ct->handler = handle_edge_irq;
 	ct->chip.name = mvchip->chip.label;
+
+	/*
+	 * The interrupts can be requested until the domain is removed, which
+	 * is after the gpiochip is, and that needs the gpio_device.
+	 */
+	mvchip->gdev = gpio_device_get(mvchip->chip.gpiodev);
 
 	/* Let ->to_irq() and the teardown see the domain only now. */
 	smp_store_release(&mvchip->domain, domain);
