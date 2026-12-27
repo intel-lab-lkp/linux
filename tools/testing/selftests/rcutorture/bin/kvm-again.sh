@@ -247,6 +247,8 @@ if test -n "$dryrun"
 then
 	echo ---- Dryrun complete, directory: $rundir | tee -a "$rundir/log"
 else
-	( cd "$rundir"; sh $T/runbatches.sh ) | tee -a "$rundir/log"
+	# Preserve a failed batch's status across later batches and tee.
+	set -o pipefail
+	( cd "$rundir" && sh -e "$T/runbatches.sh" ) | tee -a "$rundir/log" || exit $?
 	kvm-end-run-stats.sh "$rundir" "$starttime"
 fi
