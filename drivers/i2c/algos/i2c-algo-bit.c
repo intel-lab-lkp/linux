@@ -121,14 +121,20 @@ static void i2c_start(struct i2c_algo_bit_data *adap)
 	scllo(adap);
 }
 
-static void i2c_repstart(struct i2c_algo_bit_data *adap)
+static int i2c_repstart(struct i2c_algo_bit_data *adap)
 {
+	int ret;
+
 	/* assert: scl is low */
 	sdahi(adap);
-	sclhi(adap);
+	ret = sclhi(adap);
+	if (ret < 0)
+		return ret;
 	setsda(adap, 0);
 	udelay(adap->udelay);
 	scllo(adap);
+
+	return 0;
 }
 
 
@@ -496,7 +502,9 @@ static int bit_doAddress(struct i2c_adapter *i2c_adap, struct i2c_msg *msg)
 		if (flags & I2C_M_RD) {
 			bit_dbg(3, &i2c_adap->dev,
 				"emitting repeated start condition\n");
-			i2c_repstart(adap);
+			ret = i2c_repstart(adap);
+			if (ret < 0)
+				return ret;
 			/* okay, now switch into reading mode */
 			addr |= 0x01;
 			ret = try_address(i2c_adap, addr, retries);
@@ -547,7 +555,9 @@ static int bit_xfer(struct i2c_adapter *i2c_adap,
 				} else {
 					bit_dbg(3, &i2c_adap->dev,
 						"emitting repeated start condition\n");
-					i2c_repstart(adap);
+					ret = i2c_repstart(adap);
+					if (ret < 0)
+						goto bailout;
 				}
 			}
 			ret = bit_doAddress(i2c_adap, pmsg);
