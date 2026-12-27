@@ -9,6 +9,7 @@
  *  Copyright (C) 2009 - 2011  Paul Mundt
  */
 
+#include <linux/array_size.h>
 #include <linux/bitfield.h>
 #include <linux/bitmap.h>
 #include <linux/bitops.h>
@@ -239,6 +240,16 @@ struct rzg3s_sysc {
 };
 
 /**
+ * struct rzg3s_pcie_leqctl - RZ/G3S PCIe LEQCTL configuration
+ * @offset: Register offset for the LEQCTL configuration
+ * @value: Value to be written to the LEQCTL register
+ */
+struct rzg3s_pcie_leqctl {
+	u32 offset;
+	u32 value;
+};
+
+/**
  * struct rzg3s_pcie_msi - RZ/G3S PCIe MSI data structure
  * @domain: IRQ domain
  * @map: bitmap with the allocated MSIs
@@ -283,10 +294,12 @@ struct rzg3s_pcie_host;
  *                power-on
  * @cfg_resets: array with the resets that need to be de-asserted after
  *              configuration
+ * @leqctl_config: array with the LEQCTL configurations
  * @sysc_info: System Controller info for each controller
  * @num_power_resets: number of power resets
  * @num_cfg_resets: number of configuration resets
  * @num_pcie_controllers: number of PCIe controllers
+ * @num_leqctl_entries: number of LEQCTL entries
  * @autonomous_eq: Flag indicating if autonomous equalization should be enabled
  */
 struct rzg3s_pcie_soc_data {
@@ -297,10 +310,12 @@ struct rzg3s_pcie_soc_data {
 	int (*setup_lanes)(struct rzg3s_pcie_host *host);
 	const char * const *power_resets;
 	const char * const *cfg_resets;
+	const struct rzg3s_pcie_leqctl *leqctl_config;
 	struct rzg3s_sysc_info sysc_info[RZG3S_PCIE_CONTROLLER_ID_MAX];
 	u8 num_power_resets;
 	u8 num_cfg_resets;
 	u8 num_pcie_controllers;
+	u8 num_leqctl_entries;
 	bool autonomous_eq;
 };
 
@@ -1217,6 +1232,13 @@ static int rzg3s_pcie_config_init(struct rzg3s_pcie_host *host)
 				       PCI_EXP_LNKCAP, PCI_EXP_LNKCAP_MLW,
 				       FIELD_PREP(PCI_EXP_LNKCAP_MLW,
 						  host->num_lanes));
+	}
+
+	/* Apply LEQCTL configurations */
+	for (unsigned int i = 0; i < host->data->num_leqctl_entries; i++) {
+		const struct rzg3s_pcie_leqctl *cfg = &host->data->leqctl_config[i];
+
+		writel_relaxed(cfg->value, host->pcie + cfg->offset);
 	}
 
 	/* Disable access control to the CFGU */
@@ -2139,6 +2161,11 @@ static const struct rzg3s_pcie_soc_data rzg3l_soc_data = {
 	},
 };
 
+static const struct rzg3s_pcie_leqctl rzv2h_leqctl_config[] = {
+	{ .offset = 0x1bc, .value = 0x08080808 },
+	{ .offset = 0x1c0, .value = 0x08080808 },
+};
+
 static const struct rzg3s_pcie_soc_data rzv2h_soc_data = {
 	.power_resets = rzg3e_soc_power_resets,
 	.num_power_resets = ARRAY_SIZE(rzg3e_soc_power_resets),
@@ -2147,6 +2174,8 @@ static const struct rzg3s_pcie_soc_data rzv2h_soc_data = {
 	.config_post_init = rzg3e_pcie_config_post_init,
 	.config_deinit = rzg3e_pcie_config_deinit,
 	.setup_lanes = rzv2h_pcie_setup_lanes,
+	.leqctl_config = rzv2h_leqctl_config,
+	.num_leqctl_entries = ARRAY_SIZE(rzv2h_leqctl_config),
 	.autonomous_eq = true,
 	.sysc_info = {
 		[RZG3S_PCIE_CONTROLLER_ID_0] = {
