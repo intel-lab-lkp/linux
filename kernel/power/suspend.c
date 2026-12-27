@@ -219,6 +219,18 @@ static int __init mem_sleep_default_setup(char *str)
 }
 __setup("mem_sleep_default=", mem_sleep_default_setup);
 
+static int __init mem_sleep_default_check(void)
+{
+	if (mem_sleep_default < PM_SUSPEND_MAX &&
+	    !mem_sleep_states[mem_sleep_default])
+		pr_warn("mem_sleep_default=%s is not available, using %s\n",
+			mem_sleep_labels[mem_sleep_default],
+			mem_sleep_labels[mem_sleep_current]);
+
+	return 0;
+}
+late_initcall(mem_sleep_default_check);
+
 /**
  * suspend_set_ops - Set the global suspend method table.
  * @ops: Suspend operations to use.
