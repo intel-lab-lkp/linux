@@ -141,3 +141,6 @@ $(OUTPUT)/avx_64: EXTRA_FILES += xstate.c
 $(OUTPUT)/apx_64: EXTRA_FILES += xstate.c
 
 $(OUTPUT)/sigframe_fpu_portability_64: CFLAGS += -mno-avx -mno-avx512f
+
+$(OUTPUT)/blush: BLuSH.asm
+	$(AS) --64 $< -o $(OUTPUT)/blush.o && $(LD) -s $(OUTPUT)/blush.o -o $@
