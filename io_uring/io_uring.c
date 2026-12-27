@@ -1540,6 +1540,15 @@ static inline int __io_issue_sqe(struct io_kiocb *req,
 			creds = override_creds(req->creds);
 		if (req->flags & REQ_F_ARM_LTIMEOUT)
 			link = __io_prep_linked_timeout(req);
+		/*
+		 * A blocking attempt from io-wq may not return before the
+		 * timeout should have fired, so start it first.
+		 */
+		if (link && (issue_flags & (IO_URING_F_IOWQ | IO_URING_F_NONBLOCK)) ==
+		    IO_URING_F_IOWQ) {
+			io_queue_linked_timeout(link);
+			link = NULL;
+		}
 	}
 
 	if (!def->audit_skip)
