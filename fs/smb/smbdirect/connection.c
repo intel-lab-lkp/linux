@@ -237,37 +237,22 @@ void smbdirect_connection_init_refill_work(struct smbdirect_socket *sc)
 	spin_unlock_irqrestore(&sc->cleanup_lock, flags);
 }
 
-static u32 smbdirect_rdma_rw_send_wrs(struct ib_device *dev,
-				      const struct ib_qp_init_attr *attr)
+static u32 smbdirect_rdma_rw_map_wrs(struct smbdirect_socket *sc,
+				     const struct ib_qp_cap *cap)
 {
-	/*
-	 * This could be split out of rdma_rw_init_qp()
-	 * and be a helper function next to rdma_rw_mr_factor()
-	 *
-	 * We can't check unlikely(rdma_rw_force_mr) here,
-	 * but that is most likely 0 anyway.
-	 */
-	u32 factor;
+	u32 max_sge = cap->max_send_sge;
+	u32 wrs_per_credit;
 
-	WARN_ON_ONCE(attr->port_num == 0);
+	if (!cap->max_rdma_ctxs)
+		return 0;
 
-	/*
-	 * Each context needs at least one RDMA READ or WRITE WR.
-	 *
-	 * For some hardware we might need more, eventually we should ask the
-	 * HCA driver for a multiplier here.
-	 */
-	factor = 1;
+	/* Ignore max_sge_rd on iWARP since READs always use MRs. */
+	if (!rdma_protocol_iwarp(sc->ib.dev, sc->rdma.cm_id->port_num))
+		max_sge = min_not_zero(max_sge, sc->ib.dev->attrs.max_sge_rd);
 
-	/*
-	 * If the device needs MRs to perform RDMA READ or WRITE operations,
-	 * we'll need two additional MRs for the registrations and the
-	 * invalidation.
-	 */
-	if (rdma_protocol_iwarp(dev, attr->port_num) || dev->attrs.max_sgl_rd)
-		factor += 2;	/* inv + reg */
-
-	return factor * attr->cap.max_rdma_ctxs;
+	/* Round up per credit since descriptors cannot share WRs. */
+	wrs_per_credit = DIV_ROUND_UP(sc->rw_io.credits.num_pages, max_sge);
+	return wrs_per_credit * cap->max_rdma_ctxs;
 }
 
 int smbdirect_connection_create_qp(struct smbdirect_socket *sc)
@@ -275,22 +260,14 @@ int smbdirect_connection_create_qp(struct smbdirect_socket *sc)
 	const struct smbdirect_socket_parameters *sp = &sc->parameters;
 	struct ib_qp_init_attr qp_attr;
 	struct ib_qp_cap qp_cap;
+	u32 core_send_wr;
 	u32 rdma_send_wr;
 	u32 max_send_wr;
 	int ret;
 
 	/*
-	 * Note that {rdma,ib}_create_qp() will call
-	 * rdma_rw_init_qp() if max_rdma_ctxs is not 0.
-	 * It will adjust max_send_wr to the required
-	 * number of additional WRs for the RDMA RW operations.
-	 * It will cap max_send_wr to the device limit.
-	 *
-	 * We use allocate sp->responder_resources * 2 MRs
-	 * and each MR needs WRs for REG and INV, so
-	 * we use '* 4'.
-	 *
-	 * +1 for ib_drain_qp()
+	 * Reserve a SEND WR per credit, REG and INV for each of the two
+	 * MRs per responder resource, and one WR for ib_drain_qp().
 	 */
 	memset(&qp_cap, 0, sizeof(qp_cap));
 	qp_cap.max_send_wr = sp->send_credit_target + sp->responder_resources * 4 + 1;
@@ -300,18 +277,9 @@ int smbdirect_connection_create_qp(struct smbdirect_socket *sc)
 	qp_cap.max_inline_data = 0;
 	qp_cap.max_rdma_ctxs = sc->rw_io.credits.max;
 
-	/*
-	 * Find out the number of max_send_wr
-	 * after rdma_rw_init_qp() adjusted it.
-	 *
-	 * We only do it on a temporary variable,
-	 * as rdma_create_qp() will trigger
-	 * rdma_rw_init_qp() again.
-	 */
-	memset(&qp_attr, 0, sizeof(qp_attr));
-	qp_attr.cap = qp_cap;
-	qp_attr.port_num = sc->rdma.cm_id->port_num;
-	rdma_send_wr = smbdirect_rdma_rw_send_wrs(sc->ib.dev, &qp_attr);
+	core_send_wr = rdma_rw_max_send_wr(sc->ib.dev, sc->rdma.cm_id->port_num,
+					   qp_cap.max_rdma_ctxs, 0);
+	rdma_send_wr = max(core_send_wr, smbdirect_rdma_rw_map_wrs(sc, &qp_cap));
 	max_send_wr = qp_cap.max_send_wr + rdma_send_wr;
 
 	if (qp_cap.max_send_wr > sc->ib.dev->attrs.max_cqe ||
@@ -329,8 +297,8 @@ int smbdirect_connection_create_qp(struct smbdirect_socket *sc)
 	}
 
 	if (qp_cap.max_rdma_ctxs &&
-	    (max_send_wr >= sc->ib.dev->attrs.max_cqe ||
-	     max_send_wr >= sc->ib.dev->attrs.max_qp_wr)) {
+	    (max_send_wr > sc->ib.dev->attrs.max_cqe ||
+	     max_send_wr > sc->ib.dev->attrs.max_qp_wr)) {
 		pr_err("Possible CQE overrun: rdma_send_wr %d + max_send_wr %d = %d\n",
 		       rdma_send_wr, qp_cap.max_send_wr, max_send_wr);
 		pr_err("device %.*s reporting max_cqe %u max_qp_wr %u\n",
@@ -395,18 +363,12 @@ int smbdirect_connection_create_qp(struct smbdirect_socket *sc)
 		goto err;
 	}
 
-	/*
-	 * We reset completely here!
-	 * As the above use was just temporary
-	 * to calc max_send_wr and rdma_send_wr.
-	 *
-	 * rdma_create_qp() will trigger rdma_rw_init_qp()
-	 * again if max_rdma_ctxs is not 0.
-	 */
 	memset(&qp_attr, 0, sizeof(qp_attr));
 	qp_attr.event_handler = smbdirect_connection_qp_event_handler;
 	qp_attr.qp_context = sc;
 	qp_attr.cap = qp_cap;
+	/* rdma_rw_init_qp() adds core_send_wr during QP creation. */
+	qp_attr.cap.max_send_wr = max_send_wr - core_send_wr;
 	qp_attr.sq_sig_type = IB_SIGNAL_REQ_WR;
 	qp_attr.qp_type = IB_QPT_RC;
 	qp_attr.send_cq = sc->ib.send_cq;
