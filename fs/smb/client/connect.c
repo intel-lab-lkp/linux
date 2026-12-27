@@ -1797,6 +1797,10 @@ cifs_get_tcp_session(struct smb3_fs_context *ctx,
 		goto out_err;
 	}
 	refcount_set(&tcp_ses->obj_refs, 1);
+#ifdef CONFIG_CIFS_STATS2
+	/* fastest_cmd[] uses U32_MAX as sentinel for "no data yet" */
+	memset(tcp_ses->fastest_cmd, 0xff, sizeof(tcp_ses->fastest_cmd));
+#endif
 
 	tcp_ses->hostname = kstrdup(ctx->server_hostname, GFP_KERNEL);
 	if (!tcp_ses->hostname) {
