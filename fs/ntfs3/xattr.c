@@ -544,12 +544,10 @@ out:
 #ifdef CONFIG_NTFS3_FS_POSIX_ACL
 
 /*
- * ntfs_get_acl - inode_operations::get_acl
+ * ntfs_get_acl - inode_operations::get_inode_acl
  */
-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
-			       struct dentry *dentry, int type)
+struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
 {
-	struct inode *inode = d_inode(dentry);
 	struct ntfs_inode *ni = ntfs_i(inode);
 	const char *name;
 	size_t name_len;
@@ -557,6 +555,9 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
 	size_t req;
 	int err;
 	void *buf;
+
+	if (rcu)
+		return ERR_PTR(-ECHILD);
 
 	/* Avoid any operation if inode is bad. */
 	if (unlikely(is_bad_ni(ni)))
@@ -589,9 +590,6 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
 	} else {
 		acl = ERR_PTR(err);
 	}
-
-	if (!IS_ERR(acl))
-		set_cached_acl(inode, type, acl);
 
 	kfree(buf);
 
@@ -692,19 +690,13 @@ int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
  * Called from ntfs_create_inode().
  */
 int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
-		  struct inode *dir)
+		  struct posix_acl *default_acl, struct posix_acl *acl)
 {
-	struct posix_acl *default_acl, *acl;
-	int err;
-
-	err = posix_acl_create(dir, &inode->i_mode, &default_acl, &acl);
-	if (err)
-		return err;
+	int err = 0;
 
 	if (default_acl) {
 		err = ntfs_set_acl_ex(idmap, inode, default_acl,
 				      ACL_TYPE_DEFAULT, true);
-		posix_acl_release(default_acl);
 	} else {
 		inode->i_default_acl = NULL;
 	}
@@ -713,7 +705,6 @@ int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
 		if (!err)
 			err = ntfs_set_acl_ex(idmap, inode, acl,
 					      ACL_TYPE_ACCESS, true);
-		posix_acl_release(acl);
 	} else {
 		inode->i_acl = NULL;
 	}

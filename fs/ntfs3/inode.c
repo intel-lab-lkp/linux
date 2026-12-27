@@ -11,6 +11,7 @@
 #include <linux/mpage.h>
 #include <linux/namei.h>
 #include <linux/nls.h>
+#include <linux/posix_acl.h>
 #include <linux/uio.h>
 #include <linux/writeback.h>
 #include <linux/iomap.h>
@@ -1450,12 +1451,18 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 	struct INDEX_ROOT *root, *dir_root;
 	struct NTFS_DE *e, *new_de = NULL;
 	struct REPARSE_DATA_BUFFER *rp = NULL;
+	struct posix_acl *default_acl, *acl;
 	bool rp_inserted = false;
 
 	/* New file will be resident or non resident. */
 	const bool new_file_resident = 1;
 
 	trace_ntfs3_create_inode(dir, dentry);
+
+	/* This can read the default ACL of @dir, which needs its ni_lock. */
+	err = posix_acl_create(dir, &mode, &default_acl, &acl);
+	if (err)
+		return err;
 
 	if (!fnd)
 		ni_lock_dir(dir_ni);
@@ -1873,7 +1880,7 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 
 #ifdef CONFIG_NTFS3_FS_POSIX_ACL
 	if (!S_ISLNK(mode) && (sb->s_flags & SB_POSIXACL)) {
-		err = ntfs_init_acl(idmap, inode, dir);
+		err = ntfs_init_acl(idmap, inode, default_acl, acl);
 		if (err)
 			goto out5;
 	} else
@@ -1967,6 +1974,9 @@ out2:
 out1:
 	if (!fnd)
 		ni_unlock(dir_ni);
+
+	posix_acl_release(default_acl);
+	posix_acl_release(acl);
 
 	return err;
 }
