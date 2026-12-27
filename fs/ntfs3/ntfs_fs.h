@@ -829,6 +829,11 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 		      umode_t mode, dev_t dev, const char *symname, u32 size,
 		      struct ntfs_fnd *fnd);
 int ntfs_link_inode(struct inode *inode, struct dentry *dentry);
+int ntfs_unlink_name(struct inode *dir, const struct dentry *dentry,
+		     struct NTFS_DE *de, struct NTFS_DE **de2, int *undo_step);
+void ntfs_unlink_name_undo(struct inode *dir, struct inode *inode,
+			   struct NTFS_DE *de, struct NTFS_DE *de2,
+			   int undo_step);
 int ntfs_unlink_inode(struct inode *dir, const struct dentry *dentry);
 void ntfs_evict_inode(struct inode *inode);
 extern const struct iomap_ops ntfs_iomap_ops;

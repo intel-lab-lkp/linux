@@ -283,6 +283,8 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 	struct ntfs_inode *ni = ntfs_i(inode);
 	struct inode *new_inode = d_inode(new_dentry);
 	struct NTFS_DE *de, *new_de;
+	struct NTFS_DE *target_de = NULL, *target_de2 = NULL;
+	int undo_step = 0;
 	bool is_same;
 	/*
 	 * de		- memory of PATH_MAX bytes:
@@ -347,10 +349,17 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 	}
 
 	if (new_inode) {
+		target_de = kzalloc(PATH_MAX, GFP_KERNEL);
+		if (!target_de) {
+			err = -ENOMEM;
+			goto out;
+		}
+
 		/* Target name exists. Unlink it. */
 		dget(new_dentry);
 		ni_lock_dir(new_dir_ni);
-		err = ntfs_unlink_inode(new_dir, new_dentry);
+		err = ntfs_unlink_name(new_dir, new_dentry, target_de,
+				       &target_de2, &undo_step);
 		ni_unlock(new_dir_ni);
 		dput(new_dentry);
 		if (err)
@@ -381,7 +390,16 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 		ni_unlock(new_dir_ni);
 	ni_unlock(ni);
 	ni_unlock(dir_ni);
+
+	if (err && target_de) {
+		/* The target must survive a rename that failed. */
+		ni_lock_dir(new_dir_ni);
+		ntfs_unlink_name_undo(new_dir, new_inode, target_de, target_de2,
+				      undo_step);
+		ni_unlock(new_dir_ni);
+	}
 out:
+	kfree(target_de);
 	kfree(de);
 	return err;
 }

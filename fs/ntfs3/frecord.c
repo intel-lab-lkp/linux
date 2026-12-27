@@ -2689,7 +2689,8 @@ int ni_remove_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 	if (!fname)
 		return -ENOENT;
 
-	memcpy(&de_name->dup, &fname->dup, sizeof(struct NTFS_DUP_INFO));
+	/* Keep all of the name, its type too, for ni_remove_name_undo(). */
+	memcpy(de_name, fname, de_key_size);
 	name_type = paired_name(fname->type);
 
 	/* Mark ntfs as dirty. It will be cleared at umount. */

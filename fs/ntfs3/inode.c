@@ -1990,27 +1990,22 @@ out:
 }
 
 /*
- * ntfs_unlink_inode
+ * ntfs_unlink_name - Remove a name of an inode from its directory.
  *
- * inode_operations::unlink
- * inode_operations::rmdir
+ * @de is a buffer of PATH_MAX bytes. ntfs_unlink_name_undo() needs it, @de2
+ * and @undo_step to put the name back.
  */
-int ntfs_unlink_inode(struct inode *dir, const struct dentry *dentry)
+int ntfs_unlink_name(struct inode *dir, const struct dentry *dentry,
+		     struct NTFS_DE *de, struct NTFS_DE **de2, int *undo_step)
 {
 	int err;
 	struct ntfs_sb_info *sbi = dir->i_sb->s_fs_info;
 	struct inode *inode = d_inode(dentry);
 	struct ntfs_inode *ni = ntfs_i(inode);
 	struct ntfs_inode *dir_ni = ntfs_i(dir);
-	struct NTFS_DE *de, *de2 = NULL;
-	int undo_remove;
 
 	if (ntfs_is_meta_file(sbi, ni->mi.rno))
 		return -EINVAL;
-
-	de = kzalloc(PATH_MAX, GFP_KERNEL);
-	if (!de)
-		return -ENOMEM;
 
 	ni_lock(ni);
 
@@ -2023,8 +2018,7 @@ int ntfs_unlink_inode(struct inode *dir, const struct dentry *dentry)
 	if (err < 0)
 		goto out;
 
-	undo_remove = 0;
-	err = ni_remove_name(dir_ni, ni, de, &de2, &undo_remove);
+	err = ni_remove_name(dir_ni, ni, de, de2, undo_step);
 
 	if (!err) {
 		drop_nlink(inode);
@@ -2033,7 +2027,7 @@ int ntfs_unlink_inode(struct inode *dir, const struct dentry *dentry)
 		inode_set_ctime_to_ts(inode, inode_get_ctime(dir));
 		if (inode->i_nlink)
 			mark_inode_dirty(inode);
-	} else if (!ni_remove_name_undo(dir_ni, ni, de, de2, undo_remove)) {
+	} else if (!ni_remove_name_undo(dir_ni, ni, de, *de2, *undo_step)) {
 		_ntfs_bad_inode(inode);
 	} else {
 		if (ni_is_dirty(dir))
@@ -2044,6 +2038,48 @@ int ntfs_unlink_inode(struct inode *dir, const struct dentry *dentry)
 
 out:
 	ni_unlock(ni);
+	return err;
+}
+
+/*
+ * ntfs_unlink_name_undo - Put back what ntfs_unlink_name() has removed.
+ */
+void ntfs_unlink_name_undo(struct inode *dir, struct inode *inode,
+			   struct NTFS_DE *de, struct NTFS_DE *de2,
+			   int undo_step)
+{
+	struct ntfs_inode *ni = ntfs_i(inode);
+
+	ni_lock(ni);
+
+	if (ni_remove_name_undo(ntfs_i(dir), ni, de, de2, undo_step)) {
+		/* inc_nlink() warns if it was the last link. */
+		set_nlink(inode, inode->i_nlink + 1);
+		mark_inode_dirty(inode);
+		mark_inode_dirty(dir);
+	} else {
+		_ntfs_bad_inode(inode);
+	}
+
+	ni_unlock(ni);
+}
+
+/*
+ * ntfs_unlink_inode
+ *
+ * inode_operations::unlink
+ * inode_operations::rmdir
+ */
+int ntfs_unlink_inode(struct inode *dir, const struct dentry *dentry)
+{
+	int err, undo_step = 0;
+	struct NTFS_DE *de, *de2 = NULL;
+
+	de = kzalloc(PATH_MAX, GFP_KERNEL);
+	if (!de)
+		return -ENOMEM;
+
+	err = ntfs_unlink_name(dir, dentry, de, &de2, &undo_step);
 	kfree(de);
 	return err;
 }
