@@ -388,13 +388,22 @@ static void simple_end_io_work(struct work_struct *work)
 	btrfs_bio_end_io(bbio, bbio->bio.bi_status);
 }
 
+/*
+ * Data bios can need the csum tree or the raid stripe tree before they are
+ * finished.  Scrub uses the btree inode, but reads the raid stripe tree too.
+ */
+static bool bbio_is_data(const struct btrfs_bio *bbio)
+{
+	return bbio->is_scrub || is_data_inode(bbio->inode);
+}
+
 static void btrfs_simple_end_io(struct bio *bio)
 {
 	struct btrfs_bio *bbio = btrfs_bio(bio);
 	struct btrfs_device *dev = bio->bi_private;
 	struct btrfs_fs_info *fs_info = bbio->inode->root->fs_info;
 
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_bio_counter_dec(fs_info, bbio_is_data(bbio));
 
 	if (bio->bi_status)
 		btrfs_log_dev_io_error(bio, dev);
@@ -412,7 +421,7 @@ static void btrfs_raid56_end_io(struct bio *bio)
 	/* RAID56 endio is always handled in workqueue. */
 	ASSERT(in_task());
 
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_bio_counter_dec(fs_info, bbio_is_data(bbio));
 	bbio->mirror_num = bioc->mirror_num;
 	btrfs_put_bioc(bioc);
 
@@ -437,7 +446,7 @@ static void orig_write_end_io_work(struct work_struct *work)
 	struct btrfs_io_stripe *stripe = bio->bi_private;
 	struct btrfs_io_context *bioc = stripe->bioc;
 
-	btrfs_bio_counter_dec(bioc->fs_info);
+	btrfs_bio_counter_dec(bioc->fs_info, bbio_is_data(bbio));
 
 	if (bio->bi_status) {
 		atomic_inc(&bioc->error);
@@ -646,12 +655,12 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
 	/* A copy for the remap tree has neither checksums nor read repair. */
 	smap.can_rebuild = !bbio->is_remap;
 
-	btrfs_bio_counter_inc_blocked(fs_info);
+	btrfs_bio_counter_inc_blocked(fs_info, bbio_is_data(bbio));
 	ret = btrfs_map_block(fs_info, btrfs_op(bio), logical, &map_length,
 			      &bioc, &smap, &mirror_num);
 	if (ret) {
 		status = errno_to_blk_status(ret);
-		btrfs_bio_counter_dec(fs_info);
+		btrfs_bio_counter_dec(fs_info, bbio_is_data(bbio));
 		goto end_bbio;
 	}
 
@@ -676,7 +685,7 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
 		if (IS_ERR(split)) {
 			status = errno_to_blk_status(PTR_ERR(split));
 			btrfs_put_bioc(bioc);
-			btrfs_bio_counter_dec(fs_info);
+			btrfs_bio_counter_dec(fs_info, bbio_is_data(bbio));
 			goto end_bbio;
 		}
 		bbio = split;
@@ -732,7 +741,7 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
 
 fail:
 	btrfs_put_bioc(bioc);
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_bio_counter_dec(fs_info, bbio_is_data(bbio));
 	/*
 	 * We have split the original bbio, now we have to end both the current
 	 * @bbio and remaining one, as the remaining one will never be submitted.
@@ -858,7 +867,7 @@ int btrfs_repair_bbio_failure(struct btrfs_bio *bbio, const struct bvec_iter *or
 	 * associated to its stripes that don't go away while we are doing the
 	 * read repair operation.
 	 */
-	btrfs_bio_counter_inc_blocked(fs_info);
+	btrfs_bio_counter_inc_blocked(fs_info, bbio_is_data(bbio));
 	ret = btrfs_map_repair_block(fs_info, &smap, logical, length, mirror_num);
 	if (ret < 0)
 		goto out_counter_dec;
@@ -900,7 +909,7 @@ int btrfs_repair_bbio_failure(struct btrfs_bio *bbio, const struct bvec_iter *or
 	ret = 0;
 
 out_counter_dec:
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_bio_counter_dec(fs_info, bbio_is_data(bbio));
 	return ret;
 }
 
@@ -922,7 +931,7 @@ void btrfs_submit_repair_write(struct btrfs_bio *bbio, int mirror_num, bool dev_
 	ASSERT(!is_data_inode(bbio->inode));
 	ASSERT(bbio->is_scrub);
 
-	btrfs_bio_counter_inc_blocked(fs_info);
+	btrfs_bio_counter_inc_blocked(fs_info, bbio_is_data(bbio));
 	ret = btrfs_map_repair_block(fs_info, &smap, logical, length, mirror_num);
 	if (ret < 0)
 		goto fail;
@@ -935,7 +944,7 @@ void btrfs_submit_repair_write(struct btrfs_bio *bbio, int mirror_num, bool dev_
 	return;
 
 fail:
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_bio_counter_dec(fs_info, bbio_is_data(bbio));
 	btrfs_bio_end_io(bbio, errno_to_blk_status(ret));
 }
 

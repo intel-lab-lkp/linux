@@ -1259,7 +1259,7 @@ void btrfs_free_fs_info(struct btrfs_fs_info *fs_info)
 	if (percpu_counter_initialized(em_counter))
 		ASSERT(percpu_counter_sum_positive(em_counter) == 0);
 	percpu_counter_destroy(em_counter);
-	percpu_counter_destroy(&fs_info->dev_replace.bio_counter);
+	percpu_counter_destroy_many(fs_info->dev_replace.bio_counter, 2);
 	btrfs_free_stripe_hash_table(fs_info);
 	btrfs_free_ref_cache(fs_info);
 	kfree(fs_info->balance_ctl);
@@ -3014,8 +3014,8 @@ static int init_mount_fs_info(struct btrfs_fs_info *fs_info, struct super_block 
 	if (ret)
 		return ret;
 
-	ret = percpu_counter_init(&fs_info->dev_replace.bio_counter, 0,
-			GFP_KERNEL);
+	ret = percpu_counter_init_many(fs_info->dev_replace.bio_counter, 0,
+			GFP_KERNEL, 2);
 	if (ret)
 		return ret;
 

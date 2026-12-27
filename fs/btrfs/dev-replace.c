@@ -751,13 +751,17 @@ int btrfs_dev_replace_by_ioctl(struct btrfs_fs_info *fs_info,
 }
 
 /*
- * blocked until all in-flight bios operations are finished.
+ * Block new data or metadata bios and wait for the in-flight ones.
+ *
+ * Data bios can need to read metadata, so block them first, and without
+ * chunk_mutex, as the owner of a tree lock can wait for it.
  */
-static void btrfs_rm_dev_replace_blocked(struct btrfs_fs_info *fs_info)
+static void btrfs_dev_replace_block(struct btrfs_fs_info *fs_info, bool data)
 {
-	set_bit(BTRFS_FS_STATE_DEV_REPLACING, &fs_info->fs_state);
+	set_bit(data ? BTRFS_FS_STATE_DEV_REPLACING_DATA : BTRFS_FS_STATE_DEV_REPLACING,
+		&fs_info->fs_state);
 	wait_event(fs_info->dev_replace.replace_wait, !percpu_counter_sum(
-		   &fs_info->dev_replace.bio_counter));
+		   &fs_info->dev_replace.bio_counter[data]));
 }
 
 /*
@@ -766,6 +770,7 @@ static void btrfs_rm_dev_replace_blocked(struct btrfs_fs_info *fs_info)
 static void btrfs_rm_dev_replace_unblocked(struct btrfs_fs_info *fs_info)
 {
 	clear_bit(BTRFS_FS_STATE_DEV_REPLACING, &fs_info->fs_state);
+	clear_bit(BTRFS_FS_STATE_DEV_REPLACING_DATA, &fs_info->fs_state);
 	wake_up(&fs_info->dev_replace.replace_wait);
 }
 
@@ -902,6 +907,8 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 		ret = btrfs_commit_transaction(trans);
 		WARN_ON(ret);
 
+		btrfs_dev_replace_block(fs_info, true);
+
 		/* Prevent write_all_supers() during the finishing procedure */
 		mutex_lock(&fs_devices->device_list_mutex);
 		/* Prevent new chunks being allocated on the source device */
@@ -910,6 +917,7 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 		if (!list_empty(&src_device->post_commit_list)) {
 			mutex_unlock(&fs_devices->device_list_mutex);
 			mutex_unlock(&fs_info->chunk_mutex);
+			btrfs_rm_dev_replace_unblocked(fs_info);
 		} else {
 			break;
 		}
@@ -921,7 +929,7 @@ static int btrfs_dev_replace_finishing(struct btrfs_fs_info *fs_info,
 	 * after it, read old data from the source device, and write that data
 	 * to the target device.
 	 */
-	btrfs_rm_dev_replace_blocked(fs_info);
+	btrfs_dev_replace_block(fs_info, false);
 
 	down_write(&dev_replace->rwsem);
 	dev_replace->replace_state =
@@ -1349,23 +1357,25 @@ bool __pure btrfs_dev_replace_is_ongoing(struct btrfs_dev_replace *dev_replace)
 	return true;
 }
 
-void btrfs_bio_counter_sub(struct btrfs_fs_info *fs_info, s64 amount)
+void btrfs_bio_counter_dec(struct btrfs_fs_info *fs_info, bool data)
 {
-	percpu_counter_sub(&fs_info->dev_replace.bio_counter, amount);
+	percpu_counter_dec(&fs_info->dev_replace.bio_counter[data]);
 	cond_wake_up_nomb(&fs_info->dev_replace.replace_wait);
 }
 
-void btrfs_bio_counter_inc_blocked(struct btrfs_fs_info *fs_info)
+/* @data: a metadata read can be needed before btrfs_bio_counter_dec(). */
+void btrfs_bio_counter_inc_blocked(struct btrfs_fs_info *fs_info, bool data)
 {
+	const int bit = data ? BTRFS_FS_STATE_DEV_REPLACING_DATA :
+				   BTRFS_FS_STATE_DEV_REPLACING;
+
 	while (1) {
-		percpu_counter_inc(&fs_info->dev_replace.bio_counter);
-		if (likely(!test_bit(BTRFS_FS_STATE_DEV_REPLACING,
-				     &fs_info->fs_state)))
+		percpu_counter_inc(&fs_info->dev_replace.bio_counter[data]);
+		if (likely(!test_bit(bit, &fs_info->fs_state)))
 			break;
 
-		btrfs_bio_counter_dec(fs_info);
+		btrfs_bio_counter_dec(fs_info, data);
 		wait_event(fs_info->dev_replace.replace_wait,
-			   !test_bit(BTRFS_FS_STATE_DEV_REPLACING,
-				     &fs_info->fs_state));
+			   !test_bit(bit, &fs_info->fs_state));
 	}
 }

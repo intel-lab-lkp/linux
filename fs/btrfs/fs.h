@@ -137,6 +137,8 @@ enum {
 	 * or target device is being destroyed as part of a device replace
 	 */
 	BTRFS_FS_STATE_DEV_REPLACING,
+	/* Same as above, but only for bios which may read metadata. */
+	BTRFS_FS_STATE_DEV_REPLACING_DATA,
 	/* The btrfs_fs_info created for self-tests */
 	BTRFS_FS_STATE_DUMMY_FS_INFO,
 
@@ -382,7 +384,8 @@ struct btrfs_dev_replace {
 
 	struct btrfs_scrub_progress scrub_progress;
 
-	struct percpu_counter bio_counter;
+	/* In-flight bios, [1] for those which may read metadata. */
+	struct percpu_counter bio_counter[2];
 	wait_queue_head_t replace_wait;
 
 	struct task_struct *replace_task;

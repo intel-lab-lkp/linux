@@ -1868,8 +1868,10 @@ static void scrub_submit_extent_sector_read(struct scrub_stripe *stripe, int mir
 			 * For RST cases, we need to manually split the bbio to
 			 * follow the RST boundary.
 			 */
+			btrfs_bio_counter_inc_blocked(fs_info, true);
 			ret = btrfs_map_block(fs_info, BTRFS_MAP_READ, logical,
 					      &stripe_len, &bioc, &io_stripe, &mirror);
+			btrfs_bio_counter_dec(fs_info, true);
 			btrfs_put_bioc(bioc);
 			if (ret < 0) {
 				if (ret != -ENODATA) {
@@ -2207,7 +2209,7 @@ static int scrub_raid56_cached_parity(struct scrub_ctx *sctx,
 	bio.bi_private = &io_done;
 	bio.bi_end_io = raid56_scrub_wait_endio;
 
-	btrfs_bio_counter_inc_blocked(fs_info);
+	btrfs_bio_counter_inc_blocked(fs_info, true);
 	ret = btrfs_map_block(fs_info, BTRFS_MAP_WRITE, full_stripe_start,
 			      &length, &bioc, NULL, NULL);
 	if (ret < 0)
@@ -2233,7 +2235,7 @@ static int scrub_raid56_cached_parity(struct scrub_ctx *sctx,
 	wait_for_completion_io(&io_done);
 	ret = blk_status_to_errno(bio.bi_status);
 out:
-	btrfs_bio_counter_dec(fs_info);
+	btrfs_bio_counter_dec(fs_info, true);
 	bio_uninit(&bio);
 	return ret;
 }
