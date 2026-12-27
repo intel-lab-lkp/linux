@@ -2030,6 +2030,22 @@ static void dm_crtc_high_irq_handler(struct amdgpu_device *adev,
 		    "crtc:%d, vupdate-vrr:%d, planes:%d\n", acrtc->crtc_id,
 		    vrr_active, acrtc->dm_irq_params.active_planes);
 
+	/*
+	 * With VRR, a flip that is programmed after VUPDATE but in the same
+	 * vblank does not end the front porch of the next frame early, and is
+	 * shown only after the longest frame of the display. Let
+	 * amdgpu_dm_commit_planes() wait for the end of this vblank, also when
+	 * no flip has latched in it. Record it before anyone who waits for the
+	 * vblank is woken up.
+	 */
+	if (is_dcn) {
+		spin_lock_irqsave(&adev_to_drm(adev)->event_lock, flags);
+		if (acrtc->dm_irq_params.vrr_params.supported)
+			acrtc->dm_irq_params.last_flip_vblank =
+				amdgpu_get_vblank_counter_kms(&acrtc->base);
+		spin_unlock_irqrestore(&adev_to_drm(adev)->event_lock, flags);
+	}
+
 	/**
 	 * Core vblank handling.
 	 *

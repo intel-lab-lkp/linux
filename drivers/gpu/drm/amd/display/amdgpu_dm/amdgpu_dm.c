@@ -4565,6 +4565,19 @@ static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 		if ((immediate_flip || flip_latched_during_prog) &&
 		    acrtc_attach->pflip_status == AMDGPU_FLIP_SUBMITTED &&
 		    acrtc_attach->event) {
+			/*
+			 * The next flip can come as soon as the event is sent,
+			 * and the VUPDATE handler may not have run yet. An
+			 * immediate flip ends the front porch, too, and the
+			 * next one has to wait until that vblank is over. A
+			 * full update can end in the front porch of a later
+			 * frame, but by then the handler has run.
+			 */
+			if (vrr_active &&
+			    acrtc_state->update_type == UPDATE_TYPE_FAST)
+				acrtc_attach->dm_irq_params.last_flip_vblank =
+					amdgpu_get_vblank_counter_kms(pcrtc);
+
 			drm_crtc_accurate_vblank_count(&acrtc_attach->base);
 			drm_crtc_send_vblank_event(&acrtc_attach->base,
 						   acrtc_attach->event);
