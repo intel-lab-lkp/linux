@@ -1545,6 +1545,8 @@ static int ocelot_netdevice_changeupper(struct net_device *dev,
  * If the LAG upper isn't offloaded, ignore its CHANGEUPPER events.
  * In case the LAG joined a bridge, notify that we are offloading it and can do
  * forwarding in hardware towards it.
+ * A LAG upper of the LAG is not offloaded: the ports keep this LAG as their
+ * bond, and the LAG upper works in software.
  */
 static int
 ocelot_netdevice_lag_changeupper(struct net_device *dev,
@@ -1553,6 +1555,9 @@ ocelot_netdevice_lag_changeupper(struct net_device *dev,
 	struct net_device *lower;
 	struct list_head *iter;
 	int err = NOTIFY_DONE;
+
+	if (netif_is_lag_master(info->upper_dev))
+		return NOTIFY_DONE;
 
 	netdev_for_each_lower_dev(dev, lower, iter) {
 		struct ocelot_port_private *priv = netdev_priv(lower);
@@ -1590,6 +1595,9 @@ ocelot_netdevice_lag_prechangeupper(struct net_device *dev,
 	struct net_device *lower;
 	struct list_head *iter;
 	int err = NOTIFY_DONE;
+
+	if (netif_is_lag_master(info->upper_dev))
+		return NOTIFY_DONE;
 
 	netdev_for_each_lower_dev(dev, lower, iter) {
 		struct ocelot_port_private *priv = netdev_priv(lower);
