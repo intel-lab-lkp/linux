@@ -737,6 +737,7 @@ void ath9k_csa_update(struct ath_softc *sc);
 #define ATH_PLL_WORK_INTERVAL     100
 
 void ath_hw_check_work(struct work_struct *work);
+void ath_clear_survey(struct ath_softc *sc, struct survey_info *survey);
 void ath_reset_work(struct work_struct *work);
 bool ath_hw_check(struct ath_softc *sc);
 void ath_hw_pll_work(struct work_struct *work);
@@ -1016,6 +1017,10 @@ struct ath_softc {
 	u32 intrstatus;
 	unsigned long rx_active_check_time;
 	u32 rx_active_count;
+	u32 rx_active_listen_ms;
+	u32 rx_active_checks;
+	u64 rx_active_tx_ms;
+	int rx_active_survey_pos;
 	u16 ps_flags; /* PS_* */
 	bool ps_enabled;
 	bool ps_idle;

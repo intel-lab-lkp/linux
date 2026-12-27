@@ -60,10 +60,10 @@ static int ath_set_channel(struct ath_softc *sc)
 
 		sc->cur_survey = &sc->survey[pos];
 
-		memset(sc->cur_survey, 0, sizeof(struct survey_info));
+		ath_clear_survey(sc, sc->cur_survey);
 		sc->cur_survey->filled |= SURVEY_INFO_IN_USE;
 	} else if (!(sc->survey[pos].filled & SURVEY_INFO_IN_USE)) {
-		memset(&sc->survey[pos], 0, sizeof(struct survey_info));
+		ath_clear_survey(sc, &sc->survey[pos]);
 	}
 
 	hchan = &sc->sc_ah->channels[pos];

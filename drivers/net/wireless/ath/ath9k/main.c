@@ -2396,7 +2396,7 @@ static void ath9k_sw_scan_start(struct ieee80211_hw *hw,
 			sc->cur_survey = &sc->survey[pos];
 		}
 
-		memset(sc->cur_survey, 0, sizeof(struct survey_info));
+		ath_clear_survey(sc, sc->cur_survey);
 		sc->cur_survey->filled |= SURVEY_INFO_IN_USE;
 	}
 }

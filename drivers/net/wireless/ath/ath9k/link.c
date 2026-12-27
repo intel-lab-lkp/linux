@@ -52,27 +52,106 @@ reset:
 	return false;
 }
 
+/*
+ * Clear the survey of a channel. The RX inactivity check must not take a
+ * difference across this, so it forgets where it last read the survey.
+ */
+void ath_clear_survey(struct ath_softc *sc, struct survey_info *survey)
+{
+	struct ath_common *common = ath9k_hw_common(sc->sc_ah);
+	unsigned long flags;
+
+	spin_lock_irqsave(&common->cc_lock, flags);
+	memset(survey, 0, sizeof(*survey));
+	sc->rx_active_survey_pos = -1;
+	spin_unlock_irqrestore(&common->cc_lock, flags);
+}
+
 #define RX_INACTIVE_CHECK_INTERVAL (4 * MSEC_PER_SEC)
+/* Listening time is collected over at most this many check intervals */
+#define RX_INACTIVE_MAX_CHECKS 15
+
+/*
+ * Milliseconds of the last check interval the radio spent transmitting,
+ * taken from the channel survey, which the ANI timer keeps current. An
+ * interval at whose ends the radio was on different channels, or in which
+ * the survey was cleared, counts as transmit time, which never makes a
+ * reset more likely.
+ */
+static u32 ath_survey_tx_ms(struct ath_softc *sc, u32 interval)
+{
+	struct ath_hw *ah = sc->sc_ah;
+	struct ath_common *common = ath9k_hw_common(ah);
+	unsigned long flags;
+	u64 tx, last;
+	int pos, last_pos;
+
+	if (!ah->curchan)
+		return interval;
+
+	pos = ah->curchan - &ah->channels[0];
+	spin_lock_irqsave(&common->cc_lock, flags);
+	tx = sc->survey[pos].time_tx;
+	last = sc->rx_active_tx_ms;
+	last_pos = sc->rx_active_survey_pos;
+	sc->rx_active_tx_ms = tx;
+	sc->rx_active_survey_pos = pos;
+	spin_unlock_irqrestore(&common->cc_lock, flags);
+
+	if (pos != last_pos || tx < last)
+		return interval;
+
+	return min_t(u64, tx - last, interval);
+}
 
 static bool ath_hw_rx_inactive_check(struct ath_softc *sc)
 {
 	struct ath_common *common = ath9k_hw_common(sc->sc_ah);
-	u32 interval, count;
+	u32 interval, count, listen;
 
 	interval = jiffies_to_msecs(jiffies - sc->rx_active_check_time);
-	count = sc->rx_active_count;
 
 	if (interval < RX_INACTIVE_CHECK_INTERVAL)
 		return true; /* too soon to check */
 
-	sc->rx_active_count = 0;
 	sc->rx_active_check_time = jiffies;
 
-	/* Need at least one interrupt per second, and we should only react if
-	 * we are within a factor two of the expected interval
+	/*
+	 * A radio cannot receive while it transmits, and the ACKs and
+	 * BlockAcks that answer its own frames raise no RX interrupt. Judge
+	 * it by the time it could listen: collect that time, and the
+	 * interrupts, until it adds up to one check interval.
 	 */
-	if (interval > RX_INACTIVE_CHECK_INTERVAL * 2 ||
-	    count >= interval / MSEC_PER_SEC)
+	listen = interval - ath_survey_tx_ms(sc, interval);
+
+	/* We should only react if we are within a factor two of the expected
+	 * interval
+	 */
+	if (interval > RX_INACTIVE_CHECK_INTERVAL * 2) {
+		sc->rx_active_count = 0;
+		sc->rx_active_listen_ms = 0;
+		sc->rx_active_checks = 0;
+		return true;
+	}
+
+	sc->rx_active_listen_ms += listen;
+	if (sc->rx_active_listen_ms < RX_INACTIVE_CHECK_INTERVAL &&
+	    ++sc->rx_active_checks < RX_INACTIVE_MAX_CHECKS)
+		return true; /* too little listening time to check */
+
+	count = sc->rx_active_count;
+	listen = sc->rx_active_listen_ms;
+	sc->rx_active_count = 0;
+	sc->rx_active_listen_ms = 0;
+	sc->rx_active_checks = 0;
+
+	/*
+	 * Need at least one interrupt per second of listening, and at least
+	 * one at all, so that a radio that transmits nearly all the time is
+	 * still reset when it has heard nothing in RX_INACTIVE_MAX_CHECKS
+	 * checks.
+	 */
+	if (count >= max(listen / MSEC_PER_SEC, 1U))
 		return true;
 
 	ath_dbg(common, RESET,
