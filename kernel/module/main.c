@@ -3418,11 +3418,12 @@ out:
 	return err;
 }
 
-static int prepare_coming_module(struct module *mod)
+static int prepare_coming_module(struct module *mod,
+				 const struct ftrace_mod_syms *suspects)
 {
 	int err;
 
-	ftrace_module_enable(mod);
+	ftrace_module_enable(mod, suspects);
 	err = klp_module_coming(mod);
 	if (err)
 		return err;
@@ -3496,6 +3497,9 @@ static int load_module(struct load_info *info, const char __user *uargs,
 		       int flags)
 {
 	struct module *mod;
+	struct ftrace_mod_syms *suspects __free(kfree) = NULL;
+	const void *hints = NULL;
+	size_t hints_size = 0;
 	bool module_allocated = false;
 	long err = 0;
 	char *args = NULL, *after_dashes;
@@ -3605,14 +3609,22 @@ static int load_module(struct load_info *info, const char __user *uargs,
 	init_build_id(mod, info);
 
 	/* Ftrace init must be called in the MODULE_STATE_UNFORMED state */
-	ftrace_module_init(mod);
+	if (IS_ENABLED(CONFIG_FTRACE_MODULE_HINTS)) {
+		Elf_Shdr *sh = &info->sechdrs[find_any_sec(info, ".ftrace_sites")];
+
+		if (sh->sh_type == SHT_PROGBITS && !(sh->sh_flags & SHF_ALLOC)) {
+			hints = (const void *)sh->sh_addr;
+			hints_size = sh->sh_size;
+		}
+	}
+	suspects = ftrace_module_init(mod, hints, hints_size);
 
 	/* Finally it's fully formed, ready to start executing. */
 	err = complete_formation(mod, info);
 	if (err)
 		goto ddebug_cleanup;
 
-	err = prepare_coming_module(mod);
+	err = prepare_coming_module(mod, suspects);
 	if (err)
 		goto bug_cleanup;
 

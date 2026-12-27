@@ -83,6 +83,7 @@ static inline void early_trace_init(void) { }
 #endif
 
 struct module;
+struct ftrace_mod_syms;
 struct ftrace_hash;
 struct ftrace_func_entry;
 
@@ -1061,13 +1062,19 @@ static inline int ftrace_modify_call(struct dyn_ftrace *rec, unsigned long old_a
 #endif
 
 extern int skip_trace(unsigned long ip);
-extern void ftrace_module_init(struct module *mod);
-extern void ftrace_module_enable(struct module *mod);
+struct ftrace_mod_syms *
+ftrace_module_init(struct module *mod, const void *hints, size_t size);
+void ftrace_module_enable(struct module *mod, const struct ftrace_mod_syms *suspects);
 extern void ftrace_release_mod(struct module *mod);
 #else /* CONFIG_DYNAMIC_FTRACE */
 static inline int skip_trace(unsigned long ip) { return 0; }
-static inline void ftrace_module_init(struct module *mod) { }
-static inline void ftrace_module_enable(struct module *mod) { }
+static inline struct ftrace_mod_syms *
+ftrace_module_init(struct module *mod, const void *hints, size_t size)
+{
+	return NULL;
+}
+static inline void ftrace_module_enable(struct module *mod,
+					const struct ftrace_mod_syms *suspects) { }
 static inline void ftrace_release_mod(struct module *mod) { }
 static inline int ftrace_text_reserved(const void *start, const void *end)
 {

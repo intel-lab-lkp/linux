@@ -25,6 +25,7 @@
 #include <linux/kthread.h>
 #include <linux/uaccess.h>
 #include <linux/bsearch.h>
+#include <linux/unaligned.h>
 #include <linux/module.h>
 #include <linux/module_symbol.h>
 #include <linux/ftrace.h>
@@ -8043,6 +8044,11 @@ void ftrace_release_mod(struct module *mod)
 	}
 }
 
+struct ftrace_mod_syms {
+	unsigned int	nr;
+	unsigned long	addr[];
+};
+
 #ifdef FTRACE_MCOUNT_MAX_OFFSET
 /*
  * ftrace_module_enable() validates every record with test_for_valid_rec(),
@@ -8052,11 +8058,6 @@ void ftrace_release_mod(struct module *mod)
  * The array is an accelerator only; records it cannot resolve are tested the
  * old way, so the verdict does not change.
  */
-struct ftrace_mod_syms {
-	unsigned int	nr;
-	unsigned long	addr[];	/* sorted, @nr entries */
-};
-
 static int ftrace_mod_syms_cmp(const void *a, const void *b)
 {
 	unsigned long va = *(const unsigned long *)a;
@@ -8147,8 +8148,6 @@ static bool ftrace_mod_rec_is_valid(struct module *mod,
 	return rec->ip - best <= FTRACE_MCOUNT_MAX_OFFSET;
 }
 #else
-struct ftrace_mod_syms;
-
 static inline struct ftrace_mod_syms *ftrace_mod_syms_alloc(struct module *mod)
 {
 	return NULL;
@@ -8162,10 +8161,96 @@ static inline bool ftrace_mod_rec_is_valid(struct module *mod,
 }
 #endif /* FTRACE_MCOUNT_MAX_OFFSET */
 
-void ftrace_module_enable(struct module *mod)
+#ifdef CONFIG_FTRACE_MODULE_HINTS
+static bool ftrace_mod_same_text(struct module *mod, unsigned long ip, unsigned long addr)
+{
+	return (within_module_mem_type(ip, mod, MOD_TEXT) &&
+		within_module_mem_type(addr, mod, MOD_TEXT)) ||
+	       (within_module_mem_type(ip, mod, MOD_INIT_TEXT) &&
+		within_module_mem_type(addr, mod, MOD_INIT_TEXT));
+}
+
+/*
+ * Validate the hints before ftrace_process_locs() sorts the call sites.
+ * Check each hint against the loaded symbols. The symbol must be
+ * one kallsyms would use, in range of this very call site. If there is
+ * such a symbol, the nearest eligible symbol can only be closer.
+ *
+ * Zero hints are possible weak overrides. Keep their relocated addresses
+ * for the normal lookup at enable time. Bound the number of linear scans
+ * under ftrace_lock and use the existing sorted table on any mismatch.
+ */
+#define FTRACE_MOD_MAX_SUSPECTS 32
+
+static struct ftrace_mod_syms *
+ftrace_mod_check_hints(struct module *mod, const void *data, size_t size)
+{
+	const struct mod_kallsyms *ks = rcu_dereference_raw(mod->kallsyms);
+	struct ftrace_mod_syms *suspects __free(kfree) = NULL;
+	unsigned int *funcs __free(kvfree) = NULL;
+	unsigned int i, nr = 0;
+
+	if (!data || !ks || size != mod->num_ftrace_callsites * sizeof(u32))
+		return NULL;
+
+	funcs = kvmalloc_array(ks->num_symtab, sizeof(*funcs), GFP_KERNEL);
+	if (!funcs)
+		return NULL;
+
+	for (i = 1; i < ks->num_symtab; i++)
+		if (ELF_ST_TYPE(ks->symtab[i].st_info) == STT_FUNC)
+			funcs[nr++] = i;
+
+	suspects = kmalloc(struct_size(suspects, addr, FTRACE_MOD_MAX_SUSPECTS),
+			   GFP_KERNEL);
+	if (!suspects)
+		return NULL;
+
+	suspects->nr = 0;
+	for (i = 0; i < mod->num_ftrace_callsites; i++) {
+		unsigned long ip = mod->ftrace_callsites[i];
+		u32 hint = get_unaligned((const u32 *)data + i);
+		const Elf_Sym *sym;
+		const char *name;
+
+		if (!ip)
+			continue;
+		if (!hint) {
+			if (suspects->nr == FTRACE_MOD_MAX_SUSPECTS)
+				return NULL;
+			suspects->addr[suspects->nr++] = ip;
+			continue;
+		}
+		if (hint > nr)
+			return NULL;
+
+		sym = &ks->symtab[funcs[hint - 1]];
+		name = ks->strtab + sym->st_name;
+		if (sym->st_shndx == SHN_UNDEF || !*name ||
+		    is_ignored_kernel_symbol(name) ||
+		    ip - kallsyms_symbol_value(sym) > FTRACE_MCOUNT_MAX_OFFSET ||
+		    !ftrace_mod_same_text(mod, ip, kallsyms_symbol_value(sym)))
+			return NULL;
+	}
+
+	sort(suspects->addr, suspects->nr, sizeof(unsigned long), ftrace_cmp_ips, NULL);
+	return no_free_ptr(suspects);
+}
+#endif
+
+static bool ftrace_mod_needs_lookup(const struct ftrace_mod_syms *suspects, unsigned long ip)
+{
+	if (!suspects)
+		return true;
+
+	return suspects->nr && bsearch(&ip, suspects->addr, suspects->nr,
+				       sizeof(ip), ftrace_cmp_ips);
+}
+
+void ftrace_module_enable(struct module *mod, const struct ftrace_mod_syms *suspects)
 {
 	struct ftrace_mod_syms *syms __free(kvfree) =
-		ftrace_disabled ? NULL : ftrace_mod_syms_alloc(mod);
+		ftrace_disabled || suspects ? NULL : ftrace_mod_syms_alloc(mod);
 	struct dyn_ftrace *rec;
 	struct ftrace_page *pg;
 
@@ -8204,7 +8289,8 @@ void ftrace_module_enable(struct module *mod)
 		cond_resched();
 
 		/* Weak functions should still be ignored */
-		if (!ftrace_mod_rec_is_valid(mod, syms, rec)) {
+		if (ftrace_mod_needs_lookup(suspects, rec->ip) &&
+		    !ftrace_mod_rec_is_valid(mod, syms, rec)) {
 			/* Clear all other flags. Should not be enabled anyway */
 			rec->flags = FTRACE_FL_DISABLED;
 			continue;
@@ -8244,18 +8330,25 @@ void ftrace_module_enable(struct module *mod)
 	process_cached_mods(mod->name);
 }
 
-void ftrace_module_init(struct module *mod)
+struct ftrace_mod_syms *
+ftrace_module_init(struct module *mod, const void *hints, size_t size)
 {
+	struct ftrace_mod_syms *suspects = NULL;
 	int ret;
 
 	if (ftrace_disabled || !mod->num_ftrace_callsites)
-		return;
+		return NULL;
+
+#ifdef CONFIG_FTRACE_MODULE_HINTS
+	suspects = ftrace_mod_check_hints(mod, hints, size);
+#endif
 
 	ret = ftrace_process_locs(mod, mod->ftrace_callsites,
 				  mod->ftrace_callsites + mod->num_ftrace_callsites);
 	if (ret)
 		pr_warn("ftrace: failed to allocate entries for module '%s' functions\n",
 			mod->name);
+	return suspects;
 }
 
 static void save_ftrace_mod_rec(struct ftrace_mod_map *mod_map,
