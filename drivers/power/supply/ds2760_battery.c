@@ -110,6 +110,7 @@ struct ds2760_device_info {
 	int full_counter;
 	struct power_supply *bat;
 	struct power_supply_desc bat_desc;
+	char name[32];
 	struct workqueue_struct *monitor_wqueue;
 	struct delayed_work monitor_work;
 	struct notifier_block pm_notifier;
@@ -627,7 +628,6 @@ static int w1_ds2760_add_slave(struct w1_slave *sl)
 	struct ds2760_device_info *di;
 	struct device *dev = &sl->dev;
 	int retval = 0;
-	char name[32];
 	char status;
 
 	di = devm_kzalloc(dev, sizeof(*di), GFP_KERNEL);
@@ -636,10 +636,10 @@ static int w1_ds2760_add_slave(struct w1_slave *sl)
 		goto di_alloc_failed;
 	}
 
-	snprintf(name, sizeof(name), "ds2760-battery.%d", dev->id);
+	snprintf(di->name, sizeof(di->name), "ds2760-battery.%d", dev->id);
 
 	di->dev				= dev;
-	di->bat_desc.name		= name;
+	di->bat_desc.name		= di->name;
 	di->bat_desc.type		= POWER_SUPPLY_TYPE_BATTERY;
 	di->bat_desc.properties		= ds2760_battery_props;
 	di->bat_desc.num_properties	= ARRAY_SIZE(ds2760_battery_props);
@@ -700,7 +700,7 @@ static int w1_ds2760_add_slave(struct w1_slave *sl)
 	}
 
 	INIT_DELAYED_WORK(&di->monitor_work, ds2760_battery_work);
-	di->monitor_wqueue = alloc_ordered_workqueue(name, WQ_MEM_RECLAIM);
+	di->monitor_wqueue = alloc_ordered_workqueue(di->name, WQ_MEM_RECLAIM);
 	if (!di->monitor_wqueue) {
 		retval = -ESRCH;
 		goto workqueue_failed;
