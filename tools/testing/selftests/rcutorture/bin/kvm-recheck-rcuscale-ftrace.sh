@@ -15,16 +15,19 @@
 i="$1"
 . functions.sh
 
-if test "`grep -c 'rcu_exp_grace_period.*start' < $i/console.log`" -lt 100
+starts=$(grep -c 'rcu_exp_grace_period.*start' "$i/console.log") || test $? = 1 || exit 1
+if test "$starts" -lt 100
 then
 	exit 10
 fi
 
-sed -e 's/^\[[^]]*]//' < $i/console.log |
-grep 'us : rcu_exp_grace_period' |
-sed -e 's/us : / : /' |
-tr -d '\015' |
-awk '
+gawk '
+!/us : rcu_exp_grace_period/ { next }
+{
+	sub(/^(<[0-9]+>)?(\[[^]]*][[:space:]]*)*/, "");
+	sub(/us : /, " : ");
+	gsub(/\r/, "");
+}
 $8 == "start" {
 	if (startseq != "")
 		nlost++;
@@ -105,5 +108,4 @@ END {
 	print "Maximum grace-period duration: " gptimes[newNR];
 	print "Grace periods: " ngps + 0 " Batches: " nbatches + 0 " Ratio: " ngps / nbatches " Lost: " nlost + 0;
 	print "Computed from ftrace data.";
-}'
-exit 0
+}' "$i/console.log"

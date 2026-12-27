@@ -36,8 +36,9 @@ do
 		echo Scenario lacks a command file: \"$i/qemu-cmd\" 1>&2
 		exit 3
 	fi
-	rm -f $i/build.*
-	touch $i/build.run
+	# In-place reruns can still have the previous QEMU's PID and status.
+	rm -f "$i/qemu-pid" "$i/qemu-retval" "$i"/build.* || exit 1
+	touch "$i/build.run" || exit 1
 	runfiles="$runfiles $i/build.run"
 done
 

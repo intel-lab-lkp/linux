@@ -20,16 +20,21 @@ fi
 PATH=`pwd`/tools/testing/selftests/rcutorture/bin:$PATH; export PATH
 . functions.sh
 
-if kvm-recheck-rcuscale-ftrace.sh $i
-then
-	# ftrace data was successfully analyzed, call it good!
-	exit 0
-fi
+kvm-recheck-rcuscale-ftrace.sh "$i"
+status=$?
+# Only a lack of usable ftrace records calls for a printk fallback.
+test "$status" -eq 10 || exit "$status"
 
-configfile=`echo $i | sed -e 's/^.*\///'`
+gawk '
+{ sub(/^(<[0-9]+>)?(\[[^]]*][[:space:]]*)*/, "") }
+/-scale:--- Start of test:/ && / nwriters=0([[:space:]]|$)/ {
+	readers_only = 1;
+}
 
-sed -e 's/^\[[^]]*]//' < $i/console.log |
-awk '
+/Total time taken by all kfree\047ers: [0-9]+ ns/ {
+	kfree_done = 1;
+}
+
 /-scale: .* gps: .* batches:/ {
 	ngps = $9;
 	nbatches = $11;
@@ -47,8 +52,11 @@ awk '
 END {
 	newNR = asort(gptimes);
 	if (newNR <= 0) {
-		print "No rcuscale records found???"
-		exit;
+		# Neither test reports per-writer durations.
+		if (kfree_done || (readers_only && ngps != "" && ngps == 0))
+			exit 0;
+		print "No rcuscale writer durations";
+		exit 1;
 	}
 	pct50 = int(newNR * 50 / 100);
 	if (pct50 < 1)
@@ -88,4 +96,4 @@ END {
 		nbatches = 1;
 	print "Grace periods: " ngps + 0 " Batches: " nbatches + 0 " Ratio: " ngps / nbatches cpustr;
 	print "Computed from rcuscale printk output.";
-}'
+}' "$i/console.log"

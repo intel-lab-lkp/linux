@@ -203,6 +203,11 @@ then
 			usage
 		fi
 	fi
+	# Even a missing plan must invalidate the previous result.
+	if test -z "$dryrun"
+	then
+		touch "$rundir/kvm-again.run" || exit 1
+	fi
 fi
 
 if ! test -f "$oldrun/scenarios"
@@ -284,7 +289,9 @@ then
 		;;
 	esac
 	kvm_create_run_dir "$rundir" || exit 1
-	if ! $arg_link "$oldrun/." "$rundir"
+	# Even an interrupted copy can contain a complete set of old results.
+	touch "$rundir/kvm-again.run" || exit 1
+	if ! $arg_link -n "$oldrun/." "$rundir"
 	then
 		echo "Cannot copy from $oldrun to $rundir."
 		usage
@@ -294,7 +301,7 @@ then
 	rm -f "$rundir"/*/{console.log,console.log.diags,console.log.ftrace,Warnings} \
 		"$rundir"/*/{qemu_pid,qemu-pid,qemu-retval,qemu-affinity,Make.out.diags} \
 		"$rundir"/*/{kvm-test-1-run.sh.out,kvm-test-1-run-qemu.sh.out} \
-		"$rundir"/{log,remote-log,kcsan.sum,STOP.1} || exit 1
+		"$rundir"/*/build.run "$rundir"/{log,remote-log,kcsan.sum,STOP.1} || exit 1
 	touch "$rundir/log"
 	echo $scriptname $args | tee -a "$rundir/log"
 	printf '%s\n' "$oldrun" > "$rundir/re-run" || exit 1
@@ -351,12 +358,20 @@ awk '
 	print "kvm-test-1-run-batch.sh" curbatch;
 }' "$T/scenarios" > "$T/runbatches.sh" || exit $?
 
+if test -z "$dryrun"
+then
+	# Preserve a failed batch's status across later batches and tee.
+	set -o pipefail
+	( cd "$rundir" && sh -e "$T/runbatches.sh" ) | tee -a "$rundir/log" || exit $?
+fi
+# An in-place preview must keep any existing pending marker.
+if test -z "$inplace" || test -z "$dryrun"
+then
+	rm -f "$rundir/kvm-again.run" || exit 1
+fi
 if test -n "$dryrun"
 then
 	echo ---- Dryrun complete, directory: $rundir | tee -a "$rundir/log"
 else
-	# Preserve a failed batch's status across later batches and tee.
-	set -o pipefail
-	( cd "$rundir" && sh -e "$T/runbatches.sh" ) | tee -a "$rundir/log" || exit $?
 	kvm-end-run-stats.sh "$rundir" "$starttime"
 fi

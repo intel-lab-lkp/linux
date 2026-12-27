@@ -399,3 +399,29 @@ kvm_result_dirs ()
 		-o -path '*/allmodconfig/Make.exitcode' \
 		-o -name kvm-test-1-run-qemu.sh.out \) -printf '%h\n'
 }
+
+# Should this scenario have a QEMU exit status?
+qemu_result_expected ()
+{
+	# Startup records take precedence over an inherited build-only marker.
+	if test -f "$1/qemu-pid" || test -f "$1/qemu-retval" ||
+	   test -f "$1/kvm-test-1-run-qemu.sh.out"
+	then
+		return 0
+	fi
+	# The initial build runner also leaves build.run on build failure.
+	if test -f "$1/build.run" &&
+	   { test -f "$1/builtkernel" || test -f "$1/qemu-cmd"; }
+	then
+		return 0
+	fi
+	# A build-only run also creates qemu-cmd; a replay can keep buildonly.
+	if test -f "$1/buildonly" && ! test -f "$1/../re-run"
+	then
+		return 1
+	fi
+	# Bare-metal imports can supply only a console. A built kernel with
+	# no console can be a run interrupted before writing qemu-cmd.
+	test -f "$1/qemu-cmd" ||
+		{ test -f "$1/builtkernel" && ! test -f "$1/console.log"; }
+}

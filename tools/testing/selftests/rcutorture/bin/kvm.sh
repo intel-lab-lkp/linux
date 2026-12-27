@@ -664,7 +664,7 @@ BEGIN {
 
 END {
 	print ++n ". " curbatch;
-}' > $T/scenarios
+}' > $T/scenarios || exit $?
 
 if test "$dryrun" = script
 then
@@ -691,13 +691,12 @@ then
 	cat $T/scenarios
 	exit 0
 else
-	# Not a dryrun.  Record the batches and the number of CPUs, then run the script.
-	bash $T/script
-	ret=$?
-	cp $T/batches $resdir/$ds/batches
-	cp $T/scenarios $resdir/$ds/scenarios
-	echo '#' cpus=$cpus >> $resdir/$ds/batches
-	exit $ret
+	# The generated script runs the first recheck. Save its inputs first.
+	kvm_create_run_dir "$resdir/$ds" || exit 1
+	cp "$T/batches" "$T/scenarios" "$resdir/$ds/" || exit 1
+	echo '#' cpus=$cpus >> "$resdir/$ds/batches" || exit 1
+	bash "$T/script"
+	exit $?
 fi
 
 # Tracing: trace_event=rcu:rcu_grace_period,rcu:rcu_future_grace_period,rcu:rcu_grace_period_init,rcu:rcu_nocb_wake,rcu:rcu_preempt_task,rcu:rcu_unlock_preempted_task,rcu:rcu_quiescent_state_report,rcu:rcu_fqs,rcu:rcu_callback,rcu:rcu_kfree_callback,rcu:rcu_batch_start,rcu:rcu_invoke_callback,rcu:rcu_invoke_kfree_callback,rcu:rcu_batch_end,rcu:rcu_torture_read,rcu:rcu_barrier
