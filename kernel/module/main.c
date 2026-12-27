@@ -3616,6 +3616,11 @@ static int load_module(struct load_info *info, const char __user *uargs,
 	if (err)
 		goto bug_cleanup;
 
+	/* Parsing args may allocate memory in the module, so do this first. */
+	err = codetag_load_module(mod);
+	if (err)
+		goto coming_cleanup;
+
 	mod->async_probe_requested = async_probe;
 
 	/* Module is ready to execute: parsing args may do that. */
@@ -3643,10 +3648,6 @@ static int load_module(struct load_info *info, const char __user *uargs,
 			goto sysfs_cleanup;
 	}
 
-	err = codetag_load_module(mod);
-	if (err)
-		goto livepatch_cleanup;
-
 	/* Get rid of temporary copy. */
 	free_copy(info, flags);
 
@@ -3655,14 +3656,12 @@ static int load_module(struct load_info *info, const char __user *uargs,
 
 	return do_init_module(mod);
 
- livepatch_cleanup:
-	if (is_livepatch_module(mod))
-		free_module_elf(mod);
  sysfs_cleanup:
 	mod_sysfs_teardown(mod);
  coming_cleanup:
 	mod->state = MODULE_STATE_GOING;
 	module_destroy_params(mod->kp, mod->num_kp);
+	codetag_unload_module(mod);
 	blocking_notifier_call_chain(&module_notify_list,
 				     MODULE_STATE_GOING, mod);
 	klp_module_going(mod);
