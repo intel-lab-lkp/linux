@@ -8218,17 +8218,22 @@ static inline void hrtick_update(struct rq *rq)
 }
 #endif /* !CONFIG_SCHED_HRTICK */
 
+static unsigned long
+cpu_util(int cpu, struct task_struct *p, int dst_cpu, int boost, bool est);
+
 static inline bool cpu_overutilized(int cpu)
 {
 	unsigned long rq_util_max;
+	unsigned long util;
 
 	if (!sched_energy_enabled())
 		return false;
 
 	rq_util_max = uclamp_rq_get(cpu_rq(cpu), UCLAMP_MAX);
+	util = cpu_util(cpu, NULL, -1, 0, false);
 
 	/* Return true only if the utilization doesn't fit CPU's capacity */
-	return !util_fits_cpu(cpu_util_cfs(cpu), 0, rq_util_max, cpu);
+	return !util_fits_cpu(util, 0, rq_util_max, cpu);
 }
 
 /*
@@ -9515,6 +9520,7 @@ select_smt_priority:
  * @p: task for which the CPU utilization should be predicted or NULL
  * @dst_cpu: CPU @p migrates to, -1 if @p moves from @cpu or @p == NULL
  * @boost: 1 to enable boosting, otherwise 0
+ * @est: true to include util_est and perf_est, false to ignore them
  *
  * The unit of the return value must be the same as the one of CPU capacity
  * so that CPU utilization can be compared with CPU capacity.
@@ -9551,7 +9557,7 @@ select_smt_priority:
  * Return: (Boosted) (estimated) utilization for the specified CPU.
  */
 static unsigned long
-cpu_util(int cpu, struct task_struct *p, int dst_cpu, int boost)
+cpu_util(int cpu, struct task_struct *p, int dst_cpu, int boost, bool est)
 {
 	bool add_task = p && task_cpu(p) != cpu && dst_cpu == cpu;
 	bool sub_task = p && task_cpu(p) == cpu && dst_cpu != cpu;
@@ -9580,7 +9586,7 @@ cpu_util(int cpu, struct task_struct *p, int dst_cpu, int boost)
 		util = max(util, runnable);
 	}
 
-	if (sched_feat(UTIL_EST)) {
+	if (est && sched_feat(UTIL_EST)) {
 		unsigned long util_est = READ_ONCE(cfs_rq->avg.util_est);
 		unsigned long perf_est = READ_ONCE(cfs_rq->avg.perf_est);
 
@@ -9626,12 +9632,12 @@ cpu_util(int cpu, struct task_struct *p, int dst_cpu, int boost)
 
 unsigned long cpu_util_cfs(int cpu)
 {
-	return cpu_util(cpu, NULL, -1, 0);
+	return cpu_util(cpu, NULL, -1, 0, true);
 }
 
 unsigned long cpu_util_cfs_boost(int cpu)
 {
-	return cpu_util(cpu, NULL, -1, 1);
+	return cpu_util(cpu, NULL, -1, 1, true);
 }
 
 /*
@@ -9653,7 +9659,7 @@ static unsigned long cpu_util_without(int cpu, struct task_struct *p)
 	if (cpu != task_cpu(p) || !READ_ONCE(p->se.avg.last_update_time))
 		p = NULL;
 
-	return cpu_util(cpu, p, -1, 0);
+	return cpu_util(cpu, p, -1, 0, true);
 }
 
 /*
@@ -9786,7 +9792,7 @@ static inline void eenv_task_busy_time(struct energy_env *eenv,
 	if (unlikely(irq >= max_cap))
 		busy_time = max_cap;
 	else
-		busy_time = scale_irq_capacity(task_util_est(p), irq, max_cap);
+		busy_time = scale_irq_capacity(task_util(p), irq, max_cap);
 
 	eenv->task_busy_time = busy_time;
 }
@@ -9820,7 +9826,7 @@ static inline void eenv_pd_busy_time(struct energy_env *eenv,
 	int cpu;
 
 	for_each_cpu(cpu, pd_cpus) {
-		unsigned long util = cpu_util(cpu, p, -1, 0);
+		unsigned long util = cpu_util(cpu, p, -1, 0, false);
 
 		busy_time += effective_cpu_util(cpu, util, NULL, NULL);
 	}
@@ -9844,7 +9850,7 @@ eenv_pd_max_util(struct energy_env *eenv, struct cpumask *pd_cpus,
 
 	for_each_cpu(cpu, pd_cpus) {
 		struct task_struct *tsk = (cpu == dst_cpu) ? p : NULL;
-		unsigned long util = cpu_util(cpu, p, dst_cpu, 1);
+		unsigned long util = cpu_util(cpu, p, dst_cpu, 1, true);
 		unsigned long eff_util, min, max;
 
 		/*
@@ -10006,7 +10012,7 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
 			if (!cpumask_test_cpu(cpu, p->cpus_ptr))
 				continue;
 
-			util = cpu_util(cpu, p, cpu, 0);
+			util = cpu_util(cpu, p, cpu, 0, true);
 			cpu_cap = capacity_of(cpu);
 
 			/*
