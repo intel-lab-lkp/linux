@@ -693,6 +693,14 @@ dx_probe(struct ext4_filename *fname, struct inode *dir,
 		goto fail;
 	}
 
+	if (root->info.reserved_zero ||
+	    root->info.info_length != sizeof(root->info)) {
+		ext4_warning_inode(dir,
+				   "dx root: invalid info length %u or reserved field",
+				   root->info.info_length);
+		goto fail;
+	}
+
 	entries = (struct dx_entry *)(((char *)&root->info) +
 				      root->info.info_length);
 
