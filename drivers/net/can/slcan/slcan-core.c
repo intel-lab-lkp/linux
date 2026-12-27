@@ -853,6 +853,7 @@ static int slcan_open(struct tty_struct *tty)
 
 	err = register_candev(dev);
 	if (err) {
+		tty->disc_data = NULL;
 		free_candev(dev);
 		pr_err("can't register candev\n");
 		return err;
