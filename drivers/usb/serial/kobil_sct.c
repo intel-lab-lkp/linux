@@ -21,6 +21,7 @@
 
 #include <linux/kernel.h>
 #include <linux/errno.h>
+#include <linux/jiffies.h>
 #include <linux/slab.h>
 #include <linux/tty.h>
 #include <linux/tty_flip.h>
@@ -28,6 +29,7 @@
 #include <linux/spinlock.h>
 #include <linux/usb.h>
 #include <linux/usb/serial.h>
+#include <linux/workqueue.h>
 #include <linux/ioctl.h>
 #include "kobil_sct.h"
 
@@ -101,11 +103,22 @@ static struct usb_serial_driver * const serial_drivers[] = {
 };
 
 struct kobil_private {
+	struct usb_serial_port *port;
+	struct delayed_work write_work;
 	unsigned char buf[KOBIL_BUF_LENGTH]; /* buffer for the APDU to send */
 	int filled;  /* index of the last char in buf */
 	int cur_pos; /* index of the next char to send in buf */
+	bool open;
+	bool write_busy;
+	bool read_paused;
 	__u16 device_type;
 };
+
+static bool kobil_is_half_duplex(u16 device_type)
+{
+	return device_type == KOBIL_ADAPTER_B_PRODUCT_ID ||
+	       device_type == KOBIL_ADAPTER_K_PRODUCT_ID;
+}
 
 static int kobil_ctrl_send(struct usb_serial_port *port, u8 req, u16 val)
 {
@@ -123,17 +136,19 @@ static int kobil_ctrl_recv(struct usb_serial_port *port, u8 req, u16 val, void *
 			val, 0, buf, size, KOBIL_TIMEOUT);
 }
 
+static void kobil_write_work(struct work_struct *work);
+
 static int kobil_port_probe(struct usb_serial_port *port)
 {
 	struct usb_serial *serial = port->serial;
 	struct kobil_private *priv;
 
-	priv = kmalloc_obj(struct kobil_private);
+	priv = kzalloc_obj(*priv);
 	if (!priv)
 		return -ENOMEM;
 
-	priv->filled = 0;
-	priv->cur_pos = 0;
+	priv->port = port;
+	INIT_DELAYED_WORK(&priv->write_work, kobil_write_work);
 	priv->device_type = le16_to_cpu(serial->dev->descriptor.idProduct);
 
 	switch (priv->device_type) {
@@ -159,9 +174,19 @@ static int kobil_port_probe(struct usb_serial_port *port)
 static void kobil_port_remove(struct usb_serial_port *port)
 {
 	struct kobil_private *priv;
+	unsigned long flags;
 
+	spin_lock_irqsave(&port->lock, flags);
 	priv = usb_get_serial_port_data(port);
-	kfree(priv);
+	usb_set_serial_port_data(port, NULL);
+	if (priv)
+		priv->open = false;
+	spin_unlock_irqrestore(&port->lock, flags);
+
+	if (priv) {
+		cancel_delayed_work_sync(&priv->write_work);
+		kfree(priv);
+	}
 }
 
 static void kobil_init_termios(struct tty_struct *tty)
@@ -217,6 +242,14 @@ static int kobil_open(struct tty_struct *tty, struct usb_serial_port *port)
 		result = kobil_ctrl_send(port, SUSBCRequest_Misc, SUSBCR_MSC_ResetAllQueues);
 		dev_dbg(dev, "%s - Send reset_all_queues URB returns: %i\n", __func__, result);
 	}
+	spin_lock_irq(&port->lock);
+	priv->filled = 0;
+	priv->cur_pos = 0;
+	priv->write_busy = false;
+	priv->read_paused = false;
+	priv->open = true;
+	spin_unlock_irq(&port->lock);
+
 	if (priv->device_type == KOBIL_USBTWIN_PRODUCT_ID ||
 			priv->device_type == KOBIL_ADAPTER_B_PRODUCT_ID ||
 			priv->device_type == KOBIL_KAAN_SIM_PRODUCT_ID) {
@@ -232,18 +265,43 @@ static int kobil_open(struct tty_struct *tty, struct usb_serial_port *port)
 
 static void kobil_close(struct usb_serial_port *port)
 {
+	struct kobil_private *priv;
+	unsigned long flags;
+
+	spin_lock_irqsave(&port->lock, flags);
+	priv = usb_get_serial_port_data(port);
+	if (priv)
+		priv->open = false;
+	spin_unlock_irqrestore(&port->lock, flags);
+
 	/* FIXME: Add rts/dtr methods */
-	usb_kill_urb(port->interrupt_out_urb);
-	usb_kill_urb(port->interrupt_in_urb);
+	usb_poison_urb(port->interrupt_out_urb);
+	usb_poison_urb(port->interrupt_in_urb);
+
+	if (priv) {
+		cancel_delayed_work_sync(&priv->write_work);
+		spin_lock_irqsave(&port->lock, flags);
+		priv->filled = 0;
+		priv->cur_pos = 0;
+		priv->write_busy = false;
+		priv->read_paused = false;
+		spin_unlock_irqrestore(&port->lock, flags);
+	}
+
+	usb_unpoison_urb(port->interrupt_in_urb);
+	usb_unpoison_urb(port->interrupt_out_urb);
 }
 
 
 static void kobil_read_int_callback(struct urb *urb)
 {
-	int result;
 	struct usb_serial_port *port = urb->context;
 	unsigned char *data = urb->transfer_buffer;
+	struct kobil_private *priv;
+	unsigned long flags;
 	int status = urb->status;
+	bool resubmit;
+	int result;
 
 	if (status) {
 		dev_dbg(&port->dev, "%s - Read int status not zero: %d\n", __func__, status);
@@ -252,93 +310,214 @@ static void kobil_read_int_callback(struct urb *urb)
 
 	if (urb->actual_length) {
 		usb_serial_debug_data(&port->dev, __func__, urb->actual_length,
-									data);
+				      data);
 		tty_insert_flip_string(&port->port, data, urb->actual_length);
 		tty_flip_buffer_push(&port->port);
 	}
+
+	spin_lock_irqsave(&port->lock, flags);
+	priv = usb_get_serial_port_data(port);
+	resubmit = priv && priv->open && !priv->read_paused;
+	spin_unlock_irqrestore(&port->lock, flags);
+
+	if (!resubmit)
+		return;
 
 	result = usb_submit_urb(port->interrupt_in_urb, GFP_ATOMIC);
 	dev_dbg(&port->dev, "%s - Send read URB returns: %i\n", __func__, result);
 }
 
 
-static void kobil_write_int_callback(struct urb *urb)
+static void kobil_finish_write(struct usb_serial_port *port,
+			       struct kobil_private *priv, bool restart_read)
 {
+	unsigned long flags;
+	int result;
+
+	if (restart_read) {
+		result = usb_submit_urb(port->interrupt_in_urb, GFP_NOIO);
+		dev_dbg(&port->dev, "%s - Send read URB returns: %i\n",
+			__func__, result);
+	}
+
+	spin_lock_irqsave(&port->lock, flags);
+	priv->filled = 0;
+	priv->cur_pos = 0;
+	priv->write_busy = false;
+	spin_unlock_irqrestore(&port->lock, flags);
+
+	usb_serial_port_softint(port);
 }
 
+static void kobil_write_work(struct work_struct *work)
+{
+	struct kobil_private *priv = container_of(work, struct kobil_private,
+						  write_work.work);
+	struct usb_serial_port *port = priv->port;
+	bool stop_read = false;
+	bool restart_read = false;
+	unsigned long flags;
+	int length, result;
+
+	spin_lock_irqsave(&port->lock, flags);
+	if (!priv->open || !priv->write_busy) {
+		spin_unlock_irqrestore(&port->lock, flags);
+		return;
+	}
+
+	if (priv->cur_pos >= priv->filled) {
+		restart_read = priv->read_paused;
+		priv->read_paused = false;
+		spin_unlock_irqrestore(&port->lock, flags);
+		kobil_finish_write(port, priv, restart_read);
+		return;
+	}
+
+	if (priv->cur_pos == 0 && kobil_is_half_duplex(priv->device_type) &&
+	    !priv->read_paused) {
+		priv->read_paused = true;
+		stop_read = true;
+	}
+	spin_unlock_irqrestore(&port->lock, flags);
+
+	if (stop_read)
+		usb_kill_urb(port->interrupt_in_urb);
+
+	spin_lock_irqsave(&port->lock, flags);
+	if (!priv->open || !priv->write_busy) {
+		spin_unlock_irqrestore(&port->lock, flags);
+		return;
+	}
+	if (port->interrupt_out_size <= 0) {
+		restart_read = priv->read_paused;
+		priv->read_paused = false;
+		spin_unlock_irqrestore(&port->lock, flags);
+		kobil_finish_write(port, priv, restart_read);
+		return;
+	}
+
+	/* max endpoint size bytes in one urb */
+	length = min(priv->filled - priv->cur_pos, port->interrupt_out_size);
+	memcpy(port->interrupt_out_buffer, priv->buf + priv->cur_pos, length);
+	port->interrupt_out_urb->transfer_buffer_length = length;
+	priv->cur_pos += length;
+	spin_unlock_irqrestore(&port->lock, flags);
+
+	result = usb_submit_urb(port->interrupt_out_urb, GFP_NOIO);
+	dev_dbg(&port->dev, "%s - Send write URB returns: %i\n", __func__, result);
+	if (result) {
+		spin_lock_irqsave(&port->lock, flags);
+		restart_read = priv->open && priv->read_paused &&
+			result != -EPERM && result != -ENODEV &&
+			result != -ESHUTDOWN && result != -EHOSTUNREACH;
+		priv->read_paused = false;
+		spin_unlock_irqrestore(&port->lock, flags);
+		kobil_finish_write(port, priv, restart_read);
+	}
+}
+
+static void kobil_write_int_callback(struct urb *urb)
+{
+	struct usb_serial_port *port = urb->context;
+	struct kobil_private *priv;
+	unsigned long flags;
+	unsigned long delay;
+	int status = urb->status;
+
+	spin_lock_irqsave(&port->lock, flags);
+	priv = usb_get_serial_port_data(port);
+	if (!priv || !priv->open || !priv->write_busy) {
+		spin_unlock_irqrestore(&port->lock, flags);
+		return;
+	}
+
+	if (status) {
+		priv->cur_pos = priv->filled;
+		if (status == -ENOENT || status == -ECONNRESET ||
+		    status == -ESHUTDOWN || status == -EPERM ||
+		    status == -ENODEV || status == -EHOSTUNREACH)
+			priv->read_paused = false;
+		delay = 0;
+	} else if (priv->cur_pos < priv->filled) {
+		delay = msecs_to_jiffies(24);
+	} else {
+		delay = 0;
+	}
+
+	schedule_delayed_work(&priv->write_work, delay);
+	spin_unlock_irqrestore(&port->lock, flags);
+}
 
 static int kobil_write(struct tty_struct *tty, struct usb_serial_port *port,
 			const unsigned char *buf, int count)
 {
 	struct kobil_private *priv;
-	int length, todo, result;
+	unsigned long flags;
+	bool too_big = false;
 
 	if (count == 0) {
 		dev_dbg(&port->dev, "%s - write request of 0 bytes\n", __func__);
 		return 0;
 	}
 
+	spin_lock_irqsave(&port->lock, flags);
 	priv = usb_get_serial_port_data(port);
-
+	if (!priv || !priv->open) {
+		spin_unlock_irqrestore(&port->lock, flags);
+		return -ENODEV;
+	}
+	if (priv->write_busy) {
+		spin_unlock_irqrestore(&port->lock, flags);
+		return 0;
+	}
 	if (count > (KOBIL_BUF_LENGTH - priv->filled)) {
+		too_big = true;
+		spin_unlock_irqrestore(&port->lock, flags);
+	} else {
+		/* Copy data to buffer */
+		memcpy(priv->buf + priv->filled, buf, count);
+		priv->filled += count;
+
+		/*
+		 * only send complete block. TWIN, KAAN SIM and adapter K
+		 * use the same protocol.
+		 */
+		if ((priv->device_type != KOBIL_ADAPTER_B_PRODUCT_ID &&
+		     priv->filled > 2 &&
+		     priv->filled >= priv->buf[1] + 3) ||
+		    (priv->device_type == KOBIL_ADAPTER_B_PRODUCT_ID &&
+		     priv->filled > 3 &&
+		     priv->filled >= priv->buf[2] + 4)) {
+			priv->cur_pos = 0;
+			priv->write_busy = true;
+			schedule_delayed_work(&priv->write_work, 0);
+		}
+		spin_unlock_irqrestore(&port->lock, flags);
+	}
+
+	if (too_big) {
 		dev_dbg(&port->dev, "%s - Error: write request bigger than buffer size\n", __func__);
 		return -ENOMEM;
 	}
 
-	/* Copy data to buffer */
-	memcpy(priv->buf + priv->filled, buf, count);
-	usb_serial_debug_data(&port->dev, __func__, count, priv->buf + priv->filled);
-	priv->filled = priv->filled + count;
-
-	/* only send complete block. TWIN, KAAN SIM and adapter K
-	   use the same protocol. */
-	if (((priv->device_type != KOBIL_ADAPTER_B_PRODUCT_ID) && (priv->filled > 2) && (priv->filled >= (priv->buf[1] + 3))) ||
-	     ((priv->device_type == KOBIL_ADAPTER_B_PRODUCT_ID) && (priv->filled > 3) && (priv->filled >= (priv->buf[2] + 4)))) {
-		/* stop reading (except TWIN and KAAN SIM) */
-		if (priv->device_type == KOBIL_ADAPTER_B_PRODUCT_ID ||
-				priv->device_type == KOBIL_ADAPTER_K_PRODUCT_ID) {
-			usb_kill_urb(port->interrupt_in_urb);
-		}
-
-		todo = priv->filled - priv->cur_pos;
-
-		while (todo > 0) {
-			/* max 8 byte in one urb (endpoint size) */
-			length = min(todo, port->interrupt_out_size);
-			/* copy data to transfer buffer */
-			memcpy(port->interrupt_out_buffer,
-					priv->buf + priv->cur_pos, length);
-			port->interrupt_out_urb->transfer_buffer_length = length;
-
-			priv->cur_pos = priv->cur_pos + length;
-			result = usb_submit_urb(port->interrupt_out_urb,
-					GFP_ATOMIC);
-			dev_dbg(&port->dev, "%s - Send write URB returns: %i\n", __func__, result);
-			todo = priv->filled - priv->cur_pos;
-
-			if (todo > 0)
-				msleep(24);
-		}
-
-		priv->filled = 0;
-		priv->cur_pos = 0;
-
-		/* start reading (except TWIN and KAAN SIM) */
-		if (priv->device_type == KOBIL_ADAPTER_B_PRODUCT_ID ||
-				priv->device_type == KOBIL_ADAPTER_K_PRODUCT_ID) {
-			result = usb_submit_urb(port->interrupt_in_urb,
-					GFP_ATOMIC);
-			dev_dbg(&port->dev, "%s - Send read URB returns: %i\n", __func__, result);
-		}
-	}
+	usb_serial_debug_data(&port->dev, __func__, count, buf);
 	return count;
 }
 
-
 static unsigned int kobil_write_room(struct tty_struct *tty)
 {
-	/* FIXME */
-	return 8;
+	struct usb_serial_port *port = tty->driver_data;
+	struct kobil_private *priv;
+	unsigned long flags;
+	unsigned int room = 0;
+
+	spin_lock_irqsave(&port->lock, flags);
+	priv = usb_get_serial_port_data(port);
+	if (priv && priv->open && !priv->write_busy)
+		room = KOBIL_BUF_LENGTH - priv->filled;
+	spin_unlock_irqrestore(&port->lock, flags);
+
+	return room;
 }
 
 
