@@ -1466,31 +1466,31 @@ static void xpad_deinit_output(struct usb_xpad *xpad)
 	}
 }
 
-static int xpad_inquiry_pad_presence(struct usb_xpad *xpad)
+static int xpad_send_command(struct usb_xpad *xpad, const u8 *data, size_t len)
 {
 	struct xpad_output_packet *packet =
-			&xpad->out_packets[XPAD_OUT_CMD_IDX];
+		&xpad->out_packets[XPAD_OUT_CMD_IDX];
+
+	if (!len || len > sizeof(packet->data))
+		return -EINVAL;
 
 	guard(spinlock_irqsave)(&xpad->odata_lock);
 
-	packet->data[0] = 0x08;
-	packet->data[1] = 0x00;
-	packet->data[2] = 0x0F;
-	packet->data[3] = 0xC0;
-	packet->data[4] = 0x00;
-	packet->data[5] = 0x00;
-	packet->data[6] = 0x00;
-	packet->data[7] = 0x00;
-	packet->data[8] = 0x00;
-	packet->data[9] = 0x00;
-	packet->data[10] = 0x00;
-	packet->data[11] = 0x00;
-	packet->len = 12;
+	memcpy(packet->data, data, len);
+	packet->len = len;
 	packet->pending = true;
 
-	/* Reset the sequence so we send out presence first */
+	/* Reset the sequence so we send the command first */
 	xpad->last_out_packet = -1;
+
 	return xpad_try_sending_next_out_packet(xpad);
+}
+
+static int xpad_inquiry_pad_presence(struct usb_xpad *xpad)
+{
+	static const u8 inquiry[12] = { 0x08, 0x00, 0x0f, 0xc0 };
+
+	return xpad_send_command(xpad, inquiry, sizeof(inquiry));
 }
 
 static int xpad_start_xbox_one(struct usb_xpad *xpad)
@@ -1837,29 +1837,9 @@ static void xpad_stop_input(struct usb_xpad *xpad)
 
 static void xpad360w_poweroff_controller(struct usb_xpad *xpad)
 {
-	struct xpad_output_packet *packet =
-			&xpad->out_packets[XPAD_OUT_CMD_IDX];
+	static const u8 poweroff[12] = { 0x00, 0x00, 0x08, 0xc0 };
 
-	guard(spinlock_irqsave)(&xpad->odata_lock);
-
-	packet->data[0] = 0x00;
-	packet->data[1] = 0x00;
-	packet->data[2] = 0x08;
-	packet->data[3] = 0xC0;
-	packet->data[4] = 0x00;
-	packet->data[5] = 0x00;
-	packet->data[6] = 0x00;
-	packet->data[7] = 0x00;
-	packet->data[8] = 0x00;
-	packet->data[9] = 0x00;
-	packet->data[10] = 0x00;
-	packet->data[11] = 0x00;
-	packet->len = 12;
-	packet->pending = true;
-
-	/* Reset the sequence so we send out poweroff now */
-	xpad->last_out_packet = -1;
-	xpad_try_sending_next_out_packet(xpad);
+	xpad_send_command(xpad, poweroff, sizeof(poweroff));
 }
 
 static int xpad360w_start_input(struct usb_xpad *xpad)
