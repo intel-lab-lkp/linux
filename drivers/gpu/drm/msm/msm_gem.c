@@ -45,7 +45,7 @@ static void update_ctx_mem(struct drm_file *file, ssize_t size)
 
 static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
 {
-	msm_gem_vma_get(obj);
+	msm_gem_share_get(obj);
 	update_ctx_mem(file, obj->size);
 	return 0;
 }
@@ -59,7 +59,7 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	struct drm_exec exec;
 
 	update_ctx_mem(file, -obj->size);
-	msm_gem_vma_put(obj);
+	msm_gem_share_put(obj);
 
 	/*
 	 * If VM isn't created yet, nothing to cleanup.  And in fact calling
@@ -75,6 +75,10 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	 * is closed (see msm_gem_vm_close())
 	 */
 	if (msm_context_is_vmbind(ctx))
+		return;
+
+	/* Other contexts may still use the VMA, see msm_gem_share_put() */
+	if (to_msm_vm(ctx->vm)->shared)
 		return;
 
 	/*
@@ -115,6 +119,82 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
 	put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
 	drm_exec_fini(&exec);     /* drop locks */
 #endif
+}
+
+/* Returns a reference to the shared GPU VM if obj has a VMA in it */
+static struct drm_gpuvm *get_shared_vm_locked(struct drm_gem_object *obj)
+{
+	struct drm_gpuvm_bo *vm_bo;
+
+	msm_gem_assert_locked(obj);
+
+	drm_gem_for_each_gpuvm_bo (vm_bo, obj) {
+		if (to_msm_vm(vm_bo->vm)->shared)
+			return drm_gpuvm_get(vm_bo->vm);
+	}
+
+	return NULL;
+}
+
+/*
+ * Get/put for the VMA in the shared GPU VM
+ *
+ * Userspace of any context may have cached the iova, so the VMA has to stay
+ * until the last handle and dma_buf are gone.
+ */
+
+void msm_gem_share_get(struct drm_gem_object *obj)
+{
+	atomic_inc(&to_msm_bo(obj)->share_ref);
+	msm_gem_vma_get(obj);
+}
+
+void msm_gem_share_put(struct drm_gem_object *obj)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+	struct drm_gpuvm *vm;
+	struct drm_exec exec;
+	unsigned int gen;
+
+	msm_gem_vma_put(obj);
+
+	/* Fast path, this isn't the last one: */
+	if (atomic_add_unless(&msm_obj->share_ref, -1, 1))
+		return;
+
+	/*
+	 * A submit that had the obj lock before us has added its fence by now,
+	 * and later ones fail in get_user_vma_locked().
+	 */
+	msm_gem_lock(obj);
+	if (!atomic_dec_and_test(&msm_obj->share_ref)) {
+		msm_gem_unlock(obj);
+		return;
+	}
+	gen = ++msm_obj->share_gen;
+	vm = get_shared_vm_locked(obj);
+	msm_gem_unlock(obj);
+
+	if (!vm)
+		return;
+
+	/*
+	 * Don't wait with the obj lock held, retiring a submit needs it.
+	 */
+	dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
+			      MAX_SCHEDULE_TIMEOUT);
+
+	/*
+	 * If the object was opened again in the meantime, then the VMA may be
+	 * in use again, even if it was closed since then.  The last one to
+	 * close it tears the VMA down.
+	 */
+	if (!msm_gem_lock_vm_and_obj(&exec, obj, vm) &&
+	    !atomic_read(&msm_obj->share_ref) && msm_obj->share_gen == gen)
+		put_iova_spaces(obj, vm, true, "share_put");
+
+	drm_exec_fini(&exec);     /* drop locks */
+	drm_gpuvm_put(vm);
 }
 
 static void update_lru_active(struct drm_gem_object *obj)
@@ -528,10 +608,27 @@ void msm_gem_unpin_active(struct drm_gem_object *obj)
 	update_lru_active(obj);
 }
 
+/*
+ * For objects that userspace looked up by handle.  If the last handle was
+ * closed since then, msm_gem_share_put() may be done already, and nobody
+ * would tear down a VMA that is created in the shared VM now.
+ */
+static struct drm_gpuva *get_user_vma_locked(struct drm_gem_object *obj,
+					     struct drm_gpuvm *vm,
+					     u64 range_start, u64 range_end)
+{
+	msm_gem_assert_locked(obj);
+
+	if (to_msm_vm(vm)->shared && !atomic_read(&to_msm_bo(obj)->share_ref))
+		return ERR_PTR(-EINVAL);
+
+	return get_vma_locked(obj, vm, range_start, range_end);
+}
+
 struct drm_gpuva *msm_gem_get_vma_locked(struct drm_gem_object *obj,
 					 struct drm_gpuvm *vm)
 {
-	return get_vma_locked(obj, vm, 0, U64_MAX);
+	return get_user_vma_locked(obj, vm, 0, U64_MAX);
 }
 
 static int get_and_pin_iova_range_locked(struct drm_gem_object *obj,
@@ -596,7 +693,7 @@ int msm_gem_get_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 	int ret = 0;
 
 	msm_gem_lock_vm_and_obj(&exec, obj, vm);
-	vma = get_vma_locked(obj, vm, 0, U64_MAX);
+	vma = get_user_vma_locked(obj, vm, 0, U64_MAX);
 	if (IS_ERR(vma)) {
 		ret = PTR_ERR(vma);
 	} else {
@@ -639,7 +736,7 @@ int msm_gem_set_iova(struct drm_gem_object *obj,
 		ret = clear_iova(obj, vm);
 	} else {
 		struct drm_gpuva *vma;
-		vma = get_vma_locked(obj, vm, iova, iova + obj->size);
+		vma = get_user_vma_locked(obj, vm, iova, iova + obj->size);
 		if (IS_ERR(vma)) {
 			ret = PTR_ERR(vma);
 		} else if (GEM_WARN_ON(vma->va.addr != iova)) {
