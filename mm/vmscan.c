@@ -1118,8 +1118,13 @@ static enum folio_references folio_check_references(struct folio *folio,
 	int referenced_ptes, referenced_folio;
 	vma_flags_t vma_flags;
 
-	referenced_ptes = folio_referenced(folio, 1, sc->target_mem_cgroup,
-					   &vma_flags);
+	/*
+	 * Don't wait for a contended rmap lock, to keep the latency down. But
+	 * a CPU that splits a huge page may hold the lock of most of the memory
+	 * there is to reclaim. When about to give up, wait for it.
+	 */
+	referenced_ptes = folio_referenced(folio, 1, sc->priority > 2,
+					   sc->target_mem_cgroup, &vma_flags);
 
 	/*
 	 * The supposedly reclaimable folio was found to be in a VM_LOCKED vma.
@@ -2587,7 +2592,7 @@ static void shrink_active_list(unsigned long nr_to_scan,
 		}
 
 		/* Referenced or rmap lock contention: rotate */
-		if (folio_referenced(folio, 0, sc->target_mem_cgroup,
+		if (folio_referenced(folio, 0, true, sc->target_mem_cgroup,
 				     &vma_flags) != 0) {
 			/*
 			 * Identify referenced, file-backed active folios and

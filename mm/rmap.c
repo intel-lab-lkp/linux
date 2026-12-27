@@ -1072,6 +1072,7 @@ static bool invalid_folio_referenced_vma(struct vm_area_struct *vma, void *arg)
  * folio_referenced() - Test if the folio was referenced.
  * @folio: The folio to test.
  * @is_locked: Caller holds lock on the folio.
+ * @try_lock: Give up if the rmap lock is contended
  * @memcg: target memory cgroup
  * @vma_flags: A combination of all the vma->flags which referenced the folio.
  *
@@ -1080,7 +1081,7 @@ static bool invalid_folio_referenced_vma(struct vm_area_struct *vma, void *arg)
  * Return: The number of mappings which referenced the folio. Return -1 if
  * the function bailed out due to rmap lock contention.
  */
-int folio_referenced(struct folio *folio, int is_locked,
+int folio_referenced(struct folio *folio, int is_locked, bool try_lock,
 		struct mem_cgroup *memcg, vma_flags_t *vma_flags)
 {
 	bool we_locked = false;
@@ -1092,7 +1093,7 @@ int folio_referenced(struct folio *folio, int is_locked,
 		.rmap_one = folio_referenced_one,
 		.arg = (void *)&pra,
 		.anon_lock = folio_lock_anon_vma_read,
-		.try_lock = true,
+		.try_lock = try_lock,
 		.invalid_vma = invalid_folio_referenced_vma,
 	};
 
