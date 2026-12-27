@@ -342,7 +342,11 @@ static const unsigned long *const_folio_flags(const struct folio *folio,
 {
 	const struct page *page = &folio->page;
 
-	VM_BUG_ON_PGFLAGS(page->compound_info & 1, page);
+	/*
+	 * compound_info shares storage with folio->lru.next, which LRU paths
+	 * update concurrently. Bit 0 stays clear for all non-tail pages.
+	 */
+	VM_BUG_ON_PGFLAGS(data_race(page->compound_info) & 1, page);
 	VM_BUG_ON_PGFLAGS(n > 0 && !test_bit(PG_head, &page->flags.f), page);
 	return &page[n].flags.f;
 }
@@ -351,7 +355,8 @@ static unsigned long *folio_flags(struct folio *folio, unsigned n)
 {
 	struct page *page = &folio->page;
 
-	VM_BUG_ON_PGFLAGS(page->compound_info & 1, page);
+	/* See const_folio_flags() for why data_race() is safe here. */
+	VM_BUG_ON_PGFLAGS(data_race(page->compound_info) & 1, page);
 	VM_BUG_ON_PGFLAGS(n > 0 && !test_bit(PG_head, &page->flags.f), page);
 	return &page[n].flags.f;
 }
