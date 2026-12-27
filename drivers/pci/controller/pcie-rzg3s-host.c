@@ -1392,6 +1392,26 @@ static int rzg3s_pcie_resets_prepare_and_get(struct rzg3s_pcie_host *host)
 							      host->cfg_resets);
 }
 
+static int rzg3e_soc_pcie_init_phy(struct rzg3s_pcie_host *host)
+{
+	/*
+	 * Enable access permission for physical layer control and status
+	 * registers.
+	 */
+	writel_relaxed(RZG3S_PCI_PERM_PIPE_PHY_REG_EN, host->axi + RZG3S_PCI_PERM);
+
+	/* Apply XCFGD10 configuration */
+	writel_relaxed(0x05dbb800, host->axi + RZG3S_PCI_PHY_XCFGD(10));
+
+	/*
+	 * Disable access permission for physical layer control and status
+	 * registers.
+	 */
+	writel_relaxed(0, host->axi + RZG3S_PCI_PERM);
+
+	return 0;
+}
+
 static int rzg3s_pcie_host_parse_port(struct rzg3s_pcie_host *host)
 {
 	struct device_node *of_port __free(device_node) =
@@ -2123,6 +2143,7 @@ static const struct rzg3s_pcie_leqctl rzg3e_leqctl_config[] = {
 };
 
 static const struct rzg3s_pcie_soc_data rzg3e_soc_data = {
+	.init_phy = rzg3e_soc_pcie_init_phy,
 	.power_resets = rzg3e_soc_power_resets,
 	.num_power_resets = ARRAY_SIZE(rzg3e_soc_power_resets),
 	.num_pcie_controllers = 1,
