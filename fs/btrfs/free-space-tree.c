@@ -1093,6 +1093,9 @@ static int populate_free_space_tree(struct btrfs_trans_handle *trans,
 
 	mutex_lock(&block_group->free_space_lock);
 
+	/* The block group may have used bitmaps before the tree was cleared. */
+	block_group->using_free_space_bitmaps_cached = false;
+
 	/*
 	 * Iterate through all of the extent and metadata items in this block
 	 * group, adding the free space between them and the free space at the
