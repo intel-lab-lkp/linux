@@ -12,6 +12,10 @@ KERNELRELEASE=$1
 
 : ${DEPMOD:=depmod}
 
+if test "$DEPMOD" = true; then
+	exit 0
+fi
+
 if ! test -r "${objtree}/System.map" ; then
 	echo "Warning: modules_install: missing 'System.map' file. Skipping depmod." >&2
 	exit 0
