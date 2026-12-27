@@ -37,6 +37,8 @@ struct sugov_policy {
 
 	bool			limits_changed;
 	bool			need_freq_update;
+
+	u16			headroom_lut[SCHED_CAPACITY_SCALE + 1];
 };
 
 struct sugov_cpu {
@@ -59,18 +61,47 @@ struct sugov_cpu {
 };
 
 static DEFINE_PER_CPU(struct sugov_cpu, sugov_cpu);
+static DEFINE_PER_CPU_READ_MOSTLY(const u16 __rcu *, dvfs_headroom_lut);
+
+static inline void init_dvfs_headroom_lut(struct sugov_policy *sg_policy, u64 delay)
+{
+	int i;
+
+	for (i = 0; i <= SCHED_CAPACITY_SCALE; i++)
+		WRITE_ONCE(sg_policy->headroom_lut[i], approximate_util_avg(i, delay));
+}
+
+static inline void publish_dvfs_headroom_lut(int cpu, struct sugov_policy *sg_policy)
+{
+	rcu_assign_pointer(per_cpu(dvfs_headroom_lut, cpu), sg_policy->headroom_lut);
+}
+
+static inline void clear_dvfs_headroom_lut(int cpu)
+{
+	RCU_INIT_POINTER(per_cpu(dvfs_headroom_lut, cpu), NULL);
+}
+
+static inline const u16 *get_dvfs_headroom_lut(int cpu)
+{
+	return rcu_dereference_check(per_cpu(dvfs_headroom_lut, cpu),
+				     rcu_read_lock_sched_held());
+}
 
 /************************ Governor internals ***********************/
 
 static void sugov_update_rate_limit_us(struct sugov_policy *sg_policy)
 {
+	unsigned int rate_limit_us = sg_policy->tunables->rate_limit_us;
+	u64 delay = max_t(u64, TICK_USEC, rate_limit_us);
+
 	/*
 	 * Cast rate_limit_us before multiplication to force 64-bit arithmetic.
 	 * Otherwise, on 32-bit platforms, both operands are converted to
 	 * 32-bit unsigned long and the multiplication may overflow.
 	 */
-	sg_policy->freq_update_delay_ns =
-		(s64)sg_policy->tunables->rate_limit_us * NSEC_PER_USEC;
+	sg_policy->freq_update_delay_ns = (s64)rate_limit_us * NSEC_PER_USEC;
+
+	init_dvfs_headroom_lut(sg_policy, delay);
 }
 
 static void sugov_update_rate_limit_us_sync(struct sugov_policy *sg_policy)
@@ -231,7 +262,7 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 }
 
 /*
- * DVFS decision are made at discrete points. If CPU stays busy, the util will
+ * DVFS decisions are made at discrete points. If CPU stays busy, the util will
  * continue to grow, which means it could need to run at a higher frequency
  * before the next decision point was reached. IOW, we can't follow the util as
  * it grows immediately, but there's a delay before we issue a request to go to
@@ -239,13 +270,34 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
  * to run at adequate performance point.
  *
  * This function provides enough headroom to provide adequate performance
- * assuming the CPU continues to be busy.
+ * assuming the CPU continues to be busy. This headroom is based on
+ * rate_limit_us of the policy or TICK_USEC, whichever is higher, and is
+ * precomputed into headroom_lut when rate_limit_us changes. If schedutil is
+ * not active on @cpu, fall back to TICK_USEC.
  *
- * At the moment it is a constant multiplication with 1.25.
+ * Ideally we should pick max(rate_limit_us, min(curr.se.slice, TICK_USEC)),
+ * but reading curr.se.slice requires holding the rq_lock which is hard/not
+ * feasible and prevents precomputing the lookup table.
+ *
+ * XXX: Should we provide headroom when the util is decaying?
  */
-static inline unsigned long sugov_apply_dvfs_headroom(unsigned long util)
+static inline unsigned long sugov_apply_dvfs_headroom(unsigned long util, int cpu)
 {
-	return util + (util >> 2);
+	const u16 *lut;
+
+	if (sched_feat(CONST_DVFS_HEADROOM))
+		return util + (util >> 2);
+
+	/*
+	 * Remote callers (e.g. feec) run under RCU; dvfs_headroom_lut is
+	 * published via rcu_assign_pointer() in sugov_start() and cleared
+	 * before synchronize_rcu() in sugov_stop().
+	 */
+	lut = get_dvfs_headroom_lut(cpu);
+	if (likely(lut))
+		return READ_ONCE(lut[min_t(unsigned long, util, SCHED_CAPACITY_SCALE)]);
+
+	return approximate_util_avg(util, TICK_USEC);
 }
 
 unsigned long sugov_effective_cpu_perf(int cpu, unsigned long actual,
@@ -253,7 +305,7 @@ unsigned long sugov_effective_cpu_perf(int cpu, unsigned long actual,
 				 unsigned long max)
 {
 	/* Add dvfs headroom to actual utilization */
-	actual = sugov_apply_dvfs_headroom(actual);
+	actual = sugov_apply_dvfs_headroom(actual, cpu);
 	/* Actually we don't need to target the max performance */
 	if (actual < max)
 		max = actual;
@@ -924,6 +976,7 @@ static int sugov_start(struct cpufreq_policy *policy)
 		struct sugov_cpu *sg_cpu = &per_cpu(sugov_cpu, cpu);
 
 		cpufreq_add_update_util_hook(cpu, &sg_cpu->update_util, uu);
+		publish_dvfs_headroom_lut(cpu, sg_policy);
 	}
 
 	return 0;
@@ -934,8 +987,10 @@ static void sugov_stop(struct cpufreq_policy *policy)
 	struct sugov_policy *sg_policy = policy->governor_data;
 	unsigned int cpu;
 
-	for_each_cpu(cpu, policy->cpus)
+	for_each_cpu(cpu, policy->cpus) {
 		cpufreq_remove_update_util_hook(cpu);
+		clear_dvfs_headroom_lut(cpu);
+	}
 
 	synchronize_rcu();
 
