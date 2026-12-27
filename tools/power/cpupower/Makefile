@@ -59,7 +59,7 @@ LIB_VER=			$(LIB_MAJ).$(LIB_MIN).$(LIB_FIX)
 
 PACKAGE =			cpupower
 PACKAGE_BUGREPORT =		linux-pm@vger.kernel.org
-LANGUAGES = 			de fr it cs pt ka zh_CN
+LANGUAGES =			de fr it cs pt ka tr zh_CN
 
 
 # Directory definitions. These are default and most probably

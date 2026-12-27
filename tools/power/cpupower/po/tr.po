@@ -1,0 +1,742 @@
+# Turkish translation of cpupower.
+# SPDX-License-Identifier: GPL-2.0-only
+msgid ""
+msgstr ""
+"Project-Id-Version: cpupower\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-27 21:59+0300\n"
+"PO-Revision-Date: 2026-12-27 22:00+0300\n"
+"Last-Translator: Nevzat Kutay Aydoğdu <kutaynevzat2006@gmail.com>\n"
+"Language-Team: Turkish\n"
+"Language: tr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#: utils/helpers/amd.c:223
+#, c-format
+msgid "  amd-pstate limits:\n"
+msgstr "  amd-pstate sınırları:\n"
+
+#: utils/helpers/amd.c:224 utils/helpers/cppc.c:34
+#, c-format
+msgid "    Highest Performance: %lu. Maximum Frequency: "
+msgstr "    En yüksek performans: %lu. En yüksek frekans: "
+
+#: utils/helpers/amd.c:233 utils/helpers/cppc.c:43
+#, c-format
+msgid "    Nominal Performance: %lu. Nominal Frequency: "
+msgstr "    Nominal performans: %lu. Nominal frekans: "
+
+#: utils/helpers/amd.c:239 utils/helpers/cppc.c:48
+#, c-format
+msgid "    Lowest Non-linear Performance: %lu. Lowest Non-linear Frequency: "
+msgstr "    En düşük doğrusal olmayan performans: %lu. En düşük doğrusal olmayan frekans: "
+
+#: utils/helpers/amd.c:245 utils/helpers/cppc.c:53
+#, c-format
+msgid "    Lowest Performance: %lu. Lowest Frequency: "
+msgstr "    En düşük performans: %lu. En düşük frekans: "
+
+#: utils/helpers/amd.c:250
+#, c-format
+msgid "    Preferred Core Support: %lu. Preferred Core Ranking: %lu.\n"
+msgstr "    Tercih edilen çekirdek desteği: %lu. Tercih edilen çekirdek sıralaması: %lu.\n"
+
+#: utils/helpers/misc.c:251
+#, c-format
+msgid ""
+"Following CPUs are online:\n"
+"%s\n"
+msgstr ""
+"Şu CPU'lar çevrimiçi:\n"
+"%s\n"
+
+#: utils/helpers/misc.c:269
+#, c-format
+msgid ""
+"Following CPUs are offline:\n"
+"%s\n"
+msgstr ""
+"Şu CPU'lar çevrimdışı:\n"
+"%s\n"
+
+#: utils/helpers/misc.c:270
+#, c-format
+msgid "cpupower set operation was not performed on them\n"
+msgstr "Bu CPU'lara cpupower set işlemi uygulanmadı\n"
+
+#: utils/helpers/cppc.c:33
+#, c-format
+msgid "  CPPC limits:\n"
+msgstr "  CPPC sınırları:\n"
+
+#: utils/idle_monitor/nhm_idle.c:35
+msgid "Processor Core C3"
+msgstr "İşlemci çekirdeği C3"
+
+#: utils/idle_monitor/nhm_idle.c:42
+msgid "Processor Core C6"
+msgstr "İşlemci çekirdeği C6"
+
+#: utils/idle_monitor/nhm_idle.c:50
+msgid "Processor Package C3"
+msgstr "İşlemci paketi C3"
+
+#: utils/idle_monitor/nhm_idle.c:57 utils/idle_monitor/amd_fam14h_idle.c:67
+msgid "Processor Package C6"
+msgstr "İşlemci paketi C6"
+
+#: utils/idle_monitor/snb_idle.c:32
+msgid "Processor Core C7"
+msgstr "İşlemci çekirdeği C7"
+
+#: utils/idle_monitor/snb_idle.c:39
+msgid "Processor Package C2"
+msgstr "İşlemci paketi C2"
+
+#: utils/idle_monitor/snb_idle.c:46
+msgid "Processor Package C7"
+msgstr "İşlemci paketi C7"
+
+#: utils/idle_monitor/hsw_ext_idle.c:34
+msgid "Processor Package C8"
+msgstr "İşlemci paketi C8"
+
+#: utils/idle_monitor/hsw_ext_idle.c:41
+msgid "Processor Package C9"
+msgstr "İşlemci paketi C9"
+
+#: utils/idle_monitor/hsw_ext_idle.c:48
+msgid "Processor Package C10"
+msgstr "İşlemci paketi C10"
+
+#: utils/idle_monitor/amd_fam14h_idle.c:53
+msgid "Package in sleep state (PC1 or deeper)"
+msgstr "İşlemci paketi uyku durumunda (PC1 veya daha derin)"
+
+#: utils/idle_monitor/amd_fam14h_idle.c:60
+msgid "Processor Package C1"
+msgstr "İşlemci paketi C1"
+
+#: utils/idle_monitor/amd_fam14h_idle.c:74
+msgid "North Bridge P1 boolean counter (returns 0 or 1)"
+msgstr "Kuzey köprüsü P1 mantıksal sayacı (0 veya 1 döndürür)"
+
+#: utils/idle_monitor/mperf_monitor.c:41
+msgid "Processor Core not idle"
+msgstr "İşlemci çekirdeği boşta değil"
+
+#: utils/idle_monitor/mperf_monitor.c:48
+msgid "Processor Core in an idle state"
+msgstr "İşlemci çekirdeği boşta"
+
+#: utils/idle_monitor/mperf_monitor.c:56
+msgid "Average Frequency (including boost) in MHz"
+msgstr "MHz cinsinden ortalama frekans (hız artışı dahil)"
+
+#: utils/idle_monitor/cpupower-monitor.c:50 utils/cpufreq-info.c:625
+#: utils/cpufreq-set.c:59 utils/cpupower-set.c:30 utils/cpupower-info.c:25
+#: utils/cpuidle-info.c:177 utils/cpuidle-set.c:90 utils/powercap-info.c:108
+#, c-format
+msgid "invalid or unknown argument\n"
+msgstr "geçersiz veya bilinmeyen argüman\n"
+
+#: utils/idle_monitor/cpupower-monitor.c:204
+#, c-format
+msgid "Monitor %s, Counter %s has no count function. Implementation error\n"
+msgstr "%s izleyicisindeki %s sayacının sayma işlevi yok. Uygulama hatası\n"
+
+#: utils/idle_monitor/cpupower-monitor.c:219 utils/cpufreq-info.c:641
+#: utils/cpupower-set.c:147 utils/cpupower-info.c:97 utils/cpuidle-info.c:197
+#, c-format
+msgid " *is offline\n"
+msgstr " *çevrimdışı\n"
+
+#: utils/idle_monitor/cpupower-monitor.c:248
+#, c-format
+msgid "%s: max monitor name length (%d) exceeded\n"
+msgstr "%s: İzleyici adı uzunluk sınırı (%d) aşıldı\n"
+
+#: utils/idle_monitor/cpupower-monitor.c:262
+#, c-format
+msgid "No matching monitor found in %s, try -l option\n"
+msgstr "%s içinde eşleşen izleyici bulunamadı, -l seçeneğini deneyin\n"
+
+#: utils/idle_monitor/cpupower-monitor.c:279
+#, c-format
+msgid "Monitor \"%s\" (%d states) - Might overflow after %u s\n"
+msgstr "\"%s\" izleyicisi (%d durum) - %u saniye sonra taşma olabilir\n"
+
+#: utils/idle_monitor/cpupower-monitor.c:336
+#, c-format
+msgid "%s took %.5f seconds and exited with status %d\n"
+msgstr "%s işlemi %.5f saniye sürdü ve %d durum koduyla sonlandı\n"
+
+#: utils/idle_monitor/cpupower-monitor.c:414
+#, c-format
+msgid "Cannot read number of available processors\n"
+msgstr "Kullanılabilir işlemci sayısı okunamıyor\n"
+
+#: utils/idle_monitor/cpupower-monitor.c:432
+#, c-format
+msgid "Available monitor %s needs root access\n"
+msgstr "%s izleyicisi root yetkisi gerektiriyor\n"
+
+#: utils/idle_monitor/cpupower-monitor.c:443
+#, c-format
+msgid "No HW Cstate monitors found\n"
+msgstr "Donanımsal C durumu izleyicisi bulunamadı\n"
+
+#: utils/cpupower.c:70
+#, c-format
+msgid "Usage:\tcpupower [-d|--debug] [-c|--cpu cpulist ] <command> [<args>]\n"
+msgstr "Kullanım:\tcpupower [-d|--debug] [-c|--cpu cpu_listesi ] <komut> [<argümanlar>]\n"
+
+#: utils/cpupower.c:72
+#, c-format
+msgid "Usage:\tcpupower [-c|--cpu cpulist ] <command> [<args>]\n"
+msgstr "Kullanım:\tcpupower [-c|--cpu cpu_listesi ] <komut> [<argümanlar>]\n"
+
+#: utils/cpupower.c:74
+#, c-format
+msgid "Supported commands are:\n"
+msgstr "Desteklenen komutlar:\n"
+
+#: utils/cpupower.c:77
+#, c-format
+msgid ""
+"\n"
+"Not all commands can make use of the -c cpulist option.\n"
+msgstr ""
+"\n"
+"Bazı komutlar -c cpu_listesi seçeneğini desteklemez.\n"
+
+#: utils/cpupower.c:78
+#, c-format
+msgid ""
+"\n"
+"Use 'cpupower help <command>' for getting help for above commands.\n"
+msgstr ""
+"\n"
+"Yukarıdaki komutlarla ilgili yardım almak için 'cpupower help <komut>' kullanın.\n"
+
+#: utils/cpupower.c:120
+#, c-format
+msgid "Report errors and bugs to %s, please.\n"
+msgstr "Lütfen hataları %s adresine bildirin.\n"
+
+#: utils/cpupower.c:146
+#, c-format
+msgid "Error parsing cpu list\n"
+msgstr "CPU listesi ayrıştırılırken hata oluştu\n"
+
+#: utils/cpupower.c:210
+#, c-format
+msgid "No valid cpus found.\n"
+msgstr "Geçerli CPU bulunamadı.\n"
+
+#: utils/cpupower.c:222
+#, c-format
+msgid "MSR access not available.\n"
+msgstr "MSR erişimi yok.\n"
+
+#: utils/cpupower.c:231
+#, c-format
+msgid "Subcommand %s needs root privileges\n"
+msgstr "%s alt komutu root yetkisi gerektiriyor\n"
+
+#: utils/cpufreq-info.c:32
+#, c-format
+msgid "Couldn't count the number of CPUs (%s: %s), assuming 1\n"
+msgstr "CPU sayısı belirlenemedi (%s: %s), 1 varsayılıyor\n"
+
+#: utils/cpufreq-info.c:64
+#, c-format
+msgid "          minimum CPU frequency  -  maximum CPU frequency  -  governor\n"
+msgstr "          en düşük CPU frekansı  -  en yüksek CPU frekansı  -  yönetici\n"
+
+#: utils/cpufreq-info.c:133
+#, c-format
+msgid "Error while evaluating Boost Capabilities on CPU %d -- are you root?\n"
+msgstr "CPU %d için hız artırma özellikleri belirlenirken hata oluştu. Root yetkiniz var mı?\n"
+
+#. P state changes via MSR are identified via cpuid 80000007
+#. on Intel and AMD, but we assume boost capable machines can do that
+#. if (cpuid_eax(0x80000000) >= 0x80000007
+#. && (cpuid_edx(0x80000007) & (1 << 7)))
+#.
+#: utils/cpufreq-info.c:143 utils/cpufreq-info.c:212
+#, c-format
+msgid "  boost state support:\n"
+msgstr "  hız artırma desteği:\n"
+
+#: utils/cpufreq-info.c:145
+#, c-format
+msgid "    Supported: %s\n"
+msgstr "    Destekleniyor: %s\n"
+
+#: utils/cpufreq-info.c:145 utils/cpufreq-info.c:146 utils/cpufreq-info.c:213
+msgid "yes"
+msgstr "evet"
+
+#: utils/cpufreq-info.c:145 utils/cpufreq-info.c:146 utils/cpufreq-info.c:213
+msgid "no"
+msgstr "hayır"
+
+#: utils/cpufreq-info.c:146 utils/cpufreq-info.c:213
+#, c-format
+msgid "    Active: %s\n"
+msgstr "    Etkin: %s\n"
+
+#: utils/cpufreq-info.c:158
+#, c-format
+msgid "    Boost States: %d\n"
+msgstr "    Hız artırma durumları: %d\n"
+
+#: utils/cpufreq-info.c:159
+#, c-format
+msgid "    Total States: %d\n"
+msgstr "    Toplam durum sayısı: %d\n"
+
+#: utils/cpufreq-info.c:164
+#, c-format
+msgid "    Pstate-Pb%d: %luMHz (boost state)\n"
+msgstr "    Pstate-Pb%d: %lu MHz (hız artırma durumu)\n"
+
+#: utils/cpufreq-info.c:167
+#, c-format
+msgid "    Pstate-P%d:  %luMHz\n"
+msgstr "    Pstate-P%d:  %lu MHz\n"
+
+#: utils/cpufreq-info.c:186
+#, c-format
+msgid "    %.0f MHz max turbo 4 active cores\n"
+msgstr "    %.0f MHz en yüksek turbo frekansı (4 etkin çekirdek)\n"
+
+#: utils/cpufreq-info.c:191
+#, c-format
+msgid "    %.0f MHz max turbo 3 active cores\n"
+msgstr "    %.0f MHz en yüksek turbo frekansı (3 etkin çekirdek)\n"
+
+#: utils/cpufreq-info.c:196
+#, c-format
+msgid "    %.0f MHz max turbo 2 active cores\n"
+msgstr "    %.0f MHz en yüksek turbo frekansı (2 etkin çekirdek)\n"
+
+#: utils/cpufreq-info.c:201
+#, c-format
+msgid "    %.0f MHz max turbo 1 active cores\n"
+msgstr "    %.0f MHz en yüksek turbo frekansı (1 etkin çekirdek)\n"
+
+#: utils/cpufreq-info.c:234
+#, c-format
+msgid "  boost frequency steps: "
+msgstr "  hız artırma frekans kademeleri: "
+
+#: utils/cpufreq-info.c:253 utils/cpufreq-info.c:277
+#, c-format
+msgid "  current CPU frequency: "
+msgstr "  geçerli CPU frekansı: "
+
+#: utils/cpufreq-info.c:255
+#, c-format
+msgid " Unable to call to kernel\n"
+msgstr " Çekirdek çağrısı başarısız oldu\n"
+
+#: utils/cpufreq-info.c:262
+#, c-format
+msgid " (asserted by call to kernel)\n"
+msgstr " (çekirdekten alındı)\n"
+
+#: utils/cpufreq-info.c:286
+#, c-format
+msgid " (asserted by call to hardware)\n"
+msgstr " (donanımdan alındı)\n"
+
+#: utils/cpufreq-info.c:297 utils/cpufreq-info.c:358 utils/cpufreq-info.c:380
+#: utils/cpufreq-info.c:401
+#, c-format
+msgid "Not Available\n"
+msgstr "Kullanılamıyor\n"
+
+#: utils/cpufreq-info.c:302
+#, c-format
+msgid "  hardware limits: "
+msgstr "  donanım sınırları: "
+
+#: utils/cpufreq-info.c:319
+#, c-format
+msgid "  no or unknown cpufreq driver is active on this CPU\n"
+msgstr "  bu CPU'da etkin bir cpufreq sürücüsü yok veya sürücü bilinmiyor\n"
+
+#: utils/cpufreq-info.c:333
+#, c-format
+msgid "  Unable to determine current policy\n"
+msgstr "  Geçerli ilke belirlenemedi\n"
+
+#: utils/cpufreq-info.c:336
+#, c-format
+msgid "  current policy: frequency should be within "
+msgstr "  geçerli ilkenin frekans aralığı: "
+
+#: utils/cpufreq-info.c:338
+#, c-format
+msgid " and "
+msgstr " – "
+
+#: utils/cpufreq-info.c:342
+#, c-format
+msgid ""
+"The governor \"%s\" may decide which speed to use\n"
+"                  within this range.\n"
+msgstr ""
+"\"%s\" yöneticisi bu aralıkta kullanılacak hızı\n"
+"                  belirleyebilir.\n"
+
+#: utils/cpufreq-info.c:356
+#, c-format
+msgid "  available cpufreq governors: "
+msgstr "  kullanılabilir cpufreq yöneticileri: "
+
+#: utils/cpufreq-info.c:378
+#, c-format
+msgid "  CPUs which need to have their frequency coordinated by software: "
+msgstr "  frekansları yazılım tarafından eşgüdümlenmesi gereken CPU'lar: "
+
+#: utils/cpufreq-info.c:399
+#, c-format
+msgid "  CPUs which run at the same hardware frequency: "
+msgstr "  aynı donanım frekansında çalışan CPU'lar: "
+
+#: utils/cpufreq-info.c:449
+#, c-format
+msgid "  energy performance preference: %s\n"
+msgstr "  enerji ve performans tercihi: %s\n"
+
+#: utils/cpufreq-info.c:465
+#, c-format
+msgid "  maximum transition latency: "
+msgstr "  en yüksek geçiş gecikmesi: "
+
+#: utils/cpufreq-info.c:467
+#, c-format
+msgid " Cannot determine or is not supported.\n"
+msgstr " Belirlenemiyor veya desteklenmiyor.\n"
+
+#: utils/cpufreq-info.c:504
+#, c-format
+msgid "  available frequency steps:  "
+msgstr "  kullanılabilir frekans kademeleri:  "
+
+#: utils/cpufreq-info.c:604
+#, c-format
+msgid "The argument passed to this tool can't be combined with passing a --cpu argument\n"
+msgstr "Bu araca verilen argüman --cpu argümanıyla birlikte kullanılamaz\n"
+
+#: utils/cpufreq-info.c:621
+#, c-format
+msgid ""
+"You can't specify more than one --cpu parameter and/or\n"
+"more than one output-specific argument\n"
+msgstr ""
+"Birden fazla --cpu parametresi veya çıktıya özgü birden fazla\n"
+"argüman belirtemezsiniz\n"
+
+#: utils/cpufreq-info.c:638 utils/cpupower-info.c:94 utils/cpuidle-info.c:194
+#, c-format
+msgid "analyzing CPU %d:\n"
+msgstr "CPU %d inceleniyor:\n"
+
+#: utils/cpufreq-set.c:34
+#, c-format
+msgid ""
+"Error setting new values. Common errors:\n"
+"- Do you have proper administration rights? (super-user?)\n"
+"- Is the governor you requested available and modprobed?\n"
+"- Trying to set an invalid policy?\n"
+"- Trying to set a specific frequency, but userspace governor is not available,\n"
+"   for example because of hardware which cannot be set to a specific frequency\n"
+"   or because the userspace governor isn't loaded?\n"
+msgstr ""
+"Yeni değerler ayarlanırken hata oluştu. Olası nedenler:\n"
+"- Yönetici (root) yetkiniz var mı?\n"
+"- İstediğiniz yönetici kullanılabilir durumda mı ve modülü yüklü mü?\n"
+"- Geçersiz bir ilke mi ayarlamaya çalışıyorsunuz?\n"
+"- userspace yöneticisi kullanılamadığı halde belirli bir frekans mı\n"
+"  ayarlamaya çalışıyorsunuz? Donanım sabit bir frekansa ayarlanamıyor\n"
+"  veya userspace yöneticisi yüklenmemiş olabilir.\n"
+
+#: utils/cpufreq-set.c:151
+#, c-format
+msgid "wrong, unknown or unhandled CPU?\n"
+msgstr "Yanlış, bilinmeyen veya desteklenmeyen bir CPU mu seçildi?\n"
+
+#: utils/cpufreq-set.c:285
+#, c-format
+msgid ""
+"the -f/--freq parameter cannot be combined with -d/--min, -u/--max or\n"
+"-g/--governor parameters\n"
+msgstr ""
+"-f/--freq parametresi -d/--min, -u/--max veya -g/--governor\n"
+"parametreleriyle birlikte kullanılamaz\n"
+
+#: utils/cpufreq-set.c:291
+#, c-format
+msgid ""
+"At least one parameter out of -f/--freq, -d/--min, -u/--max, and\n"
+"-g/--governor must be passed\n"
+msgstr ""
+"-f/--freq, -d/--min, -u/--max ve -g/--governor parametrelerinden\n"
+"en az biri belirtilmelidir\n"
+
+#: utils/cpufreq-set.c:333
+#, c-format
+msgid "Setting cpu: %d\n"
+msgstr "Ayarlanan CPU: %d\n"
+
+#: utils/cpupower-set.c:55 utils/cpupower-info.c:45
+#, c-format
+msgid "Subcommand not supported on POWER.\n"
+msgstr "Bu alt komut POWER mimarisinde desteklenmiyor.\n"
+
+#: utils/cpupower-set.c:72
+#, c-format
+msgid "--perf-bias param out of range [0-%d]\n"
+msgstr "--perf-bias parametresi [0-%d] aralığının dışında\n"
+
+#: utils/cpupower-set.c:146
+#, c-format
+msgid "Cannot set values on CPU %d:"
+msgstr "CPU %d için değerler ayarlanamıyor:"
+
+#: utils/cpupower-set.c:154
+#, c-format
+msgid "Error setting perf-bias value on CPU %d\n"
+msgstr "CPU %d için perf-bias değeri ayarlanırken hata oluştu\n"
+
+#: utils/cpupower-info.c:79
+#, c-format
+msgid "Intel's performance bias setting needs root privileges\n"
+msgstr "Intel performans tercihini ayarlamak için root yetkisi gerekiyor\n"
+
+#: utils/cpupower-info.c:81
+#, c-format
+msgid "System does not support Intel's performance bias setting\n"
+msgstr "Sistem Intel performans tercihi ayarını desteklemiyor\n"
+
+#: utils/cpupower-info.c:105
+#, c-format
+msgid "Could not read perf-bias value[%d]\n"
+msgstr "perf-bias değeri okunamadı [%d]\n"
+
+#: utils/cpupower-info.c:108
+#, c-format
+msgid "perf-bias: %d\n"
+msgstr "perf-bias: %d\n"
+
+#: utils/cpuidle-info.c:30
+#, c-format
+msgid "CPU %u: No idle states\n"
+msgstr "CPU %u: Boşta kalma durumu yok\n"
+
+#: utils/cpuidle-info.c:34
+#, c-format
+msgid "Number of idle states: %d\n"
+msgstr "Boşta kalma durumu sayısı: %d\n"
+
+#: utils/cpuidle-info.c:35
+#, c-format
+msgid "Available idle states:"
+msgstr "Kullanılabilir boşta kalma durumları:"
+
+#: utils/cpuidle-info.c:62
+#, c-format
+msgid "Flags/Description: %s\n"
+msgstr "Bayraklar/Açıklama: %s\n"
+
+#: utils/cpuidle-info.c:65
+#, c-format
+msgid "Latency: %lu\n"
+msgstr "Gecikme: %lu\n"
+
+#: utils/cpuidle-info.c:67
+#, c-format
+msgid "Residency: %lu\n"
+msgstr "Durumda kalma süresi: %lu\n"
+
+#: utils/cpuidle-info.c:69
+#, c-format
+msgid "Usage: %lu\n"
+msgstr "Kullanım: %lu\n"
+
+#: utils/cpuidle-info.c:71
+#, c-format
+msgid "Duration: %llu\n"
+msgstr "Süre: %llu\n"
+
+#: utils/cpuidle-info.c:82
+#, c-format
+msgid "Could not determine cpuidle driver\n"
+msgstr "cpuidle sürücüsü belirlenemedi\n"
+
+#: utils/cpuidle-info.c:86
+#, c-format
+msgid "CPUidle driver: %s\n"
+msgstr "CPUidle sürücüsü: %s\n"
+
+#: utils/cpuidle-info.c:91
+#, c-format
+msgid "Could not determine cpuidle governor\n"
+msgstr "cpuidle yöneticisi belirlenemedi\n"
+
+#: utils/cpuidle-info.c:95
+#, c-format
+msgid "CPUidle governor: %s\n"
+msgstr "CPUidle yöneticisi: %s\n"
+
+#: utils/cpuidle-info.c:106
+#, c-format
+msgid "CPU %u: No C-states info\n"
+msgstr "CPU %u: C durumları hakkında bilgi yok\n"
+
+#: utils/cpuidle-info.c:110
+#, c-format
+msgid "active state:            C0\n"
+msgstr "etkin durum:                  C0\n"
+
+#: utils/cpuidle-info.c:111
+#, c-format
+msgid "max_cstate:              C%u\n"
+msgstr "max_cstate:                   C%u\n"
+
+#: utils/cpuidle-info.c:112
+#, c-format
+msgid "maximum allowed latency: %lu usec\n"
+msgstr "izin verilen en uzun gecikme: %lu µs\n"
+
+#: utils/cpuidle-info.c:113
+#, c-format
+msgid "states:\t\n"
+msgstr "durumlar:\t\n"
+
+#: utils/cpuidle-info.c:115
+#, c-format
+msgid "    C%d:                  type[C%d] "
+msgstr "    C%d:                  tür[C%d] "
+
+#: utils/cpuidle-info.c:117
+#, c-format
+msgid "promotion[--] demotion[--] "
+msgstr "yükseltme[--] düşürme[--] "
+
+#: utils/cpuidle-info.c:118
+#, c-format
+msgid "latency[%03lu] "
+msgstr "gecikme[%03lu] "
+
+#: utils/cpuidle-info.c:120
+#, c-format
+msgid "residency[%05lu] "
+msgstr "durumda kalma[%05lu] "
+
+#: utils/cpuidle-info.c:122
+#, c-format
+msgid "usage[%08lu] "
+msgstr "kullanım[%08lu] "
+
+#: utils/cpuidle-info.c:124
+#, c-format
+msgid "duration[%020Lu] \n"
+msgstr "süre[%020Lu] \n"
+
+#: utils/cpuidle-info.c:173 utils/cpuidle-set.c:86
+#, c-format
+msgid "You can't specify more than one output-specific argument\n"
+msgstr "Çıktıya özgü birden fazla argüman belirtemezsiniz\n"
+
+#: utils/cpuidle-set.c:51
+#, c-format
+msgid "Bad value: %s, Integer expected\n"
+msgstr "Geçersiz değer: %s, tam sayı bekleniyor\n"
+
+#: utils/cpuidle-set.c:66
+#, c-format
+msgid "Bad latency value: %s\n"
+msgstr "Geçersiz gecikme değeri: %s\n"
+
+#: utils/cpuidle-set.c:117 utils/cpuidle-set.c:159
+#, c-format
+msgid "Idlestate %u disabled on CPU %u\n"
+msgstr "%u numaralı boşta kalma durumu CPU %u üzerinde devre dışı bırakıldı\n"
+
+#: utils/cpuidle-set.c:119 utils/cpuidle-set.c:132
+#, c-format
+msgid "Idlestate %u not available on CPU %u\n"
+msgstr "%u numaralı boşta kalma durumu CPU %u üzerinde kullanılamıyor\n"
+
+#: utils/cpuidle-set.c:122
+#, c-format
+msgid "Idlestate disabling not supported by kernel\n"
+msgstr "Çekirdek boşta kalma durumlarını devre dışı bırakmayı desteklemiyor\n"
+
+#: utils/cpuidle-set.c:124
+#, c-format
+msgid "Idlestate %u not disabled on CPU %u\n"
+msgstr "%u numaralı boşta kalma durumu CPU %u üzerinde devre dışı bırakılamadı\n"
+
+#: utils/cpuidle-set.c:130 utils/cpuidle-set.c:151 utils/cpuidle-set.c:171
+#, c-format
+msgid "Idlestate %u enabled on CPU %u\n"
+msgstr "%u numaralı boşta kalma durumu CPU %u üzerinde etkinleştirildi\n"
+
+#: utils/cpuidle-set.c:135
+#, c-format
+msgid "Idlestate enabling not supported by kernel\n"
+msgstr "Çekirdek boşta kalma durumlarını etkinleştirmeyi desteklemiyor\n"
+
+#: utils/cpuidle-set.c:137
+#, c-format
+msgid "Idlestate %u not enabled on CPU %u\n"
+msgstr "%u numaralı boşta kalma durumu CPU %u üzerinde etkinleştirilemedi\n"
+
+#. Not reachable with proper args checking
+#: utils/cpuidle-set.c:177
+#, c-format
+msgid "Invalid or unknown argument\n"
+msgstr "Geçersiz veya bilinmeyen argüman\n"
+
+#: utils/powercap-info.c:41
+#, c-format
+msgid "%sPower can be monitored in micro Watts\n"
+msgstr "%sGüç mikrovat cinsinden izlenebilir\n"
+
+#: utils/powercap-info.c:45
+#, c-format
+msgid "%sPower can be monitored in micro Jules\n"
+msgstr "%sEnerji mikrojul cinsinden izlenebilir\n"
+
+#: utils/powercap-info.c:61
+#, c-format
+msgid "No powercapping driver loaded\n"
+msgstr "Yüklü güç sınırlama sürücüsü yok\n"
+
+#: utils/powercap-info.c:70
+#, c-format
+msgid "Powercapping is disabled\n"
+msgstr "Güç sınırlama devre dışı\n"
+
+#: utils/powercap-info.c:74
+#, c-format
+msgid ""
+"Powercap domain hierarchy:\n"
+"\n"
+msgstr ""
+"Güç sınırlama alanlarının hiyerarşisi:\n"
+"\n"
+
+#: utils/powercap-info.c:78
+#, c-format
+msgid "No powercap info found\n"
+msgstr "Güç sınırlama bilgisi bulunamadı\n"
