@@ -224,7 +224,7 @@ EXPORT_IF_KUNIT(dm_get_plane_scale);
 /**
  * dm_plane_color_pipeline_active() - Check if a plane's color pipeline active.
  * @state: DRM atomic state
- * @plane: DRM plane to check
+ * @plane_state: old or new state of the plane to check
  * @use_old: if true, inspect the old colorop states; otherwise the new ones
  *
  * A color pipeline may be selected (color_pipeline != NULL) but still is
@@ -235,19 +235,20 @@ EXPORT_IF_KUNIT(dm_get_plane_scale);
  * Return: true if the pipeline modifies pixels, false otherwise.
  */
 STATIC_IFN_KUNIT bool dm_plane_color_pipeline_active(struct drm_atomic_commit *state,
-						     struct drm_plane *plane,
+						     struct drm_plane_state *plane_state,
 						     bool use_old)
 {
 	struct drm_colorop *colorop;
-	struct drm_colorop_state *old_colorop_state, *new_colorop_state;
-	int i;
 
-	for_each_oldnew_colorop_in_state(state, colorop, old_colorop_state, new_colorop_state, i) {
-		struct drm_colorop_state *cstate = use_old ? old_colorop_state : new_colorop_state;
+	for (colorop = plane_state->color_pipeline; colorop; colorop = colorop->next) {
+		struct drm_colorop_state *cstate;
 
-		if (cstate->colorop->plane != plane)
-			continue;
-		if (!cstate->bypass)
+		cstate = use_old ? drm_atomic_get_old_colorop_state(state, colorop) :
+				   drm_atomic_get_new_colorop_state(state, colorop);
+		/* A colorop that isn't in the commit keeps its state */
+		if (!cstate)
+			cstate = colorop->state;
+		if (cstate && !cstate->bypass)
 			return true;
 	}
 	return false;
@@ -374,8 +375,8 @@ int amdgpu_dm_crtc_get_cursor_mode(struct amdgpu_device *adev,
 			break;
 		}
 
-		if (dm_plane_color_pipeline_active(state, plane, true) !=
-		    dm_plane_color_pipeline_active(state, plane, false)) {
+		if (dm_plane_color_pipeline_active(state, old_plane_state, true) !=
+		    dm_plane_color_pipeline_active(state, plane_state, false)) {
 			consider_mode_change = true;
 			break;
 		}
@@ -422,7 +423,7 @@ int amdgpu_dm_crtc_get_cursor_mode(struct amdgpu_device *adev,
 
 		/* Underlying plane has an active color pipeline - cursor would be transformed */
 		if (!skip_fmt_scale_restrictions &&
-		    dm_plane_color_pipeline_active(state, plane, false)) {
+		    dm_plane_color_pipeline_active(state, plane_state, false)) {
 			*cursor_mode = DM_CURSOR_OVERLAY_MODE;
 			return 0;
 		}

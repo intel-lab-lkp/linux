@@ -47,7 +47,7 @@ int dm_check_cursor_fb(struct amdgpu_crtc *new_acrtc,
 		       struct drm_plane_state *new_plane_state,
 		       struct drm_framebuffer *fb);
 bool dm_plane_color_pipeline_active(struct drm_atomic_commit *state,
-				    struct drm_plane *plane,
+				    struct drm_plane_state *plane_state,
 				    bool use_old);
 void dm_get_oriented_plane_size(struct drm_plane_state *plane_state,
 				int *src_w, int *src_h);

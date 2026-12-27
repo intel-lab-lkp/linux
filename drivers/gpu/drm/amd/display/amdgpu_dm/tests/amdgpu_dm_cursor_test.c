@@ -180,6 +180,8 @@ static void dm_test_add_cursor_mode_colorop(struct kunit *test,
 	fixture->state->colorops[0].old_state = old_colorop_state;
 	fixture->state->colorops[0].new_state = new_colorop_state;
 	colorop->plane = fixture->primary;
+	fixture->old_primary_state->color_pipeline = colorop;
+	fixture->primary_state->color_pipeline = colorop;
 	old_colorop_state->colorop = colorop;
 	old_colorop_state->bypass = old_bypass;
 	new_colorop_state->colorop = colorop;
@@ -424,81 +426,80 @@ static void dm_test_check_native_cursor_state_checks_fb(struct kunit *test)
 
 /* Tests for dm_plane_color_pipeline_active() */
 
+static struct drm_colorop *dm_test_alloc_colorop(struct kunit *test, unsigned int index,
+						 bool bypass)
+{
+	struct drm_colorop *colorop;
+
+	colorop = kunit_kzalloc(test, sizeof(*colorop), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, colorop);
+	colorop->state = kunit_kzalloc(test, sizeof(*colorop->state), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, colorop->state);
+
+	colorop->index = index;
+	colorop->state->colorop = colorop;
+	colorop->state->bypass = bypass;
+
+	return colorop;
+}
+
 /**
  * dm_test_plane_color_pipeline_active - Test old and new colorop activity
  * @test: The KUnit test context
  */
 static void dm_test_plane_color_pipeline_active(struct kunit *test)
 {
-	struct amdgpu_device *adev = dm_kunit_alloc_adev(test);
+	struct drm_plane_state plane_state = {};
+	struct drm_colorop_state *new_colorop_state;
 	struct drm_atomic_commit *state;
 	struct drm_colorop *colorop;
-	struct drm_colorop_state *old_colorop_state;
-	struct drm_colorop_state *new_colorop_state;
-	struct drm_plane *plane;
 
 	state = kunit_kzalloc(test, sizeof(*state), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, state);
-	colorop = kunit_kzalloc(test, sizeof(*colorop), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, colorop);
-	old_colorop_state = kunit_kzalloc(test, sizeof(*old_colorop_state), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, old_colorop_state);
+	state->colorops = kunit_kcalloc(test, 2, sizeof(*state->colorops), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, state->colorops);
 	new_colorop_state = kunit_kzalloc(test, sizeof(*new_colorop_state), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, new_colorop_state);
-	plane = kunit_kzalloc(test, sizeof(*plane), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, plane);
-	state->colorops = kunit_kzalloc(test, sizeof(*state->colorops), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, state->colorops);
 
-	adev->ddev.mode_config.num_colorop = 1;
-	state->dev = &adev->ddev;
-	state->colorops[0].ptr = colorop;
-	state->colorops[0].old_state = old_colorop_state;
-	state->colorops[0].new_state = new_colorop_state;
-	colorop->plane = plane;
-	old_colorop_state->colorop = colorop;
-	old_colorop_state->bypass = true;
+	/* The second colorop of the pipeline is switched on */
+	plane_state.color_pipeline = dm_test_alloc_colorop(test, 0, true);
+	colorop = dm_test_alloc_colorop(test, 1, true);
+	plane_state.color_pipeline->next = colorop;
 	new_colorop_state->colorop = colorop;
 	new_colorop_state->bypass = false;
+	state->colorops[1].ptr = colorop;
+	state->colorops[1].old_state = colorop->state;
+	state->colorops[1].new_state = new_colorop_state;
 
-	KUNIT_EXPECT_FALSE(test, dm_plane_color_pipeline_active(state, plane, true));
-	KUNIT_EXPECT_TRUE(test, dm_plane_color_pipeline_active(state, plane, false));
+	KUNIT_EXPECT_FALSE(test, dm_plane_color_pipeline_active(state, &plane_state, true));
+	KUNIT_EXPECT_TRUE(test, dm_plane_color_pipeline_active(state, &plane_state, false));
+
+	/* The colorops only count while the plane uses them */
+	plane_state.color_pipeline = NULL;
+	KUNIT_EXPECT_FALSE(test, dm_plane_color_pipeline_active(state, &plane_state, false));
 }
 
 /**
- * dm_test_plane_color_pipeline_ignores_other_plane - Test unrelated colorops are ignored
+ * dm_test_plane_color_pipeline_not_in_commit - Test colorops that the commit doesn't contain
  * @test: The KUnit test context
  */
-static void dm_test_plane_color_pipeline_ignores_other_plane(struct kunit *test)
+static void dm_test_plane_color_pipeline_not_in_commit(struct kunit *test)
 {
-	struct amdgpu_device *adev = dm_kunit_alloc_adev(test);
+	struct drm_plane_state plane_state = {};
 	struct drm_atomic_commit *state;
-	struct drm_colorop *colorop;
-	struct drm_colorop_state *colorop_state;
-	struct drm_plane *colorop_plane;
-	struct drm_plane *other_plane;
 
 	state = kunit_kzalloc(test, sizeof(*state), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, state);
-	colorop = kunit_kzalloc(test, sizeof(*colorop), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, colorop);
-	colorop_state = kunit_kzalloc(test, sizeof(*colorop_state), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, colorop_state);
-	colorop_plane = kunit_kzalloc(test, sizeof(*colorop_plane), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, colorop_plane);
-	other_plane = kunit_kzalloc(test, sizeof(*other_plane), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, other_plane);
 	state->colorops = kunit_kzalloc(test, sizeof(*state->colorops), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, state->colorops);
 
-	adev->ddev.mode_config.num_colorop = 1;
-	state->dev = &adev->ddev;
-	state->colorops[0].ptr = colorop;
-	state->colorops[0].new_state = colorop_state;
-	colorop->plane = colorop_plane;
-	colorop_state->colorop = colorop;
+	plane_state.color_pipeline = dm_test_alloc_colorop(test, 0, false);
+	KUNIT_EXPECT_TRUE(test, dm_plane_color_pipeline_active(state, &plane_state, true));
+	KUNIT_EXPECT_TRUE(test, dm_plane_color_pipeline_active(state, &plane_state, false));
 
-	KUNIT_EXPECT_FALSE(test, dm_plane_color_pipeline_active(state, other_plane, false));
+	plane_state.color_pipeline->state->bypass = true;
+	KUNIT_EXPECT_FALSE(test, dm_plane_color_pipeline_active(state, &plane_state, true));
+	KUNIT_EXPECT_FALSE(test, dm_plane_color_pipeline_active(state, &plane_state, false));
 }
 
 /* Tests for amdgpu_dm_crtc_get_cursor_mode() */
@@ -717,6 +718,25 @@ static void dm_test_crtc_get_cursor_mode_color_pipeline(struct kunit *test)
 	enum amdgpu_dm_cursor_mode cursor_mode = DM_CURSOR_NATIVE_MODE;
 
 	dm_test_add_cursor_mode_colorop(test, &fixture, true, false);
+
+	KUNIT_EXPECT_EQ(test, dm_test_get_cursor_mode(&fixture, &cursor_mode), 0);
+	KUNIT_EXPECT_EQ(test, cursor_mode, DM_CURSOR_OVERLAY_MODE);
+}
+
+/**
+ * dm_test_crtc_get_cursor_mode_color_pipeline_attached - Test attaching a configured pipeline
+ * @test: The KUnit test context
+ */
+static void dm_test_crtc_get_cursor_mode_color_pipeline_attached(struct kunit *test)
+{
+	struct dm_cursor_mode_fixture fixture = dm_test_alloc_cursor_mode_fixture(test);
+	enum amdgpu_dm_cursor_mode cursor_mode = DM_CURSOR_NATIVE_MODE;
+
+	/* The colorop isn't in the commit, only the plane state points to it */
+	fixture.state->colorops =
+		kunit_kzalloc(test, sizeof(*fixture.state->colorops), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, fixture.state->colorops);
+	fixture.primary_state->color_pipeline = dm_test_alloc_colorop(test, 0, false);
 
 	KUNIT_EXPECT_EQ(test, dm_test_get_cursor_mode(&fixture, &cursor_mode), 0);
 	KUNIT_EXPECT_EQ(test, cursor_mode, DM_CURSOR_OVERLAY_MODE);
@@ -961,7 +981,7 @@ static struct kunit_case amdgpu_dm_cursor_tests[] = {
 	KUNIT_CASE(dm_test_check_native_cursor_state_checks_fb),
 	/* dm_plane_color_pipeline_active */
 	KUNIT_CASE(dm_test_plane_color_pipeline_active),
-	KUNIT_CASE(dm_test_plane_color_pipeline_ignores_other_plane),
+	KUNIT_CASE(dm_test_plane_color_pipeline_not_in_commit),
 	/* amdgpu_dm_crtc_get_cursor_mode */
 	KUNIT_CASE(dm_test_crtc_get_cursor_mode_disabled_crtc),
 	KUNIT_CASE(dm_test_crtc_get_cursor_mode_new_hardware),
@@ -976,6 +996,7 @@ static struct kunit_case amdgpu_dm_cursor_tests[] = {
 	KUNIT_CASE(dm_test_crtc_get_cursor_mode_scale_changed),
 	KUNIT_CASE(dm_test_crtc_get_cursor_mode_position_changed),
 	KUNIT_CASE(dm_test_crtc_get_cursor_mode_color_pipeline),
+	KUNIT_CASE(dm_test_crtc_get_cursor_mode_color_pipeline_attached),
 	/* amdgpu_dm_should_update_native_cursor */
 	KUNIT_CASE(dm_test_should_update_native_cursor_without_crtc),
 	KUNIT_CASE(dm_test_should_update_native_cursor_disable_native),
