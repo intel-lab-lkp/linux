@@ -30,6 +30,7 @@
 #define GSTAR %xmm7
 #define PL %xmm8
 #define PH %xmm9
+#define BSWAP %xmm10
 #define TMP_XMM %xmm11
 #define LO %xmm12
 #define HI %xmm13
@@ -48,7 +49,20 @@
 .Lgstar:
 	.quad 0xc200000000000000, 0xc200000000000000
 
+.section .rodata.cst16.bswap_mask, "aM", @progbits, 16
+.align 16
+.Lbswap_mask:
+	.octa 0x000102030405060708090a0b0c0d0e0f
+
 .text
+
+/* GHASH uses the same powers and accumulator in POLYVAL representation. */
+.macro load_msg offset
+	movups \offset(MSG), %xmm0
+	.if .Lghash
+	vpshufb BSWAP, %xmm0, %xmm0
+	.endif
+.endm
 
 /*
  * Performs schoolbook1_iteration on two lists of 128-bit polynomials of length
@@ -85,14 +99,23 @@
  * extra multiplication of SUM and h^8.
  */
 .macro schoolbook1_iteration i xor_sum
-	movups (16*\i)(MSG), %xmm0
+	load_msg (16*\i)
 	.if (\i == 0 && \xor_sum == 1)
 		pxor SUM, %xmm0
 	.endif
-	vpclmulqdq $0x01, (16*\i)(KEY_POWERS), %xmm0, %xmm2
-	vpclmulqdq $0x00, (16*\i)(KEY_POWERS), %xmm0, %xmm1
-	vpclmulqdq $0x10, (16*\i)(KEY_POWERS), %xmm0, %xmm3
-	vpclmulqdq $0x11, (16*\i)(KEY_POWERS), %xmm0, %xmm4
+	.if .Lghash
+	movups (16*\i)(KEY_POWERS), %xmm5
+	mul_add %xmm5
+	.else
+	mul_add (16*\i)(KEY_POWERS)
+	.endif
+.endm
+
+.macro mul_add key
+	vpclmulqdq $0x01, \key, %xmm0, %xmm2
+	vpclmulqdq $0x00, \key, %xmm0, %xmm1
+	vpclmulqdq $0x10, \key, %xmm0, %xmm3
+	vpclmulqdq $0x11, \key, %xmm0, %xmm4
 	vpxor %xmm2, MI, MI
 	vpxor %xmm1, LO, LO
 	vpxor %xmm4, HI, HI
@@ -232,7 +255,7 @@
 	addq $(16*STRIDE_BLOCKS), KEY_POWERS
 	subq TMP, KEY_POWERS
 
-	movups (MSG), %xmm0
+	load_msg 0
 	pxor SUM, %xmm0
 	movups (KEY_POWERS), %xmm1
 	schoolbook1_noload
@@ -241,21 +264,21 @@
 	addq $16, KEY_POWERS
 
 	test $4, BLOCKS_LEFT
-	jz .Lpartial4BlocksDone
+	jz .Lpartial4BlocksDone\@
 	schoolbook1 4
 	addq $(4*16), MSG
 	addq $(4*16), KEY_POWERS
-.Lpartial4BlocksDone:
+.Lpartial4BlocksDone\@:
 	test $2, BLOCKS_LEFT
-	jz .Lpartial2BlocksDone
+	jz .Lpartial2BlocksDone\@
 	schoolbook1 2
 	addq $(2*16), MSG
 	addq $(2*16), KEY_POWERS
-.Lpartial2BlocksDone:
+.Lpartial2BlocksDone\@:
 	test $1, BLOCKS_LEFT
-	jz .LpartialDone
+	jz .LpartialDone\@
 	schoolbook1 1
-.LpartialDone:
+.LpartialDone\@:
 	schoolbook2
 	montgomery_reduction SUM
 .endm
@@ -289,31 +312,44 @@ SYM_FUNC_END(polyval_mul_pclmul_avx)
  * rdx - pointer to message blocks
  * rcx - number of blocks to hash
  *
- * void polyval_blocks_pclmul_avx(struct polyval_elem *acc,
- *				  const struct polyval_key *key,
- *				  const u8 *data, size_t nblocks);
+ * GHASH additionally reverses the bytes of each input block.
  */
-SYM_FUNC_START(polyval_blocks_pclmul_avx)
-	FRAME_BEGIN
+.macro hash_blocks ghash
+	.set .Lghash, \ghash
 	vmovdqa .Lgstar(%rip), GSTAR
+	.if \ghash
+	movaps .Lbswap_mask(%rip), BSWAP
+	.endif
 	movups (ACCUMULATOR), SUM
 	subq $STRIDE_BLOCKS, BLOCKS_LEFT
-	js .LstrideLoopExit
+	js .LstrideLoopExit\@
 	full_stride 0
 	subq $STRIDE_BLOCKS, BLOCKS_LEFT
-	js .LstrideLoopExitReduce
-.LstrideLoop:
+	js .LstrideLoopExitReduce\@
+.LstrideLoop\@:
 	full_stride 1
 	subq $STRIDE_BLOCKS, BLOCKS_LEFT
-	jns .LstrideLoop
-.LstrideLoopExitReduce:
+	jns .LstrideLoop\@
+.LstrideLoopExitReduce\@:
 	montgomery_reduction SUM
-.LstrideLoopExit:
+.LstrideLoopExit\@:
 	add $STRIDE_BLOCKS, BLOCKS_LEFT
-	jz .LskipPartial
+	jz .LskipPartial\@
 	partial_stride
-.LskipPartial:
+.LskipPartial\@:
 	movups SUM, (ACCUMULATOR)
+.endm
+
+SYM_FUNC_START(polyval_blocks_pclmul_avx)
+	FRAME_BEGIN
+	hash_blocks 0
 	FRAME_END
 	RET
 SYM_FUNC_END(polyval_blocks_pclmul_avx)
+
+SYM_FUNC_START(ghash_blocks_pclmul_avx)
+	FRAME_BEGIN
+	hash_blocks 1
+	FRAME_END
+	RET
+SYM_FUNC_END(ghash_blocks_pclmul_avx)

@@ -40,6 +40,10 @@ struct polyval_elem {
  * Use ghash_preparekey() to initialize this.
  */
 struct ghash_key {
+#if defined(CONFIG_CRYPTO_LIB_GF128HASH_ARCH) && defined(CONFIG_X86)
+	/** @h_powers: Powers H^8 through H^1 in POLYVAL format */
+	struct polyval_elem h_powers[8];
+#else
 #if defined(CONFIG_CRYPTO_LIB_GF128HASH_ARCH) && defined(CONFIG_PPC64)
 	/** @htable: GHASH key format used by the POWER8 assembly code */
 	u64 htable[4][2];
@@ -50,6 +54,7 @@ struct ghash_key {
 #endif
 	/** @h: The hash key H, in POLYVAL format */
 	struct polyval_elem h;
+#endif
 };
 
 /**

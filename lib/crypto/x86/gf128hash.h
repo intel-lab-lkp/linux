@@ -20,9 +20,39 @@ asmlinkage void polyval_mul_pclmul_avx(struct polyval_elem *a,
 asmlinkage void ghash_blocks_pclmul(struct polyval_elem *acc,
 				    const struct polyval_elem *key,
 				    const u8 *data, size_t nblocks);
+asmlinkage void ghash_blocks_pclmul_avx(struct polyval_elem *acc,
+					const struct ghash_key *key,
+					const u8 *data, size_t nblocks);
 asmlinkage void polyval_blocks_pclmul_avx(struct polyval_elem *acc,
 					  const struct polyval_key *key,
 					  const u8 *data, size_t nblocks);
+
+/* The last entry already holds H in POLYVAL representation. */
+static void precompute_powers(struct polyval_elem *h)
+{
+	if (static_branch_likely(&have_pclmul_avx) && irq_fpu_usable()) {
+		kernel_fpu_begin();
+		for (int i = NUM_H_POWERS - 2; i >= 0; i--) {
+			h[i] = h[i + 1];
+			polyval_mul_pclmul_avx(&h[i], &h[NUM_H_POWERS - 1]);
+		}
+		kernel_fpu_end();
+	} else {
+		for (int i = NUM_H_POWERS - 2; i >= 0; i--) {
+			h[i] = h[i + 1];
+			polyval_mul_generic(&h[i], &h[NUM_H_POWERS - 1]);
+		}
+	}
+}
+
+#define ghash_preparekey_arch ghash_preparekey_arch
+static void ghash_preparekey_arch(struct ghash_key *key,
+				  const u8 raw_key[GHASH_BLOCK_SIZE])
+{
+	static_assert(ARRAY_SIZE(key->h_powers) == NUM_H_POWERS);
+	ghash_key_to_polyval(raw_key, &key->h_powers[NUM_H_POWERS - 1]);
+	precompute_powers(key->h_powers);
+}
 
 #define polyval_preparekey_arch polyval_preparekey_arch
 static void polyval_preparekey_arch(struct polyval_key *key,
@@ -30,22 +60,7 @@ static void polyval_preparekey_arch(struct polyval_key *key,
 {
 	static_assert(ARRAY_SIZE(key->h_powers) == NUM_H_POWERS);
 	memcpy(&key->h_powers[NUM_H_POWERS - 1], raw_key, POLYVAL_BLOCK_SIZE);
-	if (static_branch_likely(&have_pclmul_avx) && irq_fpu_usable()) {
-		kernel_fpu_begin();
-		for (int i = NUM_H_POWERS - 2; i >= 0; i--) {
-			key->h_powers[i] = key->h_powers[i + 1];
-			polyval_mul_pclmul_avx(
-				&key->h_powers[i],
-				&key->h_powers[NUM_H_POWERS - 1]);
-		}
-		kernel_fpu_end();
-	} else {
-		for (int i = NUM_H_POWERS - 2; i >= 0; i--) {
-			key->h_powers[i] = key->h_powers[i + 1];
-			polyval_mul_generic(&key->h_powers[i],
-					    &key->h_powers[NUM_H_POWERS - 1]);
-		}
-	}
+	precompute_powers(key->h_powers);
 }
 
 static void polyval_mul_x86(struct polyval_elem *a,
@@ -67,7 +82,7 @@ static void polyval_mul_x86(struct polyval_elem *a,
 static void ghash_mul_arch(struct polyval_elem *acc,
 			   const struct ghash_key *key)
 {
-	polyval_mul_x86(acc, &key->h);
+	polyval_mul_x86(acc, &key->h_powers[NUM_H_POWERS - 1]);
 }
 
 #define polyval_mul_arch polyval_mul_arch
@@ -82,6 +97,8 @@ static void ghash_blocks_arch(struct polyval_elem *acc,
 			      const struct ghash_key *key,
 			      const u8 *data, size_t nblocks)
 {
+	const struct polyval_elem *h = &key->h_powers[NUM_H_POWERS - 1];
+
 	if (static_branch_likely(&have_pclmul) && irq_fpu_usable()) {
 		do {
 			/* Allow rescheduling every 4 KiB. */
@@ -89,13 +106,16 @@ static void ghash_blocks_arch(struct polyval_elem *acc,
 					 4096 / GHASH_BLOCK_SIZE);
 
 			kernel_fpu_begin();
-			ghash_blocks_pclmul(acc, &key->h, data, n);
+			if (static_branch_likely(&have_pclmul_avx))
+				ghash_blocks_pclmul_avx(acc, key, data, n);
+			else
+				ghash_blocks_pclmul(acc, h, data, n);
 			kernel_fpu_end();
 			data += n * GHASH_BLOCK_SIZE;
 			nblocks -= n;
 		} while (nblocks);
 	} else {
-		ghash_blocks_generic(acc, &key->h, data, nblocks);
+		ghash_blocks_generic(acc, h, data, nblocks);
 	}
 }
 
