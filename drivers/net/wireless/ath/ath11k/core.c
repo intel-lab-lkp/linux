@@ -1055,6 +1055,7 @@ static const struct __ath11k_core_usecase_firmware_table {
 	{ ATH11K_HW_WCN6855_HW21, "qcom,monaco-evk", "nfa765"},
 	{ ATH11K_HW_WCN6855_HW21, "qcom,purwa-iot-evk", "nfa765"},
 	{ ATH11K_HW_WCN6855_HW21, "qcom,qcs6490-rb3gen2", "nfa765"},
+	{ ATH11K_HW_WCN6855_HW21, "qcom,sm8450-hdk", "nfa765"},
 	{ /* Sentinel */ }
 };
 
