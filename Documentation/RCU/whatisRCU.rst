@@ -267,7 +267,8 @@ rcu_assign_pointer()
 	Its ordering properties are that of a store-release operation,
 	that is, any prior loads and stores required to initialize the
 	structure are ordered before the store that publishes the pointer
-	to that structure.
+	to that structure.  Prior stores are also ordered before the later
+	stores of the same CPU.
 
 	Perhaps just as important, rcu_assign_pointer() serves to document
 	(1) which pointers are protected by RCU and (2) the point at which

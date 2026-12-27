@@ -1001,9 +1001,10 @@ Limitations of the Linux-kernel memory model (LKMM) include:
 
 	Here are specific limitations:
 
-	a.	When rcu_assign_pointer() is passed NULL, the Linux
-		kernel provides no ordering, but LKMM models this
-		case as a store release.
+	a.	When rcu_assign_pointer() is passed a constant NULL, the
+		Linux kernel provides no ordering.  LKMM models this case
+		like any other value, as smp_wmb__before_release()
+		followed by a store release.
 
 	b.	The "unless" RMW operations are not currently modeled:
 		atomic_long_add_unless(), atomic_inc_unless_negative(),

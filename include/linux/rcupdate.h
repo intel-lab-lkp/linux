@@ -548,6 +548,12 @@ context_unsafe(								\
  * assignment.  More importantly, this call documents which pointers
  * will be dereferenced by RCU read-side code.
  *
+ * The prior initialization is also ordered before the later stores of the
+ * same CPU.  So the updater can publish the same object again through
+ * another pointer without more ordering (see case 3 of
+ * RCU_INIT_POINTER()).  For example, deleting the previous entry of an RCU
+ * list does this.  Assigning a constant NULL gives no ordering.
+ *
  * In some special cases, you may use RCU_INIT_POINTER() instead
  * of rcu_assign_pointer().  RCU_INIT_POINTER() is a bit faster due
  * to the fact that it does not constrain either the CPU or the compiler.
@@ -571,8 +577,10 @@ context_unsafe(							      \
 									      \
 	if (__builtin_constant_p(v) && (_r_a_p__v) == (uintptr_t)NULL)	      \
 		WRITE_ONCE((p), (typeof(p))(_r_a_p__v));		      \
-	else								      \
+	else {								      \
+		smp_wmb__before_release();				      \
 		smp_store_release(&p, RCU_INITIALIZER((typeof(p))_r_a_p__v)); \
+	}								      \
 )
 
 /**

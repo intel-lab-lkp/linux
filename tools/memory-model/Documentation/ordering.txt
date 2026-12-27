@@ -299,8 +299,9 @@ o	RCU's rcu_assign_pointer() operation.  This is the same as
 	smp_store_release() except that: (1) It takes the pointer to
 	be assigned to instead of a pointer to that pointer, (2) It
 	is intended to be used in conjunction with rcu_dereference()
-	and similar rather than smp_load_acquire(), and (3) It checks
-	for an RCU-protected pointer in "sparse" runs.
+	and similar rather than smp_load_acquire(), (3) It checks
+	for an RCU-protected pointer in "sparse" runs, and (4) It also
+	orders prior stores before the stores which follow it.
 
 o	Value-returning RMW operations whose names end in _release,
 	such as atomic_fetch_add_release() and cmpxchg_release().

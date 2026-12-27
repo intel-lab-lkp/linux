@@ -273,9 +273,10 @@ pointers.  The general approach is shown below:
 In this example, if the final value of r0 is &x then the final value of
 r1 must be 1.
 
-The rcu_assign_pointer() macro has the same ordering properties as does
-smp_store_release(), but the rcu_dereference() macro orders the load only
-against later accesses that depend on the value loaded.  A dependency
+The rcu_assign_pointer() macro has the ordering properties of
+smp_store_release(), and also orders the earlier stores before the later
+stores.  But the rcu_dereference() macro orders the load only against
+later accesses that depend on the value loaded.  A dependency
 is present if the value loaded determines the address of a later access
 (address dependency, as shown above), the value written by a later store
 (data dependency), or whether or not a later store is executed in the

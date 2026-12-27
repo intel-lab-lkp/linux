@@ -74,6 +74,17 @@ MP+onceassign+derefonce.litmus (under tools/memory-model/litmus-tests/)
     Demonstrates the use of rcu_assign_pointer() and rcu_dereference() to
     ensure that an RCU reader will not see pre-initialization garbage.
 
+RCU-list-add+assign+del.litmus
+RCU-rbtree-link+assign+rotate.litmus
+    An updater publishes an object with rcu_assign_pointer(), then publishes
+    it again with WRITE_ONCE() through another pointer. An RCU reader sees
+    the object initialized.
+
+RCU-list-add+release+del.litmus
+RCU-rbtree-link+release+rotate.litmus
+    As above, but with smp_store_release(). The reader can see the object
+    before its initialization.
+
 RCU+sync+read.litmus
 RCU+sync+free.litmus
     Both the above litmus tests demonstrate the RCU grace period guarantee

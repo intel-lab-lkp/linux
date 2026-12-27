@@ -12,7 +12,7 @@ WRITE_ONCE(X,V) { __store{ONCE}(X,V); }
 // Release Acquire and friends
 smp_store_release(X,V) { __store{RELEASE}(*X,V); }
 smp_load_acquire(X) __load{ACQUIRE}(*X)
-rcu_assign_pointer(X,V) { __store{RELEASE}(X,V); }
+rcu_assign_pointer(X,V) { __fence{wmb-before-release}; __store{RELEASE}(X,V); }
 rcu_dereference(X) __load{ONCE}(X)
 smp_store_mb(X,V) { __store{ONCE}(X,V); __fence{MB}; }
 

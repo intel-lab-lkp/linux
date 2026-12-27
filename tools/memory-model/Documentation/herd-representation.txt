@@ -56,7 +56,7 @@
     |                rcu_read_unlock | F[rcu-unlock]                             |
     |                synchronize_rcu | F[sync-rcu]                               |
     |                rcu_dereference | R[ONCE]                                   |
-    |             rcu_assign_pointer | W[RELEASE]                                |
+    |             rcu_assign_pointer | F[wmb-before-release] ->po W[RELEASE]     |
     |                 srcu_read_lock | R[srcu-lock]                              |
     |                 srcu_down_read |                                           |
     |               srcu_read_unlock | W[srcu-unlock]                            |

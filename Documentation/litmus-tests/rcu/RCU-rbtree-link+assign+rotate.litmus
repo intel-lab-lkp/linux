@@ -1,0 +1,35 @@
+C RCU-rbtree-link+assign+rotate
+
+(*
+ * Result: Never
+ *
+ * "root" points to the root G ("g") of the tree. "link" is the child pointer
+ * of a node below G. "n" is the content of N. An updater links the new node N
+ * at "link", then a rotation makes N the root. A reader which finds N at the
+ * root sees it initialized, because of rcu_assign_pointer().
+ *)
+
+{
+root=g;
+}
+
+P0(int **root, int **link, int *n)
+{
+	WRITE_ONCE(*n, 1);
+	rcu_assign_pointer(*link, n);	// rb_link_node_rcu()
+	WRITE_ONCE(*root, n);		// rb_insert_color()
+}
+
+P1(int **root, int *n)
+{
+	int *r0;
+	int r1 = 1;
+
+	rcu_read_lock();
+	r0 = rcu_dereference(*root);
+	if (r0 == n)
+		r1 = READ_ONCE(*r0);
+	rcu_read_unlock();
+}
+
+exists (1:r0=n /\ 1:r1=0)

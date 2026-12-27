@@ -2727,8 +2727,8 @@ the value of x, there is nothing for the smp_rmb() fence to act on.
 The LKMM defines a few extra synchronization operations in terms of
 things we have already covered.  In particular, rcu_dereference() is
 treated as READ_ONCE() and rcu_assign_pointer() is treated as
-smp_store_release() -- which is basically how the Linux kernel treats
-them.
+smp_wmb__before_release() followed by smp_store_release() -- which is
+basically how the Linux kernel treats them.
 
 Although we said that plain accesses are not linked by the ppo
 relation, they do contribute to it indirectly.  Firstly, when there is

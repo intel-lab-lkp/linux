@@ -1,0 +1,38 @@
+C RCU-list-add+release+del
+
+(*
+ * Result: Sometimes
+ *
+ * As RCU-list-add+assign+del, with smp_store_release() in place of
+ * rcu_assign_pointer(). The store-release does not order the initialization
+ * of N before the store of the deletion.
+ *)
+
+{
+a=b;
+b=head;
+}
+
+P0(int **a, int **b, int *n)
+{
+	int *r2;
+
+	WRITE_ONCE(*n, 1);
+	smp_store_release(b, n);	// list_add_rcu(N, B)
+	r2 = READ_ONCE(*b);		// list_del_rcu(B)
+	WRITE_ONCE(*a, r2);
+}
+
+P1(int **a, int *n)
+{
+	int *r0;
+	int r1 = 1;
+
+	rcu_read_lock();
+	r0 = rcu_dereference(*a);
+	if (r0 == n)
+		r1 = READ_ONCE(*r0);
+	rcu_read_unlock();
+}
+
+exists (1:r0=n /\ 1:r1=0)
