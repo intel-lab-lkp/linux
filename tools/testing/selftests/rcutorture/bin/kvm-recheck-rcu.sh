@@ -31,7 +31,7 @@ then
 	echo "$configfile ------- " $stopstate
 else
 	title="$configfile ------- $ngps GPs"
-	dur=`grep -v '^#' $i/qemu-cmd | sed -e 's/^.* rcutorture.shutdown_secs=//' -e 's/ .*$//'`
+	dur=$("$(dirname "$0")/kvm-transform.sh" --shutdown-secs rcutorture < "$i/qemu-cmd")
 	if test -z "$dur"
 	then
 		:
@@ -62,6 +62,13 @@ else
 	fi
 	if test "$nclosecalls" -eq 0
 	then
+		exit 0
+	fi
+	# Report close calls even when there is no duration for a rate.
+	if test -z "$dur"
+	then
+		print_warning "Summary: $nclosecalls Reader Batch close calls: $i"
+		echo "$nclosecalls Reader Batch close calls: $i" > "$i/console.log.rcu.diags"
 		exit 0
 	fi
 	# Compute number of close calls per tenth of an hour

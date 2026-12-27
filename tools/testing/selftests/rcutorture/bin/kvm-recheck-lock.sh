@@ -25,7 +25,7 @@ then
 	echo "$configfile -------"
 else
 	title="$configfile ------- $ncs acquisitions/releases"
-	dur=`grep -v '^#' $i/qemu-cmd | sed -e 's/^.* locktorture.shutdown_secs=//' -e 's/ .*$//' 2> /dev/null`
+	dur=$("$(dirname "$0")/kvm-transform.sh" --shutdown-secs locktorture < "$i/qemu-cmd")
 	if test -z "$dur"
 	then
 		:
