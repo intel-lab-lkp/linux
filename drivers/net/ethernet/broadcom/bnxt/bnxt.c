@@ -11986,10 +11986,14 @@ static void bnxt_tx_queue_stop(struct bnxt *bp, int idx)
 	int i;
 
 	bnapi = bp->bnapi[idx];
-	bnxt_for_each_napi_tx(i, bnapi, txr) {
+	bnxt_for_each_napi_tx(i, bnapi, txr)
 		WRITE_ONCE(txr->dev_state, BNXT_DEV_STATE_CLOSING);
+
+	/* Make sure napi polls see @dev_state change */
+	if (bnapi->tx_ring[0])
 		synchronize_net();
 
+	bnxt_for_each_napi_tx(i, bnapi, txr) {
 		if (!(bnapi->flags & BNXT_NAPI_FLAG_XDP)) {
 			txq = netdev_get_tx_queue(bp->dev, txr->txq_index);
 			if (txq) {
@@ -12017,35 +12021,40 @@ static int bnxt_tx_queue_start(struct bnxt *bp, int idx)
 	/* All rings have been reserved and previously allocated.
 	 * Reallocating with the same parameters should never fail.
 	 */
-	bnxt_for_each_napi_tx(i, bnapi, txr) {
-		if (!bp->tph_mode)
-			goto start_tx;
+	if (bp->tph_mode) {
+		bnxt_for_each_napi_tx(i, bnapi, txr) {
+			rc = bnxt_hwrm_cp_ring_alloc_p5(bp, txr->tx_cpr);
+			if (rc)
+				return rc;
 
-		rc = bnxt_hwrm_cp_ring_alloc_p5(bp, txr->tx_cpr);
-		if (rc)
-			return rc;
+			rc = bnxt_hwrm_set_tx_ring_coal(bp, txr);
+			if (rc)
+				netdev_warn(bp->dev, "HWRM set coalescing failure rc: %d\n",
+					    rc);
 
-		rc = bnxt_hwrm_set_tx_ring_coal(bp, txr);
-		if (rc)
-			netdev_warn(bp->dev, "HWRM set coalescing failure rc: %d\n",
-				    rc);
+			rc = bnxt_hwrm_tx_ring_alloc(bp, txr, false);
+			if (rc)
+				return rc;
 
-		rc = bnxt_hwrm_tx_ring_alloc(bp, txr, false);
-		if (rc)
-			return rc;
+			txr->tx_prod = 0;
+			txr->tx_cons = 0;
+			txr->tx_hw_cons = 0;
+			txr->kick_pending = 0;
+			txr->kick_txbd0 = NULL;
+		}
+	}
 
-		txr->tx_prod = 0;
-		txr->tx_cons = 0;
-		txr->tx_hw_cons = 0;
-		txr->kick_pending = 0;
-		txr->kick_txbd0 = NULL;
-start_tx:
+	bnxt_for_each_napi_tx(i, bnapi, txr)
 		WRITE_ONCE(txr->dev_state, 0);
+
+	/* Make sure napi polls see @dev_state change */
+	if (bnapi->tx_ring[0])
 		synchronize_net();
 
-		if (bnapi->flags & BNXT_NAPI_FLAG_XDP)
-			continue;
+	if (bnapi->flags & BNXT_NAPI_FLAG_XDP)
+		return 0;
 
+	bnxt_for_each_napi_tx(i, bnapi, txr) {
 		txq = netdev_get_tx_queue(bp->dev, txr->txq_index);
 		if (txq)
 			netif_tx_start_queue(txq);
