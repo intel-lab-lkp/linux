@@ -3566,7 +3566,8 @@ int btrfs_sync_log(struct btrfs_trans_handle *trans,
 	if (unlikely(ret)) {
 		trace_btrfs_sync_log_exit(trans, root, ctx, ret);
 		btrfs_set_log_full_commit(trans);
-		btrfs_abort_transaction(trans, ret);
+		if (ret != BTRFS_LOG_FORCE_COMMIT)
+			btrfs_abort_transaction(trans, ret);
 		goto out_wake_log_root;
 	}
 
