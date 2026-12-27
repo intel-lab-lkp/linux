@@ -436,7 +436,7 @@ tlb_miss_huge_done_e6500:
 tlb_miss_done_e6500:
 	.macro	tlb_unlock_e6500
 BEGIN_FTR_SECTION
-	beq	cr1,1f		/* no unlock if lock was recursively grabbed */
+	beq	cr1,1f		/* no unlock if lock was not taken here */
 	li	r15,0
 	isync
 	stb	r15,0(r11)
@@ -493,6 +493,7 @@ tlb_miss_kernel_e6500:
 	xoris	r15,r15,0xc		/* Check for vmalloc region */
 	cmplwi	cr1,r15,1
 	beq+	cr1,tlb_miss_common_e6500
+	crset	cr1*4+eq		/* lock not taken, no unlock */
 
 tlb_miss_fault_e6500:
 	tlb_unlock_e6500
