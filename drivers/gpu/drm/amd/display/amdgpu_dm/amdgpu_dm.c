@@ -4306,7 +4306,17 @@ static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 			 * on late submission of flips.
 			 */
 			spin_lock_irqsave(&pcrtc->dev->event_lock, flags);
-			last_flip_vblank = acrtc_attach->dm_irq_params.last_flip_vblank;
+			/*
+			 * DCN doesn't use the pageflip irq, which records that
+			 * vblank. Take the last one that DRM has counted there,
+			 * at VUPDATE: a flip programmed after VUPDATE but in
+			 * the same vblank doesn't end the front porch of the
+			 * next frame early, even if no flip has latched in it.
+			 */
+			if (amdgpu_ip_version(dm->adev, DCE_HWIP, 0) != 0)
+				last_flip_vblank = drm_crtc_vblank_crtc(pcrtc)->last;
+			else
+				last_flip_vblank = acrtc_attach->dm_irq_params.last_flip_vblank;
 			spin_unlock_irqrestore(&pcrtc->dev->event_lock, flags);
 		}
 
