@@ -11,11 +11,11 @@
 #
 # Authors: Paul E. McKenney <paulmck@linux.ibm.com>
 
-T="`mktemp -d ${TMPDIR-/tmp}/parse-console.sh.XXXXXX`"
+T="`mktemp -d ${TMPDIR-/tmp}/parse-console.sh.XXXXXX`" || exit 1
 file="$1"
 title="$2"
 
-trap 'rm -f $T.seq $T.diags' 0
+trap 'rm -rf "$T"' 0
 
 . functions.sh
 
@@ -131,36 +131,36 @@ then
 			else
 				print "BAD SEQ " badseqno1 ":" badseqno2 " last:" ver " version " badseqnr;
 		}
-		}' > $T.seq
+		}' > "$T/seq"
 
 	if grep -q SUCCESS $file
 	then
-		if test -s $T.seq
+		if test -s "$T/seq"
 		then
-			print_warning $title `cat $T.seq`
+			print_warning $title `cat "$T/seq"`
 			echo "   " $file
 			exit 2
 		fi
 	else
 		if grep -q "_HOTPLUG:" $file
 		then
-			print_warning HOTPLUG FAILURES $title `cat $T.seq`
+			print_warning HOTPLUG FAILURES $title `cat "$T/seq"`
 			echo "   " $file
 			exit 3
 		fi
 		echo $title no success message, `grep --binary-files=text 'ver:' $file | wc -l` successful version messages
-		if test -s $T.seq
+		if test -s "$T/seq"
 		then
-			print_warning $title `cat $T.seq`
+			print_warning $title `cat "$T/seq"`
 		fi
 	fi
 fi | tee -a $file.diags
 
-console-badness.sh < $file > $T.diags
-if test -s $T.diags
+console-badness.sh < $file > "$T/diags"
+if test -s "$T/diags"
 then
 	print_warning "Assertion failure in $file $title"
-	# cat $T.diags
+	# cat "$T/diags"
 	summary=""
 	n_badness=`grep -c Badness $file`
 	if test "$n_badness" -ne 0
@@ -208,7 +208,7 @@ then
 		summary="$summary  Starves: $n_starves"
 	fi
 	print_warning Summary: $summary
-	cat $T.diags >> $file.diags
+	cat "$T/diags" >> $file.diags
 fi
 for i in $file.*.diags
 do
