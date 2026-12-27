@@ -147,6 +147,10 @@ static void mmc_bus_shutdown(struct device *dev)
 	struct mmc_host *host = card->host;
 	int ret;
 
+	/* mmc_remove_card() got here first, the host may drop the card anytime */
+	if (!mmc_card_present(card))
+		return;
+
 	if (dev->driver && drv->shutdown)
 		drv->shutdown(card);
 
@@ -417,6 +421,11 @@ void mmc_remove_card(struct mmc_card *card)
 			pr_info("%s: card %04x removed\n",
 				mmc_hostname(card->host), card->rca);
 		}
+
+		/* Keep mmc_bus_shutdown() away from a card that is going away */
+		device_lock(&card->dev);
+		mmc_card_clr_present(card);
+		device_unlock(&card->dev);
 		device_del(&card->dev);
 	}
 	of_node_put(card->dev.of_node);
