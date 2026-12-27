@@ -133,6 +133,10 @@ int __of_attach_node_sysfs(struct device_node *np)
 	if (!IS_ENABLED(CONFIG_SYSFS) || !of_kset)
 		return 0;
 
+	/* The parent could not be added to sysfs */
+	if (np->parent && !of_node_is_attached(np->parent))
+		return -ENOENT;
+
 	np->kobj.kset = of_kset;
 	if (!np->parent) {
 		/* Nodes without parents are new top level trees */
