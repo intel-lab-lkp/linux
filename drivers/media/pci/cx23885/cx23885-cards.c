@@ -361,6 +361,12 @@ struct cx23885_board cx23885_boards[] = {
 					CX25840_VIN8_CH1 |
 					CX25840_SVIDEO_ON,
 			.amux   = CX25840_AUDIO7,
+		}, {
+			.type   = CX23885_VMUX_COMPOSITE1,
+			.vmux   =	CX25840_VIN7_CH3 |
+					CX25840_VIN4_CH2 |
+					CX25840_VIN6_CH1,
+			.amux   = CX25840_AUDIO7,
 		} },
 	},
 	[CX23885_BOARD_HAUPPAUGE_HVR1210] = {
