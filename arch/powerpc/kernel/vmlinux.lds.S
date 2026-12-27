@@ -86,9 +86,12 @@ SECTIONS
 #ifdef CONFIG_PPC64
 	/*
 	 * ALIGN(0) overrides the default output section alignment because
-	 * this needs to start right after .head.text in order for fixed
-	 * section placement to work.
+	 * .text has to start at the offset given to OPEN_TEXT_SECTION().
+	 * On Book3E that is 4 KiB, the alignment of the exception vectors.
 	 */
+#ifdef CONFIG_PPC_BOOK3E_64
+	. = ALIGN(0x1000);
+#endif
 	.text ALIGN(0) : AT(ADDR(.text) - LOAD_OFFSET) {
 #ifdef CONFIG_LD_HEAD_STUB_CATCH
 		KEEP(*(.linker_stub_catch));
