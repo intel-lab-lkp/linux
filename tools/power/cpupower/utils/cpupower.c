@@ -191,13 +191,13 @@ int main(int argc, const char *argv[])
 
 	cmd = argv[0];
 
+	setlocale(LC_ALL, "");
+	textdomain(PACKAGE);
+
 	if (argc < 1) {
 		print_help();
 		return EXIT_FAILURE;
 	}
-
-	setlocale(LC_ALL, "");
-	textdomain(PACKAGE);
 
 	/* Turn "perf cmd --help" into "perf help cmd" */
 	if (argc > 1 && !strcmp(argv[1], "--help")) {
