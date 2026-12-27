@@ -801,5 +801,11 @@ struct nci_hci_dev *nci_hci_allocate(struct nci_dev *ndev)
 
 void nci_hci_deallocate(struct nci_dev *ndev)
 {
+	if (!ndev->hci_dev)
+		return;
+
+	cancel_work_sync(&ndev->hci_dev->msg_rx_work);
+	skb_queue_purge(&ndev->hci_dev->msg_rx_queue);
+	skb_queue_purge(&ndev->hci_dev->rx_hcp_frags);
 	kfree(ndev->hci_dev);
 }
