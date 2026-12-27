@@ -511,6 +511,7 @@ static int br_switchdev_vlan_replay(struct net_device *br_dev,
 struct br_switchdev_mdb_complete_info {
 	struct net_bridge_port *port;
 	struct br_ip ip;
+	u64 cookie;
 };
 
 static void br_switchdev_mdb_complete(struct net_device *dev, int err, void *priv)
@@ -532,7 +533,7 @@ static void br_switchdev_mdb_complete(struct net_device *dev, int err, void *pri
 		goto out;
 	for (pp = &mp->ports; (p = mlock_dereference(*pp, br)) != NULL;
 	     pp = &p->next) {
-		if (p->key.port != port)
+		if (p->key.port != port || p->cookie != data->cookie)
 			continue;
 
 		old_flags = p->flags;
@@ -546,8 +547,10 @@ out_free:
 	kfree(priv);
 }
 
+/* @pg is NULL for a host join */
 static void br_switchdev_mdb_populate(struct switchdev_obj_port_mdb *mdb,
-				      const struct net_bridge_mdb_entry *mp)
+				      const struct net_bridge_mdb_entry *mp,
+				      const struct net_bridge_port_group *pg)
 {
 	if (mp->addr.proto == htons(ETH_P_IP))
 		ip_eth_mc_map(mp->addr.dst.ip4, mdb->addr);
@@ -559,6 +562,7 @@ static void br_switchdev_mdb_populate(struct switchdev_obj_port_mdb *mdb,
 		ether_addr_copy(mdb->addr, mp->addr.dst.mac_addr);
 
 	mdb->vid = mp->addr.vid;
+	mdb->cookie = pg ? pg->cookie : mp->host_cookie;
 }
 
 static void br_switchdev_host_mdb_one(struct net_device *dev,
@@ -574,7 +578,7 @@ static void br_switchdev_host_mdb_one(struct net_device *dev,
 		},
 	};
 
-	br_switchdev_mdb_populate(&mdb, mp);
+	br_switchdev_mdb_populate(&mdb, mp, NULL);
 
 	switch (type) {
 	case RTM_NEWMDB:
@@ -591,6 +595,12 @@ static void br_switchdev_host_mdb(struct net_device *dev,
 {
 	struct net_device *lower_dev;
 	struct list_head *iter;
+
+	/* An S,G entry inherits host_joined from the *,G one, which is the
+	 * only one the host joined and switchdev was notified of.
+	 */
+	if (!mp->host_cookie)
+		return;
 
 	netdev_for_each_lower_dev(dev, lower_dev, iter)
 		br_switchdev_host_mdb_one(dev, lower_dev, mp, type);
@@ -621,6 +631,7 @@ static int br_switchdev_mdb_queue_one(struct list_head *mdb_list,
 				      unsigned long action,
 				      enum switchdev_obj_id id,
 				      const struct net_bridge_mdb_entry *mp,
+				      const struct net_bridge_port_group *pg,
 				      struct net_device *orig_dev)
 {
 	struct switchdev_obj_port_mdb mdb = {
@@ -631,7 +642,7 @@ static int br_switchdev_mdb_queue_one(struct list_head *mdb_list,
 	};
 	struct switchdev_obj_port_mdb *pmdb;
 
-	br_switchdev_mdb_populate(&mdb, mp);
+	br_switchdev_mdb_populate(&mdb, mp, pg);
 
 	if (action == SWITCHDEV_PORT_OBJ_ADD &&
 	    switchdev_port_obj_act_is_deferred(dev, action, &mdb.obj)) {
@@ -670,7 +681,7 @@ void br_switchdev_mdb_notify(struct net_device *dev,
 	if (!pg)
 		return br_switchdev_host_mdb(dev, mp, type);
 
-	br_switchdev_mdb_populate(&mdb, mp);
+	br_switchdev_mdb_populate(&mdb, mp, pg);
 
 	mdb.obj.orig_dev = pg->key.port->dev;
 	switch (type) {
@@ -680,6 +691,7 @@ void br_switchdev_mdb_notify(struct net_device *dev,
 			break;
 		complete_info->port = pg->key.port;
 		complete_info->ip = mp->addr;
+		complete_info->cookie = pg->cookie;
 		mdb.obj.complete_priv = complete_info;
 		mdb.obj.complete = br_switchdev_mdb_complete;
 		if (switchdev_port_obj_add(pg->key.port->dev, &mdb.obj, NULL))
@@ -736,10 +748,10 @@ br_switchdev_mdb_replay(struct net_device *br_dev, struct net_device *dev,
 		struct net_bridge_port_group __rcu * const *pp;
 		const struct net_bridge_port_group *p;
 
-		if (mp->host_joined) {
+		if (mp->host_joined && mp->host_cookie) {
 			err = br_switchdev_mdb_queue_one(&mdb_list, dev, action,
 							 SWITCHDEV_OBJ_ID_HOST_MDB,
-							 mp, br_dev);
+							 mp, NULL, br_dev);
 			if (err) {
 				spin_unlock_bh(&br->multicast_lock);
 				goto out_free_mdb;
@@ -753,7 +765,7 @@ br_switchdev_mdb_replay(struct net_device *br_dev, struct net_device *dev,
 
 			err = br_switchdev_mdb_queue_one(&mdb_list, dev, action,
 							 SWITCHDEV_OBJ_ID_PORT_MDB,
-							 mp, dev);
+							 mp, p, dev);
 			if (err) {
 				spin_unlock_bh(&br->multicast_lock);
 				goto out_free_mdb;

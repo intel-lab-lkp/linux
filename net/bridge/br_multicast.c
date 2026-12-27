@@ -50,6 +50,11 @@ static const struct rhashtable_params br_sg_port_rht_params = {
 	.automatic_shrinking = true,
 };
 
+/* Shared by all bridges: the deletions of a port that has left a bridge can
+ * reach its driver after the port has joined another one.
+ */
+static atomic64_t br_mdb_cookie;
+
 static void br_multicast_start_querier(struct net_bridge_mcast *brmctx,
 				       struct bridge_mcast_own_query *query);
 static void br_ip4_multicast_add_router(struct net_bridge_mcast *brmctx,
@@ -1439,6 +1444,18 @@ void br_multicast_update_vlan_dst(struct net_bridge_vlan *vlan, bool add)
 	spin_unlock_bh(&port->br->multicast_lock);
 }
 
+/* Identify a new membership to switchdev, 0 stands for none */
+static u64 br_multicast_next_cookie(void)
+{
+	u64 cookie;
+
+	do {
+		cookie = atomic64_inc_return(&br_mdb_cookie);
+	} while (unlikely(!cookie));
+
+	return cookie;
+}
+
 struct net_bridge_port_group *br_multicast_new_port_group(
 			struct net_bridge_port *port,
 			const struct br_ip *group,
@@ -1475,6 +1492,7 @@ struct net_bridge_port_group *br_multicast_new_port_group(
 	p->flags = flags;
 	p->filter_mode = filter_mode;
 	p->rt_protocol = rt_protocol;
+	p->cookie = br_multicast_next_cookie();
 	p->eht_host_tree = RB_ROOT;
 	p->eht_set_tree = RB_ROOT;
 	p->mcast_gc.destroy = br_multicast_destroy_port_group;
@@ -1527,6 +1545,7 @@ void br_multicast_host_join(const struct net_bridge_mcast *brmctx,
 {
 	if (!mp->host_joined) {
 		mp->host_joined = true;
+		mp->host_cookie = br_multicast_next_cookie();
 		if (br_multicast_is_star_g(&mp->addr))
 			br_multicast_star_g_host_state(mp);
 		if (notify)
@@ -1549,6 +1568,8 @@ void br_multicast_host_leave(struct net_bridge_mdb_entry *mp, bool notify)
 		br_multicast_star_g_host_state(mp);
 	if (notify)
 		br_mdb_notify(mp->br->dev, mp, NULL, RTM_DELMDB);
+	/* The deletion above carries the cookie */
+	mp->host_cookie = 0;
 }
 
 static struct net_bridge_port_group *

@@ -1381,9 +1381,8 @@ static int __br_mdb_del(const struct br_mdb_config *cfg)
 
 	/* host leave */
 	if (entry->ifindex == mp->br->dev->ifindex && mp->host_joined) {
-		br_multicast_host_leave(mp, false);
+		br_multicast_host_leave(mp, true);
 		err = 0;
-		br_mdb_notify(br->dev, mp, NULL, RTM_DELMDB);
 		if (!mp->ports && netif_running(br->dev))
 			mod_timer(&mp->timer, jiffies);
 		goto unlock;
