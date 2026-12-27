@@ -521,6 +521,7 @@ static struct sk_buff *virtnet_skb_append_frag(struct receive_queue *rq,
 static void virtnet_xsk_completed(struct send_queue *sq, int num);
 static void free_unused_bufs(struct virtnet_info *vi);
 static void virtnet_del_vqs(struct virtnet_info *vi);
+static void remove_vq_common(struct virtnet_info *vi);
 
 enum virtnet_xmit_type {
 	VIRTNET_XMIT_TYPE_SKB,
@@ -1688,6 +1689,15 @@ out:
 
 	virtnet_xdp_put_sq(vi, sq);
 	return ret;
+}
+
+static int virtnet_ndo_xdp_xmit(struct net_device *dev, int n,
+				struct xdp_frame **frames, u32 flags)
+{
+	if (unlikely(!netif_device_present(dev)))
+		return -ENXIO;
+
+	return virtnet_xdp_xmit(dev, n, frames, flags);
 }
 
 static void put_xdp_frags(struct receive_queue *rq, struct xdp_buff *xdp)
@@ -3169,9 +3179,6 @@ static int virtnet_create_page_pools(struct virtnet_info *vi)
 		struct device *dma_dev;
 
 		if (rq->page_pool)
-			continue;
-
-		if (rq->xsk_pool)
 			continue;
 
 		pp_params.order = 0;
@@ -5817,18 +5824,26 @@ static void virtnet_freeze_down(struct virtio_device *vdev)
 	flush_work(&vi->config_work);
 	disable_rx_mode_work(vi);
 
-	if (netif_running(vi->dev)) {
-		rtnl_lock();
+	/* Under RTNL, the device is present only while it has virtqueues */
+	rtnl_lock();
+
+	if (netif_running(vi->dev))
 		virtnet_close(vi->dev);
-		rtnl_unlock();
-	}
 
 	netif_tx_lock_bh(vi->dev);
 	netif_device_detach(vi->dev);
 	netif_tx_unlock_bh(vi->dev);
+
+	/* Wait for running ndo_xdp_xmit() calls */
+	synchronize_net();
+
+	remove_vq_common(vi);
+
+	rtnl_unlock();
 }
 
-static int init_vqs(struct virtnet_info *vi);
+static int virtnet_setup_vqs(struct virtnet_info *vi);
+static int virtnet_set_guest_offloads(struct virtnet_info *vi, u64 offloads);
 
 static void virtnet_restore_vlans(struct virtnet_info *vi)
 {
@@ -5865,7 +5880,7 @@ static int virtnet_restore_up(struct virtio_device *vdev)
 	struct virtnet_info *vi = vdev->priv;
 	int err;
 
-	err = init_vqs(vi);
+	err = virtnet_setup_vqs(vi);
 	if (err)
 		return err;
 
@@ -5882,15 +5897,28 @@ static int virtnet_restore_up(struct virtio_device *vdev)
 
 	virtnet_send_mac_address(vi, vi->dev->dev_addr);
 
+	/* The reset turned the guest offloads back on, XDP needs them off */
+	if (vi->xdp_enabled &&
+	    virtio_has_feature(vdev, VIRTIO_NET_F_CTRL_GUEST_OFFLOADS) &&
+	    virtnet_set_guest_offloads(vi, 0))
+		netdev_warn(vi->dev, "Failed to disable guest offloads for XDP\n");
+
 	if (netif_running(vi->dev))
 		err = virtnet_open(vi->dev);
-	rtnl_unlock();
-	if (err)
+	if (err) {
+		rtnl_unlock();
 		goto err_destroy_pools;
+	}
+
+	/* An ndo_xdp_xmit() that sees the device present must also see the
+	 * new virtqueues.
+	 */
+	synchronize_net();
 
 	netif_tx_lock_bh(vi->dev);
 	netif_device_attach(vi->dev);
 	netif_tx_unlock_bh(vi->dev);
+	rtnl_unlock();
 
 	enable_rx_mode_work(vi);
 	return 0;
@@ -5968,6 +5996,10 @@ static int virtnet_rq_bind_xsk_pool(struct virtnet_info *vi, struct receive_queu
 			goto unreg;
 
 		xsk_pool_set_rxq_info(pool, &rq->xsk_rxq_info);
+	} else if (!netif_device_present(vi->dev)) {
+		rq->xsk_pool = NULL;
+		err = 0;
+		goto unreg;
 	}
 
 	virtnet_rx_pause(vi, rq);
@@ -5998,6 +6030,11 @@ static int virtnet_sq_bind_xsk_pool(struct virtnet_info *vi,
 	int err, qindex;
 
 	qindex = sq - vi->sq;
+
+	if (!pool && !netif_device_present(vi->dev)) {
+		sq->xsk_pool = NULL;
+		return 0;
+	}
 
 	virtnet_tx_pause(vi, sq);
 
@@ -6132,12 +6169,12 @@ static int virtnet_xsk_pool_disable(struct net_device *dev, u16 qid)
 	err = virtnet_rq_bind_xsk_pool(vi, rq, NULL);
 	err |= virtnet_sq_bind_xsk_pool(vi, sq, NULL);
 
-	xsk_pool_dma_unmap(pool, 0);
-
-	virtqueue_unmap_single_attrs(sq->vq, sq->xsk_hdr_dma_addr,
-				     vi->hdr_len, DMA_TO_DEVICE, 0);
+	/* Not through sq->vq, which is gone while the device is detached */
+	dma_unmap_single(pool->dev, sq->xsk_hdr_dma_addr, vi->hdr_len,
+			 DMA_TO_DEVICE);
 	kfree(sq->xsk_hdr);
 	sq->xsk_hdr = NULL;
+	xsk_pool_dma_unmap(pool, 0);
 	kvfree(rq->xsk_buffs);
 
 	return err;
@@ -6152,6 +6189,24 @@ static int virtnet_xsk_pool_setup(struct net_device *dev, struct netdev_bpf *xdp
 		return virtnet_xsk_pool_disable(dev, xdp->xsk.queue_id);
 }
 
+/* Remove the XDP program while there are no virtqueues */
+static void virtnet_xdp_drop(struct virtnet_info *vi)
+{
+	struct bpf_prog *prog = rtnl_dereference(vi->rq[0].xdp_prog);
+	int i;
+
+	for (i = 0; i < vi->max_queue_pairs; i++) {
+		RCU_INIT_POINTER(vi->rq[i].xdp_prog, NULL);
+		bpf_prog_put(prog);
+	}
+
+	vi->curr_queue_pairs -= vi->xdp_queue_pairs;
+	vi->xdp_queue_pairs = 0;
+	netif_set_real_num_rx_queues(vi->dev, vi->curr_queue_pairs);
+	xdp_features_clear_redirect_target(vi->dev);
+	vi->xdp_enabled = false;
+}
+
 static int virtnet_xdp_set(struct net_device *dev, struct bpf_prog *prog,
 			   struct netlink_ext_ack *extack)
 {
@@ -6162,6 +6217,12 @@ static int virtnet_xdp_set(struct net_device *dev, struct bpf_prog *prog,
 	struct bpf_prog *old_prog;
 	u16 xdp_qp = 0, curr_qp;
 	int i, err;
+
+	if (!netif_device_present(dev)) {
+		if (vi->xdp_enabled)
+			virtnet_xdp_drop(vi);
+		return 0;
+	}
 
 	if (!virtio_has_feature(vi->vdev, VIRTIO_NET_F_CTRL_GUEST_OFFLOADS)
 	    && (virtio_has_feature(vi->vdev, VIRTIO_NET_F_GUEST_TSO4) ||
@@ -6270,6 +6331,11 @@ err:
 
 static int virtnet_xdp(struct net_device *dev, struct netdev_bpf *xdp)
 {
+	/* Without virtqueues, a program or pool can only be removed */
+	if (!netif_device_present(dev) &&
+	    (xdp->command == XDP_SETUP_PROG ? !!xdp->prog : !!xdp->xsk.pool))
+		return -EBUSY;
+
 	switch (xdp->command) {
 	case XDP_SETUP_PROG:
 		return virtnet_xdp_set(dev, xdp->prog, xdp->extack);
@@ -6401,7 +6467,7 @@ static const struct net_device_ops virtnet_netdev = {
 	.ndo_vlan_rx_add_vid = virtnet_vlan_rx_add_vid,
 	.ndo_vlan_rx_kill_vid = virtnet_vlan_rx_kill_vid,
 	.ndo_bpf		= virtnet_xdp,
-	.ndo_xdp_xmit		= virtnet_xdp_xmit,
+	.ndo_xdp_xmit		= virtnet_ndo_xdp_xmit,
 	.ndo_xsk_wakeup         = virtnet_xsk_wakeup,
 	.ndo_features_check	= virtnet_features_check,
 	.ndo_get_phys_port_name	= virtnet_get_phys_port_name,
@@ -6468,27 +6534,14 @@ static void virtnet_free_queues(struct virtnet_info *vi)
 	kfree(vi->ctrl);
 }
 
-static void _free_receive_bufs(struct virtnet_info *vi)
+static void free_receive_bufs(struct virtnet_info *vi)
 {
-	struct bpf_prog *old_prog;
 	int i;
 
 	for (i = 0; i < vi->max_queue_pairs; i++) {
 		while (vi->rq[i].pages)
 			__free_pages(get_a_page(&vi->rq[i], GFP_KERNEL), 0);
-
-		old_prog = rtnl_dereference(vi->rq[i].xdp_prog);
-		RCU_INIT_POINTER(vi->rq[i].xdp_prog, NULL);
-		if (old_prog)
-			bpf_prog_put(old_prog);
 	}
-}
-
-static void free_receive_bufs(struct virtnet_info *vi)
-{
-	rtnl_lock();
-	_free_receive_bufs(vi);
-	rtnl_unlock();
 }
 
 static void virtnet_sq_free_unused_buf(struct virtqueue *vq, void *buf)
@@ -6551,8 +6604,6 @@ static void virtnet_del_vqs(struct virtnet_info *vi)
 	virtnet_clean_affinity(vi);
 
 	vdev->config->del_vqs(vdev);
-
-	virtnet_free_queues(vi);
 }
 
 /* How large should a single buffer be so a queue full of these can fit at
@@ -6692,6 +6743,27 @@ err_ctrl:
 	return -ENOMEM;
 }
 
+static int virtnet_setup_vqs(struct virtnet_info *vi)
+{
+	int ret, i;
+
+	ret = virtnet_find_vqs(vi);
+	if (ret)
+		return ret;
+
+	/* A new virtqueue has no interrupt coalescing */
+	for (i = 0; i < vi->max_queue_pairs; i++) {
+		memset(&vi->rq[i].intr_coal, 0, sizeof(vi->rq[i].intr_coal));
+		memset(&vi->sq[i].intr_coal, 0, sizeof(vi->sq[i].intr_coal));
+	}
+
+	cpus_read_lock();
+	virtnet_set_affinity(vi);
+	cpus_read_unlock();
+
+	return 0;
+}
+
 static int init_vqs(struct virtnet_info *vi)
 {
 	int ret;
@@ -6701,13 +6773,9 @@ static int init_vqs(struct virtnet_info *vi)
 	if (ret)
 		goto err;
 
-	ret = virtnet_find_vqs(vi);
+	ret = virtnet_setup_vqs(vi);
 	if (ret)
 		goto err_free;
-
-	cpus_read_lock();
-	virtnet_set_affinity(vi);
-	cpus_read_unlock();
 
 	return 0;
 
@@ -7293,6 +7361,7 @@ free_irq_moder:
 	virtnet_free_irq_moder(vi);
 	virtio_reset_device(vdev);
 	virtnet_del_vqs(vi);
+	virtnet_free_queues(vi);
 free:
 	free_netdev(dev);
 	return err;
@@ -7338,6 +7407,7 @@ static void virtnet_remove(struct virtio_device *vdev)
 	net_failover_destroy(vi->failover);
 
 	remove_vq_common(vi);
+	virtnet_free_queues(vi);
 
 	free_netdev(vi->dev);
 }
@@ -7348,7 +7418,6 @@ static __maybe_unused int virtnet_freeze(struct virtio_device *vdev)
 
 	virtnet_cpu_notif_remove(vi);
 	virtnet_freeze_down(vdev);
-	remove_vq_common(vi);
 
 	return 0;
 }
@@ -7366,7 +7435,6 @@ static __maybe_unused int virtnet_restore(struct virtio_device *vdev)
 	err = virtnet_cpu_notif_add(vi);
 	if (err) {
 		virtnet_freeze_down(vdev);
-		remove_vq_common(vi);
 		return err;
 	}
 
