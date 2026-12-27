@@ -73,9 +73,7 @@ const char *get_system_type(void)
 	switch (mips_machtype) {
 	case MACH_MIKROTIK_RB532A:
 		return "Mikrotik RB532A";
-		break;
 	default:
 		return "Mikrotik RB532";
-		break;
 	}
 }
