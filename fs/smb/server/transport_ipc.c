@@ -307,9 +307,13 @@ static int handle_response(int type, void *payload, size_t sz)
 	return ret;
 }
 
-static int ipc_server_config_on_startup(struct ksmbd_startup_request *req)
+static int ipc_server_config_on_startup(struct ksmbd_startup_request *req,
+					size_t sz)
 {
 	int ret;
+
+	if (sz < sizeof(*req) || req->ifc_list_sz > sz - sizeof(*req))
+		return -EINVAL;
 
 	ksmbd_set_fd_limit(req->file_max);
 	server_conf.flags = req->flags;
@@ -420,10 +424,10 @@ static int handle_startup_event(struct sk_buff *skb, struct genl_info *info)
 
 		pr_err("Reconnect to a new user space daemon\n");
 	} else {
-		struct ksmbd_startup_request *req;
+		struct nlattr *attr = info->attrs[info->genlhdr->cmd];
+		struct ksmbd_startup_request *req = nla_data(attr);
 
-		req = nla_data(info->attrs[info->genlhdr->cmd]);
-		ret = ipc_server_config_on_startup(req);
+		ret = ipc_server_config_on_startup(req, nla_len(attr));
 		if (ret)
 			goto out;
 		server_queue_ctrl_init_work();
