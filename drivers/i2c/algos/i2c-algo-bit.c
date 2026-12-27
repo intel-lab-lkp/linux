@@ -113,6 +113,14 @@ done:
 
 
 /* --- other auxiliary functions --------------------------------------	*/
+
+/* Are both lines high, as far as this adapter can tell? */
+static bool bus_free(struct i2c_algo_bit_data *adap)
+{
+	return (!adap->getscl || getscl(adap)) &&
+	       (!adap->getsda || getsda(adap));
+}
+
 static void i2c_start(struct i2c_algo_bit_data *adap)
 {
 	/* assert: scl, sda are high */
@@ -336,6 +344,13 @@ static int try_address(struct i2c_adapter *i2c_adap,
 		bit_dbg(3, &i2c_adap->dev, "emitting stop condition\n");
 		i2c_stop(adap);
 		udelay(adap->udelay);
+		/*
+		 * A target that still holds a line after a timeout did not see
+		 * the STOP. It would not see the START either, and take the
+		 * address for something else.
+		 */
+		if (ret < 0 && !bus_free(adap))
+			break;
 		yield();
 		bit_dbg(3, &i2c_adap->dev, "emitting start condition\n");
 		i2c_start(adap);
