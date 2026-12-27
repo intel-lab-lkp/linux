@@ -1698,6 +1698,7 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 	struct v4l2_mbus_framefmt *mf = &format->format;
 	struct i2c_client *client = v4l2_get_subdevdata(sd);
 	const struct hi846_datafmt *fmt = hi846_find_datafmt(mf->code);
+	const struct hi846_mode *mode;
 	u32 tgt_fps;
 	s32 vblank_def, h_blank;
 
@@ -1712,14 +1713,18 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 		return 0;
 	}
 
+	mode = v4l2_find_nearest_size(supported_modes,
+				      ARRAY_SIZE(supported_modes),
+				      width, height, mf->width, mf->height);
+
 	if (hi846->nr_lanes == 2) {
-		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
+		if (!mode->reg_list_2lane.num_of_regs) {
 			dev_err(&client->dev,
 				"this mode is not supported for 2 lanes\n");
 			return -EINVAL;
 		}
 	} else {
-		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
+		if (!mode->reg_list_4lane.num_of_regs) {
 			dev_err(&client->dev,
 				"this mode is not supported for 4 lanes\n");
 			return -EINVAL;
@@ -1734,11 +1739,7 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 	}
 
 	hi846->fmt = fmt;
-
-	hi846->cur_mode =
-		v4l2_find_nearest_size(supported_modes,
-				       ARRAY_SIZE(supported_modes),
-				       width, height, mf->width, mf->height);
+	hi846->cur_mode = mode;
 	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
 		hi846->cur_mode->width, hi846->cur_mode->height);
 
