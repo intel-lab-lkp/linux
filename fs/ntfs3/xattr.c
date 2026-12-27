@@ -563,6 +563,11 @@ struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
 	if (unlikely(is_bad_ni(ni)))
 		return ERR_PTR(-EINVAL);
 
+	if (!is_ni_base(ni)) {
+		/* The ACL belongs to the file. It is cached there. */
+		return get_inode_acl(&ni->base->vfs_inode, type);
+	}
+
 	buf = kmalloc(PATH_MAX, GFP_KERNEL);
 	if (!buf)
 		return ERR_PTR(-ENOMEM);
@@ -681,6 +686,11 @@ out:
 int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
 		 struct posix_acl *acl, int type)
 {
+	if (!is_ni_base(ntfs_i(d_inode(dentry)))) {
+		/* The ACL belongs to the file. Change it there. */
+		return -EOPNOTSUPP;
+	}
+
 	return ntfs_set_acl_ex(idmap, d_inode(dentry), acl, type, false);
 }
 

@@ -628,6 +628,12 @@ ok:
 
 	set_nlink(inode, 1);
 
+#ifdef CONFIG_NTFS3_FS_POSIX_ACL
+	/* ntfs_get_acl() takes the ACL from the base inode every time. */
+	inode->i_acl = ACL_DONT_CACHE;
+	inode->i_default_acl = ACL_DONT_CACHE;
+#endif
+
 	init_rwsem(&ni->file.run_lock);
 	/* Most fields are the same as the base's? */
 	inode->i_op = nb->vfs_inode.i_op;
