@@ -971,11 +971,11 @@ static int ti_csi2rx_get_vc_and_dt(struct ti_csi2rx_ctx *ctx)
 				curr_ctx->dt = fd.entry[j].bus.csi2.dt;
 				break;
 			}
-
-			/* Return error if no matching stream found */
-			if (j == fd.num_entries)
-				return -EINVAL;
 		}
+
+		/* Return error if no matching stream found */
+		if (j == fd.num_entries)
+			return -EINVAL;
 	}
 
 	return 0;
