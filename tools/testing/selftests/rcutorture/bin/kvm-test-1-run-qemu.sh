@@ -55,6 +55,7 @@ echo "NOTE: $QEMU either did not run or was interactive" > $resdir/console.log
 # Attempt to run qemu
 kstarttime=`gawk 'BEGIN { print systime() }' < /dev/null`
 ( . $T/qemu-cmd; wait `cat  $resdir/qemu-pid`; echo $? > $resdir/qemu-retval ) &
+qemu_waiter=$!
 commandcompleted=0
 if test -z "$TORTURE_KCONFIG_GDB_ARG"
 then
@@ -178,6 +179,13 @@ then
 elif test -z "$qemu_pid"
 then
 	echo Unknown PID, cannot kill qemu command
+fi
+
+# A reaped QEMU can still have a pending status write. Avoid waiting
+# indefinitely if a forced stop left QEMU running.
+if test -n "$qemu_pid" && ! kill -0 "$qemu_pid" 2>/dev/null
+then
+	wait "$qemu_waiter"
 fi
 
 # Tell the script that this run is done.
