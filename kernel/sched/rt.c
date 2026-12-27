@@ -2510,8 +2510,18 @@ prio_changed_rt(struct rq *rq, struct task_struct *p, u64 oldprio)
 		 * greater than the current running task
 		 * then reschedule.
 		 */
-		if (p->prio < rq->donor->prio)
+		if (p->prio < rq->donor->prio) {
 			resched_curr(rq);
+		} else if (oldprio > p->prio && p->nr_cpus_allowed > 1) {
+			/*
+			 * The task's priority increased, but it still
+			 * cannot run here. It may be able to run on
+			 * another CPU now, so refresh its pushable
+			 * entry and ask for a push.
+			 */
+			enqueue_pushable_task(rq, p);
+			rt_queue_push_tasks(rq);
+		}
 	}
 }
 
