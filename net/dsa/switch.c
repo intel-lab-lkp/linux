@@ -248,14 +248,6 @@ static int dsa_port_do_mdb_add(struct dsa_port *dp,
 	int port = dp->index;
 	int err = 0;
 
-	/* No need to bother with refcounting for user ports */
-	if (!(dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp))) {
-		err = ds->ops->port_mdb_add(ds, port, mdb, db);
-		trace_dsa_mdb_add_hw(dp, mdb->addr, mdb->vid, &db, err);
-
-		return err;
-	}
-
 	mutex_lock(&dp->addr_lists_lock);
 
 	a = dsa_port_mdb_find(dp, mdb, &db);
@@ -311,14 +303,6 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
 	int port = dp->index;
 	int err = 0;
 
-	/* No need to bother with refcounting for user ports */
-	if (!(dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp))) {
-		err = ds->ops->port_mdb_del(ds, port, mdb, db);
-		trace_dsa_mdb_del_hw(dp, mdb->addr, mdb->vid, &db, err);
-
-		return err;
-	}
-
 	mutex_lock(&dp->addr_lists_lock);
 
 	a = dsa_port_mdb_find(dp, mdb, &db);
@@ -336,7 +320,10 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
 
 	err = ds->ops->port_mdb_del(ds, port, mdb, db);
 	trace_dsa_mdb_del_hw(dp, mdb->addr, mdb->vid, &db, err);
-	if (err) {
+	/* The bridge does not retry a deletion, so the reference is gone even
+	 * if the driver failed
+	 */
+	if (err && !mdb->cookie) {
 		refcount_set(&a->refcount, 1);
 		goto out;
 	}
@@ -696,16 +683,34 @@ static int dsa_switch_mdb_add(struct dsa_switch *ds,
 	return dsa_port_do_mdb_add(dp, info->mdb, info->db);
 }
 
+/* A bridge membership holds a reference on every switch that took its addition,
+ * so its deletion must reach all of them: report an error through @info rather
+ * than stop the notifier chain.
+ */
+static int dsa_switch_mdb_del_err(struct dsa_notifier_mdb_info *info, int err)
+{
+	if (!info->mdb->cookie)
+		return err;
+
+	if (!info->err)
+		info->err = err;
+
+	return 0;
+}
+
 static int dsa_switch_mdb_del(struct dsa_switch *ds,
 			      struct dsa_notifier_mdb_info *info)
 {
 	int port = dsa_towards_port(ds, info->dp->ds->index, info->dp->index);
 	struct dsa_port *dp = dsa_to_port(ds, port);
+	int err;
 
 	if (!ds->ops->port_mdb_del)
-		return -EOPNOTSUPP;
+		return dsa_switch_mdb_del_err(info, -EOPNOTSUPP);
 
-	return dsa_port_do_mdb_del(dp, info->mdb, info->db);
+	err = dsa_port_do_mdb_del(dp, info->mdb, info->db);
+
+	return dsa_switch_mdb_del_err(info, err);
 }
 
 static int dsa_switch_host_mdb_add(struct dsa_switch *ds,
@@ -735,7 +740,7 @@ static int dsa_switch_host_mdb_del(struct dsa_switch *ds,
 	int err = 0;
 
 	if (!ds->ops->port_mdb_del)
-		return -EOPNOTSUPP;
+		return dsa_switch_mdb_del_err(info, -EOPNOTSUPP);
 
 	dsa_switch_for_each_port(dp, ds) {
 		if (dsa_port_host_address_match(dp, info->dp)) {
@@ -745,7 +750,7 @@ static int dsa_switch_host_mdb_del(struct dsa_switch *ds,
 		}
 	}
 
-	return err;
+	return dsa_switch_mdb_del_err(info, err);
 }
 
 /* Port VLANs match on the targeted port and on all DSA ports */
@@ -1183,6 +1188,27 @@ int dsa_tree_notify(struct dsa_switch_tree *dst, unsigned long e, void *v)
 	int err;
 
 	err = raw_notifier_call_chain(nh, e, v);
+
+	return notifier_to_errno(err);
+}
+
+/**
+ * dsa_tree_notify_robust - Execute code for all switches, or undo it.
+ * @dst: collection of struct dsa_switch devices to notify.
+ * @e_up: event, must be of type DSA_NOTIFIER_*
+ * @e_down: event that undoes @e_up.
+ * @v: event-specific value, the same for both events.
+ *
+ * Like dsa_tree_notify(), but if a switch fails @e_up, the switches notified
+ * before it get @e_down. The switch that failed must have undone its own part.
+ */
+int dsa_tree_notify_robust(struct dsa_switch_tree *dst, unsigned long e_up,
+			   unsigned long e_down, void *v)
+{
+	struct raw_notifier_head *nh = &dst->nh;
+	int err;
+
+	err = raw_notifier_call_chain_robust(nh, e_up, e_down, v);
 
 	return notifier_to_errno(err);
 }

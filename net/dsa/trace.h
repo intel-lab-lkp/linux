@@ -53,9 +53,9 @@ DECLARE_EVENT_CLASS(dsa_port_addr_op_hw,
 		  __entry->vid, __entry->db_buf, __entry->err)
 );
 
-/* Add unicast/multicast address to hardware, either on user ports
- * (where no refcounting is kept), or on shared ports when the entry
- * is first seen and its refcount is 1.
+/* Add unicast/multicast address to hardware, either a unicast one on user
+ * ports (where no refcounting is kept for it), or when the entry is first
+ * seen and its refcount is 1.
  */
 DEFINE_EVENT(dsa_port_addr_op_hw, dsa_fdb_add_hw,
 	     TP_PROTO(const struct dsa_port *dp, const unsigned char *addr,
@@ -67,8 +67,8 @@ DEFINE_EVENT(dsa_port_addr_op_hw, dsa_mdb_add_hw,
 		      u16 vid, const struct dsa_db *db, int err),
 	     TP_ARGS(dp, addr, vid, db, err));
 
-/* Delete unicast/multicast address from hardware, either on user ports or
- * when the refcount on shared ports reaches 0
+/* Delete unicast/multicast address from hardware, either a unicast one on user
+ * ports or when the refcount reaches 0
  */
 DEFINE_EVENT(dsa_port_addr_op_hw, dsa_fdb_del_hw,
 	     TP_PROTO(const struct dsa_port *dp, const unsigned char *addr,
@@ -112,7 +112,9 @@ DECLARE_EVENT_CLASS(dsa_port_addr_op_refcount,
 		  __entry->vid, __entry->db_buf, __entry->refcount)
 );
 
-/* Bump the refcount of an existing unicast/multicast address on shared ports */
+/* Bump the refcount of an existing unicast address on shared ports or
+ * multicast address on any port
+ */
 DEFINE_EVENT(dsa_port_addr_op_refcount, dsa_fdb_add_bump,
 	     TP_PROTO(const struct dsa_port *dp, const unsigned char *addr,
 		      u16 vid, const struct dsa_db *db,
@@ -125,8 +127,8 @@ DEFINE_EVENT(dsa_port_addr_op_refcount, dsa_mdb_add_bump,
 		      const refcount_t *refcount),
 	     TP_ARGS(dp, addr, vid, db, refcount));
 
-/* Drop the refcount of a multicast address that we still keep on
- * shared ports
+/* Drop the refcount of a unicast address that we still keep on shared ports or
+ * of a multicast address that we still keep on any port
  */
 DEFINE_EVENT(dsa_port_addr_op_refcount, dsa_fdb_del_drop,
 	     TP_PROTO(const struct dsa_port *dp, const unsigned char *addr,
@@ -170,8 +172,10 @@ DECLARE_EVENT_CLASS(dsa_port_addr_del_not_found,
 		  __entry->addr, __entry->vid, __entry->db_buf)
 );
 
-/* Attempt to delete a unicast/multicast address on shared ports for which
- * the delete operation was called more times than the addition
+/* Attempt to delete a unicast address on shared ports or a multicast address
+ * on any port for which the delete operation was called more times than the
+ * addition. A bridge membership that the port has not accepted is not deleted
+ * from it, so it does not show up here.
  */
 DEFINE_EVENT(dsa_port_addr_del_not_found, dsa_fdb_del_not_found,
 	     TP_PROTO(const struct dsa_port *dp, const unsigned char *addr,

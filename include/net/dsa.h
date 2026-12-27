@@ -323,13 +323,21 @@ struct dsa_port {
 	const struct ethtool_ops *orig_ethtool_ops;
 
 	/* List of MAC addresses that must be forwarded on this port.
-	 * These are only valid on CPU ports and DSA links.
+	 * @fdbs is only valid on CPU ports and DSA links, @mdbs on all ports.
 	 */
 	struct mutex		addr_lists_lock;
 	struct list_head	fdbs;
 	struct list_head	mdbs;
 	/* The entries of @mdbs by address, VID and database */
 	struct rhashtable	mdb_ht;
+
+	/* The bridge MDB memberships that were added on this port and not
+	 * deleted yet, and the same by cookie. Each holds references on @mdbs
+	 * of this port or, for a host join, of the CPU port, and of the DSA
+	 * links on the way. Valid only on user ports, under rtnl_lock.
+	 */
+	struct list_head	bridge_mdbs;
+	struct rhashtable	bridge_mdb_ht;
 
 	struct mutex		vlans_lock;
 	union {

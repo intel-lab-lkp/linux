@@ -1098,10 +1098,11 @@ static struct dsa_port *dsa_port_touch(struct dsa_switch *ds, int index)
 	if (!dp)
 		return NULL;
 
-	if (dsa_port_mdb_ht_init(dp)) {
-		kfree(dp);
-		return NULL;
-	}
+	if (dsa_port_mdb_ht_init(dp))
+		goto err_free_port;
+
+	if (dsa_port_bridge_mdb_init(dp))
+		goto err_destroy_mdb_ht;
 
 	dp->ds = ds;
 	dp->index = index;
@@ -1115,6 +1116,12 @@ static struct dsa_port *dsa_port_touch(struct dsa_switch *ds, int index)
 	list_add_tail(&dp->list, &dst->ports);
 
 	return dp;
+
+err_destroy_mdb_ht:
+	rhashtable_destroy(&dp->mdb_ht);
+err_free_port:
+	kfree(dp);
+	return NULL;
 }
 
 static int dsa_port_parse_user(struct dsa_port *dp, const char *name)
@@ -1516,6 +1523,8 @@ static void dsa_switch_release_ports(struct dsa_switch *ds)
 		 * are freed
 		 */
 		rhashtable_destroy(&dp->mdb_ht);
+		/* Emptied when the port left its last bridge */
+		rhashtable_destroy(&dp->bridge_mdb_ht);
 
 		list_for_each_entry_safe(a, tmp, &dp->mdbs, list) {
 			dev_info(ds->dev,

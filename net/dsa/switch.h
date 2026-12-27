@@ -72,6 +72,10 @@ struct dsa_notifier_mdb_info {
 	const struct dsa_port *dp;
 	const struct switchdev_obj_port_mdb *mdb;
 	struct dsa_db db;
+	/* First error of a deletion with a cookie, which does not stop the
+	 * notifier chain
+	 */
+	int err;
 };
 
 /* DSA_NOTIFIER_LAG_* */
@@ -118,6 +122,8 @@ struct dsa_vlan *dsa_vlan_find(struct list_head *vlan_list,
 int dsa_port_mdb_ht_init(struct dsa_port *dp);
 
 int dsa_tree_notify(struct dsa_switch_tree *dst, unsigned long e, void *v);
+int dsa_tree_notify_robust(struct dsa_switch_tree *dst, unsigned long e_up,
+			   unsigned long e_down, void *v);
 int dsa_broadcast(unsigned long e, void *v);
 
 int dsa_switch_register_notifier(struct dsa_switch *ds);
