@@ -474,27 +474,12 @@ static void usnic_ib_device_remove(struct usnic_ib_dev *us_ibdev)
 
 static void usnic_ib_undiscover_pf(struct kref *kref)
 {
-	struct usnic_ib_dev *us_ibdev, *tmp;
-	struct pci_dev *dev;
-	bool found = false;
+	struct usnic_ib_dev *us_ibdev =
+		container_of(kref, struct usnic_ib_dev, vf_cnt);
 
-	dev = container_of(kref, struct usnic_ib_dev, vf_cnt)->pdev;
-	mutex_lock(&usnic_ib_ibdev_list_lock);
-	list_for_each_entry_safe(us_ibdev, tmp,
-				&usnic_ib_ibdev_list, ib_dev_link) {
-		if (us_ibdev->pdev == dev) {
-			list_del(&us_ibdev->ib_dev_link);
-			found = true;
-			break;
-		}
-	}
-
-
+	list_del(&us_ibdev->ib_dev_link);
 	mutex_unlock(&usnic_ib_ibdev_list_lock);
-	if (found)
-		usnic_ib_device_remove(us_ibdev);
-	else
-		WARN(1, "Failed to remove PF %s\n", pci_name(dev));
+	usnic_ib_device_remove(us_ibdev);
 }
 
 static struct usnic_ib_dev *usnic_ib_discover_pf(struct usnic_vnic *vnic)
@@ -636,7 +621,8 @@ static void usnic_ib_pci_remove(struct pci_dev *pdev)
 	list_del(&vf->link);
 	mutex_unlock(&pf->usdev_lock);
 
-	kref_put(&pf->vf_cnt, usnic_ib_undiscover_pf);
+	kref_put_mutex(&pf->vf_cnt, usnic_ib_undiscover_pf,
+		       &usnic_ib_ibdev_list_lock);
 	usnic_vnic_free(vf->vnic);
 	pci_set_drvdata(pdev, NULL);
 	pci_release_regions(pdev);
