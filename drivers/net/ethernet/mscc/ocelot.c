@@ -756,6 +756,7 @@ int ocelot_port_vlan_filtering(struct ocelot *ocelot, int port,
 
 	list_for_each_entry(filter, &block->rules, list) {
 		if (filter->ingress_port_mask & BIT(port) &&
+		    filter->id.tc_offload &&
 		    filter->action.vid_replace_ena) {
 			NL_SET_ERR_MSG_MOD(extack,
 					   "Cannot change VLAN state with vlan modify rules active");
