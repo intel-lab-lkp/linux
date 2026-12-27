@@ -272,6 +272,14 @@ static const struct dmi_system_id ucsi_acpi_quirks[] = {
 		.driver_data = (void *)&ucsi_hp_ops,
 	},
 	{
+		/* Lenovo Legion 5 Pro 16IAH7H */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "82RF"),
+		},
+		.driver_data = (void *)&ucsi_acer_ops,
+	},
+	{
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LG Electronics"),
 			DMI_MATCH(DMI_PRODUCT_FAMILY, "LG gram PC"),
