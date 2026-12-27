@@ -285,7 +285,7 @@ int unwind_deferred_request(struct unwind_work *work, u64 *cookie)
 		 * have also set pending and queued a callback.
 		 */
 		WARN_ON_ONCE(!(old & UNWIND_PENDING));
-		return old & bit;
+		return !!(old & bit);
 	}
 
 	/* The work has been claimed, now schedule it. */
