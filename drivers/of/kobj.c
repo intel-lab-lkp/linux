@@ -107,7 +107,7 @@ void __of_update_property_sysfs(struct device_node *np, struct property *newprop
 		const struct property *oldprop)
 {
 	/* At early boot, bail out and defer setup to of_init() */
-	if (!of_kset)
+	if (!of_kset || !of_node_is_attached(np))
 		return;
 
 	if (oldprop)
