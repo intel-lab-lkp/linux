@@ -360,3 +360,13 @@ extract_ftrace_from_console() {
 
 	capture == 2'
 }
+
+# List directories with build or guest records.  A rerun must account for
+# every scenario that kvm-recheck.sh can find, even without a qemu-cmd.
+kvm_result_dirs ()
+{
+	find -H "$@" \( -name Make.defconfig.out -o -name Make.out -o -name qemu-cmd \
+		-o -name qemu-pid -o -name qemu-retval -o -name console.log \
+		-o -name kvm-test-1-run.sh.out -o -name builtkernel \
+		-o -name kvm-test-1-run-qemu.sh.out \) -printf '%h\n'
+}

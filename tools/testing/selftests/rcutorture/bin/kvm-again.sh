@@ -28,13 +28,6 @@ then
 	echo "Usage: $scriptname /path/to/old/run [ options ]"
 	exit 1
 fi
-if ! cp "$oldrun/scenarios" $T/scenarios.oldrun
-then
-	# Later on, can reconstitute this from console.log files.
-	echo Prior run scenarios file does not exist: $oldrun/scenarios
-	exit 1
-fi
-
 if test -f "$oldrun/torture_suite"
 then
 	torture_suite="`cat $oldrun/torture_suite`"
@@ -183,6 +176,88 @@ echo ---- Re-run results directory: $rundir
 qemu_binary="$(find "$oldrun" -maxdepth 2 -name 'qemu-cmd' -type f 2>/dev/null | head -1 | xargs -r grep -v '^#' 2>/dev/null | awk 'NF { print $1; exit }')"
 boot_image="`identify_boot_image "$qemu_binary"`"
 
+if test "$oldrun" = "$rundir"
+then
+	# Check for a run having already happened.
+	find "$rundir" -name console.log -print > $T/oldrun-console.log
+	if test -s $T/oldrun-console.log
+	then
+		echo Run already took place in $rundir
+		if test "$arg_link" = inplace
+		then
+			usage
+		fi
+	fi
+fi
+
+if ! test -f "$oldrun/scenarios"
+then
+	echo "Prior run scenarios file does not exist: $oldrun/scenarios" >&2
+	exit 1
+fi
+
+# Use one validated list for local batches and for a remote copy.
+awk -v plan="$oldrun/scenarios" -v names="$T/planned" '
+{ sub(/(^|[[:space:]])#.*/, ""); }
+NF == 0 { next; }
+$1 !~ /^[0-9]+\.$/ || NF < 2 {
+	printf "%s:%d: expected a numbered batch with at least one scenario\n",
+	       plan, NR > "/dev/stderr";
+	exit 2;
+}
+{
+	for (i = 2; i <= NF; i++) {
+		if ($i !~ /^[A-Z0-9_+-]+(\.[0-9]+)?$/) {
+			printf "%s:%d: invalid scenario %s\n",
+			       plan, NR, $i > "/dev/stderr";
+			exit 2;
+		}
+		if (seen[$i]++) {
+			printf "%s:%d: duplicate scenario %s\n",
+			       plan, NR, $i > "/dev/stderr";
+			exit 2;
+		}
+		print $i > names;
+	}
+	$1 = ++batch ".";
+	print;
+}' "$oldrun/scenarios" > "$T/scenarios" || exit $?
+if ! test -s "$T/scenarios"
+then
+	echo "$scriptname: No scenarios to run in $oldrun/scenarios" >&2
+	exit 2
+fi
+
+# Recheck also sees results from any scenario omitted from the plan.
+(CDPATH= cd -- "$oldrun" && kvm_result_dirs . -mindepth 2) > "$T/results" || exit 1
+sort -u "$T/results" > "$T/dirs" || exit 1
+while IFS= read -r dir
+do
+	scenario=${dir#./}
+	if ! grep -Fxq -- "$scenario" "$T/planned"
+	then
+		echo "$scriptname: Scenario missing from plan: $scenario" >&2
+		exit 2
+	fi
+done < "$T/dirs"
+
+# Check every batch before rewriting any commands or starting a guest.
+while read -r scenario
+do
+	dir="$oldrun/$scenario"
+	if ! test -d "$dir"
+	then
+		echo "$scriptname: Missing scenario directory: $scenario" >&2
+		exit 2
+	fi
+	if ! test -f "$dir/qemu-cmd" ||
+	   ! grep -q '^[[:space:]]*[^#[:space:]]' "$dir/qemu-cmd"
+	then
+		echo "$scriptname: No QEMU command for scenario: $scenario" >&2
+		exit 3
+	fi
+done < "$T/planned"
+
 if test "$oldrun" != "$rundir"
 then
 	# Copy old run directory tree over and adjust.
@@ -192,6 +267,8 @@ then
 		echo "Cannot copy from $oldrun to $rundir."
 		usage
 	fi
+	rm -f "$rundir/scenarios" || exit 1
+	cp "$T/scenarios" "$rundir/scenarios" || exit 1
 	rm -f "$rundir"/*/{console.log,console.log.diags,qemu_pid,qemu-pid,qemu-retval,Warnings,kvm-test-1-run.sh.out,kvm-test-1-run-qemu.sh.out} "$rundir"/log
 	touch "$rundir/log"
 	echo $scriptname $args | tee -a "$rundir/log"
@@ -203,17 +280,6 @@ then
 	if test "`basename "$boot_image"`" != vmlinux
 	then
 		rm -f "$rundir"/*/vmlinux
-	fi
-else
-	# Check for a run having already happened.
-	find "$rundir" -name console.log -print > $T/oldrun-console.log
-	if test -s $T/oldrun-console.log
-	then
-		echo Run already took place in $rundir
-		if test "$arg_link" = inplace
-		then
-			usage
-		fi
 	fi
 fi
 
@@ -235,13 +301,13 @@ done
 grep '^#' $i | sed -e 's/^# //' > $T/qemu-cmd-settings
 . $T/qemu-cmd-settings
 
-grep -v '^#' $T/scenarios.oldrun | awk '
+awk '
 {
 	curbatch = "";
 	for (i = 2; i <= NF; i++)
 		curbatch = curbatch " " $i;
 	print "kvm-test-1-run-batch.sh" curbatch;
-}' > $T/runbatches.sh
+}' "$T/scenarios" > "$T/runbatches.sh" || exit $?
 
 if test -n "$dryrun"
 then
