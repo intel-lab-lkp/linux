@@ -83,6 +83,10 @@ static int mei_gsc_probe(struct auxiliary_device *aux_dev,
 		dev->pxp_mode = MEI_DEV_PXP_INIT;
 	}
 
+	ret = mei_register(dev, device);
+	if (ret)
+		goto err;
+
 	/* use polling */
 	if (mei_me_hw_use_polling(hw)) {
 		mei_disable_interrupts(dev);
@@ -94,7 +98,7 @@ static int mei_gsc_probe(struct auxiliary_device *aux_dev,
 		if (IS_ERR(hw->polling_thread)) {
 			ret = PTR_ERR(hw->polling_thread);
 			dev_err(device, "unable to create kernel thread: %d\n", ret);
-			goto err;
+			goto deregister;
 		}
 	} else {
 		ret = devm_request_threaded_irq(device, hw->irq,
@@ -102,12 +106,8 @@ static int mei_gsc_probe(struct auxiliary_device *aux_dev,
 						mei_me_irq_thread_handler,
 						IRQF_ONESHOT, KBUILD_MODNAME, dev);
 		if (ret)
-			goto err;
+			goto deregister;
 	}
-
-	ret = mei_register(dev, device);
-	if (ret)
-		goto deinterrupt;
 
 	pm_runtime_get_noresume(device);
 	pm_runtime_set_active(device);
@@ -126,9 +126,8 @@ static int mei_gsc_probe(struct auxiliary_device *aux_dev,
 	pm_runtime_put_noidle(device);
 	return 0;
 
-deinterrupt:
-	if (!mei_me_hw_use_polling(hw))
-		devm_free_irq(device, hw->irq, dev);
+deregister:
+	mei_deregister(dev);
 err:
 	dev_err(device, "probe failed: %d\n", ret);
 	dev_set_drvdata(device, NULL);
