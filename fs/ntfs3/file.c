@@ -148,6 +148,11 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
 	if (flags & ~(FS_IMMUTABLE_FL | FS_APPEND_FL | FS_NODUMP_FL))
 		return -EOPNOTSUPP;
 
+	if (!is_ni_base(ni)) {
+		/* The flags belong to the file. Change them there. */
+		return -EOPNOTSUPP;
+	}
+
 	if (flags & FS_IMMUTABLE_FL)
 		new_fl |= S_IMMUTABLE;
 
@@ -155,6 +160,7 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
 		new_fl |= S_APPEND;
 
 	inode_set_flags(inode, new_fl, S_IMMUTABLE | S_APPEND);
+	ntfs_share_perm(inode);
 
 	/* Save nodump flag to return in ntfs_getattr. */
 	if (flags & FS_NODUMP_FL)
@@ -741,6 +747,38 @@ out:
 }
 
 /*
+ * ntfs_setattr_ads - Change the owner or the mode through an ADS.
+ *
+ * They belong to the file, and a change needs the i_rwsem of its base inode.
+ * It cannot be taken here: the caller has the one of the ADS, and rename()
+ * takes both in the order of their addresses.
+ *
+ * Only a write or a truncate that takes away setuid and setgid is allowed.
+ */
+static int ntfs_setattr_ads(struct inode *inode, struct iattr *attr)
+{
+	struct ntfs_inode *ni = ntfs_i(inode);
+	struct inode *base = &ni->base->vfs_inode;
+
+	if ((attr->ia_valid & (ATTR_UID | ATTR_GID)) ||
+	    !(attr->ia_valid & ATTR_FORCE))
+		return -EOPNOTSUPP;
+
+	ni_lock(ni);
+	base->i_mode &= attr->ia_mode | ~(S_ISUID | S_ISGID);
+	ntfs_share_perm(base);
+	ni_unlock(ni);
+
+	attr->ia_valid &= ~ATTR_MODE;
+	mark_inode_dirty(base);
+
+	/* Like ntfs_setattr(), do not fail if the EAs cannot be written. */
+	ntfs_save_wsl_perm(base, NULL);
+
+	return 0;
+}
+
+/*
  * ntfs_setattr - inode_operations::setattr
  */
 int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
@@ -762,6 +800,14 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	err = setattr_prepare(idmap, dentry, attr);
 	if (err)
 		goto out;
+
+	if (!is_ni_base(ni) &&
+	    (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE))) {
+		err = ntfs_setattr_ads(inode, attr);
+		if (err)
+			goto out;
+		ia_valid = attr->ia_valid;
+	}
 
 	if (ia_valid & ATTR_SIZE) {
 		loff_t newsize, oldsize;
@@ -790,7 +836,14 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		}
 	}
 
-	setattr_copy(idmap, inode, attr);
+	if (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE)) {
+		ni_lock(ni);
+		setattr_copy(idmap, inode, attr);
+		ntfs_share_perm(inode);
+		ni_unlock(ni);
+	} else {
+		setattr_copy(idmap, inode, attr);
+	}
 
 	if (!is_ni_base(ni)) {
 		ia_valid &= ~ATTR_SIZE;
@@ -1313,6 +1366,10 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		ret = err;
 		goto out;
 	}
+
+	/* See ntfs_fill_super(). An ADS must look at the mode each time. */
+	if (is_ni_base(ni) && !is_sxid(inode->i_mode))
+		inode->i_flags |= S_NOSEC;
 
 	if (WARN_ON(ni->ni_flags & NI_FLAG_COMPRESSED_MASK)) {
 		/* Should never be here, see ntfs_file_open(). */

@@ -665,10 +665,12 @@ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
 
 	if (inode->i_mode != mode) {
 		umode_t old_mode = inode->i_mode;
-		inode->i_mode = mode;
+
+		/* An ACL sets the permission bits, and can only clear setgid. */
+		ntfs_set_mode(inode, 0777 | (~mode & S_ISGID), mode);
 		err = ntfs_save_wsl_perm(inode, NULL);
 		if (err) {
-			inode->i_mode = old_mode;
+			ntfs_set_mode(inode, 0777, old_mode);
 			goto out;
 		}
 	}
@@ -898,6 +900,11 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
 	if (!strcmp(name, SYSTEM_DOS_ATTRIB)) {
 		if (sizeof(u8) != size)
 			goto out;
+		if (!is_ni_base(ni)) {
+			/* They belong to the file. Change them there. */
+			err = -EOPNOTSUPP;
+			goto out;
+		}
 		/* system.dos_attrib only covers the low DOS attribute byte. */
 		new_fa = (ni->std_fa & ~cpu_to_le32(0xff)) |
 			 cpu_to_le32(*(u8 *)value);
@@ -912,6 +919,12 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
 			new_fa = cpu_to_le32(be32_to_cpu(*(__be32 *)value));
 		else
 			new_fa = cpu_to_le32(*(u32 *)value);
+
+		if (!is_ni_base(ni) && (new_fa & FILE_ATTRIBUTE_READONLY)) {
+			/* It belongs to the file. Change it there. */
+			err = -EOPNOTSUPP;
+			goto out;
+		}
 
 		if (S_ISREG(inode->i_mode)) {
 			/* Process compressed/sparsed in special way. */
@@ -933,10 +946,11 @@ set_new_fa:
 
 		if (ni->std_fa != new_fa) {
 			ni->std_fa = new_fa;
-			if (new_fa & FILE_ATTRIBUTE_READONLY)
-				inode->i_mode &= ~0222;
-			else
-				inode->i_mode |= 0222;
+			if (is_ni_base(ni))
+				ntfs_set_mode(inode, 0222,
+					      new_fa & FILE_ATTRIBUTE_READONLY ?
+						      0 :
+						      0222);
 			/* Std attribute always in primary record. */
 			ni->mi.dirty = true;
 			mark_inode_dirty(inode);

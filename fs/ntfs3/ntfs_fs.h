@@ -839,6 +839,8 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 		      struct dentry *dentry, const struct cpu_str *uni,
 		      umode_t mode, dev_t dev, const char *symname, u32 size,
 		      struct ntfs_fnd *fnd);
+void ntfs_share_perm(struct inode *inode);
+void ntfs_set_mode(struct inode *inode, umode_t mask, umode_t mode);
 int ntfs_link_inode(struct inode *inode, struct dentry *dentry);
 int ntfs_unlink_name(struct inode *dir, const struct dentry *dentry,
 		     struct NTFS_DE *de, struct NTFS_DE **de2, int *undo_step);

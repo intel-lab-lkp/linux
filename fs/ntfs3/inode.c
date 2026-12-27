@@ -522,6 +522,49 @@ out:
 	return err;
 }
 
+static void ntfs_copy_perm(struct inode *ads, const struct inode *base)
+{
+	ads->i_mode = base->i_mode;
+	ads->i_uid = base->i_uid;
+	ads->i_gid = base->i_gid;
+	inode_set_flags(ads, base->i_flags & (S_IMMUTABLE | S_APPEND),
+			S_IMMUTABLE | S_APPEND);
+}
+
+/*
+ * ntfs_share_perm - Copy the permissions of a base inode to its ADS inodes.
+ *
+ * The owner, the mode and the flags belong to the file. The VFS reads them
+ * from the inode it has, so each ADS inode needs a copy.
+ */
+void ntfs_share_perm(struct inode *inode)
+{
+	struct ntfs_inode *ads;
+
+	spin_lock(&inode->i_lock);
+	list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list)
+		ntfs_copy_perm(&ads->vfs_inode, inode);
+	spin_unlock(&inode->i_lock);
+}
+
+/*
+ * ntfs_set_mode - Set the bits of @mask in the mode of a base inode to those
+ * of @mode, and copy the result to its ADS inodes.
+ *
+ * ntfs_setattr_ads() can take setuid and setgid away at any time, because it
+ * does not have the i_rwsem of the base inode. So the new mode has to be made
+ * from i_mode under ni_lock.
+ */
+void ntfs_set_mode(struct inode *inode, umode_t mask, umode_t mode)
+{
+	struct ntfs_inode *ni = ntfs_i(inode);
+
+	ni_lock(ni);
+	inode->i_mode = (inode->i_mode & ~mask) | (mode & mask);
+	ntfs_share_perm(inode);
+	ni_unlock(ni);
+}
+
 /*
  * ntfs_init_ads_node
  *
@@ -639,15 +682,14 @@ ok:
 	inode->i_op = nb->vfs_inode.i_op;
 	inode->i_fop = nb->vfs_inode.i_fop;
 	inode->i_mapping->a_ops = nb->vfs_inode.i_mapping->a_ops;
-	inode->i_flags = nb->vfs_inode.i_flags;
-	inode->i_mode = nb->vfs_inode.i_mode;
-	inode->i_uid = nb->vfs_inode.i_uid;
-	inode->i_gid = nb->vfs_inode.i_gid;
+	/* The base can get a setuid bit later, so do not take S_NOSEC. */
+	inode->i_flags = nb->vfs_inode.i_flags & ~S_NOSEC;
 	inode->i_generation = NTFS_ADS_GENERATION |
 			      jhash(ni->file.ads.name, ads_len * sizeof(u16),
 				    nb->vfs_inode.i_generation);
 
 	spin_lock(&nb->vfs_inode.i_lock);
+	ntfs_copy_perm(inode, &nb->vfs_inode);
 	list_add(&ni->ads_list, &nb->ads_list);
 	spin_unlock(&nb->vfs_inode.i_lock);
 

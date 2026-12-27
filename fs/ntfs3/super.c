@@ -1357,6 +1357,12 @@ static int ntfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	}
 	sbi->options = options;
 	sb->s_flags |= SB_NODIRATIME;
+	/*
+	 * Do not let the VFS set S_NOSEC. If a file gets a setuid bit later, the
+	 * VFS clears S_NOSEC only in the inode of the file, not in those of its
+	 * ADS. ntfs_file_write_iter() sets it for the file.
+	 */
+	sb->s_flags &= ~SB_NOSEC;
 	sb->s_magic = 0x7366746e; // "ntfs"
 	sb->s_op = &ntfs_sops;
 	sb->s_export_op = &ntfs_export_ops;
