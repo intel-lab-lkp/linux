@@ -179,6 +179,10 @@ set_timeout() {
 	TIMEOUT="timeout -v -k 15s $1"
 }
 
+set_timeout_signal() {
+	TIMEOUT="timeout -v --preserve-status -k 15s -s $2 $1"
+}
+
 unset_timeout() {
 	unset TIMEOUT
 }
