@@ -31,7 +31,7 @@ if grep -Pq '\x00' < $file
 then
 	print_warning Console output contains nul bytes, old qemu still running?
 fi
-cat /dev/null > $file.diags
+: > "$file.diags" || exit 1
 
 test_succeeded ()
 {
@@ -160,7 +160,7 @@ then
 			else
 				print "BAD SEQ " badseqno1 ":" badseqno2 " last:" ver " version " badseqnr;
 		}
-		}' > "$T/seq"
+		}' > "$T/seq" || exit 1
 
 	if test_succeeded "$file"
 	then
@@ -168,14 +168,14 @@ then
 		then
 			print_warning "$summary_prefix$title" `cat "$T/seq"`
 			echo "   " $file
-			exit 2
+			exit 0
 		fi
 	else
 		if grep -q "_HOTPLUG:" $file
 		then
 			print_warning "${summary_prefix}HOTPLUG FAILURES" $title `cat "$T/seq"`
 			echo "   " $file
-			exit 3
+			exit 0
 		elif test "$TORTURE_SUITE" = hazptr
 		then
 			echo "Summary: $title expected exactly one successful hazptr verdict"
@@ -189,9 +189,12 @@ then
 			print_warning "$summary_prefix$title" `cat "$T/seq"`
 		fi
 	fi
-fi | tee -a $file.diags
+fi | tee -a "$file.diags" || exit 1
+# Check the writer-progress pipeline as well as tee.
+test "${PIPESTATUS[0]}" -eq 0 || exit 1
 
-console-badness.sh < $file > "$T/diags"
+# grep returns 1 for no matches.  Check the redirections separately.
+{ console-badness.sh || test $? = 1; } < "$file" > "$T/diags" || exit 1
 if test -s "$T/diags"
 then
 	print_warning "Assertion failure in $file $title"
@@ -243,13 +246,13 @@ then
 		summary="$summary  Starves: $n_starves"
 	fi
 	print_warning Summary: $summary
-	cat "$T/diags" >> $file.diags
+	cat "$T/diags" >> $file.diags || exit 1
 fi
 for i in $file.*.diags
 do
 	if test -f "$i"
 	then
-		cat $i >> $file.diags
+		cat $i >> $file.diags || exit 1
 	fi
 done
 if ! test -s $file.diags

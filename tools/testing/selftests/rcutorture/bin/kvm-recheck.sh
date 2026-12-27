@@ -226,7 +226,11 @@ do
 			then
 				cat $i/Make.oldconfig.err
 			fi
-			parse-console.sh $i/console.log $configfile
+			if ! parse-console.sh "$i/console.log" "$configfile"
+			then
+				print_bug "Summary: $configfile failed to check console"
+				parseerrors=$((parseerrors + 1))
+			fi
 			if test -r $i/Warnings
 			then
 				cat $i/Warnings
