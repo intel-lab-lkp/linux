@@ -289,7 +289,7 @@ itlb_miss_fault_bolted:
  * r7  = esel_next
  */
 tlb_miss_common_e6500:
-	crmove	cr2*4+2,cr0*4+2		/* cr2.eq != 0 if kernel address */
+	crmove	cr2*4+2,cr0*4+2		/* cr2.eq != 0 if user address */
 
 BEGIN_FTR_SECTION		/* CPU_FTR_SMT */
 	/*
@@ -374,7 +374,16 @@ ALT_FTR_SECTION_END_IFSET(CPU_FTR_SMT)
 	oris	r10,r10,MAS1_VALID@h
 	beq	cr2,4f
 	rlwinm	r10,r10,0,16,1		/* Clear TID */
-4:	mtspr	SPRN_MAS1,r10
+#ifdef CONFIG_PPC_KUAP
+	b	6f
+4:
+	rlwinm.	r15,r10,0,0x3fff0000
+	beq-	tlb_miss_fault_e6500	/* KUAP fault */
+6:
+#else
+4:
+#endif
+	mtspr	SPRN_MAS1,r10
 
 	/* Now, we need to walk the page tables. First check if we are in
 	 * range.
