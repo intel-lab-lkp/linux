@@ -26,4 +26,10 @@ static inline void flush_icache_pages(struct vm_area_struct *vma,
 
 #define flush_icache_page(vma, page)	flush_icache_pages(vma, page, 1)
 
+#ifndef flush_dcache_hibernate_page
+static inline void flush_dcache_hibernate_page(void *addr)
+{
+}
+#endif
+
 #endif /* _LINUX_CACHEFLUSH_H */

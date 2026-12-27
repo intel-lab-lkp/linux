@@ -1445,6 +1445,7 @@ static int safe_copy_page(void *dst, struct page *s_page, bool *zeros_only)
 	err = hibernate_map_page(s_page);
 	if (err)
 		return err;
+	flush_dcache_hibernate_page(page_address(s_page));
 	*zeros_only = do_copy_page(dst, page_address(s_page));
 	return hibernate_unmap_page(s_page);
 }

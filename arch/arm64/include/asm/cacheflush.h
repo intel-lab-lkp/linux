@@ -141,6 +141,14 @@ static __always_inline void icache_inval_all_pou(void)
 	dsb(ish);
 }
 
+static inline void flush_dcache_hibernate_page(void *addr)
+{
+	dcache_clean_inval_poc((unsigned long)addr,
+			       (unsigned long)addr + PAGE_SIZE);
+}
+
+#define flush_dcache_hibernate_page flush_dcache_hibernate_page
+
 #include <asm-generic/cacheflush.h>
 
 #endif /* __ASM_CACHEFLUSH_H */
