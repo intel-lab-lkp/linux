@@ -5252,6 +5252,18 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 			else if (isolate_folio(lruvec, folio)) {
 				list_add(&folio->lru, list);
 				isolated += delta;
+			} else if (gen != max_gen) {
+				/*
+				 * Raced with another CPU, which needs the
+				 * lru_lock to take this folio off the list.
+				 * Until it gets the lock, don't let the folio
+				 * pin this generation and hide all the younger
+				 * ones from reclaim.
+				 */
+				int new_gen = folio_inc_gen(lruvec, folio, gen);
+
+				list_move(&folio->lru, &lrugen->folios[new_gen][type][zone_idx]);
+				skipped += delta;
 			} else {
 				list_move(&folio->lru, &moved);
 				skipped_zone += delta;
