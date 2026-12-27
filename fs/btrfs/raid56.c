@@ -1451,13 +1451,14 @@ static int rmw_assemble_write_bios(struct btrfs_raid_bio *rbio,
 		if (!test_bit(sectornr, &rbio->dbitmap))
 			continue;
 
-		if (stripe < rbio->nr_data) {
-			paddrs = sector_paddrs_in_rbio(rbio, stripe, sectornr, 1);
-			if (paddrs == NULL)
-				continue;
-		} else {
+		/*
+		 * P/Q cover all data sectors of the vertical stripe, so the
+		 * target needs this one even if we got no bio for it.
+		 */
+		if (stripe < rbio->nr_data)
+			paddrs = sector_paddrs_in_rbio(rbio, stripe, sectornr, 0);
+		else
 			paddrs = rbio_stripe_paddrs(rbio, stripe, sectornr);
-		}
 
 		ret = rbio_add_io_paddrs(rbio, bio_list, paddrs,
 					 rbio->real_stripes,
