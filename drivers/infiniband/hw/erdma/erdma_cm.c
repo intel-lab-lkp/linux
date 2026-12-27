@@ -1154,8 +1154,10 @@ int erdma_accept(struct iw_cm_id *id, struct iw_cm_conn_param *params)
 	}
 
 	qp = erdma_qp_get_by_qpn(dev, params->qpn);
-	if (!qp)
-		return -ENOENT;
+	if (!qp) {
+		ret = -ENOENT;
+		goto error;
+	}
 
 	down_write(&qp->state_lock);
 	if (qp->attrs.iwarp.state > ERDMA_QPS_IWARP_RTR) {
@@ -1244,13 +1246,15 @@ error:
 		cep->cm_id = NULL;
 	}
 
-	if (qp->cep) {
-		erdma_cep_put(cep);
-		qp->cep = NULL;
-	}
+	if (qp) {
+		if (qp->cep == cep) {
+			erdma_cep_put(cep);
+			qp->cep = NULL;
+		}
 
-	cep->qp = NULL;
-	erdma_qp_put(qp);
+		cep->qp = NULL;
+		erdma_qp_put(qp);
+	}
 
 	erdma_cep_set_free(cep);
 	erdma_cep_put(cep);
