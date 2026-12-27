@@ -26,4 +26,13 @@ config USB_ROLES_INTEL_XHCI
 	  To compile the driver as a module, choose M here: the module will
 	  be called intel-xhci-usb-role-switch.
 
+config USB_HS_MUX
+	tristate "USB High Speed connector multiplexer"
+	depends on USB_ROLE_SWITCH && MULTIPLEXER
+	help
+	  Driver for a USB High Speed data-line multiplexer that selects which
+	  of two USB connectors is connected to one controller.  It exposes one
+	  role switch per connector and forwards the selected role to the USB
+	  controller's role switch.
+
 endif # USB_ROLE_SWITCH
