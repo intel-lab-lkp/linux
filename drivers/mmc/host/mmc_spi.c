@@ -1249,22 +1249,11 @@ static int mmc_spi_probe(struct spi_device *spi)
 	host->status.rx_buf = &host->data->status;
 	host->status.cs_change = 1;
 
-	/* register card detect irq */
-	if (host->pdata && host->pdata->init) {
-		status = host->pdata->init(&spi->dev, mmc_spi_detect_irq, mmc);
-		if (status != 0)
-			goto fail_glue_init;
-	}
-
 	/* pass platform capabilities, if any */
 	if (host->pdata) {
 		mmc->caps |= host->pdata->caps;
 		mmc->caps2 |= host->pdata->caps2;
 	}
-
-	status = mmc_add_host(mmc);
-	if (status != 0)
-		goto fail_glue_init;
 
 	/*
 	 * Index 0 is card detect
@@ -1272,24 +1261,33 @@ static int mmc_spi_probe(struct spi_device *spi)
 	 */
 	status = mmc_gpiod_request_cd(mmc, NULL, 0, false, 1000);
 	if (status == -EPROBE_DEFER)
-		goto fail_gpiod_request;
+		goto fail_glue_init;
 	if (!status) {
 		/*
 		 * The platform has a CD GPIO signal that may support
-		 * interrupts, so let mmc_gpiod_request_cd_irq() decide
-		 * if polling is needed or not.
+		 * interrupts, so let mmc_gpiod_request_cd_irq(), called
+		 * from mmc_add_host(), decide if polling is needed or not.
 		 */
 		mmc->caps &= ~MMC_CAP_NEEDS_POLL;
-		mmc_gpiod_request_cd_irq(mmc);
 	}
-	mmc_detect_change(mmc, 0);
 
 	/* Index 1 is write protect/read only */
 	status = mmc_gpiod_request_ro(mmc, NULL, 1, 0);
 	if (status == -EPROBE_DEFER)
-		goto fail_gpiod_request;
+		goto fail_glue_init;
 	if (!status)
 		has_ro = true;
+
+	/* register card detect irq */
+	if (host->pdata && host->pdata->init) {
+		status = host->pdata->init(&spi->dev, mmc_spi_detect_irq, mmc);
+		if (status != 0)
+			goto fail_glue_init;
+	}
+
+	status = mmc_add_host(mmc);
+	if (status != 0)
+		goto fail_glue_init;
 
 	dev_info(&spi->dev, "SD/MMC host %s%s%s%s\n",
 			dev_name(&mmc->class_dev),
@@ -1300,8 +1298,6 @@ static int mmc_spi_probe(struct spi_device *spi)
 				? ", cd polling" : "");
 	return 0;
 
-fail_gpiod_request:
-	mmc_remove_host(mmc);
 fail_glue_init:
 	kfree(host->data);
 fail_nobuf1:
