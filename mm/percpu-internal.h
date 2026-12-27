@@ -32,17 +32,29 @@ struct pcpu_block_md {
 	int			nr_bits;	/* total bits responsible for */
 };
 
+#if defined(CONFIG_MEMCG) || defined(CONFIG_MEM_ALLOC_PROFILING)
+
+#define NEED_PCPUOBJ_EXT
+
+/* Flags are needed only if both configs are enabled */
+#if defined(CONFIG_MEMCG) && defined(CONFIG_MEM_ALLOC_PROFILING)
+#define NEED_PCPUOBJ_EXT_FLAGS
+#endif
+
 struct pcpuobj_ext {
+	/*
+	 * All elements of the union should be pointer-sized to avoid memory
+	 * waste.
+	 */
+	union {
 #ifdef CONFIG_MEMCG
-	struct obj_cgroup	*cgroup;
+		struct obj_cgroup	*cgroup;
 #endif
 #ifdef CONFIG_MEM_ALLOC_PROFILING
-	union codetag_ref	tag;
+		union codetag_ref	tag;
 #endif
+	};
 };
-
-#if defined(CONFIG_MEMCG) || defined(CONFIG_MEM_ALLOC_PROFILING)
-#define NEED_PCPUOBJ_EXT
 #endif
 
 struct pcpu_chunk {
@@ -71,6 +83,9 @@ struct pcpu_chunk {
 	bool			immutable;	/* no [de]population allowed */
 	bool			isolated;	/* isolated from active chunk
 						   slots */
+#ifdef NEED_PCPUOBJ_EXT_FLAGS
+	u8			obj_exts_flags;	/* PCPUOBJ_EXT_* flags */
+#endif
 	int			start_offset;	/* the overlap with the previous
 						   region to have a page aligned
 						   base_addr */
@@ -81,7 +96,7 @@ struct pcpu_chunk {
 	int			nr_populated;	/* # of populated pages */
 	int                     nr_empty_pop_pages; /* # of empty populated pages */
 #ifdef NEED_PCPUOBJ_EXT
-	struct pcpuobj_ext	*obj_exts;	/* vector of object cgroups */
+	struct pcpuobj_ext	*obj_exts;	/* vector of object extensions */
 #endif
 
 	unsigned long		populated[];	/* populated bitmap */
