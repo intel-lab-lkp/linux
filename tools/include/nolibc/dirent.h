@@ -46,7 +46,7 @@ DIR *fdopendir(int fd)
 	int ret;
 
 	if (fd < 0) {
-		SET_ERRNO(EBADF);
+		__nolibc_set_errno(EBADF);
 		return NULL;
 	}
 
@@ -55,7 +55,7 @@ DIR *fdopendir(int fd)
 		return NULL;
 
 	if (!S_ISDIR(buf.st_mode)) {
-		SET_ERRNO(ENOTDIR);
+		__nolibc_set_errno(ENOTDIR);
 		return NULL;
 	}
 
@@ -80,7 +80,7 @@ int dirfd(DIR *dirp)
 	int fd = __nolibc_dirfd(dirp);
 
 	if (fd < 0) {
-		SET_ERRNO(EINVAL);
+		__nolibc_set_errno(EINVAL);
 		return -1;
 	}
 
@@ -93,7 +93,7 @@ int closedir(DIR *dirp)
 	int fd = __nolibc_dirfd(dirp);
 
 	if (fd < 0) {
-		SET_ERRNO(EBADF);
+		__nolibc_set_errno(EBADF);
 		return -1;
 	}
 	return close(fd);

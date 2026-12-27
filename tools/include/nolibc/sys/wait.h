@@ -41,7 +41,7 @@ pid_t waitpid(pid_t pid, int *status, int options)
 	pid_t id;
 
 	if (pid == INT_MIN) {
-		SET_ERRNO(ESRCH);
+		__nolibc_set_errno(ESRCH);
 		return -1;
 	} else if (pid < -1) {
 		idtype = P_PGID;
