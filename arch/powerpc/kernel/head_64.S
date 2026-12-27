@@ -633,10 +633,6 @@ __after_prom_start:
 	LOAD_REG_IMMEDIATE(r25, PAGE_OFFSET) /* else use static kernel base */
 1:	mr	r3,r25
 	bl	relocate
-#if defined(CONFIG_PPC_BOOK3E_64)
-	/* IVPR needs to be set after relocation. */
-	bl	init_core_book3e
-#endif
 #endif
 
 /*
@@ -956,6 +952,11 @@ __REF
 start_here_multiplatform:
 	/* Adjust TOC for moved kernel. Could adjust when moving it instead. */
 	bl	relative_toc
+
+#ifdef CONFIG_PPC_BOOK3E_64
+	/* Set IVPR now that r2 points to the final TOC. */
+	bl	init_core_book3e
+#endif
 
 	/* Clear out the BSS. It may have been done in prom_init,
 	 * already but that's irrelevant since prom_init will soon
