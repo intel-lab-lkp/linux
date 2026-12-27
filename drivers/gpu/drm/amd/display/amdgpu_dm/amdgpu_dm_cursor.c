@@ -403,6 +403,22 @@ int amdgpu_dm_crtc_get_cursor_mode(struct amdgpu_device *adev,
 	if (!cursor_state->fb)
 		return 0;
 
+	/* A commit only contains the colorops that userspace has touched. Add the
+	 * others, or a pipeline that has been active before looks inactive and a
+	 * native cursor goes through it.
+	 */
+	for_each_new_plane_in_state(state, plane, plane_state, i) {
+		int ret;
+
+		if ((drm_plane_mask(plane) & crtc_state->plane_mask) == 0 ||
+		    !plane_state->color_pipeline)
+			continue;
+
+		ret = drm_atomic_add_affected_colorops(state, plane);
+		if (ret)
+			return ret;
+	}
+
 	/* For all planes in descending z-order (all of which are below cursor
 	 * as per zpos definitions), check their scaling and format
 	 */
