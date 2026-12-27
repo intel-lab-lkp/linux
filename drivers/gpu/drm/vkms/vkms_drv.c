@@ -229,19 +229,30 @@ static int __init vkms_init(void)
 	if (!create_default_dev)
 		return 0;
 
+	/*
+	 * Do not fail the module load if the default device cannot be created.
+	 * A failed load frees the module right away, even if userspace already
+	 * uses configfs or the device. Devices can still be created via configfs.
+	 */
 	config = vkms_config_default_create(enable_cursor, enable_writeback,
 					    enable_overlay, enable_plane_pipeline);
-	if (IS_ERR(config))
-		return PTR_ERR(config);
+	if (IS_ERR(config)) {
+		ret = PTR_ERR(config);
+		goto out_err;
+	}
 
 	ret = vkms_create(config);
 	if (ret) {
 		vkms_config_destroy(config);
-		return ret;
+		goto out_err;
 	}
 
 	default_config = config;
 
+	return 0;
+
+out_err:
+	DRM_ERROR("Failed to create the default device: %d\n", ret);
 	return 0;
 }
 
