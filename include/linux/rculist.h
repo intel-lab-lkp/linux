@@ -103,7 +103,7 @@ static inline void __list_add_rcu(struct list_head *new,
 	new->next = next;
 	new->prev = prev;
 	rcu_assign_pointer(list_next_rcu(prev), new);
-	next->prev = new;
+	WRITE_ONCE(next->prev, new);
 }
 
 /**
@@ -209,7 +209,14 @@ static inline void list_del_rcu(struct list_head *entry)
  */
 static inline void list_bidir_del_rcu(struct list_head *entry)
 {
-	__list_del_entry(entry);
+	struct list_head *prev = entry->prev;
+	struct list_head *next = entry->next;
+
+	if (!__list_del_entry_valid(entry))
+		return;
+
+	WRITE_ONCE(next->prev, prev);
+	WRITE_ONCE(prev->next, next);
 }
 
 /**
@@ -270,8 +277,8 @@ static inline void __list_splice_rcu(struct list_head *list,
 
 	last->next = next;
 	first->prev = prev;
-	next->prev = last;
 	rcu_assign_pointer(list_next_rcu(prev), first);
+	WRITE_ONCE(next->prev, last);
 }
 
 /**
