@@ -508,6 +508,7 @@ struct mmc_host {
 
 	int			rescan_disable;	/* disable card detection */
 	int			rescan_entered;	/* used with nonremovable devices */
+	struct notifier_block	reboot_nb;	/* stops card detection at reboot */
 
 	bool			can_retune;	/* re-tuning can be used */
 	bool			retune_now;	/* do re-tuning at next req */

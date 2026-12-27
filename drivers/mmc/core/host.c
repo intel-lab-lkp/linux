@@ -16,6 +16,7 @@
 #include <linux/pagemap.h>
 #include <linux/export.h>
 #include <linux/leds.h>
+#include <linux/reboot.h>
 #include <linux/slab.h>
 
 #include <linux/mmc/host.h>
@@ -661,6 +662,20 @@ static int mmc_validate_host_caps(struct mmc_host *host)
 	return 0;
 }
 
+/*
+ * Stop card detection before device_shutdown() takes any device locks. A
+ * running mmc_rescan() may need the lock of the card device to remove the card,
+ * so waiting for it from the shutdown callback of the card would deadlock.
+ */
+static int mmc_host_reboot_notify(struct notifier_block *nb,
+				  unsigned long action, void *data)
+{
+	struct mmc_host *host = container_of(nb, struct mmc_host, reboot_nb);
+
+	__mmc_stop_host(host);
+	return NOTIFY_DONE;
+}
+
 /**
  *	mmc_add_host - initialise host hardware
  *	@host: mmc host
@@ -686,6 +701,9 @@ int mmc_add_host(struct mmc_host *host)
 	mmc_add_host_debugfs(host);
 
 	mmc_start_host(host);
+
+	host->reboot_nb.notifier_call = mmc_host_reboot_notify;
+	register_reboot_notifier(&host->reboot_nb);
 	return 0;
 }
 
@@ -701,6 +719,8 @@ EXPORT_SYMBOL(mmc_add_host);
  */
 void mmc_remove_host(struct mmc_host *host)
 {
+	unregister_reboot_notifier(&host->reboot_nb);
+
 	mmc_stop_host(host);
 
 	mmc_remove_host_debugfs(host);
