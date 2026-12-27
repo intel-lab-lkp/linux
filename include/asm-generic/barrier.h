@@ -135,6 +135,16 @@
 #define __smp_mb__after_atomic()	__smp_mb()
 #endif
 
+/*
+ * Empty by default. The default is correct when __smp_store_release() has a
+ * barrier before its store, or when the architecture keeps stores in order.
+ * Define it as a write barrier when __smp_store_release() is a single store
+ * instruction which does not order the later stores.
+ */
+#ifndef __smp_wmb__before_release
+#define __smp_wmb__before_release()	do { } while (0)
+#endif
+
 #ifndef __smp_store_release
 #define __smp_store_release(p, v)					\
 do {									\
@@ -218,6 +228,29 @@ do {									\
 #define virt_mb__after_atomic()	do { kcsan_mb(); __smp_mb__after_atomic(); } while (0)
 #define virt_store_release(p, v) do { kcsan_release(); __smp_store_release(p, v); } while (0)
 #define virt_load_acquire(p) __smp_load_acquire(p)
+
+/**
+ * smp_wmb__before_release() - Order later stores after earlier stores
+ *
+ * A store-release orders the earlier accesses before itself, but not before the
+ * stores which come later. Use this just before a store-release. The stores
+ * before it are then ordered before the store-release and before all the stores
+ * after the store-release.
+ *
+ * Use it to publish an object which a later store can publish again through
+ * another pointer.
+ *
+ * Always use it with a store-release: no order is guaranteed without one. A
+ * store between the two is ordered before the store-release, but not before the
+ * later stores.
+ */
+#ifndef smp_wmb__before_release
+#ifdef CONFIG_SMP
+#define smp_wmb__before_release()	do { kcsan_wmb(); __smp_wmb__before_release(); } while (0)
+#else
+#define smp_wmb__before_release()	do { } while (0)
+#endif
+#endif
 
 /**
  * smp_acquire__after_ctrl_dep() - Provide ACQUIRE ordering after a control dependency

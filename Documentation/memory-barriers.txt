@@ -1884,6 +1884,30 @@ There are some more advanced barrier functions:
      compiler barrier in a UP compilation.
 
 
+ (*) smp_wmb__before_release();
+
+     This is for use just before a store-release, such as smp_store_release().
+     A store-release orders the earlier accesses before itself, but it does not
+     order them before the stores which come later.  With this barrier, the
+     earlier stores are also ordered before all the stores which come after the
+     store-release.
+
+     As an example, consider a piece of code that publishes an object, then
+     publishes it again through another pointer:
+
+	obj->value = 42;
+	smp_wmb__before_release();
+	smp_store_release(&a->next, obj);
+	WRITE_ONCE(b->next, obj);
+
+     A CPU which finds the object through b->next, and follows this pointer,
+     sees obj->value == 42.  Without the barrier, it may not.
+
+     This is an empty macro on the architectures whose store-release already
+     gives this order.  Always use it with a store-release: no order is
+     guaranteed without one.
+
+
  (*) smp_mb__before_atomic();
  (*) smp_mb__after_atomic();
 

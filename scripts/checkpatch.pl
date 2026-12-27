@@ -6771,6 +6771,7 @@ sub process {
 		my $barrier_stems = qr{
 			mb__before_atomic|
 			mb__after_atomic|
+			wmb__before_release|
 			store_release|
 			load_acquire|
 			store_mb|

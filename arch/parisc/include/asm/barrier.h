@@ -30,6 +30,12 @@
 #define __smp_rmb()	mb()
 #define __smp_wmb()	mb()
 
+/*
+ * An ordered store does not order the weakly ordered stores which come after
+ * it (PA-RISC 2.0 Architecture, appendix G, "Ordering Requirements").
+ */
+#define __smp_wmb__before_release()	__smp_wmb()
+
 #define __smp_store_release(p, v)					\
 do {									\
 	typeof(p) __p = (p);						\

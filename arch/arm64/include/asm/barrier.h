@@ -166,6 +166,9 @@ static __always_inline unsigned long __ternary_nospec_eq(unsigned long x,
 #define __smp_rmb()	dmb(ishld)
 #define __smp_wmb()	dmb(ishst)
 
+/* STLR does not order the stores which come after it. */
+#define __smp_wmb__before_release()	__smp_wmb()
+
 #define __smp_store_release(p, v)					\
 do {									\
 	typeof(p) __p = (p);						\
