@@ -508,3 +508,27 @@ unsigned long approximate_util_avg(unsigned long util, u64 delta)
 
 	return sa.util_avg;
 }
+
+/*
+ * Approximate the required amount of runtime in us required to reach @util.
+ */
+u64 approximate_runtime(unsigned long util)
+{
+	struct sched_avg sa = {};
+	const u64 period = 1024; /* ~1ms */
+	u64 runtime = 0;
+
+	if (unlikely(!util))
+		return runtime;
+
+	if (unlikely(WARN_ON_ONCE(util > SCHED_CAPACITY_SCALE)))
+		util = SCHED_CAPACITY_SCALE;
+
+	while (sa.util_avg < util) {
+		accumulate_sum(period, &sa, 1, 0, 1);
+		___update_load_avg(&sa, 0);
+		runtime++;
+	}
+
+	return runtime * period;
+}
