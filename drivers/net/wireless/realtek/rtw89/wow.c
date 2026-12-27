@@ -1475,8 +1475,10 @@ static void rtw89_fw_release_pno_pkt_list(struct rtw89_dev *rtwdev,
 			continue;
 
 		wildcard_pkt_id = scan_info->wildcard_pkt_id[idx];
-		if (wildcard_pkt_id != RTW89_SCANOFLD_PKT_NONE)
+		if (wildcard_pkt_id != RTW89_SCANOFLD_PKT_NONE) {
 			rtw89_fw_h2c_del_pkt_offload(rtwdev, wildcard_pkt_id);
+			scan_info->wildcard_pkt_id[idx] = RTW89_SCANOFLD_PKT_NONE;
+		}
 	}
 
 	list_for_each_entry_safe(info, tmp, pkt_list, list) {
@@ -1500,16 +1502,20 @@ static int rtw89_pno_scan_update_probe_req(struct rtw89_dev *rtwdev,
 
 	ret = rtw89_hw_scan_append_wildcard_probe_req(rtwdev, rtwvif_link,
 						      rtwvif_link->mac_addr, true);
-	if (ret)
+	if (ret) {
+		rtw89_fw_release_pno_pkt_list(rtwdev, rtwvif_link);
 		return ret;
+	}
 
 	for (i = 0; i < num; i++) {
 		skb = ieee80211_probereq_get(rtwdev->hw, rtwvif_link->mac_addr,
 					     nd_config->match_sets[i].ssid.ssid,
 					     nd_config->match_sets[i].ssid.ssid_len,
 					     nd_config->ie_len + sizeof(basic_rate_ie));
-		if (!skb)
+		if (!skb) {
+			rtw89_fw_release_pno_pkt_list(rtwdev, rtwvif_link);
 			return -ENOMEM;
+		}
 
 		skb_put_data(skb, basic_rate_ie, sizeof(basic_rate_ie));
 		skb_put_data(skb, nd_config->ie, nd_config->ie_len);
@@ -1559,6 +1565,7 @@ static int rtw89_pno_scan_offload(struct rtw89_dev *rtwdev, bool enable)
 		ret = mac->add_chan_list_pno(rtwdev, rtwvif_link);
 		if (ret) {
 			rtw89_err(rtwdev, "Update channel list failed\n");
+			rtw89_fw_release_pno_pkt_list(rtwdev, rtwvif_link);
 			return ret;
 		}
 	}
