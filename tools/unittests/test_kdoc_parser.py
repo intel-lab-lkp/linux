@@ -102,11 +102,6 @@ class MockKdocConfig(KdocConfig):
         self.handler = MockLogging()
         self.log.addHandler(self.handler)
 
-    def warning(self, msg):
-        """Ancillary routine to output a warning and increment error count."""
-
-        self.log.warning(msg)
-
 #
 # Helper class to generate KdocItem and validate its contents
 #
@@ -658,6 +653,22 @@ class TestUnusedWarnings(GenerateKdocItem):
         self.assertEqual(entries, [])
         self.assertEqual(len(emitted), 1)
         self.assertIn("expecting prototype for to_user_ptr()", emitted[0])
+
+class TestKdocConfig(unittest.TestCase):
+    """
+    Test the KdocConfig class.
+    """
+
+    def setUp(self):
+        self.config = MockKdocConfig()
+
+    def test_warning(self):
+        """
+        Test that the warning method outputs a warning.
+        """
+        self.config.warning("test warning")
+        self.assertEqual(len(self.config.handler.messages), 1)
+        self.assertEqual(self.config.handler.messages[0], "test warning")
 
 #
 # Class and logic to create dynamic tests from YAML

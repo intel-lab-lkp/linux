@@ -107,7 +107,11 @@ class KdocConfig():
         else:
             self.log = logging.getLogger(__file__)
 
-        self.warning = self.log.warning
+    def warning(self, msg):
+        """Ancillary routine to output a warning."""
+
+        self.log.warning(msg)
+
 
 class KernelFiles():
     """
