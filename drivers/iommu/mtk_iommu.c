@@ -990,8 +990,9 @@ static struct iommu_group *mtk_iommu_device_group(struct device *dev)
 	group = data->m4u_group[groupid];
 	if (!group) {
 		group = iommu_group_alloc();
+		/* m4u_group keeps a reference of its own: the devices may go and come back */
 		if (!IS_ERR(group))
-			data->m4u_group[groupid] = group;
+			data->m4u_group[groupid] = iommu_group_ref_get(group);
 	} else {
 		iommu_group_ref_get(group);
 	}
@@ -1469,6 +1470,9 @@ static void mtk_iommu_remove(struct platform_device *pdev)
 
 	iommu_device_sysfs_remove(&data->iommu);
 	iommu_device_unregister(&data->iommu);
+
+	for (i = 0; i < MTK_IOMMU_GROUP_MAX; i++)
+		iommu_group_put(data->m4u_group[i]);
 
 	list_del(&data->list);
 
