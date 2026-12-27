@@ -3172,6 +3172,12 @@ static void rdma_nl_notify_err_msg(struct ib_device *device, u32 port_num,
 		break;
 	case RDMA_NETDEV_ATTACH_EVENT:
 		netdev = ib_device_get_netdev(device, port_num);
+		if (!netdev) {
+			dev_warn_ratelimited(&device->dev,
+					     "Failed to send RDMA monitor netdev attach event: port %d\n",
+					     port_num);
+			break;
+		}
 		dev_warn_ratelimited(&device->dev,
 				     "Failed to send RDMA monitor netdev attach event: port %d netdev %d\n",
 				     port_num, netdev->ifindex);
@@ -3189,6 +3195,12 @@ static void rdma_nl_notify_err_msg(struct ib_device *device, u32 port_num,
 
 	case RDMA_NETDEV_RENAME_EVENT:
 		netdev = ib_device_get_netdev(device, port_num);
+		if (!netdev) {
+			dev_warn_ratelimited(&device->dev,
+					     "Failed to send RDMA monitor netdev rename event: port %d\n",
+					     port_num);
+			break;
+		}
 		dev_warn_ratelimited(&device->dev,
 				     "Failed to send RDMA monitor netdev rename event: port %d netdev %d\n",
 				     port_num, netdev->ifindex);
