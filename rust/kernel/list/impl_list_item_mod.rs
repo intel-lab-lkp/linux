@@ -254,7 +254,7 @@ macro_rules! impl_list_item {
         })*
     ) => {$(
         $crate::list::impl_has_list_links_self_ptr! {
-            impl$({$($generics)*})? HasSelfPtr<$self> for $self { self$(.$field)* }
+            impl$({$($generics)*})? HasSelfPtr<$self, $num> for $self { self$(.$field)* }
         }
 
         // SAFETY: See GUARANTEES comment on each method.
