@@ -3525,8 +3525,25 @@ static int ext4_setent(handle_t *handle, struct ext4_renament *ent,
 	return retval;
 }
 
+static int ext4_relookup_entry(struct ext4_renament *ent,
+			       struct ext4_filename *fname)
+{
+	struct buffer_head *bh;
+
+	bh = __ext4_find_entry(ent->dir, fname, &ent->de, &ent->inlined);
+	if (IS_ERR(bh))
+		return PTR_ERR(bh);
+	if (!bh)
+		return -ENOENT;
+
+	brelse(ent->bh);
+	ent->bh = bh;
+	return 0;
+}
+
 static void ext4_resetent(handle_t *handle, struct ext4_renament *ent,
-			  unsigned ino, unsigned file_type)
+			  unsigned int ino, unsigned int file_type,
+			  struct ext4_filename *fname)
 {
 	struct ext4_renament old = *ent;
 	int retval = 0;
@@ -3536,8 +3553,11 @@ static void ext4_resetent(handle_t *handle, struct ext4_renament *ent,
 	 * so the old->de may no longer valid and need to find it again
 	 * before reset old inode info.
 	 */
-	old.bh = ext4_find_entry(old.dir, &old.dentry->d_name, &old.de,
-				 &old.inlined);
+	if (fname)
+		old.bh = __ext4_find_entry(old.dir, fname, &old.de, &old.inlined);
+	else
+		old.bh = ext4_find_entry(old.dir, &old.dentry->d_name, &old.de,
+					 &old.inlined);
 	if (IS_ERR(old.bh))
 		retval = PTR_ERR(old.bh);
 	if (!old.bh)
@@ -3674,6 +3694,9 @@ static int ext4_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 	struct inode *whiteout = NULL;
 	int credits;
 	u8 old_file_type;
+	struct ext4_filename old_fname, new_fname;
+	bool old_fname_prepared = false;
+	bool new_fname_prepared = false;
 
 	if (new.inode && new.inode->i_nlink == 0) {
 		EXT4_ERROR_INODE(new.inode,
@@ -3730,6 +3753,23 @@ static int ext4_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 		if (!new.inode) {
 			brelse(new.bh);
 			new.bh = NULL;
+		}
+	}
+	if (old.inlined && ((flags & RENAME_WHITEOUT) ||
+			    old.dir == new.dir)) {
+		retval = ext4_fname_setup_filename(old.dir,
+						   &old.dentry->d_name, 1,
+						   &old_fname);
+		if (retval)
+			goto release_bh;
+		old_fname_prepared = true;
+		if ((flags & RENAME_WHITEOUT) && old.dir == new.dir && new.bh) {
+			retval = ext4_fname_setup_filename(new.dir,
+							   &new.dentry->d_name, 1,
+							   &new_fname);
+			if (retval)
+				goto release_bh;
+			new_fname_prepared = true;
 		}
 	}
 	if (new.inode && !test_opt(new.dir->i_sb, NO_AUTO_DA_ALLOC))
@@ -3793,6 +3833,11 @@ static int ext4_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 			goto end_rename;
 
 	}
+	if (new_fname_prepared) {
+		retval = ext4_relookup_entry(&new, &new_fname);
+		if (retval)
+			goto end_rename;
+	}
 	if (!new.bh) {
 		retval = ext4_add_entry(handle, new.dentry, old.inode);
 		if (retval)
@@ -3802,6 +3847,13 @@ static int ext4_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 				     old.inode->i_ino, old_file_type);
 		if (retval)
 			goto end_rename;
+	}
+	if (old_fname_prepared && !(flags & RENAME_WHITEOUT)) {
+		retval = ext4_relookup_entry(&old, &old_fname);
+		if (retval)
+			goto end_rename;
+		/* The source entry now points at the current directory data. */
+		force_reread = 0;
 	}
 	if (force_reread)
 		force_reread = !ext4_test_inode_flag(new.dir,
@@ -3888,8 +3940,9 @@ static int ext4_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 end_rename:
 	if (whiteout) {
 		if (retval) {
-			ext4_resetent(handle, &old,
-				      old.inode->i_ino, old_file_type);
+			ext4_resetent(handle, &old, old.inode->i_ino,
+				      old_file_type,
+				      old_fname_prepared ? &old_fname : NULL);
 			drop_nlink(whiteout);
 			ext4_mark_inode_dirty(handle, whiteout);
 			ext4_orphan_add(handle, whiteout);
@@ -3901,6 +3954,10 @@ end_rename:
 		ext4_journal_stop(handle);
 	}
 release_bh:
+	if (old_fname_prepared)
+		ext4_fname_free_filename(&old_fname);
+	if (new_fname_prepared)
+		ext4_fname_free_filename(&new_fname);
 	brelse(old.dir_bh);
 	brelse(old.bh);
 	brelse(new.bh);
@@ -3924,6 +3981,9 @@ static int ext4_cross_rename(struct inode *old_dir, struct dentry *old_dentry,
 	};
 	u8 new_file_type;
 	int retval;
+	struct ext4_filename old_fname;
+	unsigned int old_extra_isize;
+	bool old_fname_prepared = false;
 
 	if ((ext4_test_inode_flag(new_dir, EXT4_INODE_PROJINHERIT) &&
 	     !projid_eq(EXT4_I(new_dir)->i_projid,
@@ -3966,6 +4026,17 @@ static int ext4_cross_rename(struct inode *old_dir, struct dentry *old_dentry,
 	if (!new.bh || le32_to_cpu(new.de->inode) != new.inode->i_ino)
 		goto end_rename;
 
+	if (old.dir == new.dir && old.inlined &&
+	    EXT4_I(old.dir)->i_extra_isize <
+			EXT4_SB(old.dir->i_sb)->s_want_extra_isize) {
+		retval = ext4_fname_setup_filename(old.dir,
+						   &old.dentry->d_name, 1,
+						   &old_fname);
+		if (retval)
+			goto end_rename;
+		old_fname_prepared = true;
+	}
+
 	handle = ext4_journal_start(old.dir, EXT4_HT_DIR,
 		(2 * EXT4_DATA_TRANS_BLOCKS(old.dir->i_sb) +
 		 2 * EXT4_INDEX_EXTRA_TRANS_BLOCKS + 2));
@@ -4003,9 +4074,17 @@ static int ext4_cross_rename(struct inode *old_dir, struct dentry *old_dentry,
 	}
 
 	new_file_type = new.de->file_type;
+	if (old_fname_prepared)
+		old_extra_isize = EXT4_I(old.dir)->i_extra_isize;
 	retval = ext4_setent(handle, &new, old.inode->i_ino, old.de->file_type);
 	if (retval)
 		goto end_rename;
+	if (old_fname_prepared &&
+	    EXT4_I(old.dir)->i_extra_isize != old_extra_isize) {
+		retval = ext4_relookup_entry(&old, &old_fname);
+		if (retval)
+			goto end_rename;
+	}
 
 	retval = ext4_setent(handle, &old, new.inode->i_ino, new_file_type);
 	if (retval)
@@ -4046,6 +4125,8 @@ end_rename:
 	brelse(new.bh);
 	if (handle)
 		ext4_journal_stop(handle);
+	if (old_fname_prepared)
+		ext4_fname_free_filename(&old_fname);
 	return retval;
 }
 
