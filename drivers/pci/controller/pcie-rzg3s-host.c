@@ -130,13 +130,16 @@
 #define RZG3S_PCI_RESET_RST_GP_B		BIT(1)
 #define RZG3S_PCI_RESET_RST_B			BIT(0)
 
-#define RZG3S_PCI_MSIRE(id)			(0x600 + (id) * 0x10)
+#define RZG3S_PCI_MSIRE(group)			(0x600 + (group) * 0x10)
 #define RZG3S_PCI_MSIRE_ENA			BIT(0)
 
-#define RZG3S_PCI_MSIRM(id)			(0x608 + (id) * 0x10)
+#define RZG3S_PCI_MSIRMD(group)			(0x604 + (group) * 0x10)
+#define RZG3S_PCI_MSIRMD_DATA			GENMASK(31, 5)
+
+#define RZG3S_PCI_MSIRM(group)			(0x608 + (group) * 0x10)
 
 /* Register is R/W1C, it doesn't require locking. */
-#define RZG3S_PCI_MSIRS(id)			(0x60c + (id) * 0x10)
+#define RZG3S_PCI_MSIRS(group)			(0x60c + (group) * 0x10)
 
 #define RZG3S_PCI_AWBASEL(id)			(0x1000 + (id) * 0x20)
 #define RZG3S_PCI_AWBASEL_WIN_ENA		BIT(0)
@@ -181,10 +184,13 @@
 /* Maximum number of windows */
 #define RZG3S_MAX_WINDOWS			8
 
-/* Number of MSI interrupts per register */
-#define RZG3S_PCI_MSI_INT_PER_REG		32
-/* The number of MSI interrupts */
-#define RZG3S_PCI_MSI_INT_NR			RZG3S_PCI_MSI_INT_PER_REG
+/* Number of MSI interrupts per MSI receive register group */
+#define RZG3S_PCI_MSI_INT_PER_GROUP		32
+/* Maximum number of MSI receive register groups */
+#define RZG3S_PCI_MSI_MAX_GROUPS		16
+/* Maximum number of MSI interrupts */
+#define RZG3S_PCI_MSI_INT_MAX			(RZG3S_PCI_MSI_MAX_GROUPS * \
+						 RZG3S_PCI_MSI_INT_PER_GROUP)
 
 /* Timeouts experimentally determined */
 #define RZG3S_REQ_ISSUE_TIMEOUT_US		2500
@@ -257,6 +263,7 @@ struct rzg3s_pcie_leqctl {
  * struct rzg3s_pcie_msi - RZ/G3S PCIe MSI data structure
  * @domain: IRQ domain
  * @map: bitmap with the allocated MSIs
+ * @groups: bitmap of MSI receive register groups with allocated MSIs
  * @dma_addr: address of the allocated MSI window
  * @window_base: base address of the MSI window
  * @pages: allocated pages for MSI window mapping
@@ -265,7 +272,8 @@ struct rzg3s_pcie_leqctl {
  */
 struct rzg3s_pcie_msi {
 	struct irq_domain *domain;
-	DECLARE_BITMAP(map, RZG3S_PCI_MSI_INT_NR);
+	unsigned long *map;
+	unsigned long groups;
 	dma_addr_t dma_addr;
 	dma_addr_t window_base;
 	unsigned long pages;
@@ -305,6 +313,7 @@ struct rzg3s_pcie_host;
  * @num_cfg_resets: number of configuration resets
  * @num_pcie_controllers: number of PCIe controllers
  * @num_leqctl_entries: number of LEQCTL entries
+ * @num_groups: number of MSI receive register groups
  * @autonomous_eq: Flag indicating if autonomous equalization should be enabled
  */
 struct rzg3s_pcie_soc_data {
@@ -322,6 +331,7 @@ struct rzg3s_pcie_soc_data {
 	u8 num_cfg_resets;
 	u8 num_pcie_controllers;
 	u8 num_leqctl_entries;
+	u8 num_groups;
 	bool autonomous_eq;
 };
 
@@ -388,6 +398,11 @@ struct rzg3s_pcie_host {
 #define RZV2H_PCIE_MAX_LANES		4
 static DEFINE_SPINLOCK(rzv2h_lane_lock);
 static u8 rzv2h_num_total_lanes;
+
+static unsigned int rzg3s_pcie_get_num_msi(struct rzg3s_pcie_host *host)
+{
+	return host->data->num_groups * RZG3S_PCI_MSI_INT_PER_GROUP;
+}
 
 static int rzg3s_sysc_config_func(struct rzg3s_sysc *sysc,
 				  enum rzg3s_sysc_func_id fid, u32 val)
@@ -608,11 +623,11 @@ static void rzg3s_pcie_intx_irq_handler(struct irq_desc *desc)
 
 static irqreturn_t rzg3s_pcie_msi_irq(int irq, void *data)
 {
-	u8 regs = RZG3S_PCI_MSI_INT_NR / RZG3S_PCI_MSI_INT_PER_REG;
-	DECLARE_BITMAP(bitmap, RZG3S_PCI_MSI_INT_NR) = {0};
+	DECLARE_BITMAP(bitmap, RZG3S_PCI_MSI_INT_MAX) = {0};
 	struct rzg3s_pcie_host *host = data;
 	struct rzg3s_pcie_msi *msi = &host->msi;
-	unsigned long bit;
+	unsigned long groups, group, bit;
+	unsigned int num_msi;
 	u32 status;
 
 	status = readl_relaxed(host->axi + RZG3S_PCI_PINTRCVIS);
@@ -625,23 +640,30 @@ static irqreturn_t rzg3s_pcie_msi_irq(int irq, void *data)
 	writel_relaxed(RZG3S_PCI_MSGRCVIS_MRI,
 		       host->axi + RZG3S_PCI_MSGRCVIS);
 
-	for (u8 reg_id = 0; reg_id < regs; reg_id++) {
-		status = readl_relaxed(host->axi + RZG3S_PCI_MSIRS(reg_id));
-		bitmap_write(bitmap, status, reg_id * RZG3S_PCI_MSI_INT_PER_REG,
-			     RZG3S_PCI_MSI_INT_PER_REG);
+	/*
+	 * All groups share INTMSI_RC and there is no summary register. Only
+	 * read the groups that have MSIs allocated, every MMIO read is a round
+	 * trip to the controller and this runs once per MSI.
+	 */
+	groups = READ_ONCE(msi->groups);
+	for_each_set_bit(group, &groups, host->data->num_groups) {
+		status = readl_relaxed(host->axi + RZG3S_PCI_MSIRS(group));
+		bitmap_write(bitmap, status, group * RZG3S_PCI_MSI_INT_PER_GROUP,
+			     RZG3S_PCI_MSI_INT_PER_GROUP);
 	}
 
-	for_each_set_bit(bit, bitmap, RZG3S_PCI_MSI_INT_NR) {
+	num_msi = rzg3s_pcie_get_num_msi(host);
+	for_each_set_bit(bit, bitmap, num_msi) {
 		int ret;
 
 		ret = generic_handle_domain_irq(msi->domain, bit);
 		if (ret) {
-			u8 reg_bit = bit % RZG3S_PCI_MSI_INT_PER_REG;
-			u8 reg_id = bit / RZG3S_PCI_MSI_INT_PER_REG;
+			u8 reg_bit = bit % RZG3S_PCI_MSI_INT_PER_GROUP;
 
+			group = bit / RZG3S_PCI_MSI_INT_PER_GROUP;
 			/* Unknown MSI, just clear it */
 			writel_relaxed(BIT(reg_bit),
-				       host->axi + RZG3S_PCI_MSIRS(reg_id));
+				       host->axi + RZG3S_PCI_MSIRS(group));
 		}
 	}
 
@@ -652,22 +674,22 @@ static void rzg3s_pcie_msi_irq_ack(struct irq_data *d)
 {
 	struct rzg3s_pcie_msi *msi = irq_data_get_irq_chip_data(d);
 	struct rzg3s_pcie_host *host = rzg3s_msi_to_host(msi);
-	u8 reg_bit = d->hwirq % RZG3S_PCI_MSI_INT_PER_REG;
-	u8 reg_id = d->hwirq / RZG3S_PCI_MSI_INT_PER_REG;
+	u8 reg_bit = d->hwirq % RZG3S_PCI_MSI_INT_PER_GROUP;
+	u8 group = d->hwirq / RZG3S_PCI_MSI_INT_PER_GROUP;
 
-	writel_relaxed(BIT(reg_bit), host->axi + RZG3S_PCI_MSIRS(reg_id));
+	writel_relaxed(BIT(reg_bit), host->axi + RZG3S_PCI_MSIRS(group));
 }
 
 static void rzg3s_pcie_msi_irq_mask(struct irq_data *d)
 {
 	struct rzg3s_pcie_msi *msi = irq_data_get_irq_chip_data(d);
 	struct rzg3s_pcie_host *host = rzg3s_msi_to_host(msi);
-	u8 reg_bit = d->hwirq % RZG3S_PCI_MSI_INT_PER_REG;
-	u8 reg_id = d->hwirq / RZG3S_PCI_MSI_INT_PER_REG;
+	u8 reg_bit = d->hwirq % RZG3S_PCI_MSI_INT_PER_GROUP;
+	u8 group = d->hwirq / RZG3S_PCI_MSI_INT_PER_GROUP;
 
 	guard(raw_spinlock_irqsave)(&host->hw_lock);
 
-	rzg3s_pcie_update_bits(host->axi, RZG3S_PCI_MSIRM(reg_id), BIT(reg_bit),
+	rzg3s_pcie_update_bits(host->axi, RZG3S_PCI_MSIRM(group), BIT(reg_bit),
 			       BIT(reg_bit));
 }
 
@@ -675,12 +697,12 @@ static void rzg3s_pcie_msi_irq_unmask(struct irq_data *d)
 {
 	struct rzg3s_pcie_msi *msi = irq_data_get_irq_chip_data(d);
 	struct rzg3s_pcie_host *host = rzg3s_msi_to_host(msi);
-	u8 reg_bit = d->hwirq % RZG3S_PCI_MSI_INT_PER_REG;
-	u8 reg_id = d->hwirq / RZG3S_PCI_MSI_INT_PER_REG;
+	u8 reg_bit = d->hwirq % RZG3S_PCI_MSI_INT_PER_GROUP;
+	u8 group = d->hwirq / RZG3S_PCI_MSI_INT_PER_GROUP;
 
 	guard(raw_spinlock_irqsave)(&host->hw_lock);
 
-	rzg3s_pcie_update_bits(host->axi, RZG3S_PCI_MSIRM(reg_id), BIT(reg_bit),
+	rzg3s_pcie_update_bits(host->axi, RZG3S_PCI_MSIRM(group), BIT(reg_bit),
 			       0);
 }
 
@@ -712,16 +734,48 @@ static struct irq_chip rzg3s_pcie_msi_bottom_chip = {
 	.irq_compose_msi_msg	= rzg3s_pcie_irq_compose_msi_msg,
 };
 
+/* Must be called with msi->map_lock held */
+static void rzg3s_pcie_msi_update_groups(struct rzg3s_pcie_msi *msi)
+{
+	struct rzg3s_pcie_host *host = rzg3s_msi_to_host(msi);
+	unsigned long groups = 0;
+
+	for (unsigned int group = 0; group < host->data->num_groups; group++) {
+		if (bitmap_read(msi->map, group * RZG3S_PCI_MSI_INT_PER_GROUP,
+				RZG3S_PCI_MSI_INT_PER_GROUP))
+			__set_bit(group, &groups);
+	}
+
+	WRITE_ONCE(msi->groups, groups);
+}
+
+static void rzg3s_pcie_msi_clear_status(struct rzg3s_pcie_host *host,
+					irq_hw_number_t hwirq,
+					unsigned int order)
+{
+	unsigned int reg_bit = hwirq % RZG3S_PCI_MSI_INT_PER_GROUP;
+	unsigned int group = hwirq / RZG3S_PCI_MSI_INT_PER_GROUP;
+
+	writel_relaxed(GENMASK(reg_bit + BIT(order) - 1, reg_bit),
+		       host->axi + RZG3S_PCI_MSIRS(group));
+}
+
 static int rzg3s_pcie_msi_domain_alloc(struct irq_domain *domain,
 				       unsigned int virq, unsigned int nr_irqs,
 				       void *args)
 {
 	struct rzg3s_pcie_msi *msi = domain->host_data;
+	struct rzg3s_pcie_host *host = rzg3s_msi_to_host(msi);
+	unsigned int order = order_base_2(nr_irqs);
 	int hwirq;
 
 	scoped_guard(mutex, &msi->map_lock) {
-		hwirq = bitmap_find_free_region(msi->map, RZG3S_PCI_MSI_INT_NR,
-						order_base_2(nr_irqs));
+		hwirq = bitmap_find_free_region(msi->map, rzg3s_pcie_get_num_msi(host),
+						order);
+		if (hwirq >= 0) {
+			rzg3s_pcie_msi_clear_status(host, hwirq, order);
+			rzg3s_pcie_msi_update_groups(msi);
+		}
 	}
 
 	if (hwirq < 0)
@@ -742,10 +796,19 @@ static void rzg3s_pcie_msi_domain_free(struct irq_domain *domain,
 {
 	struct irq_data *d = irq_domain_get_irq_data(domain, virq);
 	struct rzg3s_pcie_msi *msi = domain->host_data;
+	struct rzg3s_pcie_host *host = rzg3s_msi_to_host(msi);
+	unsigned int order = order_base_2(nr_irqs);
 
 	guard(mutex)(&msi->map_lock);
 
-	bitmap_release_region(msi->map, d->hwirq, order_base_2(nr_irqs));
+	/*
+	 * The MSI handler skips empty groups. Clear stale status (W1C) for
+	 * the entire reserved region before releasing it, including any
+	 * padding from rounding nr_irqs up to a power of two.
+	 */
+	rzg3s_pcie_msi_clear_status(host, d->hwirq, order);
+	bitmap_release_region(msi->map, d->hwirq, order);
+	rzg3s_pcie_msi_update_groups(msi);
 }
 
 static const struct irq_domain_ops rzg3s_pcie_msi_domain_ops = {
@@ -777,7 +840,7 @@ static int rzg3s_pcie_msi_allocate_domains(struct rzg3s_pcie_msi *msi)
 	struct irq_domain_info info = {
 		.fwnode		= dev_fwnode(dev),
 		.ops		= &rzg3s_pcie_msi_domain_ops,
-		.size		= RZG3S_PCI_MSI_INT_NR,
+		.size		= rzg3s_pcie_get_num_msi(host),
 		.host_data	= msi,
 	};
 
@@ -792,15 +855,13 @@ static int rzg3s_pcie_msi_allocate_domains(struct rzg3s_pcie_msi *msi)
 
 static int rzg3s_pcie_msi_hw_setup(struct rzg3s_pcie_host *host)
 {
-	u8 regs = RZG3S_PCI_MSI_INT_NR / RZG3S_PCI_MSI_INT_PER_REG;
 	struct rzg3s_pcie_msi *msi = &host->msi;
 
 	/*
-	 * Set MSI window size. HW will set the window to
-	 * RZG3S_PCI_MSI_INT_NR * 4 bytes.
+	 * Set MSI window size. HW will set the window to num_msi * 4 bytes.
 	 */
 	writel_relaxed(FIELD_PREP(RZG3S_PCI_MSIRCVWMSKL_MASK,
-				  RZG3S_PCI_MSI_INT_NR - 1),
+				  rzg3s_pcie_get_num_msi(host) - 1),
 		       host->axi + RZG3S_PCI_MSIRCVWMSKL);
 
 	/* Set MSI window address and enable MSI window */
@@ -811,10 +872,17 @@ static int rzg3s_pcie_msi_hw_setup(struct rzg3s_pcie_host *host)
 		       RZG3S_PCI_MSIRCVWADRL_MSG_DATA_ENA,
 		       host->axi + RZG3S_PCI_MSIRCVWADRL);
 
-	/* Set MSI receive enable */
-	for (u8 reg_id = 0; reg_id < regs; reg_id++) {
+	/*
+	 * With Message Data Enable set, an MSI is recorded in register group
+	 * n when Message Data[31:5] matches the group's message data, at the
+	 * status bit selected by Message Data[4:0]. The MSI data is the hwirq,
+	 * so give group n the message data n * 32 and enable it.
+	 */
+	for (u8 group = 0; group < host->data->num_groups; group++) {
+		writel_relaxed(FIELD_PREP(RZG3S_PCI_MSIRMD_DATA, group),
+			       host->axi + RZG3S_PCI_MSIRMD(group));
 		writel_relaxed(RZG3S_PCI_MSIRE_ENA,
-			       host->axi + RZG3S_PCI_MSIRE(reg_id));
+			       host->axi + RZG3S_PCI_MSIRE(group));
 	}
 
 	/* Enable message receive interrupts */
@@ -831,7 +899,7 @@ static int rzg3s_pcie_msi_hw_setup(struct rzg3s_pcie_host *host)
 
 static int rzg3s_pcie_msi_setup(struct rzg3s_pcie_host *host)
 {
-	size_t size = RZG3S_PCI_MSI_INT_NR * sizeof(u32);
+	size_t size = rzg3s_pcie_get_num_msi(host) * sizeof(u32);
 	struct rzg3s_pcie_msi *msi = &host->msi;
 	struct device *dev = host->dev;
 	int id, ret;
@@ -900,8 +968,6 @@ free_pages:
 
 static void rzg3s_pcie_msi_hw_teardown(struct rzg3s_pcie_host *host)
 {
-	u8 regs = RZG3S_PCI_MSI_INT_NR / RZG3S_PCI_MSI_INT_PER_REG;
-
 	/* Disable MSI */
 	rzg3s_pcie_update_bits(host->axi, RZG3S_PCI_PINTRCVIE,
 			       RZG3S_PCI_PINTRCVIE_MSI, 0);
@@ -911,8 +977,8 @@ static void rzg3s_pcie_msi_hw_teardown(struct rzg3s_pcie_host *host)
 			       RZG3S_PCI_MSGRCVIE_MSG_RCV, 0);
 
 	/* Disable MSI receive enable */
-	for (u8 reg_id = 0; reg_id < regs; reg_id++)
-		writel_relaxed(0, host->axi + RZG3S_PCI_MSIRE(reg_id));
+	for (u8 group = 0; group < host->data->num_groups; group++)
+		writel_relaxed(0, host->axi + RZG3S_PCI_MSIRE(group));
 
 	/* Disable MSI window */
 	writel_relaxed(0, host->axi + RZG3S_PCI_MSIRCVWADRL);
@@ -920,7 +986,7 @@ static void rzg3s_pcie_msi_hw_teardown(struct rzg3s_pcie_host *host)
 
 static void rzg3s_pcie_teardown_msi(struct rzg3s_pcie_host *host)
 {
-	size_t size = RZG3S_PCI_MSI_INT_NR * sizeof(u32);
+	size_t size = rzg3s_pcie_get_num_msi(host) * sizeof(u32);
 	struct rzg3s_pcie_msi *msi = &host->msi;
 
 	rzg3s_pcie_msi_hw_teardown(host);
@@ -944,6 +1010,10 @@ static int rzg3s_pcie_init_msi(struct rzg3s_pcie_host *host)
 	ret = devm_mutex_init(dev, &msi->map_lock);
 	if (ret)
 		return ret;
+
+	msi->map = devm_bitmap_zalloc(dev, rzg3s_pcie_get_num_msi(host), GFP_KERNEL);
+	if (!msi->map)
+		return -ENOMEM;
 
 	msi->irq = platform_get_irq_byname(pdev, "msi");
 	if (msi->irq < 0)
@@ -2145,6 +2215,7 @@ static const struct rzg3s_pcie_soc_data rzg3s_soc_data = {
 	.cfg_resets = rzg3s_soc_cfg_resets,
 	.num_cfg_resets = ARRAY_SIZE(rzg3s_soc_cfg_resets),
 	.num_pcie_controllers = 1,
+	.num_groups = 1,
 	.config_post_init = rzg3s_pcie_config_post_init,
 	.config_deinit = rzg3s_pcie_config_deinit,
 	.init_phy = rzg3s_soc_pcie_init_phy,
@@ -2171,6 +2242,7 @@ static const struct rzg3s_pcie_soc_data rzg3e_soc_data = {
 	.power_resets = rzg3e_soc_power_resets,
 	.num_power_resets = ARRAY_SIZE(rzg3e_soc_power_resets),
 	.num_pcie_controllers = 1,
+	.num_groups = RZG3S_PCI_MSI_MAX_GROUPS,
 	.config_pre_init = rzg3e_pcie_config_pre_init,
 	.config_post_init = rzg3e_pcie_config_post_init,
 	.config_deinit = rzg3e_pcie_config_deinit,
@@ -2198,6 +2270,7 @@ static const struct rzg3s_pcie_soc_data rzg3l_soc_data = {
 	.power_resets = rzg3e_soc_power_resets,
 	.num_power_resets = ARRAY_SIZE(rzg3e_soc_power_resets),
 	.num_pcie_controllers = 1,
+	.num_groups = 1,
 	.config_pre_init = rzg3e_pcie_config_pre_init,
 	.config_post_init = rzg3e_pcie_config_post_init,
 	.config_deinit = rzg3e_pcie_config_deinit,
@@ -2222,6 +2295,7 @@ static const struct rzg3s_pcie_soc_data rzv2h_soc_data = {
 	.power_resets = rzg3e_soc_power_resets,
 	.num_power_resets = ARRAY_SIZE(rzg3e_soc_power_resets),
 	.num_pcie_controllers = 2,
+	.num_groups = RZG3S_PCI_MSI_MAX_GROUPS,
 	.config_pre_init = rzg3e_pcie_config_pre_init,
 	.config_post_init = rzg3e_pcie_config_post_init,
 	.config_deinit = rzg3e_pcie_config_deinit,
