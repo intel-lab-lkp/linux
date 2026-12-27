@@ -5371,6 +5371,8 @@ static int ufshcd_validate_link_params(struct ufs_hba *hba)
 	return 0;
 }
 
+#define UFS_LINK_STARTUP_RETRY_DELAY_MS	200
+
 /**
  * ufshcd_link_startup - Initialize unipro link startup
  * @hba: per adapter instance
@@ -5410,13 +5412,20 @@ link_startup:
 		/*
 		 * DME link lost indication is only received when link is up,
 		 * but we can't be sure if the link is up until link startup
-		 * succeeds. So reset the local Uni-Pro and try again.
+		 * succeeds. So reset the device and the local Uni-Pro and try
+		 * again. A device that is still recovering from a link left
+		 * active by the bootloader ignores the reset for a while, so
+		 * spread the retries out.
 		 */
-		if (ret && retries && ufshcd_hba_enable(hba)) {
-			ufshcd_update_evt_hist(hba,
-					       UFS_EVT_LINK_STARTUP_FAIL,
-					       (u32)ret);
-			goto out;
+		if (ret && retries) {
+			msleep(UFS_LINK_STARTUP_RETRY_DELAY_MS);
+			ufshcd_device_reset(hba);
+			if (ufshcd_hba_enable(hba)) {
+				ufshcd_update_evt_hist(hba,
+						       UFS_EVT_LINK_STARTUP_FAIL,
+						       (u32)ret);
+				goto out;
+			}
 		}
 	} while (ret && retries--);
 
