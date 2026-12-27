@@ -49,17 +49,16 @@ then
 else
 	echo No build errors.
 fi
-if grep -q -e "--build-\?only" < ${rundir}/log && ! test -f "${rundir}/remote-log"
-then
-	echo Build-only run, no console logs to check.
-	exit $editorret
-fi
-
-# Find console logs with errors
+# In-place reruns can leave new console logs under an old --buildonly log.
 files=
-for i in ${rundir}/*/console.log
+have_console=
+for i in "$rundir"/*/console.log
 do
-	if test -r $i.diags
+	if test -f "$i"
+	then
+		have_console=1
+	fi
+	if test -r "$i.diags"
 	then
 		files="$files $i.diags $i"
 	fi
@@ -68,6 +67,11 @@ if test -n "$files"
 then
 	$editor $files
 	exit 1
+elif test -z "$have_console" &&
+     grep -q -e "--build-\?only" < "$rundir/log" && ! test -f "$rundir/remote-log"
+then
+	echo Build-only run, no console logs to check.
+	exit $editorret
 else
 	echo No errors in console logs.
 	if test -n "$editorret"
