@@ -5791,6 +5791,8 @@ static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc)
 	int gen;
 	int bin;
 	int first_bin;
+	bool found = false;
+	bool waited = false;
 	struct lruvec *lruvec;
 	struct lru_gen_folio *lrugen;
 	struct mem_cgroup *memcg;
@@ -5828,6 +5830,8 @@ restart:
 			continue;
 		}
 
+		found = true;
+
 		rcu_read_unlock();
 
 		op = shrink_one(lruvec, sc);
@@ -5864,6 +5868,19 @@ restart:
 	bin = get_memcg_bin(bin + 1);
 	if (bin != first_bin)
 		goto restart;
+
+	/*
+	 * No memcg at all? Then lru_gen_rotate_memcg() may be in the middle of
+	 * moving one. Wait for it and look again, instead of reporting that
+	 * there is nothing to reclaim.
+	 */
+	if (!found && !waited) {
+		waited = true;
+		spin_lock_irq(&pgdat->memcg_lru.lock);
+		gen = get_memcg_gen(pgdat->memcg_lru.seq);
+		spin_unlock_irq(&pgdat->memcg_lru.lock);
+		goto restart;
+	}
 }
 
 static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
