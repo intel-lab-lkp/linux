@@ -2171,7 +2171,7 @@ static int tegra_soctherm_probe(struct platform_device *pdev)
 			return err;
 	}
 
-	tegra->thermctl_tzs = devm_kzalloc_objs(&pdev->dev, z, soc->num_ttgs);
+	tegra->thermctl_tzs = devm_kzalloc_objs(&pdev->dev, z, TEGRA124_SOCTHERM_SENSOR_NUM);
 	if (!tegra->thermctl_tzs)
 		return -ENOMEM;
 
