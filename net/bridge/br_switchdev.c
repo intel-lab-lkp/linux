@@ -703,7 +703,7 @@ br_switchdev_mdb_replay(struct net_device *br_dev, struct net_device *dev,
 	struct net_bridge *br;
 	unsigned long action;
 	LIST_HEAD(mdb_list);
-	int err = 0;
+	int err = 0, ret;
 
 	ASSERT_RTNL();
 
@@ -740,10 +740,8 @@ br_switchdev_mdb_replay(struct net_device *br_dev, struct net_device *dev,
 			err = br_switchdev_mdb_queue_one(&mdb_list, dev, action,
 							 SWITCHDEV_OBJ_ID_HOST_MDB,
 							 mp, br_dev);
-			if (err) {
-				spin_unlock_bh(&br->multicast_lock);
-				goto out_free_mdb;
-			}
+			if (err)
+				goto out_unlock;
 		}
 
 		for (pp = &mp->ports; (p = mlock_dereference(*pp, br)) != NULL;
@@ -754,23 +752,30 @@ br_switchdev_mdb_replay(struct net_device *br_dev, struct net_device *dev,
 			err = br_switchdev_mdb_queue_one(&mdb_list, dev, action,
 							 SWITCHDEV_OBJ_ID_PORT_MDB,
 							 mp, dev);
-			if (err) {
-				spin_unlock_bh(&br->multicast_lock);
-				goto out_free_mdb;
-			}
+			if (err)
+				goto out_unlock;
 		}
 	}
 
+out_unlock:
 	spin_unlock_bh(&br->multicast_lock);
 
+	/* A failed addition fails the replay. A deletion cannot be refused and
+	 * is not retried, so deliver as many of them as possible.
+	 */
+	if (err && adding)
+		goto out_free_mdb;
+
 	list_for_each_entry(obj, &mdb_list, list) {
-		err = br_switchdev_mdb_replay_one(nb, dev,
+		ret = br_switchdev_mdb_replay_one(nb, dev,
 						  SWITCHDEV_OBJ_PORT_MDB(obj),
 						  action, ctx, extack);
-		if (err == -EOPNOTSUPP)
-			err = 0;
-		if (err)
-			goto out_free_mdb;
+		if (!ret || ret == -EOPNOTSUPP)
+			continue;
+		if (!err)
+			err = ret;
+		if (adding)
+			break;
 	}
 
 out_free_mdb:
