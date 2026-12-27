@@ -1042,6 +1042,7 @@ static int can327_ldisc_open(struct tty_struct *tty)
 	/* Let 'er rip */
 	err = register_candev(elm->dev);
 	if (err) {
+		tty->disc_data = NULL;
 		free_candev(elm->dev);
 		return err;
 	}
