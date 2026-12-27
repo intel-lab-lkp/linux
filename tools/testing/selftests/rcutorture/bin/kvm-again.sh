@@ -12,8 +12,9 @@
 scriptname=$0
 args="$*"
 
-T="`mktemp -d ${TMPDIR-/tmp}/kvm-again.sh.XXXXXX`"
-trap 'rm -rf $T' 0
+T=$(mktemp -d "${TMPDIR-/tmp}/kvm-again.sh.XXXXXX") || exit 1
+qemu_cmd_tmp=
+trap 'rm -rf "$T"; test -z "$qemu_cmd_tmp" || rm -f "$qemu_cmd_tmp"' 0
 
 if ! test -d tools/testing/selftests/rcutorture/bin
 then
@@ -28,6 +29,9 @@ then
 	echo "Usage: $scriptname /path/to/old/run [ options ]"
 	exit 1
 fi
+# Keep paths valid after changing directories. Copy a directory, even
+# when the caller supplied a symlink such as res/latest.
+oldrun=$(CDPATH= cd -P -- "$oldrun" && pwd -P) || exit 1
 if test -f "$oldrun/torture_suite"
 then
 	torture_suite="`cat $oldrun/torture_suite`"
@@ -86,11 +90,6 @@ do
 		got_datestamp=y
 		ds=$2
 		rundir="$resdir/$ds"
-		if test -e "$rundir"
-		then
-			echo "--datestamp $2: Already exists."
-			usage
-		fi
 		shift
 		;;
 	--dryrun)
@@ -125,13 +124,11 @@ do
 		soft)
 			arg_link="cp -Rs"
 			;;
-		inplace)
-			arg_link="inplace"
-			rundir="$oldrun"
+		inplace|inplace-force)
+			arg_link="$2"
 			;;
-		inplace-force)
-			arg_link="inplace-force"
-			rundir="$oldrun"
+		*)
+			usage
 			;;
 		esac
 		shift
@@ -149,11 +146,6 @@ do
 		fi
 		got_rundir=y
 		rundir=$2
-		if test -e "$rundir"
-		then
-			echo "--rundir $2: Already exists."
-			usage
-		fi
 		shift
 		;;
 	*)
@@ -171,12 +163,35 @@ then
 	arg_link="$default_link"
 fi
 
+case "$arg_link" in
+inplace|inplace-force)
+	if test -n "$got_rundir$got_datestamp"
+	then
+		echo "An in-place rerun cannot specify a new results directory." >&2
+		usage
+	fi
+	inplace=1
+	rundir="$oldrun"
+	;;
+*)	inplace= ;;
+esac
+
 echo ---- Re-run results directory: $rundir
+
+# Both cleanup and command rewriting follow directory symlinks.
+for dir in "$oldrun"/*
+do
+	if test -L "$dir" && test -d "$dir"
+	then
+		echo "$scriptname: Cannot rerun linked directory: $dir" >&2
+		exit 2
+	fi
+done
 
 qemu_binary="$(find "$oldrun" -maxdepth 2 -name 'qemu-cmd' -type f 2>/dev/null | head -1 | xargs -r grep -v '^#' 2>/dev/null | awk 'NF { print $1; exit }')"
 boot_image="`identify_boot_image "$qemu_binary"`"
 
-if test "$oldrun" = "$rundir"
+if test -n "$inplace"
 then
 	# Check for a run having already happened.
 	find "$rundir" -name console.log -print > $T/oldrun-console.log
@@ -258,24 +273,35 @@ do
 	fi
 done < "$T/planned"
 
-if test "$oldrun" != "$rundir"
+if test -z "$inplace"
 then
-	# Copy old run directory tree over and adjust.
-	mkdir -p "`dirname "$rundir"`"
-	if ! $arg_link "$oldrun" "$rundir"
+	# A failed recursive copy would leave a pending run in the source.
+	dest=$(realpath -m -- "$rundir") || exit 1
+	case "$dest" in
+	"$oldrun"/*)
+		echo "$scriptname: Cannot copy a run into itself: $rundir" >&2
+		exit 1
+		;;
+	esac
+	kvm_create_run_dir "$rundir" || exit 1
+	if ! $arg_link "$oldrun/." "$rundir"
 	then
 		echo "Cannot copy from $oldrun to $rundir."
 		usage
 	fi
-	rm -f "$rundir/scenarios" || exit 1
+	rm -f "$rundir/scenarios" "$rundir/re-run" || exit 1
 	cp "$T/scenarios" "$rundir/scenarios" || exit 1
-	rm -f "$rundir"/*/{console.log,console.log.diags,qemu_pid,qemu-pid,qemu-retval,Warnings,kvm-test-1-run.sh.out,kvm-test-1-run-qemu.sh.out} "$rundir"/log
+	rm -f "$rundir"/*/{console.log,console.log.diags,console.log.ftrace,Warnings} \
+		"$rundir"/*/{qemu_pid,qemu-pid,qemu-retval,qemu-affinity,Make.out.diags} \
+		"$rundir"/*/{kvm-test-1-run.sh.out,kvm-test-1-run-qemu.sh.out} \
+		"$rundir"/{log,remote-log,kcsan.sum,STOP.1} || exit 1
 	touch "$rundir/log"
 	echo $scriptname $args | tee -a "$rundir/log"
-	echo $oldrun > "$rundir/re-run"
-	if ! test -d "$rundir/../../bin"
+	printf '%s\n' "$oldrun" > "$rundir/re-run" || exit 1
+	# An old run can be several levels below res/.
+	if test -n "$arg_remote" && ! test -d "$rundir/../../bin"
 	then
-		$arg_link "$oldrun/../../bin" "$rundir/../.."
+		$arg_link "$RCUTORTURE/bin" "$rundir/../.." || exit 1
 	fi
 	if test "`basename "$boot_image"`" != vmlinux
 	then
@@ -283,23 +309,34 @@ then
 	fi
 fi
 
-# Find runs to be done based on their qemu-cmd files.
-for i in $rundir/*/qemu-cmd
+# A copied qemu-cmd may still link to the source run.
+while read -r scenario
 do
-	cp "$i" $T
-	qemu_cmd_dir="`dirname "$i"`"
-	kernel_dir="`echo $qemu_cmd_dir | sed -e 's/\.[0-9]\+$//'`"
-	jitter_dir="`dirname "$kernel_dir"`"
-	kvm-transform.sh "$kernel_dir/`basename $boot_image`" "$qemu_cmd_dir/console.log" "$jitter_dir" "$dur" "$bootargs" < $T/qemu-cmd > $i
+	qemu_cmd_dir="$rundir/$scenario"
+	i="$qemu_cmd_dir/qemu-cmd"
+	kernel_dir=$(printf '%s\n' "$qemu_cmd_dir" | sed -e 's/\.[0-9]\+$//')
+	jitter_dir=$(dirname "$kernel_dir")
+	qemu_cmd_tmp=$(mktemp "$qemu_cmd_dir/.qemu-cmd.XXXXXX") || exit 1
+	kvm-transform.sh "$kernel_dir/$(basename "$boot_image")" \
+		"$qemu_cmd_dir/console.log" "$jitter_dir" "$dur" "$bootargs" \
+		< "$i" > "$qemu_cmd_tmp" || exit $?
 	if test -n "$arg_remote"
 	then
-		echo "# TORTURE_KCONFIG_GDB_ARG=''" >> $i
+		echo "# TORTURE_KCONFIG_GDB_ARG=''" >> "$qemu_cmd_tmp" || exit 1
 	fi
-done
-
-# Extract settings from the last qemu-cmd file transformed above.
-grep '^#' $i | sed -e 's/^# //' > $T/qemu-cmd-settings
-. $T/qemu-cmd-settings
+	# Recheck uses qemu-cmd to identify the test that produced the log.
+	# An in-place dry run must not relabel an earlier measurement.
+	if test -n "$dryrun" && test -n "$inplace" && test -f "$qemu_cmd_dir/console.log"
+	then
+		cat "$qemu_cmd_tmp" || exit 1
+		rm -f "$qemu_cmd_tmp" || exit 1
+		qemu_cmd_tmp=
+		continue
+	fi
+	chmod --reference="$i" "$qemu_cmd_tmp" || exit 1
+	mv -f "$qemu_cmd_tmp" "$i" || exit 1
+	qemu_cmd_tmp=
+done < "$T/planned"
 
 awk '
 {

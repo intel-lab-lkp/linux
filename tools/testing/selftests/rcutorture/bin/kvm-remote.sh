@@ -117,8 +117,9 @@ else
 		cat $T/kvm-again.sh.out | tee -a "$oldrun/remote-log"
 		exit 2
 	fi
-	cp -a "$rundir" "$RCUTORTURE/res/"
 	oldrun="$RCUTORTURE/res/$ds"
+	kvm_create_run_dir "$oldrun" || exit 1
+	cp -a "$rundir/." "$oldrun" || exit 1
 fi
 echo | tee -a "$oldrun/remote-log"
 echo " ----" kvm-again.sh output: "(`date`)" | tee -a "$oldrun/remote-log"

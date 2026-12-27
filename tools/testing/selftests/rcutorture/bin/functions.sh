@@ -361,6 +361,12 @@ extract_ftrace_from_console() {
 	capture == 2'
 }
 
+# Create parents as needed, but never reuse an existing run.
+kvm_create_run_dir ()
+{
+	mkdir -p "$(dirname "$1")" && mkdir "$1"
+}
+
 # List directories with build or guest records.  A rerun must account for
 # every scenario that kvm-recheck.sh can find, even without a qemu-cmd.
 kvm_result_dirs ()
