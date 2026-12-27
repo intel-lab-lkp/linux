@@ -123,8 +123,10 @@ static int sof_pcm_hw_params(struct snd_soc_component *component,
 	const struct sof_ipc_pcm_ops *pcm_ops = sof_ipc_get_ops(sdev, pcm);
 	struct snd_sof_platform_stream_params *platform_params;
 	struct snd_pcm_runtime *runtime = substream->runtime;
+	struct snd_soc_dapm_widget_list *list;
 	struct snd_sof_widget *host_widget;
 	struct snd_sof_pcm *spcm;
+	int dir = substream->stream;
 	int ret;
 
 	/* nothing to do for BE */
@@ -202,6 +204,20 @@ static int sof_pcm_hw_params(struct snd_soc_component *component,
 
 	/* save pcm hw_params */
 	memcpy(&spcm->params[substream->stream], params, sizeof(*params));
+
+	/*
+	 * Set up the widgets now and not in prepare: the BE is prepared before
+	 * the FE and that powers up the codec, which may need the clocks that
+	 * the DSP provides once its DAI is configured.
+	 */
+	list = spcm->stream[dir].list;
+	ret = sof_widget_list_setup(sdev, spcm, params, platform_params, dir);
+	if (ret < 0) {
+		spcm_err(spcm, dir, "widget list setup failed\n");
+		spcm->stream[dir].list = NULL;
+		snd_soc_dapm_dai_free_widgets(&list);
+		return ret;
+	}
 
 	return 0;
 }
@@ -319,11 +335,7 @@ static int sof_pcm_prepare(struct snd_soc_component *component,
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_sof_dev *sdev = snd_soc_component_get_drvdata(component);
 	const struct sof_ipc_pcm_ops *pcm_ops = sof_ipc_get_ops(sdev, pcm);
-	struct snd_sof_platform_stream_params *platform_params;
-	struct snd_soc_dapm_widget_list *list;
-	struct snd_pcm_hw_params *params;
 	struct snd_sof_pcm *spcm;
-	int dir = substream->stream;
 	int ret;
 
 	/* nothing to do for BE */
@@ -356,20 +368,10 @@ static int sof_pcm_prepare(struct snd_soc_component *component,
 		return ret;
 	}
 
-	list = spcm->stream[dir].list;
-	params = &spcm->params[substream->stream];
-	platform_params = &spcm->platform_params[substream->stream];
-	ret = sof_widget_list_setup(sdev, spcm, params, platform_params, dir);
-	if (ret < 0) {
-		dev_err(sdev->dev, "failed widget list set up for pcm %d dir %u\n",
-			le32_to_cpu(spcm->pcm.pcm_id), dir);
-		spcm->stream[dir].list = NULL;
-		snd_soc_dapm_dai_free_widgets(&list);
-		return ret;
-	}
-
 	if (pcm_ops && pcm_ops->hw_params) {
-		ret = pcm_ops->hw_params(component, substream, params, platform_params);
+		ret = pcm_ops->hw_params(component, substream,
+					 &spcm->params[substream->stream],
+					 &spcm->platform_params[substream->stream]);
 		if (ret < 0)
 			return ret;
 	}
