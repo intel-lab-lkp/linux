@@ -180,6 +180,7 @@ struct crypt_config {
 		struct iv_tcw_private tcw;
 		struct iv_elephant_private elephant;
 	} iv_gen_private;
+	struct aes_enckey *eboiv_key;
 	u64 iv_offset;
 	unsigned int iv_size;
 	unsigned int sector_size;
@@ -319,6 +320,11 @@ static struct crypto_skcipher *any_tfm(struct crypt_config *cc)
 static struct crypto_aead *any_tfm_aead(struct crypt_config *cc)
 {
 	return cc->cipher_tfm.tfms_aead[0];
+}
+
+static unsigned int crypt_subkey_size(struct crypt_config *cc)
+{
+	return (cc->key_size - cc->key_extra_size) >> ilog2(cc->tfms_count);
 }
 
 /*
@@ -720,6 +726,12 @@ static int crypt_iv_random_gen(struct crypt_config *cc, u8 *iv,
 	return 0;
 }
 
+static void crypt_iv_eboiv_dtr(struct crypt_config *cc)
+{
+	kfree_sensitive(cc->eboiv_key);
+	cc->eboiv_key = NULL;
+}
+
 static int crypt_iv_eboiv_ctr(struct crypt_config *cc, struct dm_target *ti,
 			    const char *opts)
 {
@@ -733,7 +745,33 @@ static int crypt_iv_eboiv_ctr(struct crypt_config *cc, struct dm_target *ti,
 		return -EINVAL;
 	}
 
+	/* Other ciphers go through the crypto API, which can sleep */
+	if (strcmp(crypto_tfm_alg_name(crypto_skcipher_tfm(any_tfm(cc))),
+		   "cbc(aes)")) {
+		clear_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags);
+		return 0;
+	}
+
+	cc->eboiv_key = kmalloc_obj(*cc->eboiv_key);
+	if (!cc->eboiv_key)
+		return -ENOMEM;
+
 	return 0;
+}
+
+static int crypt_iv_eboiv_init(struct crypt_config *cc)
+{
+	if (!cc->eboiv_key)
+		return 0;
+
+	return aes_prepareenckey(cc->eboiv_key, cc->key,
+				 crypt_subkey_size(cc));
+}
+
+static void crypt_iv_eboiv_wipe(struct crypt_config *cc)
+{
+	if (cc->eboiv_key)
+		memzero_explicit(cc->eboiv_key, sizeof(*cc->eboiv_key));
 }
 
 static int crypt_iv_eboiv_gen(struct crypt_config *cc, u8 *iv,
@@ -746,6 +784,16 @@ static int crypt_iv_eboiv_gen(struct crypt_config *cc, u8 *iv,
 	unsigned int reqsize;
 	int err;
 	u8 *buf;
+
+	if (cc->eboiv_key) {
+		__le64 block[2] = {
+			cpu_to_le64(dmreq->iv_sector * cc->sector_size),
+		};
+
+		/* Same as CBC encryption of one zero block with this IV */
+		aes_encrypt(cc->eboiv_key, iv, (const u8 *)block);
+		return 0;
+	}
 
 	reqsize = sizeof(*req) + crypto_skcipher_reqsize(tfm);
 	reqsize = ALIGN(reqsize, __alignof__(__le64));
@@ -776,6 +824,7 @@ static void crypt_iv_elephant_dtr(struct crypt_config *cc)
 
 	kfree_sensitive(elephant->key);
 	elephant->key = NULL;
+	crypt_iv_eboiv_dtr(cc);
 }
 
 static int crypt_iv_elephant_ctr(struct crypt_config *cc, struct dm_target *ti,
@@ -1015,6 +1064,11 @@ static int crypt_iv_elephant_init(struct crypt_config *cc)
 {
 	struct iv_elephant_private *elephant = &cc->iv_gen_private.elephant;
 	int key_offset = cc->key_size - cc->key_extra_size;
+	int r;
+
+	r = crypt_iv_eboiv_init(cc);
+	if (r)
+		return r;
 
 	return aes_prepareenckey(elephant->key, &cc->key[key_offset], cc->key_extra_size);
 }
@@ -1024,6 +1078,7 @@ static void crypt_iv_elephant_wipe(struct crypt_config *cc)
 	struct iv_elephant_private *elephant = &cc->iv_gen_private.elephant;
 
 	memzero_explicit(elephant->key, sizeof(*elephant->key));
+	crypt_iv_eboiv_wipe(cc);
 }
 
 static const struct crypt_iv_operations crypt_iv_plain_ops = {
@@ -1076,6 +1131,9 @@ static const struct crypt_iv_operations crypt_iv_random_ops = {
 
 static const struct crypt_iv_operations crypt_iv_eboiv_ops = {
 	.ctr	   = crypt_iv_eboiv_ctr,
+	.dtr	   = crypt_iv_eboiv_dtr,
+	.init	   = crypt_iv_eboiv_init,
+	.wipe	   = crypt_iv_eboiv_wipe,
 	.generator = crypt_iv_eboiv_gen
 };
 
@@ -2364,11 +2422,6 @@ static int crypt_alloc_tfms(struct crypt_config *cc, char *ciphermode)
 		return crypt_alloc_tfms_aead(cc, ciphermode);
 	else
 		return crypt_alloc_tfms_skcipher(cc, ciphermode);
-}
-
-static unsigned int crypt_subkey_size(struct crypt_config *cc)
-{
-	return (cc->key_size - cc->key_extra_size) >> ilog2(cc->tfms_count);
 }
 
 static unsigned int crypt_authenckey_size(struct crypt_config *cc)
