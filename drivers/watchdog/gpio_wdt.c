@@ -9,6 +9,7 @@
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/stringify.h>
@@ -31,11 +32,53 @@ enum {
 struct gpio_wdt_priv {
 	struct gpio_desc	*gpiod;
 	struct gpio_desc	*reset_from_wdt;
+	struct gpio_descs	*reset_enable;
+	struct mutex		lock;	/* the reboot notifier stops without the core's lock */
+	bool			running;
+	bool			reset_enabled;
 	bool			state;
 	bool			always_running;
 	unsigned int		hw_algo;
 	struct watchdog_device	wdd;
 };
+
+static int gpio_wdt_set_reset_enable(struct gpio_wdt_priv *priv, bool value)
+{
+	struct gpio_descs *lines = priv->reset_enable;
+	unsigned int i;
+	int err, ret = 0;
+
+	if (!lines)
+		return 0;
+
+	if (value) {
+		for (i = 0; i < lines->ndescs; i++) {
+			ret = gpiod_direction_output(lines->desc[i], 1);
+			if (ret)
+				goto err_deassert;
+		}
+		priv->reset_enabled = true;
+		return 0;
+	}
+
+	/* Even if a line fails, the next ping has to assert all of them again */
+	priv->reset_enabled = false;
+
+	/* Drive all lines even if one fails, and report the first error */
+	for (i = 0; i < lines->ndescs; i++) {
+		err = gpiod_direction_output(lines->desc[i], 0);
+		if (err && !ret)
+			ret = err;
+	}
+
+	return ret;
+
+err_deassert:
+	while (i--)
+		gpiod_direction_output(lines->desc[i], 0);
+
+	return ret;
+}
 
 static void gpio_wdt_disable(struct gpio_wdt_priv *priv)
 {
@@ -47,61 +90,130 @@ static void gpio_wdt_disable(struct gpio_wdt_priv *priv)
 		gpiod_direction_input(priv->gpiod);
 }
 
-static int gpio_wdt_ping(struct watchdog_device *wdd)
+static int gpio_wdt_feed(struct gpio_wdt_priv *priv)
 {
-	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
+	int ret;
 
 	switch (priv->hw_algo) {
 	case HW_ALGO_TOGGLE:
 		/* Toggle output pin */
+		ret = gpiod_set_value_cansleep(priv->gpiod, !priv->state);
+		if (ret)
+			return ret;
 		priv->state = !priv->state;
-		gpiod_set_value_cansleep(priv->gpiod, priv->state);
 		break;
 	case HW_ALGO_LEVEL:
 		/* Pulse */
-		gpiod_set_value_cansleep(priv->gpiod, 1);
+		ret = gpiod_set_value_cansleep(priv->gpiod, 1);
+		if (ret)
+			return ret;
 		udelay(1);
-		gpiod_set_value_cansleep(priv->gpiod, 0);
-		break;
+		return gpiod_set_value_cansleep(priv->gpiod, 0);
 	}
+	return 0;
+}
+
+static int gpio_wdt_ping(struct watchdog_device *wdd)
+{
+	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
+	int ret;
+
+	guard(mutex)(&priv->lock);
+
+	/* The reboot notifier may have stopped the watchdog under a pending ping */
+	if (!priv->running)
+		return 0;
+
+	ret = gpio_wdt_feed(priv);
+	if (ret)
+		return ret;
+
+	/* A watchdog running since probe is enabled once the core feeds it */
+	if (!priv->reset_enabled)
+		return gpio_wdt_set_reset_enable(priv, true);
+
+	return 0;
+}
+
+static int gpio_wdt_run(struct gpio_wdt_priv *priv)
+{
+	int ret;
+
+	priv->state = 0;
+	ret = gpiod_direction_output(priv->gpiod, priv->state);
+	if (ret)
+		return ret;
+
+	ret = gpio_wdt_feed(priv);
+	if (ret) {
+		gpio_wdt_disable(priv);
+		return ret;
+	}
+
+	priv->running = true;
+
 	return 0;
 }
 
 static int gpio_wdt_start(struct watchdog_device *wdd)
 {
 	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
+	int ret;
 
-	priv->state = 0;
-	gpiod_direction_output(priv->gpiod, priv->state);
+	guard(mutex)(&priv->lock);
 
-	set_bit(WDOG_HW_RUNNING, &wdd->status);
+	ret = gpio_wdt_run(priv);
+	if (ret)
+		return ret;
 
-	return gpio_wdt_ping(wdd);
+	ret = gpio_wdt_set_reset_enable(priv, true);
+	if (ret) {
+		priv->running = false;
+		gpio_wdt_disable(priv);
+	}
+
+	return ret;
 }
 
 /* Take over a running watchdog without changing the GPIO level */
 static int gpio_wdt_adopt(struct gpio_wdt_priv *priv)
 {
 	int level = gpiod_get_value_cansleep(priv->gpiod);
+	int ret;
 
 	if (level < 0)
 		return level;
 
 	priv->state = level;
+	ret = gpiod_direction_output(priv->gpiod, priv->state);
+	if (ret)
+		return ret;
+
+	priv->running = true;
 	set_bit(WDOG_HW_RUNNING, &priv->wdd.status);
 
-	return gpiod_direction_output(priv->gpiod, priv->state);
+	return 0;
 }
 
 static int gpio_wdt_stop(struct watchdog_device *wdd)
 {
 	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
+	int ret;
 
-	if (!priv->always_running) {
-		gpio_wdt_disable(priv);
-	} else {
+	guard(mutex)(&priv->lock);
+
+	if (priv->always_running) {
 		set_bit(WDOG_HW_RUNNING, &wdd->status);
+		return 0;
 	}
+
+	/* A watchdog that cannot be disabled has to be fed on */
+	ret = gpio_wdt_set_reset_enable(priv, false);
+	if (ret)
+		return ret;
+
+	priv->running = false;
+	gpio_wdt_disable(priv);
 
 	return 0;
 }
@@ -171,6 +283,14 @@ static int gpio_wdt_probe(struct platform_device *pdev)
 		priv->wdd.bootstatus = val ? WDIOF_CARDRESET : 0;
 	}
 
+	/* A running watchdog keeps the state of these lines until it is fed */
+	priv->reset_enable = devm_gpiod_get_array_optional(dev, "reset-enable",
+							   priv->always_running ?
+							   GPIOD_ASIS : GPIOD_OUT_LOW);
+	if (IS_ERR(priv->reset_enable))
+		return dev_err_probe(dev, PTR_ERR(priv->reset_enable),
+				     "failed to get reset-enable-gpios\n");
+
 	ret = device_property_read_u32(dev, "hw_margin_ms", &hw_margin);
 	if (ret)
 		return ret;
@@ -187,6 +307,10 @@ static int gpio_wdt_probe(struct platform_device *pdev)
 		    priv->wdd.min_hw_heartbeat_ms >= hw_margin)
 			return -EINVAL;
 	}
+
+	ret = devm_mutex_init(dev, &priv->lock);
+	if (ret)
+		return ret;
 
 	watchdog_set_drvdata(&priv->wdd, priv);
 
@@ -207,10 +331,18 @@ static int gpio_wdt_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	} else if (priv->always_running) {
-		gpio_wdt_start(&priv->wdd);
+		/* Not enabled before the core feeds it, as registration may be deferred */
+		ret = gpio_wdt_run(priv);
+		if (ret)
+			return ret;
+		set_bit(WDOG_HW_RUNNING, &priv->wdd.status);
 	}
 
-	return devm_watchdog_register_device(dev, &priv->wdd);
+	ret = devm_watchdog_register_device(dev, &priv->wdd);
+	if (ret && priv->always_running && !adopt)
+		gpio_wdt_disable(priv);
+
+	return ret;
 }
 
 static const struct of_device_id gpio_wdt_dt_ids[] = {
