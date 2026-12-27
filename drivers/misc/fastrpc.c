@@ -1157,6 +1157,32 @@ static struct fastrpc_phy_page *fastrpc_phy_page_start(struct fastrpc_invoke_buf
 	return (struct fastrpc_phy_page *)(&buf[len]);
 }
 
+static int fastrpc_sync_maps(struct fastrpc_invoke_ctx *ctx, bool for_device)
+{
+	int inbufs = REMOTE_SCALARS_INBUFS(ctx->sc);
+	int i, err;
+
+	for (i = 0; i < ctx->nbufs; i++) {
+		struct fastrpc_map *map = ctx->maps[i];
+
+		if (!map || (map->attr & FASTRPC_ATTR_SECUREMAP) ||
+		    !ctx->args[i].length)
+			continue;
+
+		if (for_device)
+			err = dma_buf_end_cpu_access(map->buf, i < inbufs ?
+						     DMA_TO_DEVICE : DMA_BIDIRECTIONAL);
+		else if (i >= inbufs)
+			err = dma_buf_begin_cpu_access(map->buf, DMA_FROM_DEVICE);
+		else
+			continue;
+		if (err)
+			return err;
+	}
+
+	return 0;
+}
+
 static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
 {
 	struct device *dev = ctx->fl->sctx->dev;
@@ -1293,6 +1319,8 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
 		rpra[i].dma.offset = (u64) ctx->args[i].ptr;
 	}
 
+	err = fastrpc_sync_maps(ctx, true);
+
 bail:
 	if (err)
 		dev_err(dev, "Error: get invoke args failed:%d\n", err);
@@ -1311,6 +1339,12 @@ static int fastrpc_put_args(struct fastrpc_invoke_ctx *ctx,
 	int ret = 0;
 
 	inbufs = REMOTE_SCALARS_INBUFS(ctx->sc);
+
+	if (ctx->retval != -EPIPE) {
+		ret = fastrpc_sync_maps(ctx, false);
+		if (ret)
+			goto cleanup_fdlist;
+	}
 
 	for (i = inbufs; i < ctx->nbufs; ++i) {
 		if (!ctx->maps[i]) {
