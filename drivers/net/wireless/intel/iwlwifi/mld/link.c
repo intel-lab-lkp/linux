@@ -529,8 +529,10 @@ int iwl_mld_add_link(struct iwl_mld *mld,
 	}
 
 	ret = iwl_mld_init_link(mld, bss_conf, link);
-	if (ret)
+	if (ret) {
+		RCU_INIT_POINTER(mld_vif->link[bss_conf->link_id], NULL);
 		goto free;
+	}
 
 	rcu_assign_pointer(mld_vif->link[bss_conf->link_id], link);
 
@@ -545,7 +547,7 @@ int iwl_mld_add_link(struct iwl_mld *mld,
 
 free:
 	if (!is_deflink)
-		kfree(link);
+		kfree_rcu(link, rcu_head);
 	return ret;
 }
 
