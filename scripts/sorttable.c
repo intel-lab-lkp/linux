@@ -979,6 +979,128 @@ static int do_file(char const *const fname, void *addr)
 	return do_sort(ehdr, fname, custom_sort);
 }
 
+#ifdef MCOUNT_SORT_ENABLED
+/*
+ * For ET_REL, addresses are only comparable within one section. Record
+ * the ordinal of a nearby function in the input symbol table for each
+ * call site. Counting just STT_FUNC makes the hints survive strip -g,
+ * which removes file and section symbols. Zero requests a full lookup.
+ */
+struct mod_func {
+	uint64_t offset;
+	uint32_t section;
+	uint32_t ordinal;
+};
+
+static int cmp_mod_func(const void *a, const void *b)
+{
+	const struct mod_func *x = a, *y = b;
+
+	if (x->section != y->section)
+		return x->section < y->section ? -1 : 1;
+	return (x->offset > y->offset) - (x->offset < y->offset);
+}
+
+static uint32_t mod_func_hint(struct mod_func *funcs, size_t nr,
+			      uint32_t section, uint64_t offset)
+{
+	struct mod_func key = { .section = section, .offset = offset };
+	size_t lo = 0, hi = nr;
+
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+
+		if (cmp_mod_func(&funcs[mid], &key) <= 0)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+
+	/* x86-64 can put ENDBR64 between the symbol and the call. */
+	if (!lo || funcs[lo - 1].section != section ||
+	    offset - funcs[lo - 1].offset > 4)
+		return 0;
+	return funcs[lo - 1].ordinal;
+}
+
+static int module_hints(const char *path)
+{
+	Elf_Shdr *sites = NULL, *relocs = NULL;
+	struct mod_func *funcs = NULL;
+	uint32_t *hints = NULL;
+	size_t i, nr = 0, count;
+	struct elf_file elf;
+	int ret = -1;
+
+	if (elf_open_ro(path, 1 << ET_REL, &elf))
+		return -1;
+	if (elf_map_machine(elf.base) != EM_X86_64 ||
+	    elf_map_long_size(elf.base) != 8)
+		goto out;
+
+	for (i = 1; i < elf.shnum; i++) {
+		Elf_Shdr *sh = elf_section(&elf, i);
+
+		if (!strcmp(elf_section_name(&elf, sh), "__mcount_loc"))
+			sites = sh;
+		if (shdr_type(sh) == SHT_RELA &&
+		    !strcmp(elf_section_name(&elf, sh), ".rela__mcount_loc"))
+			relocs = sh;
+	}
+
+	if (!sites || !relocs) {
+		ret = 0;
+		goto out;
+	}
+
+	count = shdr_size(sites) / sizeof(uint64_t);
+	funcs = calloc(elf.nr_syms, sizeof(*funcs));
+	hints = calloc(count, sizeof(*hints));
+	if (!funcs || !hints)
+		goto out;
+
+	for (i = 1; i < elf.nr_syms; i++) {
+		Elf_Sym *sym = elf_symbol(&elf, i);
+
+		if (sym_type(sym) != STT_FUNC)
+			continue;
+		funcs[nr].section = sym_shndx(sym);
+		funcs[nr].offset = sym_value(sym);
+		funcs[nr].ordinal = nr + 1;
+		nr++;
+	}
+	qsort(funcs, nr, sizeof(*funcs), cmp_mod_func);
+
+	for (i = 0; i < shdr_size(relocs) / sizeof(Elf64_Rela); i++) {
+		Elf_Rela *r = elf.base + shdr_offset(relocs) + i * sizeof(Elf64_Rela);
+		size_t slot = rela_offset(r) / sizeof(uint64_t);
+		size_t index = ELF64_R_SYM(rela_info(r));
+		Elf_Sym *sym;
+		uint32_t hint;
+
+		if (slot >= count || index >= elf.nr_syms)
+			goto out;
+		if (ELF64_R_TYPE(rela_info(r)) != R_X86_64_64)
+			continue;
+		sym = elf_symbol(&elf, index);
+		if (!sym_shndx(sym) || sym_shndx(sym) >= SHN_LORESERVE)
+			continue;
+		hint = mod_func_hint(funcs, nr, sym_shndx(sym),
+				     sym_value(sym) + rela_addend(r));
+		elf_parser.w(hint, &hints[slot]);
+	}
+	if (fwrite(hints, sizeof(*hints), count, stdout) == count && !fflush(stdout))
+		ret = 0;
+out:
+	if (ret)
+		fprintf(stderr, "%s: cannot generate module ftrace hints\n", path);
+	free(funcs);
+	free(hints);
+	elf_close(&elf);
+	return ret;
+}
+#endif
+
 int main(int argc, char *argv[])
 {
 	int i, n_error = 0;  /* gcc-4.3.0 false positive complaint */
@@ -986,6 +1108,10 @@ int main(int argc, char *argv[])
 	void *addr = NULL;
 	int c;
 
+#ifdef MCOUNT_SORT_ENABLED
+	if (argc == 3 && !strcmp(argv[1], "-m"))
+		return !!module_hints(argv[2]);
+#endif
 	while ((c = getopt(argc, argv, "s:")) >= 0) {
 		switch (c) {
 		case 's':

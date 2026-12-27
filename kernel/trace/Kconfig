@@ -134,6 +134,16 @@ config BUILDTIME_MCOUNT_SORT
        help
          Sort the mcount_loc section at build time.
 
+config FTRACE_MODULE_HINTS
+	bool "Generate symbol hints for module ftrace call sites"
+	depends on X86_64 && HAVE_FENTRY && MODULES && KALLSYMS
+	depends on BUILDTIME_MCOUNT_SORT && BUILDTIME_TABLE_SORT
+	help
+	  Add four bytes per ftrace call site to the module file. These
+	  hints let ftrace validate most records without sorting the
+	  module symbol table at load time. They are discarded after load.
+	  Modules without usable hints still use normal symbol lookup.
+
 config TRACER_MAX_TRACE
 	bool
 	select TRACER_SNAPSHOT
