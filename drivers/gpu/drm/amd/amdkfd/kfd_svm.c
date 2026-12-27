@@ -2676,11 +2676,21 @@ svm_range_unmap_split(struct svm_range *parent, struct svm_range *prange, unsign
 	if (start > prange->last || last < prange->start)
 		return;
 
+	/*
+	 * A split allocates, and a failure cannot be reported from here. The
+	 * range that was to be split is unchanged then and stays as it is,
+	 * with the pages that the caller has just unmapped from the GPUs.
+	 */
 	head = tail = prange;
-	if (start > prange->start)
-		svm_range_split(prange, prange->start, start - 1, &tail);
-	if (last < tail->last)
-		svm_range_split(tail, last + 1, tail->last, &head);
+	if (start > prange->start &&
+	    svm_range_split(prange, prange->start, start - 1, &tail))
+		return;
+	if (last < tail->last &&
+	    svm_range_split(tail, last + 1, tail->last, &head)) {
+		if (tail != prange)
+			svm_range_add_child(parent, tail, SVM_OP_ADD_RANGE);
+		return;
+	}
 
 	if (head != prange && tail != prange) {
 		svm_range_add_child(parent, head, SVM_OP_UNMAP_RANGE);
