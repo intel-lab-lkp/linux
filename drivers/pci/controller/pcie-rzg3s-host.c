@@ -98,6 +98,9 @@
 #define RZG3S_PCI_AMEIS				0x214
 #define RZG3S_PCI_ASEIS1			0x224
 
+#define RZG3S_PCI_MSET4				0x384
+#define RZG3S_PCI_MSET4_EQ_RX_EVAL_WAIT		GENMASK(31, 12)
+
 #define RZG3S_PCI_PCCTRL1			0x404
 #define RZG3S_PCI_PCCTRL1_EQ_AUTONOMOUS		BIT(10)
 
@@ -297,6 +300,7 @@ struct rzg3s_pcie_host;
  *              configuration
  * @leqctl_config: array with the LEQCTL configurations
  * @sysc_info: System Controller info for each controller
+ * @eq_rx_eval_wait: equalization RxEval wait time, in PCLK cycles
  * @num_power_resets: number of power resets
  * @num_cfg_resets: number of configuration resets
  * @num_pcie_controllers: number of PCIe controllers
@@ -313,6 +317,7 @@ struct rzg3s_pcie_soc_data {
 	const char * const *cfg_resets;
 	const struct rzg3s_pcie_leqctl *leqctl_config;
 	struct rzg3s_sysc_info sysc_info[RZG3S_PCIE_CONTROLLER_ID_MAX];
+	u32 eq_rx_eval_wait;
 	u8 num_power_resets;
 	u8 num_cfg_resets;
 	u8 num_pcie_controllers;
@@ -1465,6 +1470,18 @@ static int rzg3s_pcie_host_init_port(struct rzg3s_pcie_host *host)
 		}
 	}
 
+	/*
+	 * According to the RZ/G3E HW manual (Rev.1.15, section 6.6.4 (34) Mode Set 4
+	 * Register) it is necessary to set the MODE_EQ_RX_EVAL_WAIT bits equivalent
+	 * to 1msec.
+	 */
+	if (host->data->eq_rx_eval_wait) {
+		rzg3s_pcie_update_bits(host->axi, RZG3S_PCI_MSET4,
+				       RZG3S_PCI_MSET4_EQ_RX_EVAL_WAIT,
+				       FIELD_PREP(RZG3S_PCI_MSET4_EQ_RX_EVAL_WAIT,
+						  host->data->eq_rx_eval_wait));
+	}
+
 	return 0;
 
 refclk_disable:
@@ -2158,6 +2175,7 @@ static const struct rzg3s_pcie_soc_data rzg3e_soc_data = {
 	.config_post_init = rzg3e_pcie_config_post_init,
 	.config_deinit = rzg3e_pcie_config_deinit,
 	.leqctl_config = rzg3e_leqctl_config,
+	.eq_rx_eval_wait = 250000,
 	.num_leqctl_entries = ARRAY_SIZE(rzg3e_leqctl_config),
 	.autonomous_eq = true,
 	.sysc_info = {
@@ -2209,6 +2227,7 @@ static const struct rzg3s_pcie_soc_data rzv2h_soc_data = {
 	.config_deinit = rzg3e_pcie_config_deinit,
 	.setup_lanes = rzv2h_pcie_setup_lanes,
 	.leqctl_config = rzv2h_leqctl_config,
+	.eq_rx_eval_wait = 250000,
 	.num_leqctl_entries = ARRAY_SIZE(rzv2h_leqctl_config),
 	.autonomous_eq = true,
 	.sysc_info = {
