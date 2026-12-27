@@ -604,6 +604,7 @@ static int ext4_ioctl_setflags(struct inode *inode,
 	int err = -EPERM, migrate = 0;
 	struct ext4_iloc iloc;
 	unsigned int oldflags, mask, i;
+	bool lock_mapping = false;
 	struct super_block *sb = inode->i_sb;
 
 	/* Is it quota file? Do not allow user to mess with it */
@@ -651,9 +652,13 @@ static int ext4_ioctl_setflags(struct inode *inode,
 	 * subsequent attempt to write to the file (particularly mmap pages)
 	 * will come through the filesystem and fail.
 	 */
-	if (S_ISREG(inode->i_mode) && !IS_IMMUTABLE(inode) &&
-	    (flags & EXT4_IMMUTABLE_FL)) {
+	if (S_ISREG(inode->i_mode) &&
+	    ((flags & (EXT4_IMMUTABLE_FL | EXT4_APPEND_FL)) &
+	     ~(oldflags & (EXT4_IMMUTABLE_FL | EXT4_APPEND_FL)))) {
 		inode_dio_wait(inode);
+		filemap_invalidate_lock(inode->i_mapping);
+		lock_mapping = true;
+		unmap_mapping_range(inode->i_mapping, 0, 0, 0);
 		err = filemap_write_and_wait(inode->i_mapping);
 		if (err)
 			goto flags_out;
@@ -692,6 +697,10 @@ static int ext4_ioctl_setflags(struct inode *inode,
 	err = ext4_mark_iloc_dirty(handle, inode, &iloc);
 flags_err:
 	ext4_journal_stop(handle);
+	if (lock_mapping) {
+		filemap_invalidate_unlock(inode->i_mapping);
+		lock_mapping = false;
+	}
 	if (err)
 		goto flags_out;
 
@@ -718,6 +727,8 @@ flags_err:
 	}
 
 flags_out:
+	if (lock_mapping)
+		filemap_invalidate_unlock(inode->i_mapping);
 	return err;
 }
 

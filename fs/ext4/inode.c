@@ -7985,13 +7985,17 @@ vm_fault_t ext4_page_mkwrite(struct vm_fault *vmf)
 	get_block_t *get_block = ext4_get_block;
 	int retries = 0;
 
-	if (unlikely(IS_IMMUTABLE(inode)))
+	if (unlikely(IS_IMMUTABLE(inode) || IS_APPEND(inode)))
 		return VM_FAULT_SIGBUS;
 
 	sb_start_pagefault(inode->i_sb);
-	file_update_time(vma->vm_file);
-
 	filemap_invalidate_lock_shared(mapping);
+	if (unlikely(IS_IMMUTABLE(inode) || IS_APPEND(inode))) {
+		filemap_invalidate_unlock_shared(mapping);
+		sb_end_pagefault(inode->i_sb);
+		return VM_FAULT_SIGBUS;
+	}
+	file_update_time(vma->vm_file);
 
 	err = ext4_convert_inline_data(inode);
 	if (err)

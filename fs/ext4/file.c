@@ -279,6 +279,8 @@ static ssize_t ext4_generic_write_checks(struct kiocb *iocb,
 
 	if (unlikely(IS_IMMUTABLE(inode)))
 		return -EPERM;
+	if (unlikely(IS_APPEND(inode) && !(iocb->ki_flags & IOCB_APPEND)))
+		return -EPERM;
 
 	ret = generic_write_checks(iocb, from);
 	if (ret <= 0)
@@ -851,8 +853,13 @@ static vm_fault_t ext4_dax_huge_fault(struct vm_fault *vmf, unsigned int order)
 
 	if (write) {
 		sb_start_pagefault(sb);
-		file_update_time(vmf->vma->vm_file);
 		filemap_invalidate_lock_shared(mapping);
+		if (unlikely(IS_IMMUTABLE(inode) || IS_APPEND(inode))) {
+			filemap_invalidate_unlock_shared(mapping);
+			sb_end_pagefault(sb);
+			return VM_FAULT_SIGBUS;
+		}
+		file_update_time(vmf->vma->vm_file);
 retry:
 		handle = ext4_journal_start_sb(sb, EXT4_HT_WRITE_PAGE,
 					       EXT4_DATA_TRANS_BLOCKS(sb));
