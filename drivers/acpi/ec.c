@@ -1930,6 +1930,18 @@ static int ec_clear_on_resume(const struct dmi_system_id *id)
 }
 
 /*
+ * The EC in Samsung Galaxy Book laptops does not respond to QR_EC when no event
+ * is pending, so polling it on resume only adds a delay, and wakeup events may
+ * be delayed or lost with the "status" event clearing timing. Return a nonzero
+ * value to stop the DMI table walk before the generic Samsung entry is reached.
+ */
+static int ec_skip_clear_on_resume(const struct dmi_system_id *id)
+{
+	pr_debug("Detected system not needing EC poll on resume.\n");
+	return 1;
+}
+
+/*
  * Some ECDTs contain wrong register addresses.
  * MSI MS-171F
  * https://bugzilla.kernel.org/show_bug.cgi?id=12461
@@ -2038,6 +2050,17 @@ static const struct dmi_system_id ec_dmi_table[] __initconst = {
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
 			DMI_MATCH(DMI_PRODUCT_NAME, "82C5"),
+		},
+	},
+	{
+		/*
+		 * Samsung Galaxy Book laptops, must come before the generic
+		 * Samsung entry below
+		 */
+		.callback = ec_skip_clear_on_resume,
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "SAMSUNG ELECTRONICS CO., LTD."),
+			DMI_MATCH(DMI_PRODUCT_FAMILY, "Galaxy Book"),
 		},
 	},
 	{
