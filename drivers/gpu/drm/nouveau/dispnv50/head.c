@@ -590,12 +590,14 @@ nv50_head_create(struct drm_device *dev, int index)
 
 	if (disp->disp->object.oclass < GV100_DISP) {
 		ret = nv50_base_new(drm, head->base.index, &base);
-		ret = nv50_ovly_new(drm, head->base.index, &ovly);
+		if (ret == 0)
+			ret = nv50_ovly_new(drm, head->base.index, &ovly);
 	} else {
 		ret = nv50_wndw_new(drm, DRM_PLANE_TYPE_PRIMARY,
 				    head->base.index * 2 + 0, &base);
-		ret = nv50_wndw_new(drm, DRM_PLANE_TYPE_OVERLAY,
-				    head->base.index * 2 + 1, &ovly);
+		if (ret == 0)
+			ret = nv50_wndw_new(drm, DRM_PLANE_TYPE_OVERLAY,
+					    head->base.index * 2 + 1, &ovly);
 	}
 	if (ret == 0)
 		ret = nv50_curs_new(drm, head->base.index, &curs);
