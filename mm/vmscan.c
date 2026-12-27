@@ -2223,13 +2223,13 @@ static unsigned int move_folios_to_lru(struct list_head *list, unsigned long seq
 		}
 
 		/*
-		 * Put clean, unreferenced and unpinned folios that may have
-		 * missed folio_rotate_reclaimable() at the tail to avoid
-		 * cold/hot inversion.
+		 * Put clean, unlocked, unreferenced and unpinned folios that
+		 * may have missed folio_rotate_reclaimable() at the tail to
+		 * avoid cold/hot inversion.
 		 */
 		if (do_rotate && !folio_test_active(folio) && !folio_mapped(folio) &&
 		    !folio_test_dirty(folio) && !folio_test_writeback(folio) &&
-		    !folio_test_referenced(folio) &&
+		    !folio_test_locked(folio) && !folio_test_referenced(folio) &&
 		    folio_ref_count(folio) == folio_expected_ref_count(folio))
 			lruvec_add_folio_tail(lruvec, folio);
 		else if (seq == -1UL ||
