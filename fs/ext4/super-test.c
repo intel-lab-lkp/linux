@@ -490,7 +490,12 @@ static void test_feature_set_and_compatibility(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ext4_feature_set_ok(sb, 0), 1);
 	KUNIT_EXPECT_TRUE(test, sb_rdonly(sb));
 	sb->s_flags &= ~SB_RDONLY;
-	es->s_feature_ro_compat = orig_ro_compat;
+	es->s_feature_ro_compat = orig_ro_compat |
+		cpu_to_le32(EXT4_FEATURE_RO_COMPAT_READONLY | 0x80000000U);
+	KUNIT_EXPECT_EQ(test, ext4_feature_set_ok(sb, 0), 0);
+	KUNIT_EXPECT_EQ(test, ext4_feature_set_ok(sb, 1), 1);
+	es->s_feature_ro_compat = orig_ro_compat |
+		cpu_to_le32(EXT4_FEATURE_RO_COMPAT_READONLY);
 
 	/* bigalloc requires extents and s_first_data_block == 0 on RW */
 	ext4_set_feature_bigalloc(sb);
@@ -506,6 +511,7 @@ static void test_feature_set_and_compatibility(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ext4_feature_set_ok(sb, 0), 1);
 	es->s_first_data_block = cpu_to_le32(SUPER_TEST_FIRST_DATA_BLK);
 	es->s_feature_ro_compat = orig_ro_compat;
+	sb->s_flags &= ~SB_RDONLY;
 	es->s_feature_incompat = orig_incompat;
 
 	/* Hurd creator OS sets HURD_COMPAT and rejects 64bit and ea_inode */

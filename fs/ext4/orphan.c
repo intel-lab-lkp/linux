@@ -401,7 +401,7 @@ void ext4_orphan_cleanup(struct super_block *sb, struct ext4_super_block *es)
 		return;
 	}
 
-	if (bdev_read_only(sb->s_bdev)) {
+	if (bdev_read_only(sb->s_bdev) || ext4_has_feature_readonly(sb)) {
 		ext4_msg(sb, KERN_ERR, "write access "
 			"unavailable, skipping orphan cleanup");
 		return;

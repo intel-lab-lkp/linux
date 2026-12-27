@@ -759,7 +759,8 @@ static void ext4_handle_error(struct super_block *sb, bool force_ro, int error,
 	if (!continue_fs && !ext4_emergency_ro(sb) && journal)
 		jbd2_journal_abort(journal, -error);
 
-	if (!bdev_read_only(sb->s_bdev)) {
+	if (!bdev_read_only(sb->s_bdev) &&
+	    !ext4_has_feature_readonly(sb)) {
 		save_error_info(sb, error, ino, block, func, line);
 		/*
 		 * In case the fs should keep running, we need to writeout
@@ -1131,7 +1132,8 @@ __acquires(bitlock)
 		if (test_opt(sb, WARN_ON_ERROR))
 			WARN_ON_ONCE(1);
 		EXT4_SB(sb)->s_mount_state |= EXT4_ERROR_FS;
-		if (!bdev_read_only(sb->s_bdev)) {
+		if (!bdev_read_only(sb->s_bdev) &&
+		    !ext4_has_feature_readonly(sb)) {
 			save_error_info(sb, EFSCORRUPTED, ino, block, function,
 					line);
 			schedule_work(&EXT4_SB(sb)->s_sb_upd_work);
@@ -3747,12 +3749,6 @@ int ext4_feature_set_ok(struct super_block *sb, int readonly)
 	if (readonly)
 		return 1;
 
-	if (ext4_has_feature_readonly(sb)) {
-		ext4_msg(sb, KERN_INFO, "filesystem is read-only");
-		sb->s_flags |= SB_RDONLY;
-		return 1;
-	}
-
 	/* Check that feature set is OK for a read-write mount */
 	if (ext4_has_unknown_ext4_ro_compat_features(sb)) {
 		ext4_msg(sb, KERN_ERR, "couldn't mount RDWR because of "
@@ -3773,6 +3769,11 @@ int ext4_feature_set_ok(struct super_block *sb, int readonly)
 			 "bad geometry: bigalloc file system with non-zero "
 			 "first_data_block\n");
 		return 0;
+	}
+	if (ext4_has_feature_readonly(sb)) {
+		ext4_msg(sb, KERN_INFO, "filesystem is read-only");
+		sb->s_flags |= SB_RDONLY;
+		return 1;
 	}
 
 #if !IS_ENABLED(CONFIG_QUOTA) || !IS_ENABLED(CONFIG_QFMT_V2)
@@ -5623,7 +5624,16 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
 	 * The first inode we look at is the journal inode.  Don't try
 	 * root first: it may be modified in the journal!
 	 */
-	if (!test_opt(sb, NOLOAD) && ext4_has_feature_journal(sb)) {
+	if (ext4_has_feature_readonly(sb) &&
+	    ext4_has_feature_journal_needs_recovery(sb) &&
+	    !test_opt(sb, NOLOAD)) {
+		ext4_msg(sb, KERN_ERR,
+			 "journal recovery required on read-only filesystem");
+		err = -EROFS;
+		goto failed_mount3a;
+	}
+	if (!test_opt(sb, NOLOAD) && ext4_has_feature_journal(sb) &&
+	    !ext4_has_feature_readonly(sb)) {
 		err = ext4_load_and_init_journal(sb, es, ctx);
 		if (err)
 			goto failed_mount3a;
@@ -5637,13 +5647,16 @@ static int __ext4_fill_super(struct fs_context *fc, struct super_block *sb)
 	} else {
 		const char *journal_option;
 
-		/* Nojournal mode, all journal mount options are illegal */
-		journal_option = ext4_has_journal_option(sb);
-		if (journal_option != NULL) {
-			ext4_msg(sb, KERN_ERR,
-				 "can't mount with %s, fs mounted w/o journal",
-				 journal_option);
-			goto failed_mount3a;
+		/* Skip journal option checks if a readonly image skips the journal. */
+		if (!ext4_has_feature_readonly(sb) ||
+		    !ext4_has_feature_journal(sb)) {
+			journal_option = ext4_has_journal_option(sb);
+			if (journal_option) {
+				ext4_msg(sb, KERN_ERR,
+					 "can't mount with %s, fs mounted w/o journal",
+					 journal_option);
+				goto failed_mount3a;
+			}
 		}
 
 		sbi->s_def_mount_opt &= ~EXT4_MOUNT_JOURNAL_CHECKSUM;
