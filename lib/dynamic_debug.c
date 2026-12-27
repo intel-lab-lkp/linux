@@ -875,6 +875,8 @@ static char *__dynamic_emit_prefix(const struct _ddebug *desc, char *buf)
 	int pos_after_tid;
 	int pos = 0;
 
+	buf[0] = '\0';
+
 	if (desc->flags & _DPRINTK_FLAGS_INCL_TID) {
 		if (in_interrupt())
 			pos += snprintf(buf + pos, remaining(pos), "<intr> ");
@@ -903,32 +905,51 @@ static char *__dynamic_emit_prefix(const struct _ddebug *desc, char *buf)
 	return buf;
 }
 
-static inline char *dynamic_emit_prefix(struct _ddebug *desc, char *buf)
+static noinline void __dynamic_pr_debug_prefix(struct _ddebug *descriptor,
+					       const char *fmt, va_list *args)
 {
-	if (unlikely(desc->flags & _DPRINTK_FLAGS_INCL_ANY))
-		return __dynamic_emit_prefix(desc, buf);
-	return buf;
+	struct va_format vaf = {
+		.fmt = fmt,
+		.va = args,
+	};
+	char buf[PREFIX_SIZE];
+
+	printk(KERN_DEBUG "%s%pV",
+	       __dynamic_emit_prefix(descriptor, buf), &vaf);
 }
 
 void __dynamic_pr_debug(struct _ddebug *descriptor, const char *fmt, ...)
 {
 	va_list args;
 	struct va_format vaf;
-	char buf[PREFIX_SIZE] = "";
 
 	BUG_ON(!descriptor);
 	BUG_ON(!fmt);
 
 	va_start(args, fmt);
 
-	vaf.fmt = fmt;
-	vaf.va = &args;
-
-	printk(KERN_DEBUG "%s%pV", dynamic_emit_prefix(descriptor, buf), &vaf);
+	if (likely(!(descriptor->flags & _DPRINTK_FLAGS_INCL_ANY))) {
+		vaf.fmt = fmt;
+		vaf.va = &args;
+		printk(KERN_DEBUG "%pV", &vaf);
+	} else {
+		__dynamic_pr_debug_prefix(descriptor, fmt, &args);
+	}
 
 	va_end(args);
 }
 EXPORT_SYMBOL(__dynamic_pr_debug);
+
+static noinline void __dynamic_dev_dbg_prefix(struct _ddebug *descriptor,
+					      const struct device *dev,
+					      struct va_format *vaf)
+{
+	char buf[PREFIX_SIZE];
+
+	dev_printk_emit(LOGLEVEL_DEBUG, dev, "%s%s %s: %pV",
+			__dynamic_emit_prefix(descriptor, buf),
+			dev_driver_string(dev), dev_name(dev), vaf);
+}
 
 void __dynamic_dev_dbg(struct _ddebug *descriptor,
 		      const struct device *dev, const char *fmt, ...)
@@ -944,22 +965,33 @@ void __dynamic_dev_dbg(struct _ddebug *descriptor,
 	vaf.fmt = fmt;
 	vaf.va = &args;
 
-	if (!dev) {
+	if (!dev)
 		printk(KERN_DEBUG "(NULL device *): %pV", &vaf);
-	} else {
-		char buf[PREFIX_SIZE] = "";
-
-		dev_printk_emit(LOGLEVEL_DEBUG, dev, "%s%s %s: %pV",
-				dynamic_emit_prefix(descriptor, buf),
-				dev_driver_string(dev), dev_name(dev),
-				&vaf);
-	}
+	else if (unlikely(descriptor->flags & _DPRINTK_FLAGS_INCL_ANY))
+		__dynamic_dev_dbg_prefix(descriptor, dev, &vaf);
+	else
+		dev_printk_emit(LOGLEVEL_DEBUG, dev, "%s %s: %pV",
+				dev_driver_string(dev), dev_name(dev), &vaf);
 
 	va_end(args);
 }
 EXPORT_SYMBOL(__dynamic_dev_dbg);
 
 #ifdef CONFIG_NET
+
+static noinline void __dynamic_netdev_dbg_prefix(struct _ddebug *descriptor,
+						 const struct net_device *dev,
+						 struct va_format *vaf)
+{
+	char buf[PREFIX_SIZE];
+
+	dev_printk_emit(LOGLEVEL_DEBUG, dev->dev.parent,
+			"%s%s %s %s%s: %pV",
+			__dynamic_emit_prefix(descriptor, buf),
+			dev_driver_string(dev->dev.parent),
+			dev_name(dev->dev.parent),
+			netdev_name(dev), netdev_reg_state(dev), vaf);
+}
 
 void __dynamic_netdev_dbg(struct _ddebug *descriptor,
 			  const struct net_device *dev, const char *fmt, ...)
@@ -976,15 +1008,15 @@ void __dynamic_netdev_dbg(struct _ddebug *descriptor,
 	vaf.va = &args;
 
 	if (dev && dev->dev.parent) {
-		char buf[PREFIX_SIZE] = "";
-
-		dev_printk_emit(LOGLEVEL_DEBUG, dev->dev.parent,
-				"%s%s %s %s%s: %pV",
-				dynamic_emit_prefix(descriptor, buf),
-				dev_driver_string(dev->dev.parent),
-				dev_name(dev->dev.parent),
-				netdev_name(dev), netdev_reg_state(dev),
-				&vaf);
+		if (unlikely(descriptor->flags & _DPRINTK_FLAGS_INCL_ANY))
+			__dynamic_netdev_dbg_prefix(descriptor, dev, &vaf);
+		else
+			dev_printk_emit(LOGLEVEL_DEBUG, dev->dev.parent,
+					"%s %s %s%s: %pV",
+					dev_driver_string(dev->dev.parent),
+					dev_name(dev->dev.parent),
+					netdev_name(dev),
+					netdev_reg_state(dev), &vaf);
 	} else if (dev) {
 		printk(KERN_DEBUG "%s%s: %pV", netdev_name(dev),
 		       netdev_reg_state(dev), &vaf);
@@ -1000,6 +1032,20 @@ EXPORT_SYMBOL(__dynamic_netdev_dbg);
 
 #if IS_ENABLED(CONFIG_INFINIBAND)
 
+static noinline void __dynamic_ibdev_dbg_prefix(struct _ddebug *descriptor,
+						const struct ib_device *ibdev,
+						struct va_format *vaf)
+{
+	char buf[PREFIX_SIZE];
+
+	dev_printk_emit(LOGLEVEL_DEBUG, ibdev->dev.parent,
+			"%s%s %s %s: %pV",
+			__dynamic_emit_prefix(descriptor, buf),
+			dev_driver_string(ibdev->dev.parent),
+			dev_name(ibdev->dev.parent),
+			dev_name(&ibdev->dev), vaf);
+}
+
 void __dynamic_ibdev_dbg(struct _ddebug *descriptor,
 			 const struct ib_device *ibdev, const char *fmt, ...)
 {
@@ -1012,15 +1058,14 @@ void __dynamic_ibdev_dbg(struct _ddebug *descriptor,
 	vaf.va = &args;
 
 	if (ibdev && ibdev->dev.parent) {
-		char buf[PREFIX_SIZE] = "";
-
-		dev_printk_emit(LOGLEVEL_DEBUG, ibdev->dev.parent,
-				"%s%s %s %s: %pV",
-				dynamic_emit_prefix(descriptor, buf),
-				dev_driver_string(ibdev->dev.parent),
-				dev_name(ibdev->dev.parent),
-				dev_name(&ibdev->dev),
-				&vaf);
+		if (unlikely(descriptor->flags & _DPRINTK_FLAGS_INCL_ANY))
+			__dynamic_ibdev_dbg_prefix(descriptor, ibdev, &vaf);
+		else
+			dev_printk_emit(LOGLEVEL_DEBUG, ibdev->dev.parent,
+					"%s %s %s: %pV",
+					dev_driver_string(ibdev->dev.parent),
+					dev_name(ibdev->dev.parent),
+					dev_name(&ibdev->dev), &vaf);
 	} else if (ibdev) {
 		printk(KERN_DEBUG "%s: %pV", dev_name(&ibdev->dev), &vaf);
 	} else {
