@@ -4032,6 +4032,70 @@ static void dm_release_self_refresh(struct amdgpu_display_manager *dm,
 		amdgpu_dm_replay_set_event(dm, stream, false, replay_event_hw_programming, false);
 }
 
+static bool dm_is_same_vblank(u32 a, u32 b)
+{
+	/* The hardware counts to 24 bits */
+	return !((a ^ b) & 0xffffff);
+}
+
+/*
+ * With VRR, a flip ends the front porch if it is programmed before VUPDATE. It
+ * is too late for that after VUPDATE, and also when an earlier flip has ended
+ * the front porch, as VUPDATE follows soon. A late flip is shown only after the
+ * longest frame, so wait until the vblank is over. For DCN with dc_lock held.
+ */
+static void dm_throttle_vrr_flip(struct amdgpu_display_manager *dm,
+				 struct amdgpu_crtc *acrtc,
+				 const struct dc_crtc_timing_adjust *adjust,
+				 bool vrr_was_active, bool wait_for_vblank)
+{
+	struct dm_irq_params *params = &acrtc->dm_irq_params;
+	struct drm_crtc *crtc = &acrtc->base;
+	int vpos, hpos, stat;
+	ktime_t timeout;
+	u32 vblank;
+
+	/* It is over sooner than the shortest frame, but don't wait forever */
+	timeout = ktime_add_ns(ktime_get(),
+			       drm_crtc_vblank_crtc(crtc)->framedur_ns);
+
+	for (;;) {
+		/* Repeat if the vblank starts in between */
+		do {
+			vblank = amdgpu_get_vblank_counter_kms(crtc);
+			stat = amdgpu_display_get_crtc_scanoutpos(crtc->dev,
+								  acrtc->crtc_id,
+								  0, &vpos,
+								  &hpos, NULL,
+								  NULL,
+								  &crtc->hwmode);
+		} while (vblank != amdgpu_get_vblank_counter_kms(crtc));
+
+		if (!(stat & DRM_SCANOUTPOS_IN_VBLANK)) {
+			/* This flip ends the next front porch */
+			vblank++;
+			break;
+		}
+
+		if (!wait_for_vblank || ktime_after(ktime_get(), timeout))
+			break;
+
+		/* Nothing is recorded as long as VRR is off */
+		if (vrr_was_active &&
+		    !dm_is_same_vblank(vblank, params->last_vrr_flip_vblank) &&
+		    !dm_is_same_vblank(vblank, READ_ONCE(params->last_vupdate_vblank)))
+			break;
+
+		mutex_unlock(&dm->dc_lock);
+		usleep_range(100, 200);
+		mutex_lock(&dm->dc_lock);
+	}
+
+	/* A flip doesn't end a frame of fixed length, such as those of BTR */
+	if (adjust->v_total_min != adjust->v_total_max)
+		params->last_vrr_flip_vblank = vblank;
+}
+
 static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 				    struct drm_device *dev,
 				    struct amdgpu_display_manager *dm,
@@ -4304,6 +4368,9 @@ static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 			 * variable vrr vblank interval for fine-grained flip
 			 * timing control and more opportunity to avoid stutter
 			 * on late submission of flips.
+			 *
+			 * This is only recorded on DCE. For DCN see
+			 * dm_throttle_vrr_flip().
 			 */
 			spin_lock_irqsave(&pcrtc->dev->event_lock, flags);
 			last_flip_vblank = acrtc_attach->dm_irq_params.last_flip_vblank;
@@ -4411,6 +4478,14 @@ static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 			spin_unlock_irqrestore(&pcrtc->dev->event_lock, flags);
 		}
 		mutex_lock(&dm->dc_lock);
+		/* Without an event, it can be a cursor ioctl that must not wait */
+		if (pflip_present && amdgpu_ip_version(dm->adev, DCE_HWIP, 0) != 0 &&
+		    acrtc_state->freesync_config.state == VRR_STATE_ACTIVE_VARIABLE)
+			dm_throttle_vrr_flip(dm, acrtc_attach,
+					     &acrtc_state->stream->adjust,
+					     amdgpu_dm_crtc_vrr_active(dm_old_crtc_state) &&
+					     !drm_atomic_crtc_needs_modeset(new_pcrtc_state),
+					     wait_for_vblank && new_pcrtc_state->event);
 		/*
 		 * Tearing (immediate) flips cannot work with panel self-refresh
 		 * features. The event is cleared by

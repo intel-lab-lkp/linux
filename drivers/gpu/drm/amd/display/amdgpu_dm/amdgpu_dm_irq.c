@@ -2030,6 +2030,15 @@ static void dm_crtc_high_irq_handler(struct amdgpu_device *adev,
 		    "crtc:%d, vupdate-vrr:%d, planes:%d\n", acrtc->crtc_id,
 		    vrr_active, acrtc->dm_irq_params.active_planes);
 
+	/*
+	 * From now on it is too late for a flip in this vblank, see
+	 * dm_throttle_vrr_flip(). Record that before anyone who waits for the
+	 * vblank is woken up.
+	 */
+	if (is_dcn && vrr_active)
+		WRITE_ONCE(acrtc->dm_irq_params.last_vupdate_vblank,
+			   amdgpu_get_vblank_counter_kms(&acrtc->base));
+
 	/**
 	 * Core vblank handling.
 	 *
