@@ -13767,6 +13767,15 @@ out:
 }
 EXPORT_SYMBOL(ath12k_mac_op_set_bitrate_mask);
 
+static void ath12k_mac_restart_disconnect_sta(void *data,
+					      struct ieee80211_sta *sta)
+{
+	struct ath12k_sta *ahsta = ath12k_sta_to_ahsta(sta);
+
+	if (ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_AP)
+		ieee80211_report_low_ack(sta, 1);
+}
+
 void
 ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 				enum ieee80211_reconfig_type reconfig_type)
@@ -13847,6 +13856,14 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 			}
 		}
 	}
+
+	/* The restarted firmware numbers its data frames from 0 again, both the
+	 * sequence number and the PN of the unchanged key, and the stations drop
+	 * them as old. Let user space disconnect the stations of an AP: they come
+	 * back with a new key.
+	 */
+	ieee80211_iterate_stations_atomic(hw, ath12k_mac_restart_disconnect_sta,
+					  NULL);
 }
 EXPORT_SYMBOL(ath12k_mac_op_reconfig_complete);
 
