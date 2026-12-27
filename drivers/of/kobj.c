@@ -52,6 +52,8 @@ static const char *safe_name(const struct kobject *kobj, const char *orig_name)
 		if (name != orig_name)
 			kfree(name);
 		name = kasprintf(GFP_KERNEL, "%s#%i", orig_name, ++i);
+		if (!name)
+			return NULL;
 	}
 
 	if (name == orig_name) {
@@ -78,6 +80,8 @@ int __of_add_property_sysfs(struct device_node *np, struct property *pp)
 
 	sysfs_bin_attr_init(&pp->attr);
 	pp->attr.attr.name = safe_name(&np->kobj, pp->name);
+	if (!pp->attr.attr.name)
+		return -ENOMEM;
 	pp->attr.attr.mode = secure ? 0400 : 0444;
 	pp->attr.size = secure ? 0 : pp->length;
 	pp->attr.read = of_node_property_read;
@@ -90,6 +94,10 @@ int __of_add_property_sysfs(struct device_node *np, struct property *pp)
 void __of_sysfs_remove_bin_file(struct device_node *np, const struct property *prop)
 {
 	if (!IS_ENABLED(CONFIG_SYSFS))
+		return;
+
+	/* safe_name() failed, there is no file */
+	if (!prop->attr.attr.name)
 		return;
 
 	sysfs_remove_bin_file(&np->kobj, &prop->attr);
