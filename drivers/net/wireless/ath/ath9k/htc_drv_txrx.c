@@ -651,16 +651,19 @@ static struct sk_buff* ath9k_htc_tx_get_packet(struct ath9k_htc_priv *priv,
 	return NULL;
 }
 
-void ath9k_htc_txstatus(struct ath9k_htc_priv *priv, void *wmi_event)
+void ath9k_htc_txstatus(struct ath9k_htc_priv *priv,
+			struct wmi_event_txstatus *txs, u32 len)
 {
-	struct wmi_event_txstatus *txs = wmi_event;
+	struct ath_common *common = ath9k_hw_common(priv->ah);
 	struct __wmi_event_txstatus *__txs;
 	struct sk_buff *skb;
 	struct ath9k_htc_tx_event *tx_pend;
 	int i;
 
-	if (WARN_ON_ONCE(txs->cnt > HTC_MAX_TX_STATUS))
+	if (len < sizeof(*txs) || len < struct_size(txs, txstatus, txs->cnt)) {
+		ath_dbg(common, WMI, "Short TX status event: %u bytes\n", len);
 		return;
+	}
 
 	for (i = 0; i < txs->cnt; i++) {
 		__txs = &txs->txstatus[i];

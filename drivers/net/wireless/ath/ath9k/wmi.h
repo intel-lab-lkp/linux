@@ -41,13 +41,6 @@ struct wmi_event_swba {
 	u8 beacon_pending;
 } __packed;
 
-/*
- * 64 - HTC header - WMI header - 1 / txstatus
- * And some other hdr. space is also accounted for.
- * 12 seems to be the magic number.
- */
-#define HTC_MAX_TX_STATUS 12
-
 #define ATH9K_HTC_TXSTAT_ACK        BIT(0)
 #define ATH9K_HTC_TXSTAT_FILT       BIT(1)
 #define ATH9K_HTC_TXSTAT_RTC_CTS    BIT(2)
@@ -75,7 +68,7 @@ struct __wmi_event_txstatus {
 
 struct wmi_event_txstatus {
 	u8 cnt;
-	struct __wmi_event_txstatus txstatus[HTC_MAX_TX_STATUS];
+	struct __wmi_event_txstatus txstatus[] __counted_by(cnt);
 } __packed;
 
 enum wmi_cmd_id {

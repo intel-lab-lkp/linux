@@ -185,7 +185,7 @@ void ath9k_wmi_event_tasklet(struct tasklet_struct *t)
 			}
 			spin_unlock_bh(&priv->tx.tx_lock);
 
-			ath9k_htc_txstatus(priv, wmi_event);
+			ath9k_htc_txstatus(priv, wmi_event, skb->len);
 			break;
 		default:
 			break;
