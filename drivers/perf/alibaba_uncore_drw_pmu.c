@@ -419,8 +419,7 @@ static irqreturn_t ali_drw_pmu_isr(int irq_num, void *data)
 	return ret;
 }
 
-static struct ali_drw_pmu_irq *__ali_drw_pmu_init_irq(struct platform_device
-						      *pdev, int irq_num)
+static struct ali_drw_pmu_irq *__ali_drw_pmu_init_irq(int irq_num)
 {
 	int ret;
 	struct ali_drw_pmu_irq *irq;
@@ -439,6 +438,7 @@ static struct ali_drw_pmu_irq *__ali_drw_pmu_init_irq(struct platform_device
 
 	/* Pick one CPU to be the preferred one to use */
 	irq->cpu = smp_processor_id();
+	irq->irq_num = irq_num;
 	refcount_set(&irq->refcount, 1);
 
 	/*
@@ -447,25 +447,28 @@ static struct ali_drw_pmu_irq *__ali_drw_pmu_init_irq(struct platform_device
 	 * successfully, add IRQF_SHARED flag. Howerer, PMU interrupt should not
 	 * share with other component.
 	 */
-	ret = devm_request_irq(&pdev->dev, irq_num, ali_drw_pmu_isr,
-			       IRQF_SHARED, dev_name(&pdev->dev), irq);
+	ret = request_irq(irq_num, ali_drw_pmu_isr, IRQF_SHARED,
+			  ALI_DRW_DRVNAME, irq);
 	if (ret < 0)
 		goto out_free;
 
 	ret = irq_set_affinity_hint(irq_num, cpumask_of(irq->cpu));
 	if (ret)
-		goto out_free;
+		goto out_free_irq;
 
 	ret = cpuhp_state_add_instance_nocalls(ali_drw_cpuhp_state_num,
 					     &irq->node);
 	if (ret)
-		goto out_free;
+		goto out_clear_affinity;
 
-	irq->irq_num = irq_num;
 	list_add(&irq->irqs_node, &ali_drw_pmu_irqs);
 
 	return irq;
 
+out_clear_affinity:
+	WARN_ON(irq_set_affinity_hint(irq_num, NULL));
+out_free_irq:
+	free_irq(irq_num, irq);
 out_free:
 	kfree(irq);
 	return ERR_PTR(ret);
@@ -483,7 +486,7 @@ static int ali_drw_pmu_init_irq(struct ali_drw_pmu *drw_pmu,
 		return irq_num;
 
 	mutex_lock(&ali_drw_pmu_irqs_lock);
-	irq = __ali_drw_pmu_init_irq(pdev, irq_num);
+	irq = __ali_drw_pmu_init_irq(irq_num);
 	mutex_unlock(&ali_drw_pmu_irqs_lock);
 
 	if (IS_ERR(irq))
@@ -507,15 +510,17 @@ static void ali_drw_pmu_uninit_irq(struct ali_drw_pmu *drw_pmu)
 
 	if (!refcount_dec_and_test(&irq->refcount)) {
 		mutex_unlock(&ali_drw_pmu_irqs_lock);
+		synchronize_rcu();
 		return;
 	}
 
 	list_del(&irq->irqs_node);
 	mutex_unlock(&ali_drw_pmu_irqs_lock);
 
-	WARN_ON(irq_set_affinity_hint(irq->irq_num, NULL));
 	cpuhp_state_remove_instance_nocalls(ali_drw_cpuhp_state_num,
 					    &irq->node);
+	WARN_ON(irq_set_affinity_hint(irq->irq_num, NULL));
+	free_irq(irq->irq_num, irq);
 	kfree(irq);
 }
 
