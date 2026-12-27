@@ -3,6 +3,7 @@
  * Copyright © 2019 Intel Corporation
  */
 
+#include <linux/smp.h>
 #include <linux/string_helpers.h>
 
 #include <drm/intel/display_parent_interface.h>
@@ -863,11 +864,45 @@ static int rps_set(struct intel_rps *rps, u8 val, bool update)
 	return 0;
 }
 
+/*
+ * On CHV, CPU cores entering or leaving C6S or deeper while the Punit
+ * changes GT frequency/voltage (including changes it commits itself as
+ * the GT wakes from RC6) have been observed to hard-hang the SoC. Limit
+ * the CPUs to C1/C6N while the GT is unparked, and kick them when the
+ * limit is applied: a core already in a deeper state is not woken by the
+ * QoS update alone. The request only exists on CHV, between driver
+ * register and unregister, so the helpers below check it is active.
+ * See also __vlv_punit_get().
+ */
+#define CHV_GT_ACTIVE_CPU_LATENCY_US 150
+
+static void chv_cpu_qos_kick(void *info)
+{
+}
+
+static void chv_cpu_qos_hold(struct intel_rps *rps)
+{
+	if (!cpu_latency_qos_request_active(&rps->chv_cpu_qos))
+		return;
+
+	cpu_latency_qos_update_request(&rps->chv_cpu_qos,
+				       CHV_GT_ACTIVE_CPU_LATENCY_US);
+	on_each_cpu(chv_cpu_qos_kick, NULL, 1);
+}
+
+static void chv_cpu_qos_release(struct intel_rps *rps)
+{
+	if (cpu_latency_qos_request_active(&rps->chv_cpu_qos))
+		cpu_latency_qos_update_request(&rps->chv_cpu_qos,
+					       PM_QOS_DEFAULT_VALUE);
+}
+
 void intel_rps_unpark(struct intel_rps *rps)
 {
 	if (!intel_rps_is_enabled(rps))
 		return;
 
+	chv_cpu_qos_hold(rps);
 	GT_TRACE(rps_to_gt(rps), "unpark:%x\n", rps->cur_freq);
 
 	/*
@@ -909,8 +944,10 @@ void intel_rps_park(struct intel_rps *rps)
 	if (intel_rps_has_interrupts(rps))
 		rps_disable_interrupts(rps);
 
-	if (rps->last_freq <= rps->idle_freq)
+	if (rps->last_freq <= rps->idle_freq) {
+		chv_cpu_qos_release(rps);
 		return;
+	}
 
 	/*
 	 * The punit delays the write of the frequency and voltage until it
@@ -928,6 +965,7 @@ void intel_rps_park(struct intel_rps *rps)
 	intel_uncore_forcewake_get(rps_to_uncore(rps), FORCEWAKE_MEDIA);
 	rps_set(rps, rps->idle_freq, false);
 	intel_uncore_forcewake_put(rps_to_uncore(rps), FORCEWAKE_MEDIA);
+	chv_cpu_qos_release(rps);
 
 	/*
 	 * Since we will try and restart from the previously requested
@@ -1618,6 +1656,7 @@ void intel_rps_disable(struct intel_rps *rps)
 	intel_rps_clear_enabled(rps);
 	intel_rps_clear_interrupts(rps);
 	intel_rps_clear_timer(rps);
+	chv_cpu_qos_release(rps);
 
 	if (GRAPHICS_VER(i915) >= 6)
 		gen6_rps_disable(rps);
@@ -2754,6 +2793,9 @@ void intel_rps_driver_register(struct intel_rps *rps)
 {
 	struct intel_gt *gt = rps_to_gt(rps);
 
+	if (IS_CHERRYVIEW(rps_to_i915(rps)))
+		cpu_latency_qos_add_request(&rps->chv_cpu_qos, PM_QOS_DEFAULT_VALUE);
+
 	/*
 	 * We only register the i915 ips part with intel-ips once everything is
 	 * set up, to avoid intel-ips sneaking in and reading bogus values.
@@ -2769,6 +2811,9 @@ void intel_rps_driver_unregister(struct intel_rps *rps)
 {
 	if (rcu_access_pointer(ips_mchdev) == rps_to_i915(rps))
 		rcu_assign_pointer(ips_mchdev, NULL);
+
+	if (cpu_latency_qos_request_active(&rps->chv_cpu_qos))
+		cpu_latency_qos_remove_request(&rps->chv_cpu_qos);
 }
 
 static struct drm_i915_private *mchdev_get(void)
