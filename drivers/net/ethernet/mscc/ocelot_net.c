@@ -1553,9 +1553,8 @@ static bool ocelot_netdevice_offloads_lag(const struct net_device *dev,
 	return priv->port.bond == bond;
 }
 
-/* The walk of ocelot_netdevice_lag_changeupper() ends at the first lower
- * that is not an ocelot port whose bond is @dev, so each lower before
- * @failed is such a port.
+/* Skips the same lowers as the walk of ocelot_netdevice_lag_changeupper(),
+ * so that only the ports that joined the bridge before @failed leave it.
  */
 static void ocelot_netdevice_lag_join_undo(struct net_device *dev,
 					   struct net_device *failed,
@@ -1567,6 +1566,9 @@ static void ocelot_netdevice_lag_join_undo(struct net_device *dev,
 	netdev_for_each_lower_dev(dev, lower, iter) {
 		if (lower == failed)
 			return;
+
+		if (!ocelot_netdevice_offloads_lag(lower, dev))
+			continue;
 
 		ocelot_netdevice_pre_bridge_leave(lower, dev);
 		ocelot_netdevice_bridge_leave(lower, dev, bridge);
@@ -1594,7 +1596,7 @@ ocelot_netdevice_lag_changeupper(struct net_device *dev,
 
 	netdev_for_each_lower_dev(dev, lower, iter) {
 		if (!ocelot_netdevice_offloads_lag(lower, dev))
-			return NOTIFY_OK;
+			continue;
 
 		err = ocelot_netdevice_changeupper(lower, dev, info);
 		if (!info->linking || !notifier_to_errno(err))
@@ -1678,9 +1680,9 @@ ocelot_netdevice_lag_prechangeupper(struct net_device *dev,
 
 	netdev_for_each_lower_dev(dev, lower, iter) {
 		if (!ocelot_netdevice_offloads_lag(lower, dev))
-			return NOTIFY_OK;
+			continue;
 
-		err = ocelot_netdevice_prechangeupper(dev, lower, info);
+		err = ocelot_netdevice_prechangeupper(lower, dev, info);
 		if (err)
 			return err;
 	}
