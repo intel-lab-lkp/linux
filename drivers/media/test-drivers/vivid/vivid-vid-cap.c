@@ -931,6 +931,8 @@ int vivid_vid_cap_s_selection(struct file *file, void *priv, struct v4l2_selecti
 	struct vivid_dev *dev = video_drvdata(file);
 	struct v4l2_rect *crop = &dev->crop_cap;
 	struct v4l2_rect *compose = &dev->compose_cap;
+	unsigned int vdiv = 1;
+	unsigned int p;
 	unsigned factor = V4L2_FIELD_HAS_T_OR_B(dev->field_cap) ? 2 : 1;
 	int ret;
 
@@ -1053,6 +1055,21 @@ int vivid_vid_cap_s_selection(struct file *file, void *priv, struct v4l2_selecti
 	default:
 		return -EINVAL;
 	}
+
+	/*
+	 * The chroma planes of vertically subsampled formats hold
+	 * height / vdownsampling lines.  The buffer size calculation
+	 * truncates the height while the test pattern generator emits
+	 * DIV_ROUND_UP() chroma lines, so an odd height writes one line
+	 * past the end of the buffer.  Round the height down to the
+	 * subsampling factor, like vivid_try_fmt_vid_cap() does.
+	 */
+	for (p = 0; p < dev->fmt_cap->planes; p++)
+		vdiv = max(vdiv, dev->fmt_cap->vdownsampling[p]);
+	dev->fmt_cap_rect.height = rounddown(dev->fmt_cap_rect.height, vdiv);
+	dev->compose_cap.height = rounddown(dev->compose_cap.height, vdiv);
+	v4l2_rect_map_inside(&dev->compose_cap, &dev->fmt_cap_rect);
+	tpg_s_buf_height(&dev->tpg, dev->fmt_cap_rect.height);
 
 	tpg_s_crop_compose(&dev->tpg, crop, compose);
 	return 0;
