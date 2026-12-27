@@ -639,8 +639,9 @@ struct i2c_timings {
  * struct i2c_bus_recovery_info - I2C bus recovery information
  * @recover_bus: Recover routine. Either pass driver's recover_bus() routine, or
  *	i2c_generic_scl_recovery().
- * @get_scl: This gets current value of SCL line. Mandatory for generic SCL
- *      recovery. Populated internally for generic GPIO recovery.
+ * @get_scl: Return a positive value if SCL is high, zero if low, or a negative
+ *	errno if the read fails. Mandatory for generic SCL recovery. Populated
+ *	internally for generic GPIO recovery.
  * @set_scl: This sets/clears the SCL line. Mandatory for generic SCL recovery.
  *      Populated internally for generic GPIO recovery.
  * @get_sda: This gets current value of SDA line. This or set_sda() is mandatory

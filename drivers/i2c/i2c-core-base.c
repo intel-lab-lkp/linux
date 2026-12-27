@@ -250,8 +250,12 @@ int i2c_generic_scl_recovery(struct i2c_adapter *adap)
 	 */
 	while (i++ < RECOVERY_CLK_CNT * 2) {
 		if (scl) {
+			ret = bri->get_scl(adap);
+			if (ret < 0)
+				goto out_unprepare;
+
 			/* SCL shouldn't be low here */
-			if (!bri->get_scl(adap)) {
+			if (!ret) {
 				dev_err(&adap->dev,
 					"SCL is stuck low, exit recovery\n");
 				ret = -EBUSY;
@@ -284,6 +288,7 @@ int i2c_generic_scl_recovery(struct i2c_adapter *adap)
 	if (ret == -EOPNOTSUPP)
 		ret = 0;
 
+out_unprepare:
 	if (bri->unprepare_recovery)
 		bri->unprepare_recovery(adap);
 	if (bri->pinctrl)
