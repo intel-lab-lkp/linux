@@ -409,6 +409,7 @@ void ath_ani_calibrate(struct timer_list *t)
 		if (ret < 0) {
 			common->ani.caldone = 0;
 			ath9k_queue_reset(sc, RESET_TYPE_CALIBRATION);
+			ath9k_ps_restore(sc);
 			return;
 		}
 
