@@ -2380,6 +2380,61 @@ out:
 }
 
 /*
+ * indx_undo_replace - Put back what indx_delete_entry() took out.
+ *
+ * @fnd:	path to the deleted entry.
+ * @level:	its level, 0 for the root.
+ * @vbn:	its node, if it was not in the root.
+ * @used:	bytes in use there without the deleted entry.
+ * @old_de:	the deleted entry, with its sub_vcn.
+ * @re:		the entry that was taken from below to replace it.
+ */
+static bool indx_undo_replace(struct ntfs_index *indx, struct ntfs_inode *ni,
+			      struct ntfs_fnd *fnd, int level, __le64 vbn,
+			      u32 used,
+			      const struct NTFS_DE *old_de, struct NTFS_DE *re,
+			      const void *ctx, NTFS_CMP_FUNC cmp)
+{
+	struct INDEX_ROOT *root;
+	struct INDEX_HDR *hdr;
+	struct mft_inode *mi;
+	struct indx_node *n;
+
+	if (level) {
+		/* The failed insert can have cleared or refilled fnd. */
+		if (fnd->level < level)
+			return false;
+		n = fnd->nodes[level - 1];
+		if (n->index->vbn != vbn)
+			return false;
+		hdr = &n->index->ihdr;
+	} else {
+		root = indx_get_root(indx, ni, NULL, &mi);
+		if (!root)
+			return false;
+		hdr = &root->ihdr;
+	}
+
+	/* The entries can be in another node now. */
+	if (le32_to_cpu(hdr->used) != used)
+		return false;
+
+	if (!hdr_insert_de(indx, hdr, old_de, NULL, ctx, cmp))
+		return false;
+
+	if (level)
+		indx_write(indx, ni, n, 0);
+	else
+		mi->dirty = true;
+
+	/* Back to the leaf, where no sub_vcn is needed. */
+	re->flags &= ~NTFS_IE_HAS_SUBNODES;
+	le16_sub_cpu(&re->size, sizeof(u64));
+
+	return !indx_insert_entry(indx, ni, re, ctx, NULL, 1);
+}
+
+/*
  * indx_delete_entry - Delete an entry from the index.
  */
 int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
@@ -2390,13 +2445,13 @@ int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
 	struct INDEX_HDR *hdr;
 	struct ntfs_fnd *fnd, *fnd2;
 	struct INDEX_BUFFER *ib;
-	struct NTFS_DE *e, *re, *next, *prev, *me;
+	struct NTFS_DE *e, *re, *next, *prev, *me, *old_de;
 	struct indx_node *n, *n2d = NULL;
-	__le64 sub_vbn;
+	__le64 sub_vbn, vbn;
 	int level, level2;
 	struct ATTRIB *attr;
 	struct mft_inode *mi;
-	u32 e_size, root_size, new_root_size;
+	u32 e_size, root_size, new_root_size, used;
 	size_t trim_bit;
 	const struct INDEX_NAMES *in;
 	NTFS_CMP_FUNC cmp;
@@ -2483,13 +2538,31 @@ int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
 		 */
 		next = de_get_next(e);
 
-		err = indx_get_entry_to_replace(indx, ni, next, &re, fnd2);
-		if (err)
+		/* The replacement can be longer. Keep a copy for undo. */
+		old_de = kmemdup(e, e_size, GFP_NOFS);
+		if (!old_de) {
+			err = -ENOMEM;
 			goto out;
+		}
+
+		err = indx_get_entry_to_replace(indx, ni, next, &re, fnd2);
+		if (err) {
+			kfree(old_de);
+			goto out;
+		}
 
 		if (re) {
 			de_set_vbn_le(re, de_get_vbn_le(e));
-			hdr_delete_de(hdr, e);
+			if (!hdr_delete_de(hdr, e)) {
+				/* The header is corrupt. */
+				ntfs_set_state(ni->mi.sbi, NTFS_DIRTY_ERROR);
+				kfree(re);
+				kfree(old_de);
+				err = -EINVAL;
+				goto out;
+			}
+			used = le32_to_cpu(hdr->used);
+			vbn = level ? ib->vbn : 0;
 
 			err = level ? indx_insert_into_buffer(indx, ni, root,
 							      re, ctx,
@@ -2497,11 +2570,18 @@ int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
 							      fnd, cmp) :
 				      indx_insert_into_root(indx, ni, re, e,
 							    ctx, fnd, 0, cmp);
+			if (err && !indx_undo_replace(indx, ni, fnd, level,
+						      vbn, used, old_de, re,
+						      ctx, cmp))
+				ntfs_set_state(ni->mi.sbi, NTFS_DIRTY_ERROR);
 			kfree(re);
+			kfree(old_de);
 
 			if (err)
 				goto out;
 		} else {
+			kfree(old_de);
+
 			/*
 			 * There is no replacement for the current entry.
 			 * This means that the subtree rooted at its node
