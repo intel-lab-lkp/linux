@@ -20,6 +20,8 @@
  */
 DEFINE_MUTEX(flow_offload_mutex);
 static DEFINE_SPINLOCK(ppe_lock);
+/* Serialize REG_PPE_MTU updates across RTNL and flow_offload_mutex paths. */
+static DEFINE_SPINLOCK(ppe_mtu_lock);
 
 static const struct rhashtable_params airoha_flow_table_params = {
 	.head_offset = offsetof(struct airoha_flow_table_entry, node),
@@ -104,8 +106,10 @@ void airoha_ppe_set_xmit_frame_size(struct airoha_gdm_dev *dev)
 {
 	struct airoha_gdm_port *port = dev->port;
 	struct airoha_eth *eth = dev->eth;
-	int i, ppe_id, index;
+	int i, index;
 	u32 len = 0;
+
+	spin_lock(&ppe_mtu_lock);
 
 	for (i = 0; i < ARRAY_SIZE(port->devs); i++) {
 		struct airoha_gdm_dev *d = port->devs[i];
@@ -116,15 +120,18 @@ void airoha_ppe_set_xmit_frame_size(struct airoha_gdm_dev *dev)
 
 		netdev = netdev_from_priv(d);
 		if (netif_running(netdev))
-			len = max_t(u32, len, netdev->mtu);
+			len = max_t(u32, len, READ_ONCE(netdev->mtu));
 	}
 	len += VLAN_ETH_HLEN;
 
-	ppe_id = !airoha_is_lan_gdm_dev(dev) && airoha_ppe_is_enabled(eth, 1);
+	/* Each ingress PPE checks the MTU of the egress port. */
 	index = port->id == AIROHA_GDM4_IDX ? 7 : port->id;
-	airoha_fe_rmw(eth, REG_PPE_MTU(ppe_id, index),
-		      FP_EGRESS_MTU_MASK(index),
-		      __field_prep(FP_EGRESS_MTU_MASK(index), len));
+	for (i = 0; i < eth->soc->num_ppe; i++)
+		airoha_fe_rmw(eth, REG_PPE_MTU(i, index),
+			      FP_EGRESS_MTU_MASK(index),
+			      __field_prep(FP_EGRESS_MTU_MASK(index), len));
+
+	spin_unlock(&ppe_mtu_lock);
 }
 
 static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
