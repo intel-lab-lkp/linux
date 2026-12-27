@@ -4,7 +4,7 @@
 DAMON: Data Attributes/Access Monitoring and Operations eNgine
 ==============================================================
 
-:doc:`DAMON <mm/damon/index>` is a Linux kernel subsystem for automating
+:doc:`DAMON </mm/damon/index>` is a Linux kernel subsystem for automating
 :ref:`data attributes monitoring <damon_design_monitoring>` and
 :ref:`attributes-driven system operations <damon_design_damos>`.  The
 attributes include the access pattern and memory management states for the
