@@ -190,6 +190,7 @@ TEST_GEN_FILES := \
 TEST_GEN_PROGS := \
 	bind_timewait \
 	bind_wildcard \
+	cbs_notifier \
 	epoll_busy_poll \
 	getsockopt_iter \
 	icmp_rfc4884 \
@@ -263,6 +264,7 @@ $(OUTPUT)/reuseport_bpf_numa: LDLIBS += -lnuma
 $(OUTPUT)/tcp_mmap: LDLIBS += -lpthread -lcrypto
 $(OUTPUT)/tcp_inq: LDLIBS += -lpthread
 $(OUTPUT)/bind_bhash: LDLIBS += -lpthread
+$(OUTPUT)/cbs_notifier: LDLIBS += -pthread
 $(OUTPUT)/io_uring_zerocopy_tx: CFLAGS += -I../../../include/
 
 include bpf.mk

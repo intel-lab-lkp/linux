@@ -3,6 +3,7 @@ bind_bhash
 bind_timewait
 bind_wildcard
 busy_poller
+cbs_notifier
 cmsg_sender
 epoll_busy_poll
 fin_ack_lat
