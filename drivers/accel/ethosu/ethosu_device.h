@@ -221,9 +221,14 @@ struct ethosu_device {
 #define to_ethosu_device(drm_dev) \
 	((struct ethosu_device *)container_of(drm_dev, struct ethosu_device, base))
 
+static inline bool ethosu_id_is_u65(u32 id)
+{
+	return FIELD_GET(ID_ARCH_MAJOR_MASK, id) == 1;
+}
+
 static inline bool ethosu_is_u65(const struct ethosu_device *ethosudev)
 {
-	return FIELD_GET(ID_ARCH_MAJOR_MASK, ethosudev->npu_info.id) == 1;
+	return ethosu_id_is_u65(ethosudev->npu_info.id);
 }
 
 #endif

@@ -219,7 +219,7 @@ static const struct drm_driver ethosu_drm_driver = {
 static int ethosu_reset(struct ethosu_device *ethosudev)
 {
 	int ret;
-	u32 reg;
+	u32 id, reg;
 
 	writel_relaxed(RESET_PENDING_CSL, ethosudev->regs + NPU_REG_RESET);
 	ret = readl_poll_timeout(ethosudev->regs + NPU_REG_STATUS, reg,
@@ -233,12 +233,15 @@ static int ethosu_reset(struct ethosu_device *ethosudev)
 			 readl_relaxed(ethosudev->regs + NPU_REG_PROT));
 	}
 
+	/* The first reset comes before ethosu_init() has filled in npu_info */
+	id = ethosudev->npu_info.id ?: readl_relaxed(ethosudev->regs + NPU_REG_ID);
+
 	/*
 	 * Assign region 2 (SRAM) to AXI M0 (AXILIMIT0),
 	 * everything else to AXI M1 (AXILIMIT2)
 	 */
 	writel_relaxed(0x0000aa8a, ethosudev->regs + NPU_REG_REGIONCFG);
-	if (ethosu_is_u65(ethosudev)) {
+	if (ethosu_id_is_u65(id)) {
 		writel_relaxed(U65_SRAM_AXI_LIMIT_CFG, ethosudev->regs + NPU_REG_AXILIMIT0);
 		writel_relaxed(U65_DRAM_AXI_LIMIT_CFG, ethosudev->regs + NPU_REG_AXILIMIT2);
 	} else {
