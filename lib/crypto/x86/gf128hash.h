@@ -125,7 +125,8 @@ static void polyval_blocks_arch(struct polyval_elem *acc,
 #define gf128hash_mod_init_arch gf128hash_mod_init_arch
 static void gf128hash_mod_init_arch(void)
 {
-	if (boot_cpu_has(X86_FEATURE_PCLMULQDQ)) {
+	if (boot_cpu_has(X86_FEATURE_PCLMULQDQ) &&
+	    boot_cpu_has(X86_FEATURE_SSSE3)) {
 		static_branch_enable(&have_pclmul);
 		if (boot_cpu_has(X86_FEATURE_AVX))
 			static_branch_enable(&have_pclmul_avx);
