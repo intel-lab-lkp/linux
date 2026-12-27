@@ -146,7 +146,6 @@ mlx5_devcom_comp_release(struct kref *ref)
 {
 	struct mlx5_devcom_comp *comp = container_of(ref, struct mlx5_devcom_comp, ref);
 
-	mutex_lock(&comp_list_lock);
 	list_del(&comp->comp_list);
 	mutex_unlock(&comp_list_lock);
 	lockdep_unregister_key(&comp->lock_key);
@@ -189,7 +188,7 @@ devcom_free_comp_dev(struct mlx5_devcom_comp_dev *devcom)
 
 	kref_put(&devcom->devc->ref, mlx5_devcom_dev_release);
 	kfree(devcom);
-	kref_put(&comp->ref, mlx5_devcom_comp_release);
+	kref_put_mutex(&comp->ref, mlx5_devcom_comp_release, &comp_list_lock);
 }
 
 static bool
@@ -266,7 +265,8 @@ mlx5_devcom_register_component(struct mlx5_devcom_dev *devc,
 
 	devcom = devcom_alloc_comp_dev(devc, comp, data);
 	if (!devcom)
-		kref_put(&comp->ref, mlx5_devcom_comp_release);
+		kref_put_mutex(&comp->ref, mlx5_devcom_comp_release,
+			       &comp_list_lock);
 
 	return devcom;
 
