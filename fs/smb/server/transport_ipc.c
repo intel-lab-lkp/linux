@@ -279,7 +279,8 @@ static int handle_response(int type, void *payload, size_t sz)
 		if (handle != entry->handle)
 			continue;
 
-		entry->response = NULL;
+		if (entry->response)
+			break;
 		/*
 		 * Response message type value should be equal to
 		 * request message type + 1.
