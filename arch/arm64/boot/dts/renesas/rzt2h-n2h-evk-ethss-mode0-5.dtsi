@@ -16,39 +16,53 @@
  * 4    | Switch  | ESC     | ESC     | GMAC1
  * 5    | Switch  | ESC     | Switch  | GMAC1
  *
- * The tables below cover the enabled Linux Ethernet ports. Switch and ESC
- * (EtherCAT) ports are not enabled by these overlays.
+ * ESC (EtherCAT) ports are not enabled by these overlays. In switch modes,
+ * GMAC0 is the switch CPU port and the enabled switch PHYs use the shared
+ * P11_0 reset.
  *
- * ETH2/3 use 1.8 V (RGMII). CN9 (T2H) and JP35 (N2H) select the ETH2 MDIO
- * supply and must match the ETH2 MDIO routing switch.
+ * Keep the factory PHY I/O settings: ETH0/1 use 3.3 V (MII) and ETH2/3 use
+ * 1.8 V (RGMII). CN9 (T2H) and JP35 (N2H) select the ETH2 MDIO supply and
+ * must match the ETH2 MDIO routing switch.
  *
  * RZ/T2H EVK:
  *
  * Setting     | Mode 0  | Mode 1  | Mode 2  | Mode 3  | Mode 4  | Mode 5
  * ------------|---------|---------|---------|---------|---------|--------
- * SW2[6]      | -       | OFF     | -       | -       | -       | -
- * SW2[7]      | -       | ON      | -       | -       | -       | -
+ * SW2[6]      | ON      | OFF     | ON      | -       | -       | ON
+ * SW2[7]      | ON      | ON      | ON      | -       | -       | ON
  * SW2[8]      | ON      | ON      | ON      | ON      | ON      | ON
- * SW6[1]      | -       | OFF     | -       | -       | -       | -
- * SW6[2,3]    | -       | ON/OFF  | -       | -       | -       | -
- * CN9         | -       | 2-3     | -       | -       | -       | -
- * CN39        | -       | 1-2     | -       | -       | -       | -
- * CN40        | 1-2     | 1-2     | 1-2     | 1-2     | 1-2     | 1-2
+ * SW4[1,2]    | ON/OFF  | -       | -       | -       | -       | -
+ * SW4[3,4]    | ON/OFF  | -       | -       | -       | -       | -
+ * SW6[1,2,3]  | OFF/OFF/| OFF/ON/ | OFF/OFF/| -       | -       | OFF/OFF/
+ *             | ON      | OFF     | ON      |         |         | ON
+ * SW6[4,5]    | OFF/ON  | -       | OFF/ON  | -       | OFF/ON  | OFF/ON
+ * CN9         | 1-2     | 2-3     | 1-2     | -       | -       | 1-2
+ * CN37, CN38  | 2-3     | 2-3     | 2-3     | 2-3     | 2-3     | 2-3
+ * CN39, CN40  | 1-2     | 1-2     | 1-2     | 1-2     | 1-2     | 1-2
  *
  * RZ/N2H EVK:
  *
  * Setting        | Mode 0  | Mode 1  | Mode 2  | Mode 3  | Mode 4  | Mode 5
  * ---------------|---------|---------|---------|---------|---------|--------
- * DSW5[6]        | -       | OFF     | -       | -       | -       | -
- * DSW5[7]        | -       | ON      | -       | -       | -       | -
+ * DSW5[6]        | ON      | OFF     | ON      | -       | -       | ON
+ * DSW5[7]        | ON      | ON      | ON      | -       | -       | ON
  * DSW5[8]        | ON      | ON      | ON      | ON      | ON      | ON
- * DSW8[1,2]      | -       | ON/OFF  | -       | -       | -       | -
+ * DSW8[1,2]      | OFF/ON  | ON/OFF  | OFF/ON  | -       | -       | OFF/ON
+ * DSW12[3,4]     | OFF/ON  | -       | OFF/ON  | -       | OFF/ON  | OFF/ON
  * DSW12[5,6]     | OFF/ON  | OFF/ON  | OFF/ON  | OFF/ON  | OFF/ON  | OFF/ON
  * DSW12[7,8]     | -       | OFF/ON  | -       | -       | -       | -
- * DSW13[7,8]     | -       | OFF/ON  | -       | -       | -       | -
- * JP8            | -       | 1-2     | -       | -       | -       | -
- * JP9            | 1-2     | 1-2     | 1-2     | 1-2     | 1-2     | 1-2
- * JP35           | -       | 2-3     | -       | -       | -       | -
+ * DSW13[1,2]     | ON/OFF  | -       | -       | -       | -       | -
+ * DSW13[3,4]     | ON/OFF  | -       | -       | -       | -       | -
+ * DSW13[5,6]     | ON/OFF  | -       | -       | -       | -       | -
+ * DSW13[7,8]     | OFF/ON  | OFF/ON  | OFF/ON  | -       | -       | OFF/ON
+ * DSW21[1,2,3]   | ON/OFF/ | -       | -       | -       | -       | -
+ *                | ON      |         |         |         |         |
+ * JP6, JP7       | 2-3     | 2-3     | 2-3     | 2-3     | 2-3     | 2-3
+ * JP8, JP9       | 1-2     | 1-2     | 1-2     | 1-2     | 1-2     | 1-2
+ * JP35           | 1-2     | 2-3     | 1-2     | -       | -       | 1-2
+ *
+ * ETH3 needs DSW5[8]: ON. DSW21[1,2,3] also route P34_4 to the BSC1
+ * header (CN42), which must be left unused.
  *
  * Copyright (C) 2026 Renesas Electronics Corp.
  */
@@ -73,6 +87,10 @@
 
 #if !defined(ETHSS_MODE) || ETHSS_MODE < 0 || ETHSS_MODE > 5
 #error "Select an ETHSS mode from 0 to 5"
+#endif
+
+#if ETHSS_MODE == 0 || ETHSS_MODE == 2 || ETHSS_MODE == 4 || ETHSS_MODE == 5
+#include "rzt2h-n2h-evk-ethsw.dtsi"
 #endif
 
 &{/aliases} {
@@ -119,8 +137,8 @@
 #endif
 
 /*
- * The converter inputs select the ETHSS mode even when their switch or
- * EtherCAT endpoints are not yet supported.
+ * The converter inputs select the ETHSS mode even when their EtherCAT
+ * endpoints are not yet supported.
  */
 &mii_conv0 {
 #if ETHSS_MODE == 0 || ETHSS_MODE == 4 || ETHSS_MODE == 5

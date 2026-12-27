@@ -11,6 +11,15 @@
 #define ADV7513_PARENT_I2C i2c1
 #include "rz-smarc-du-adv7513.dtsi"
 
+/* LCDC_DATG0 uses P11_0 instead of the switch PHY reset. */
+&ethsw {
+	status = "disabled";
+};
+
+&gmac0 {
+	status = "disabled";
+};
+
 &pinctrl {
 	du_pins: du-group {
 		du-data-pins {
