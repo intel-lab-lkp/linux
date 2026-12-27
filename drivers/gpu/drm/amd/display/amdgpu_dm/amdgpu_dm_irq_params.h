@@ -31,6 +31,9 @@
 
 struct dm_irq_params {
 	u32 last_flip_vblank;
+	/* For DCN, see dm_throttle_vrr_flip() */
+	atomic64_t last_vupdate_time;
+	ktime_t last_vrr_flip_time;
 	struct mod_vrr_params vrr_params;
 	struct dc_stream_state *stream;
 	int active_planes;
