@@ -880,6 +880,9 @@ static void hidinput_configure_usage(struct hid_input *hidinput, struct hid_fiel
 			}
 
 			if (usage->hid <= HID_GD_LEFT) {
+				/* Not a real D-pad, see "lazy vendors" below */
+				if (field->application == HID_GD_SYSTEM_CONTROL)
+					goto ignore;
 				if (field->dpad) {
 					map_abs(field->dpad);
 					goto ignore;
