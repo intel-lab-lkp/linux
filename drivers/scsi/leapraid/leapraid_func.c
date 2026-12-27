@@ -3766,7 +3766,7 @@ static int leapraid_internal_exp_add(struct leapraid_adapter *adapter,
 		dev_err(&adapter->pdev->dev,
 			"%s: Failed to alloc expander phy array, count=%u\n",
 			__func__, topo_node_exp->phys_num);
-		rc = -EPERM;
+		rc = -ENOMEM;
 		goto out_fail;
 	}
 
