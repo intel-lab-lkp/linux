@@ -324,36 +324,27 @@ static bool bnxt_re_is_qp1_qp(struct bnxt_re_qp *qp)
 	return qp->ib_qp.qp_type == IB_QPT_GSI;
 }
 
-static struct bnxt_re_qp *bnxt_re_get_qp1_qp(struct bnxt_re_dev *rdev)
-{
-	struct bnxt_re_qp *qp;
-
-	mutex_lock(&rdev->qp_lock);
-	list_for_each_entry(qp, &rdev->qp_list, list) {
-		if (bnxt_re_is_qp1_qp(qp)) {
-			mutex_unlock(&rdev->qp_lock);
-			return qp;
-		}
-	}
-	mutex_unlock(&rdev->qp_lock);
-	return NULL;
-}
-
 static int bnxt_re_update_qp1_tos_dscp(struct bnxt_re_dev *rdev)
 {
 	struct bnxt_re_qp *qp;
+	int rc = 0;
 
 	if (!bnxt_qplib_is_chip_gen_p5_p7(rdev->chip_ctx))
 		return 0;
 
-	qp = bnxt_re_get_qp1_qp(rdev);
-	if (!qp)
-		return 0;
+	mutex_lock(&rdev->qp_lock);
+	list_for_each_entry(qp, &rdev->qp_list, list) {
+		if (!bnxt_re_is_qp1_qp(qp))
+			continue;
 
-	qp->qplib_qp.modify_flags = CMDQ_MODIFY_QP_MODIFY_MASK_TOS_DSCP;
-	qp->qplib_qp.tos_dscp = rdev->cc_param.qp1_tos_dscp;
+		qp->qplib_qp.modify_flags = CMDQ_MODIFY_QP_MODIFY_MASK_TOS_DSCP;
+		qp->qplib_qp.tos_dscp = rdev->cc_param.qp1_tos_dscp;
+		rc = bnxt_qplib_modify_qp(&rdev->qplib_res, &qp->qplib_qp);
+		break;
+	}
+	mutex_unlock(&rdev->qp_lock);
 
-	return bnxt_qplib_modify_qp(&rdev->qplib_res, &qp->qplib_qp);
+	return rc;
 }
 
 static int bnxt_re_init_dcb_wq(struct bnxt_re_dev *rdev)
