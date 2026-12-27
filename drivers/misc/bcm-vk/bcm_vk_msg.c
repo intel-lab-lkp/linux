@@ -549,7 +549,7 @@ static u32 bcm_vk_append_ib_sgl(struct bcm_vk *vk,
 	struct bcm_vk_msgq __iomem *msgq;
 	struct bcm_vk_sync_qinfo *qinfo;
 	u32 ib_sgl_size = 0;
-	u8 *buf = (u8 *)&entry->to_v_msg[entry->to_v_blks];
+	u32 msg_blks = entry->to_v_blks;
 	u32 avail;
 	u32 q_num;
 
@@ -568,9 +568,16 @@ static u32 bcm_vk_append_ib_sgl(struct bcm_vk *vk,
 		if (data[i].address &&
 		    (ib_sgl_size + data[i].size) <= vk->ib_sgl_size) {
 			item_cnt++;
-			memcpy(buf, entry->dma[i].sglist, data[i].size);
+			/*
+			 * to_v_msg[] is counted by to_v_blks, so grow the
+			 * count before referencing the appended blocks.
+			 */
+			entry->to_v_blks = msg_blks +
+				DIV_ROUND_UP(ib_sgl_size + data[i].size,
+					     VK_MSGQ_BLK_SIZE);
+			memcpy((u8 *)&entry->to_v_msg[msg_blks] + ib_sgl_size,
+			       entry->dma[i].sglist, data[i].size);
 			ib_sgl_size += data[i].size;
-			buf += data[i].size;
 		}
 	}
 
@@ -1201,7 +1208,6 @@ ssize_t bcm_vk_write(struct file *p_file,
 		/* try to embed inband sgl */
 		sgl_extra_blks = bcm_vk_append_ib_sgl(vk, entry, data,
 						      num_planes);
-		entry->to_v_blks += sgl_extra_blks;
 		entry->to_v_msg[0].size += sgl_extra_blks;
 	} else if (entry->to_v_msg[0].function_id == VK_FID_INIT &&
 		   entry->to_v_msg[0].context_id == VK_NEW_CTX) {
