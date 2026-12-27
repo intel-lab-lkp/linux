@@ -136,7 +136,7 @@ void *malloc(size_t len)
 	struct nolibc_heap *heap;
 
 	if (__builtin_expect(__builtin_add_overflow(len, sizeof(*heap), &len), 0)) {
-		SET_ERRNO(ENOMEM);
+		__nolibc_set_errno(ENOMEM);
 		return NULL;
 	}
 
@@ -155,7 +155,7 @@ void *calloc(size_t nmemb, size_t size)
 	size_t x;
 
 	if (__builtin_expect(__builtin_mul_overflow(size, nmemb, &x), 0)) {
-		SET_ERRNO(ENOMEM);
+		__nolibc_set_errno(ENOMEM);
 		return NULL;
 	}
 
@@ -447,7 +447,7 @@ uintmax_t __strtox(const char *nptr, char **endptr, int base, intmax_t lower_lim
 	char c;
 
 	if (base < 0 || base > 36) {
-		SET_ERRNO(EINVAL);
+		__nolibc_set_errno(EINVAL);
 		goto out;
 	}
 
@@ -503,7 +503,7 @@ uintmax_t __strtox(const char *nptr, char **endptr, int base, intmax_t lower_lim
 
 out:
 	if (overflow) {
-		SET_ERRNO(ERANGE);
+		__nolibc_set_errno(ERANGE);
 		val = limit;
 	}
 	if (endptr)

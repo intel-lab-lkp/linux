@@ -40,9 +40,12 @@
 #define __sysret(arg)							\
 ({									\
 	__typeof__(arg) __sysret_arg = (arg);				\
-	(__sysret_arg < 0)                              /* error ? */	\
-		? (({ SET_ERRNO(-__sysret_arg); }), -1) /* ret -1 with errno = -arg */ \
-		: __sysret_arg;                         /* return original value */ \
+	/* error ? */							\
+	(__sysret_arg < 0)						\
+		/* return -1 with errno = -arg */			\
+		? (({ __nolibc_set_errno(-__sysret_arg); }), -1)	\
+		/* return original value */				\
+		: __sysret_arg;						\
 })
 
 /* Syscall ENOSYS helper: Avoids unused-parameter warnings, provides compile
@@ -111,7 +114,7 @@ int brk(void *addr)
 	void *ret = _sys_brk(addr);
 
 	if (!ret) {
-		SET_ERRNO(ENOMEM);
+		__nolibc_set_errno(ENOMEM);
 		return -1;
 	}
 	return 0;
@@ -126,7 +129,7 @@ void *sbrk(intptr_t inc)
 	if (ret && _sys_brk(ret + inc) == ret + inc)
 		return ret + inc;
 
-	SET_ERRNO(ENOMEM);
+	__nolibc_set_errno(ENOMEM);
 	return (void *)-1;
 }
 

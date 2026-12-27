@@ -94,7 +94,7 @@ char *getcwd(char *buf, size_t size)
 
 	/* Unlike other libc's we don't handle passing NULL for buf */
 	if (!buf || !size) {
-		SET_ERRNO(EINVAL);
+		__nolibc_set_errno(EINVAL);
 		return NULL;
 	}
 
@@ -109,7 +109,7 @@ char *getcwd(char *buf, size_t size)
 	 * This matches what musl is doing.
 	 */
 	if (ret == 0 || buf[0] != '/') {
-		SET_ERRNO(ENOENT);
+		__nolibc_set_errno(ENOENT);
 		return NULL;
 	}
 

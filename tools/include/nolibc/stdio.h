@@ -50,7 +50,7 @@ static __attribute__((unused))
 FILE *fdopen(int fd, const char *mode __attribute__((unused)))
 {
 	if (fd < 0) {
-		SET_ERRNO(EBADF);
+		__nolibc_set_errno(EBADF);
 		return NULL;
 	}
 	return (FILE*)(intptr_t)~fd;
@@ -72,7 +72,7 @@ FILE *fopen(const char *pathname, const char *mode)
 		flags = O_WRONLY | O_CREAT | O_APPEND;
 		break;
 	default:
-		SET_ERRNO(EINVAL); return NULL;
+		__nolibc_set_errno(EINVAL); return NULL;
 	}
 
 	if (mode[1] == '+')
@@ -92,7 +92,7 @@ int fileno(FILE *stream)
 	intptr_t i = (intptr_t)stream;
 
 	if (i >= 0) {
-		SET_ERRNO(EBADF);
+		__nolibc_set_errno(EBADF);
 		return -1;
 	}
 	return ~i;
@@ -106,7 +106,7 @@ int fflush(FILE *stream)
 
 	/* NULL is valid here. */
 	if (i > 0) {
-		SET_ERRNO(EBADF);
+		__nolibc_set_errno(EBADF);
 		return -1;
 	}
 
@@ -121,7 +121,7 @@ int fclose(FILE *stream)
 	intptr_t i = (intptr_t)stream;
 
 	if (i >= 0) {
-		SET_ERRNO(EBADF);
+		__nolibc_set_errno(EBADF);
 		return -1;
 	}
 
@@ -903,7 +903,7 @@ int vsscanf(const char *str, const char *format, va_list args)
 			} else if (*format == 'p') {
 				*va_arg(args, void **) = (void *)strtoul(str, &endptr, 16);
 			} else {
-				SET_ERRNO(EILSEQ);
+				__nolibc_set_errno(EILSEQ);
 				goto done;
 			}
 
