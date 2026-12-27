@@ -75,6 +75,14 @@
 
 #define XFS_DISCARD_MAX_EXAMINE	(100)
 
+/*
+ * Chunk size for opportunistic growfs discards.  blkdev_issue_discard() waits
+ * for the entire range it is given, and discard can be extremely slow on some
+ * devices, so bound how long a single call can block before we recheck for a
+ * pending kill.
+ */
+#define XFS_GROWFS_DISCARD_CHUNK_BB	BTOBB(SZ_128M)
+
 struct workqueue_struct *xfs_discard_wq;
 
 static void
@@ -893,4 +901,38 @@ xfs_ioc_trim(
 	if (copy_to_user(urange, &range, sizeof(range)))
 		return -EFAULT;
 	return 0;
+}
+
+/*
+ * Opportunistically discard a device range we're about to growfs into.
+ * We do this in chunks, so that the operation is killable on a very slow
+ * device.
+ *
+ * @start and @len are both in units of basic blocks.
+ */
+void
+xfs_growfs_discard_range(
+	struct xfs_buftarg	*btp,
+	xfs_daddr_t		start,
+	uint64_t		len)
+{
+	xfs_info(btp->bt_mount,
+		"discarding sectors %llu through %llu before growfs",
+		(unsigned long long)start,
+		(unsigned long long)start + len - 1);
+
+	while (len > 0) {
+		uint64_t chunk;
+
+		chunk = min_t(uint64_t, len, XFS_GROWFS_DISCARD_CHUNK_BB);
+
+		if (fatal_signal_pending(current))
+			break;
+		if (blkdev_issue_discard(btp->bt_bdev, start, chunk, GFP_NOFS))
+			break;
+
+		start += chunk;
+		len -= chunk;
+		cond_resched();
+	}
 }

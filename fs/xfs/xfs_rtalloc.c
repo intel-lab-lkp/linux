@@ -34,6 +34,7 @@
 #include "xfs_rtrefcount_btree.h"
 #include "xfs_reflink.h"
 #include "xfs_zone_alloc.h"
+#include "xfs_discard.h"
 
 /*
  * Return whether there are any free extents in the size range given
@@ -1474,6 +1475,11 @@ xfs_growfs_rt(
 		if (error)
 			goto out_unlock;
 	}
+
+	/* opportunistically discard the range we grow into */
+	xfs_growfs_discard_range(mp->m_rtdev_targp,
+		XFS_FSB_TO_BB(mp, mp->m_sb.sb_rblocks),
+		XFS_FSB_TO_BB(mp, in->newblocks - mp->m_sb.sb_rblocks));
 
 	if (xfs_grow_last_rtg(mp)) {
 		error = xfs_growfs_rtg(mp, old_rgcount - 1, in->newblocks,

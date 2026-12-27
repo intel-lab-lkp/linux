@@ -26,6 +26,7 @@
 #include "xfs_rtrefcount_btree.h"
 #include "xfs_metafile.h"
 #include "xfs_healthmon.h"
+#include "xfs_discard.h"
 
 #include <linux/fserror.h>
 
@@ -161,6 +162,10 @@ xfs_growfs_data_private(
 
 	last_pag = xfs_perag_get(mp, oagcount - 1);
 	if (delta > 0) {
+		/* opportunistically discard the range we grow into */
+		xfs_growfs_discard_range(mp->m_ddev_targp,
+			XFS_FSB_TO_BB(mp, mp->m_sb.sb_dblocks),
+			XFS_FSB_TO_BB(mp, delta));
 		error = xfs_resizefs_init_new_ags(tp, &id, oagcount, nagcount,
 				delta, last_pag, &lastag_extended);
 	} else {
