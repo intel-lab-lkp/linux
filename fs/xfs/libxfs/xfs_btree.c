@@ -420,14 +420,10 @@ bool
 xfs_btree_fsblock_verify_crc(
 	struct xfs_buf		*bp)
 {
-	struct xfs_btree_block	*block = XFS_BUF_TO_BLOCK(bp);
 	struct xfs_mount	*mp = bp->b_mount;
 
-	if (xfs_has_crc(mp)) {
-		if (!xfs_log_check_lsn(mp, be64_to_cpu(block->bb_u.l.bb_lsn)))
-			return false;
+	if (xfs_has_crc(mp))
 		return xfs_buf_verify_cksum(bp, XFS_BTREE_LBLOCK_CRC_OFF);
-	}
 
 	return true;
 }
@@ -458,14 +454,10 @@ bool
 xfs_btree_agblock_verify_crc(
 	struct xfs_buf		*bp)
 {
-	struct xfs_btree_block  *block = XFS_BUF_TO_BLOCK(bp);
 	struct xfs_mount	*mp = bp->b_mount;
 
-	if (xfs_has_crc(mp)) {
-		if (!xfs_log_check_lsn(mp, be64_to_cpu(block->bb_u.s.bb_lsn)))
-			return false;
+	if (xfs_has_crc(mp))
 		return xfs_buf_verify_cksum(bp, XFS_BTREE_SBLOCK_CRC_OFF);
-	}
 
 	return true;
 }
@@ -4831,6 +4823,9 @@ xfs_btree_fsblock_v5hdr_verify(
 	if (owner != XFS_RMAP_OWN_UNKNOWN &&
 	    be64_to_cpu(block->bb_u.l.bb_owner) != owner)
 		return __this_address;
+	/* NB: in-memory blocks have 0 for LSN, which will pass */
+	if (!xfs_log_check_lsn(mp, be64_to_cpu(block->bb_u.s.bb_lsn)))
+		return __this_address;
 	return NULL;
 }
 
@@ -4912,6 +4907,9 @@ xfs_btree_agblock_v5hdr_verify(
 	if (block->bb_u.s.bb_blkno != cpu_to_be64(xfs_buf_daddr(bp)))
 		return __this_address;
 	if (pag && be32_to_cpu(block->bb_u.s.bb_owner) != pag_agno(pag))
+		return __this_address;
+	/* NB: in-memory blocks have 0 for LSN, which will pass */
+	if (!xfs_log_check_lsn(mp, be64_to_cpu(block->bb_u.s.bb_lsn)))
 		return __this_address;
 	return NULL;
 }
