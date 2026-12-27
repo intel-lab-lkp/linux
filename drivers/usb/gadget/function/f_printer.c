@@ -67,13 +67,19 @@ struct printer_dev {
 	spinlock_t		lock;		/* lock this structure */
 	/* lock buffer lists during read/write calls */
 	struct mutex		lock_printer_io;
+	/* serialises the interface teardown against a reconfiguration */
+	struct mutex		lock_reset;
 	struct usb_gadget	*gadget;
 	s8			interface;
+	bool			unbinding;	/* printer_func_unbind() has begun */
+	unsigned int		interface_gen;	/* bumped when it goes down */
 	struct usb_ep		*in_ep, *out_ep;
 	struct kref             kref;
 	struct list_head	rx_reqs;	/* List of free RX structs */
 	struct list_head	rx_reqs_active;	/* List of Active RX xfers */
 	struct list_head	rx_buffers;	/* List of completed xfers */
+	/* Requests held across a copy to the caller's buffer */
+	struct list_head	rx_copy;
 	/* wait until there is data to be read. */
 	wait_queue_head_t	rx_wait;
 	struct list_head	tx_reqs;	/* List of free TX structs */
@@ -434,8 +440,10 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 	size_t				size, not_copied, copied;
 	size_t				bytes_copied;
 	struct usb_request		*req;
+	u8				*kbuf;
 	/* This is a pointer to the current USB rx request. */
 	struct usb_request		*current_rx_req;
+	unsigned int			gen;
 	/* This is the number of bytes in the current rx buffer. */
 	size_t				current_rx_bytes;
 	/* This is a pointer to the current rx buffer. */
@@ -446,10 +454,25 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 
 	DBG(dev, "printer_read trying to read %d bytes\n", (int)len);
 
+	/*
+	 * Stage the data in a kernel buffer and give it to the caller with
+	 * lock_printer_io released.  printer_func_unbind() has to take that
+	 * mutex, and this copy faults on the caller's page: a page that never
+	 * faults in would hold the teardown for as long as the caller keeps it
+	 * missing, underneath the locks that a UDC detach and configfs already
+	 * hold.  The request the bytes came from stays on dev->rx_copy across
+	 * the copy, so that a short copy can put the rest of it back; the
+	 * teardown frees what it finds there instead of waiting for this call.
+	 */
+	kbuf = kmalloc(USB_BUFSIZE, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
 	mutex_lock(&dev->lock_printer_io);
 	spin_lock_irqsave(&dev->lock, flags);
 
-	if (dev->interface < 0)
+retry:
+	if (dev->interface < 0 || READ_ONCE(dev->unbinding))
 		goto out_disabled;
 
 	/* We will use this flag later to check if a printer reset happened
@@ -479,6 +502,7 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 	if ((current_rx_bytes == 0) &&
 			(likely(list_empty(&dev->rx_buffers)))) {
 		/* Turn interrupts back on before sleeping. */
+		gen = READ_ONCE(dev->interface_gen);
 		spin_unlock_irqrestore(&dev->lock, flags);
 
 		/*
@@ -487,15 +511,45 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 		 */
 		if (fd->f_flags & (O_NONBLOCK|O_NDELAY)) {
 			mutex_unlock(&dev->lock_printer_io);
+			kfree(kbuf);
 			return -EAGAIN;
 		}
 
-		/* Sleep until data is available */
-		wait_event_interruptible(dev->rx_wait,
-				(likely(!list_empty(&dev->rx_buffers))));
+		/*
+		 * Sleep until data is available or the interface goes away.
+		 * printer_func_unbind() takes lock_printer_io, which this call
+		 * holds for its whole duration, and it takes the interface down
+		 * before it does, so a wait that only data could end would
+		 * deadlock the teardown.
+		 */
+		if (wait_event_interruptible(dev->rx_wait,
+				(likely(!list_empty(&dev->rx_buffers)) ||
+				 unlikely(READ_ONCE(dev->interface) < 0) ||
+				 unlikely(READ_ONCE(dev->interface_gen) != gen)))) {
+			/*
+			 * A signal ended the wait, not data and not the
+			 * interface going away.  Leave instead of going round
+			 * again: the condition is still false and the signal
+			 * is still pending, so the retry would spin here with
+			 * lock_printer_io held, and nothing in the driver can
+			 * break that.
+			 */
+			mutex_unlock(&dev->lock_printer_io);
+			kfree(kbuf);
+			return -ERESTARTSYS;
+		}
 		spin_lock_irqsave(&dev->lock, flags);
-		if (dev->interface < 0)
+		if (dev->interface < 0 || READ_ONCE(dev->unbinding))
 			goto out_disabled;
+
+		/*
+		 * A live SET_INTERFACE ends the wait and comes back with the
+		 * receive requests on rx_reqs, because the reset returned them
+		 * there and only setup_rx_reqs() queues them again.  Start over
+		 * from there instead of returning -EAGAIN with the interface up.
+		 */
+		if (list_empty(&dev->rx_buffers))
+			goto retry;
 	}
 
 	/* We have data to return then copy it to the caller's buffer.*/
@@ -516,28 +570,51 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 			}
 		}
 
-		/* Don't leave irqs off while doing memory copies */
-		spin_unlock_irqrestore(&dev->lock, flags);
-
 		if (len > current_rx_bytes)
 			size = current_rx_bytes;
 		else
 			size = len;
 
-		not_copied = copy_to_user(buf, current_rx_buf, size);
+		/*
+		 * Take the bytes while the request is still ours and the lock
+		 * is held, then park the request on the copy list: from here
+		 * the copy below reads only kbuf, and the teardown either
+		 * finds this request on the copy list or waits for this call
+		 * to release lock_printer_io.
+		 */
+		memcpy(kbuf, current_rx_buf, size);
+		list_add(&current_rx_req->list, &dev->rx_copy);
+
+		/* Don't leave irqs off while doing memory copies */
+		spin_unlock_irqrestore(&dev->lock, flags);
+		mutex_unlock(&dev->lock_printer_io);
+
+		not_copied = copy_to_user(buf, kbuf, size);
 		copied = size - not_copied;
+
+		mutex_lock(&dev->lock_printer_io);
+		spin_lock_irqsave(&dev->lock, flags);
+
+		/*
+		 * The teardown splices the copy list and frees what it finds,
+		 * so the request this call was holding may be gone: touch
+		 * nothing and leave.
+		 */
+		if (READ_ONCE(dev->unbinding))
+			goto out_disabled;
+
+		list_del_init(&current_rx_req->list);
 
 		bytes_copied += copied;
 		len -= copied;
 		buf += copied;
-
-		spin_lock_irqsave(&dev->lock, flags);
 
 		/* We've disconnected or reset so return. */
 		if (dev->reset_printer) {
 			list_add(&current_rx_req->list, &dev->rx_reqs);
 			spin_unlock_irqrestore(&dev->lock, flags);
 			mutex_unlock(&dev->lock_printer_io);
+			kfree(kbuf);
 			return -EAGAIN;
 		}
 
@@ -548,8 +625,14 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 			dev->current_rx_req = current_rx_req;
 			dev->current_rx_bytes = current_rx_bytes;
 			dev->current_rx_buf = current_rx_buf;
+			/*
+			 * The mutex is no longer held across the copy, so
+			 * another call can be asleep for this data: wake it.
+			 */
+			wake_up_interruptible(&dev->rx_wait);
 			spin_unlock_irqrestore(&dev->lock, flags);
 			mutex_unlock(&dev->lock_printer_io);
+			kfree(kbuf);
 			return bytes_copied ? bytes_copied : -EFAULT;
 		}
 
@@ -574,9 +657,11 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 	dev->current_rx_req = current_rx_req;
 	dev->current_rx_bytes = current_rx_bytes;
 	dev->current_rx_buf = current_rx_buf;
+	wake_up_interruptible(&dev->rx_wait);
 
 	spin_unlock_irqrestore(&dev->lock, flags);
 	mutex_unlock(&dev->lock_printer_io);
+	kfree(kbuf);
 
 	DBG(dev, "printer_read returned %d bytes\n", (int)bytes_copied);
 
@@ -588,6 +673,7 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 out_disabled:
 	spin_unlock_irqrestore(&dev->lock, flags);
 	mutex_unlock(&dev->lock_printer_io);
+	kfree(kbuf);
 	return -ENODEV;
 }
 
@@ -599,6 +685,8 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 	size_t			size;	/* Amount of data in a TX request. */
 	size_t			bytes_copied = 0;
 	struct usb_request	*req;
+	u8			*kbuf;
+	unsigned int		gen;
 	int			value;
 
 	DBG(dev, "printer_write trying to send %d bytes\n", (int)len);
@@ -606,10 +694,20 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 	if (len == 0)
 		return -EINVAL;
 
+	/*
+	 * As on the read side: the caller's data is read into a kernel buffer
+	 * with lock_printer_io released, and the request is filled from that
+	 * buffer under dev->lock, so no request is held across a user access
+	 * and a fault on the caller's page cannot hold up the teardown.
+	 */
+	kbuf = kmalloc(USB_BUFSIZE, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
 	mutex_lock(&dev->lock_printer_io);
 	spin_lock_irqsave(&dev->lock, flags);
 
-	if (dev->interface < 0)
+	if (dev->interface < 0 || READ_ONCE(dev->unbinding))
 		goto out_disabled;
 
 	/* Check if a printer reset happens while we have interrupts on */
@@ -618,6 +716,7 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 	/* Check if there is any available write buffers */
 	if (likely(list_empty(&dev->tx_reqs))) {
 		/* Turn interrupts back on before sleeping. */
+		gen = READ_ONCE(dev->interface_gen);
 		spin_unlock_irqrestore(&dev->lock, flags);
 
 		/*
@@ -626,15 +725,41 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 		 */
 		if (fd->f_flags & (O_NONBLOCK|O_NDELAY)) {
 			mutex_unlock(&dev->lock_printer_io);
+			kfree(kbuf);
 			return -EAGAIN;
 		}
 
-		/* Sleep until a write buffer is available */
-		wait_event_interruptible(dev->tx_wait,
-				(likely(!list_empty(&dev->tx_reqs))));
+		/*
+		 * Sleep until a write buffer is available or the interface goes
+		 * away, for the same reason as the read side above.
+		 */
+retry:
+		if (wait_event_interruptible(dev->tx_wait,
+				(likely(!list_empty(&dev->tx_reqs)) ||
+				 unlikely(READ_ONCE(dev->interface) < 0) ||
+				 unlikely(READ_ONCE(dev->interface_gen) != gen)))) {
+			/* As on the read side: a signal ends this call. */
+			mutex_unlock(&dev->lock_printer_io);
+			kfree(kbuf);
+			return -ERESTARTSYS;
+		}
 		spin_lock_irqsave(&dev->lock, flags);
-		if (dev->interface < 0)
+		if (dev->interface < 0 || READ_ONCE(dev->unbinding))
 			goto out_disabled;
+
+		/*
+		 * A live SET_INTERFACE ends the wait and comes back with the free
+		 * list still empty, so wait for a request again instead of leaving
+		 * the loop and returning -EAGAIN.  Re-read the generation first:
+		 * the wait ends when it changes, so the value read before the last
+		 * wait would make the next one return at once, and this retry would
+		 * spin here with lock_printer_io held.
+		 */
+		if (list_empty(&dev->tx_reqs)) {
+			gen = READ_ONCE(dev->interface_gen);
+			spin_unlock_irqrestore(&dev->lock, flags);
+			goto retry;
+		}
 	}
 
 	while (likely(!list_empty(&dev->tx_reqs)) && len) {
@@ -644,10 +769,29 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 		else
 			size = len;
 
+		/* Read the caller's data with no lock held. */
+		spin_unlock_irqrestore(&dev->lock, flags);
+		mutex_unlock(&dev->lock_printer_io);
+
+		if (copy_from_user(kbuf, buf, size)) {
+			kfree(kbuf);
+			return bytes_copied;
+		}
+
+		mutex_lock(&dev->lock_printer_io);
+		spin_lock_irqsave(&dev->lock, flags);
+
+		if (dev->interface < 0 || READ_ONCE(dev->unbinding))
+			goto out_disabled;
+
+		if (list_empty(&dev->tx_reqs))
+			continue;
+
 		req = container_of(dev->tx_reqs.next, struct usb_request,
 				list);
 		list_del_init(&req->list);
 
+		memcpy(req->buf, kbuf, size);
 		req->complete = tx_complete;
 		req->length = size;
 
@@ -661,32 +805,6 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 			 */
 			req->zero = ((len % dev->in_ep->maxpacket) == 0);
 
-		/* Don't leave irqs off while doing memory copies */
-		spin_unlock_irqrestore(&dev->lock, flags);
-
-		if (copy_from_user(req->buf, buf, size)) {
-			list_add(&req->list, &dev->tx_reqs);
-			mutex_unlock(&dev->lock_printer_io);
-			return bytes_copied;
-		}
-
-		bytes_copied += size;
-		len -= size;
-		buf += size;
-
-		spin_lock_irqsave(&dev->lock, flags);
-
-		/* We've disconnected or reset so free the req and buffer */
-		if (dev->reset_printer) {
-			list_add(&req->list, &dev->tx_reqs);
-			spin_unlock_irqrestore(&dev->lock, flags);
-			mutex_unlock(&dev->lock_printer_io);
-			return -EAGAIN;
-		}
-
-		if (dev->interface < 0)
-			goto out_disabled;
-
 		list_add(&req->list, &dev->tx_reqs_active);
 
 		/* here, we unlock, and only unlock, to avoid deadlock. */
@@ -697,14 +815,21 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 			list_move(&req->list, &dev->tx_reqs);
 			spin_unlock_irqrestore(&dev->lock, flags);
 			mutex_unlock(&dev->lock_printer_io);
+			kfree(kbuf);
 			return -EAGAIN;
 		}
-		if (dev->interface < 0)
+
+		bytes_copied += size;
+		len -= size;
+		buf += size;
+
+		if (dev->interface < 0 || READ_ONCE(dev->unbinding))
 			goto out_disabled;
 	}
 
 	spin_unlock_irqrestore(&dev->lock, flags);
 	mutex_unlock(&dev->lock_printer_io);
+	kfree(kbuf);
 
 	DBG(dev, "printer_write sent %d bytes\n", (int)bytes_copied);
 
@@ -716,6 +841,7 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 out_disabled:
 	spin_unlock_irqrestore(&dev->lock, flags);
 	mutex_unlock(&dev->lock_printer_io);
+	kfree(kbuf);
 	return -ENODEV;
 }
 
@@ -773,6 +899,7 @@ printer_poll(struct file *fd, poll_table *wait)
 	poll_wait(fd, &dev->tx_wait, wait);
 
 	spin_lock_irqsave(&dev->lock, flags);
+
 	if (likely(!list_empty(&dev->tx_reqs)))
 		status |= EPOLLOUT | EPOLLWRNORM;
 
@@ -875,12 +1002,37 @@ done:
 	return result;
 }
 
-static void printer_reset_interface(struct printer_dev *dev)
+/*
+ * Take the interface down.  Called with dev->lock_reset held.
+ *
+ * The mutex is what makes a second caller wait for the first: the disables
+ * below run outside dev->lock, because usb_ep_disable() completes the
+ * requests that are queued on the endpoint and their completion takes that
+ * lock.  A caller that only tested dev->interface and returned would let
+ * printer_func_unbind() free the requests, the descriptors and dev itself
+ * while those disables are still running.
+ */
+static void __printer_reset_interface(struct printer_dev *dev)
 {
 	unsigned long	flags;
 
-	if (dev->interface < 0)
-		return;
+	/*
+	 * Mark the interface down before the endpoints are disabled:
+	 * usb_ep_disable() completes the requests that are queued on them,
+	 * and their completion takes dev->lock and wakes both queues; with
+	 * dev->interface still up, the poller that wakes there returns the
+	 * readiness of a device that is going away.
+	 *
+	 * Test and store in one dev->lock section, so that one caller takes
+	 * the interface down and a second one leaves the endpoints to it.
+	 */
+	spin_lock_irqsave(&dev->lock, flags);
+	if (READ_ONCE(dev->interface) < 0)
+		goto out;
+
+	WRITE_ONCE(dev->interface, -1);
+	WRITE_ONCE(dev->interface_gen, dev->interface_gen + 1);
+	spin_unlock_irqrestore(&dev->lock, flags);
 
 	if (dev->in_ep->desc)
 		usb_ep_disable(dev->in_ep);
@@ -891,26 +1043,75 @@ static void printer_reset_interface(struct printer_dev *dev)
 	spin_lock_irqsave(&dev->lock, flags);
 	dev->in_ep->desc = NULL;
 	dev->out_ep->desc = NULL;
-	dev->interface = -1;
+out:
 	spin_unlock_irqrestore(&dev->lock, flags);
+
+	/*
+	 * printer_read() and printer_write() sleep on these queues with
+	 * lock_printer_io held, and printer_func_unbind() takes that mutex,
+	 * so both have to see the interface go away before the teardown can
+	 * run.  Wake them even when the interface was already down: a
+	 * SET_INTERFACE that could not bring it back leaves it down with a
+	 * waiter asleep, and that waiter still has to leave.
+	 */
+	wake_up_interruptible(&dev->rx_wait);
+	wake_up_interruptible(&dev->tx_wait);
+}
+
+static void printer_reset_interface(struct printer_dev *dev)
+{
+	mutex_lock(&dev->lock_reset);
+	__printer_reset_interface(dev);
+	mutex_unlock(&dev->lock_reset);
 }
 
 /* Change our operational Interface. */
 static int set_interface(struct printer_dev *dev, unsigned number)
 {
 	int			result = 0;
+	unsigned long		flags;
+
+	/*
+	 * Hold dev->lock_reset across the whole reconfiguration and not only
+	 * the reset: an unbind that started between the reset and the enable
+	 * below would take the interface down, disable the endpoints and free
+	 * the requests, and the enable would then bring the endpoints of an
+	 * unbound function back up.  With the mutex held, such an unbind
+	 * waits here and takes the interface down again after this returns.
+	 */
+	mutex_lock(&dev->lock_reset);
+
+	/* An unbind has begun: the endpoints must not come back up. */
+	spin_lock_irqsave(&dev->lock, flags);
+	if (READ_ONCE(dev->unbinding))
+		result = -ENODEV;
+	spin_unlock_irqrestore(&dev->lock, flags);
+	if (result)
+		goto out;
 
 	/* Free the current interface */
-	printer_reset_interface(dev);
+	__printer_reset_interface(dev);
 
 	result = set_printer_interface(dev);
-	if (result)
-		printer_reset_interface(dev);
-	else
-		dev->interface = number;
+	if (result) {
+		__printer_reset_interface(dev);
+	} else {
+		/*
+		 * Store the number under dev->lock, the lock that the reset
+		 * tests and stores under and that the wait conditions read it
+		 * under.  A teardown that runs concurrently either takes the
+		 * interface down after this store and disables the endpoints
+		 * again, or sees this one.
+		 */
+		spin_lock_irqsave(&dev->lock, flags);
+		WRITE_ONCE(dev->interface, number);
+		spin_unlock_irqrestore(&dev->lock, flags);
+	}
 
 	if (!result)
 		INFO(dev, "Using interface %x\n", number);
+out:
+	mutex_unlock(&dev->lock_reset);
 
 	return result;
 }
@@ -918,6 +1119,17 @@ static int set_interface(struct printer_dev *dev, unsigned number)
 static void printer_soft_reset(struct printer_dev *dev)
 {
 	struct usb_request	*req;
+
+	/*
+	 * Serialised with the teardown for the same reason as set_interface():
+	 * this enables both endpoints at the end, and it must not do that to a
+	 * function that is being unbound.
+	 */
+	mutex_lock(&dev->lock_reset);
+	if (READ_ONCE(dev->unbinding)) {
+		mutex_unlock(&dev->lock_reset);
+		return;
+	}
 
 	if (usb_ep_disable(dev->in_ep))
 		DBG(dev, "Failed to disable USB in_ep\n");
@@ -961,6 +1173,8 @@ static void printer_soft_reset(struct printer_dev *dev)
 	wake_up_interruptible(&dev->rx_wait);
 	wake_up_interruptible(&dev->tx_wait);
 	wake_up_interruptible(&dev->tx_flush_wait);
+
+	mutex_unlock(&dev->lock_reset);
 }
 
 /*-------------------------------------------------------------------------*/
@@ -1447,9 +1661,43 @@ static void printer_func_unbind(struct usb_configuration *c,
 		struct usb_function *f)
 {
 	struct printer_dev	*dev;
-	struct usb_request	*req;
+	struct usb_request	*req, *next;
+	unsigned long		flags;
+	LIST_HEAD(tx_reqs);
+	LIST_HEAD(rx_reqs);
 
 	dev = func_to_printer(f);
+
+	/*
+	 * Record that the function is going away before anything else: from
+	 * here on printer_func_set_alt() and printer_soft_reset() must not
+	 * bring the endpoints back up, and a file operation that finds the
+	 * interface down must not put its request back on a list that this
+	 * function is about to drain.
+	 */
+	spin_lock_irqsave(&dev->lock, flags);
+	dev->unbinding = true;
+	spin_unlock_irqrestore(&dev->lock, flags);
+
+	/*
+	 * Take the interface down first.  printer_read() and printer_write()
+	 * sleep on rx_wait and tx_wait with lock_printer_io held, and only the
+	 * interface going away ends that sleep, so the mutex below would wait
+	 * for a waiter that nothing wakes on the paths that unbind without a
+	 * disconnect first: a UDC without ->pullup, and configfs, which calls
+	 * ->unbind() without ->disable().
+	 */
+	printer_reset_interface(dev);
+
+	/*
+	 * The file operations release this mutex only for the copy to or from
+	 * the caller's buffer, so this waits for one that is between its steps
+	 * but not for one that is stalled on a user page.  A read that is
+	 * inside that copy has its request on dev->rx_copy, which is spliced
+	 * below, so the request is freed here rather than left behind for a
+	 * call that is about to find the interface down.
+	 */
+	mutex_lock(&dev->lock_printer_io);
 
 	device_destroy(&usb_gadget_class, MKDEV(major, dev->minor));
 
@@ -1460,10 +1708,19 @@ static void printer_func_unbind(struct usb_configuration *c,
 	WARN_ON(!list_empty(&dev->tx_reqs_active));
 	WARN_ON(!list_empty(&dev->rx_reqs_active));
 
-	/* Free all memory for this driver. */
-	while (!list_empty(&dev->tx_reqs)) {
-		req = container_of(dev->tx_reqs.next, struct usb_request,
-				list);
+	/*
+	 * Move the lists out under dev->lock, so that printer_poll(), which
+	 * reads them under that lock, cannot see a list that is being
+	 * drained entry by entry, then free them with the lock dropped.
+	 */
+	spin_lock_irqsave(&dev->lock, flags);
+	list_splice_init(&dev->tx_reqs, &tx_reqs);
+	list_splice_init(&dev->rx_reqs, &rx_reqs);
+	list_splice_init(&dev->rx_buffers, &rx_reqs);
+	list_splice_init(&dev->rx_copy, &rx_reqs);
+	spin_unlock_irqrestore(&dev->lock, flags);
+
+	list_for_each_entry_safe(req, next, &tx_reqs, list) {
 		list_del(&req->list);
 		printer_req_free(dev->in_ep, req);
 	}
@@ -1471,20 +1728,14 @@ static void printer_func_unbind(struct usb_configuration *c,
 	if (dev->current_rx_req != NULL)
 		printer_req_free(dev->out_ep, dev->current_rx_req);
 
-	while (!list_empty(&dev->rx_reqs)) {
-		req = container_of(dev->rx_reqs.next,
-				struct usb_request, list);
+	list_for_each_entry_safe(req, next, &rx_reqs, list) {
 		list_del(&req->list);
 		printer_req_free(dev->out_ep, req);
 	}
 
-	while (!list_empty(&dev->rx_buffers)) {
-		req = container_of(dev->rx_buffers.next,
-				struct usb_request, list);
-		list_del(&req->list);
-		printer_req_free(dev->out_ep, req);
-	}
 	usb_free_all_descriptors(f);
+
+	mutex_unlock(&dev->lock_printer_io);
 }
 
 static struct usb_function *gprinter_alloc(struct usb_function_instance *fi)
@@ -1525,11 +1776,13 @@ static struct usb_function *gprinter_alloc(struct usb_function_instance *fi)
 	INIT_LIST_HEAD(&dev->tx_reqs);
 	INIT_LIST_HEAD(&dev->rx_reqs);
 	INIT_LIST_HEAD(&dev->rx_buffers);
+	INIT_LIST_HEAD(&dev->rx_copy);
 	INIT_LIST_HEAD(&dev->tx_reqs_active);
 	INIT_LIST_HEAD(&dev->rx_reqs_active);
 
 	spin_lock_init(&dev->lock);
 	mutex_init(&dev->lock_printer_io);
+	mutex_init(&dev->lock_reset);
 	init_waitqueue_head(&dev->rx_wait);
 	init_waitqueue_head(&dev->tx_wait);
 	init_waitqueue_head(&dev->tx_flush_wait);
