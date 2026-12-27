@@ -45,7 +45,7 @@ static void update_ctx_mem(struct drm_file *file, ssize_t size)
 
 static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
 {
-	msm_gem_vma_get(obj);
+	msm_gem_share_get(obj);
 	update_ctx_mem(file, obj->size);
 	return 0;
 }
@@ -59,7 +59,7 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	struct drm_exec exec;
 
 	update_ctx_mem(file, -obj->size);
-	msm_gem_vma_put(obj);
+	msm_gem_share_put(obj);
 
 	/*
 	 * If VM isn't created yet, nothing to cleanup.  And in fact calling
@@ -75,6 +75,10 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	 * is closed (see msm_gem_vm_close())
 	 */
 	if (msm_context_is_vmbind(ctx))
+		return;
+
+	/* Other contexts may still use the VMA, see msm_gem_share_put() */
+	if (to_msm_vm(ctx->vm)->shared)
 		return;
 
 	/*
@@ -115,6 +119,74 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
 	put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
 	drm_exec_fini(&exec);     /* drop locks */
 #endif
+}
+
+/* Returns a reference to the shared GPU VM if obj has a VMA in it */
+static struct drm_gpuvm *get_shared_vm(struct drm_gem_object *obj)
+{
+	struct drm_gpuvm *vm = NULL;
+	struct drm_gpuvm_bo *vm_bo;
+
+	msm_gem_lock(obj);
+	drm_gem_for_each_gpuvm_bo (vm_bo, obj) {
+		if (to_msm_vm(vm_bo->vm)->shared) {
+			vm = drm_gpuvm_get(vm_bo->vm);
+			break;
+		}
+	}
+	msm_gem_unlock(obj);
+
+	return vm;
+}
+
+/*
+ * Get/put for the VMA in the shared GPU VM
+ *
+ * Userspace of any context may have cached the iova, so the VMA has to stay
+ * until the last handle and dma_buf are gone.
+ */
+
+void msm_gem_share_get(struct drm_gem_object *obj)
+{
+	atomic_inc(&to_msm_bo(obj)->share_ref);
+	msm_gem_vma_get(obj);
+}
+
+void msm_gem_share_put(struct drm_gem_object *obj)
+{
+	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+	struct drm_gpuvm *vm;
+	struct drm_exec exec;
+
+	msm_gem_vma_put(obj);
+
+	if (atomic_dec_return(&msm_obj->share_ref))
+		return;
+
+	vm = get_shared_vm(obj);
+	if (!vm)
+		return;
+
+	/* Do most of the waiting without blocking other users of the VM */
+	dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
+			      MAX_SCHEDULE_TIMEOUT);
+
+	if (msm_gem_lock_vm_and_obj(&exec, obj, vm))
+		goto out_unlock;
+
+	/* The object may have been opened again before we got the locks */
+	if (atomic_read(&msm_obj->share_ref))
+		goto out_unlock;
+
+	/* Catch a submit that was still in progress when we waited */
+	dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
+			      MAX_SCHEDULE_TIMEOUT);
+
+	put_iova_spaces(obj, vm, true, "share_put");
+
+out_unlock:
+	drm_exec_fini(&exec);     /* drop locks */
+	drm_gpuvm_put(vm);
 }
 
 static void update_lru_active(struct drm_gem_object *obj)
