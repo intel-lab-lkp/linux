@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/usb-hs-mux.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: USB High Speed connector multiplexer
+
+maintainers:
+  - Qianhui Xu <xiaqinghuan@mail.ustc.edu.cn>
+
+description:
+  A multiplexer that selects which of two USB connectors is connected to the
+  shared High Speed D+/D- pair of one USB controller.  The driver exposes one
+  USB role switch per connector and forwards the selected role to the USB
+  controller's role switch.
+
+properties:
+  compatible:
+    const: usb-hs-mux
+
+  mux-controls:
+    maxItems: 1
+    description:
+      Phandle to the multiplexer controller, for example a "gpio-mux"
+      controller.
+
+  usb-controller:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the USB controller whose role switch receives the selected
+      role.
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+    description:
+      The two connector ports, each with one endpoint on the connector side.
+
+    properties:
+      port@0:
+        $ref: /schemas/graph.yaml#/$defs/port-base
+        unevaluatedProperties: false
+        description: First connector.
+        required:
+          - endpoint
+        properties:
+          endpoint:
+            $ref: /schemas/graph.yaml#/$defs/endpoint-base
+            unevaluatedProperties: false
+            required:
+              - mux-state
+              - usb-role-switch
+            properties:
+              mux-state:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                enum: [0, 1]
+                description: Multiplexer state selecting this connector.
+              usb-role-switch:
+                $ref: /schemas/types.yaml#/definitions/flag
+
+      port@1:
+        $ref: /schemas/graph.yaml#/$defs/port-base
+        unevaluatedProperties: false
+        description: Second connector.
+        required:
+          - endpoint
+        properties:
+          endpoint:
+            $ref: /schemas/graph.yaml#/$defs/endpoint-base
+            unevaluatedProperties: false
+            required:
+              - mux-state
+              - usb-role-switch
+            properties:
+              mux-state:
+                $ref: /schemas/types.yaml#/definitions/uint32
+                enum: [0, 1]
+                description: Multiplexer state selecting this connector.
+              usb-role-switch:
+                $ref: /schemas/types.yaml#/definitions/flag
+
+required:
+  - compatible
+  - mux-controls
+  - usb-controller
+  - ports
+
+additionalProperties: false
+
+examples:
+  - |
+    usb-hs-mux {
+        compatible = "usb-hs-mux";
+        mux-controls = <&usb_hs_mux_ctrl>;
+        usb-controller = <&usb>;
+
+        ports {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            port@0 {
+                reg = <0>;
+                endpoint {
+                    remote-endpoint = <&connector0_hs>;
+                    usb-role-switch;
+                    mux-state = <0>;
+                };
+            };
+
+            port@1 {
+                reg = <1>;
+                endpoint {
+                    remote-endpoint = <&connector1_hs>;
+                    usb-role-switch;
+                    mux-state = <1>;
+                };
+            };
+        };
+    };
+...
