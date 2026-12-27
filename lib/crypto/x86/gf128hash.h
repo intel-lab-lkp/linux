@@ -20,12 +20,12 @@ asmlinkage void polyval_mul_pclmul_avx(struct polyval_elem *a,
 asmlinkage void ghash_blocks_pclmul(struct polyval_elem *acc,
 				    const struct polyval_elem *key,
 				    const u8 *data, size_t nblocks);
-asmlinkage void ghash_blocks_pclmul_avx(struct polyval_elem *acc,
-					const struct ghash_key *key,
-					const u8 *data, size_t nblocks);
-asmlinkage void polyval_blocks_pclmul_avx(struct polyval_elem *acc,
-					  const struct polyval_key *key,
-					  const u8 *data, size_t nblocks);
+asmlinkage void ghash_pclmul_avx(struct polyval_elem *acc,
+				 const struct ghash_key *key,
+				 const u8 *data, size_t len);
+asmlinkage void polyval_pclmul_avx(struct polyval_elem *acc,
+				   const struct polyval_key *key,
+				   const u8 *data, size_t len);
 
 /* The last entry already holds H in POLYVAL representation. */
 static void precompute_powers(struct polyval_elem *h)
@@ -92,6 +92,39 @@ static void polyval_mul_arch(struct polyval_elem *acc,
 	polyval_mul_x86(acc, &key->h_powers[NUM_H_POWERS - 1]);
 }
 
+static bool gf128hash_can_use_avx(size_t len)
+{
+	static_assert(GHASH_BLOCK_SIZE == POLYVAL_BLOCK_SIZE);
+	return len >= GHASH_BLOCK_SIZE && len <= 4096 &&
+	       static_branch_likely(&have_pclmul_avx) && irq_fpu_usable();
+}
+
+#define ghash_arch ghash_arch
+static bool ghash_arch(struct polyval_elem *acc, const struct ghash_key *key,
+		       const u8 *data, size_t len)
+{
+	if (!gf128hash_can_use_avx(len))
+		return false;
+
+	kernel_fpu_begin();
+	ghash_pclmul_avx(acc, key, data, len);
+	kernel_fpu_end();
+	return true;
+}
+
+#define polyval_arch polyval_arch
+static bool polyval_arch(struct polyval_elem *acc, const struct polyval_key *key,
+			 const u8 *data, size_t len)
+{
+	if (!gf128hash_can_use_avx(len))
+		return false;
+
+	kernel_fpu_begin();
+	polyval_pclmul_avx(acc, key, data, len);
+	kernel_fpu_end();
+	return true;
+}
+
 #define ghash_blocks_arch ghash_blocks_arch
 static void ghash_blocks_arch(struct polyval_elem *acc,
 			      const struct ghash_key *key,
@@ -107,7 +140,8 @@ static void ghash_blocks_arch(struct polyval_elem *acc,
 
 			kernel_fpu_begin();
 			if (static_branch_likely(&have_pclmul_avx))
-				ghash_blocks_pclmul_avx(acc, key, data, n);
+				ghash_pclmul_avx(acc, key, data,
+						 n * GHASH_BLOCK_SIZE);
 			else
 				ghash_blocks_pclmul(acc, h, data, n);
 			kernel_fpu_end();
@@ -131,7 +165,7 @@ static void polyval_blocks_arch(struct polyval_elem *acc,
 					 4096 / POLYVAL_BLOCK_SIZE);
 
 			kernel_fpu_begin();
-			polyval_blocks_pclmul_avx(acc, key, data, n);
+			polyval_pclmul_avx(acc, key, data, n * POLYVAL_BLOCK_SIZE);
 			kernel_fpu_end();
 			data += n * POLYVAL_BLOCK_SIZE;
 			nblocks -= n;

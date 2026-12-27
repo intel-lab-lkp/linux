@@ -58,6 +58,31 @@ static void test_ghash_allones_key_and_message(struct kunit *test)
 			   sizeof(hash));
 }
 
+/* Test the one-shot interface with doing the update interface a single byte at
+ * a time. The input data is always right next to the unmapped guard page, to
+ * make sure that ghash() isn't reading too much, and to test alignments.
+ */
+static void test_ghash_partial_stride(struct kunit *test)
+{
+	u8 expected[GHASH_BLOCK_SIZE], actual[GHASH_BLOCK_SIZE];
+	const size_t max_len = 16 * GHASH_BLOCK_SIZE;
+	u8 *end = test_buf + TEST_BUF_LEN;
+	struct ghash_ctx ctx;
+
+	rand_bytes(end - max_len, max_len);
+	for (size_t len = 0; len <= max_len; len++) {
+		u8 *data = end - len;
+
+		ghash_init(&ctx, &test_key);
+		for (size_t i = 0; i < len; i++)
+			ghash_update(&ctx, data + i, 1);
+		ghash_final(&ctx, expected);
+		ghash(&test_key, data, len, actual);
+		KUNIT_ASSERT_MEMEQ_MSG(test, actual, expected, sizeof(actual),
+				       "len=%zu", len);
+	}
+}
+
 #define MAX_LEN_FOR_KEY_CHECK 1024
 
 /*
@@ -171,6 +196,7 @@ static int ghash_suite_init(struct kunit_suite *suite)
 static struct kunit_case ghash_test_cases[] = {
 	HASH_KUNIT_CASES,
 	KUNIT_CASE(test_ghash_allones_key_and_message),
+	KUNIT_CASE(test_ghash_partial_stride),
 	KUNIT_CASE(test_ghash_with_guarded_key),
 	KUNIT_CASE(test_ghash_with_minimally_aligned_key),
 	KUNIT_CASE(test_ghash_preparekey_in_irqs),

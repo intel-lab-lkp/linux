@@ -27,6 +27,7 @@
 
 #define STRIDE_BLOCKS 8
 
+#define TAIL %xmm6
 #define GSTAR %xmm7
 #define PL %xmm8
 #define PH %xmm9
@@ -40,8 +41,11 @@
 #define ACCUMULATOR %rdi
 #define KEY_POWERS %rsi
 #define MSG %rdx
-#define BLOCKS_LEFT %rcx
+#define LEN %rcx
+#define BLOCKS_LEFT %rcx /* after splitting LEN */
 #define TMP %rax
+#define TAIL_LEN %r8
+#define H_PTR %r9
 
 .section    .rodata.cst16.gstar, "aM", @progbits, 16
 .align 16
@@ -49,8 +53,12 @@
 .Lgstar:
 	.quad 0xc200000000000000, 0xc200000000000000
 
-.section .rodata.cst16.bswap_mask, "aM", @progbits, 16
+.section .rodata
 .align 16
+/* Index from .Lpad by -tail_len for POLYVAL, +tail_len for GHASH. */
+	.octa 0x0f0e0d0c0b0a09080706050403020100
+.Lpad:
+	.fill 16, 1, 0x80
 .Lbswap_mask:
 	.octa 0x000102030405060708090a0b0c0d0e0f
 
@@ -247,13 +255,27 @@
 .endm
 
 /*
- * Process BLOCKS_LEFT blocks, where 0 < BLOCKS_LEFT < STRIDE_BLOCKS
+ * Process up to seven full blocks and an optional zero-padded block.
  */
 .macro partial_stride
+	test BLOCKS_LEFT, BLOCKS_LEFT
+	jnz 1f
+	/* Only the zero-padded block remains. */
+	vpxor SUM, TAIL, %xmm0
+	movups (H_PTR), %xmm1
+	schoolbook1_noload
+	jmp .Lreduce\@
+1:
 	mov BLOCKS_LEFT, TMP
 	shlq $4, TMP
 	addq $(16*STRIDE_BLOCKS), KEY_POWERS
 	subq TMP, KEY_POWERS
+
+	/* Reserve H^1 for the zero-padded block. */
+	test TAIL_LEN, TAIL_LEN
+	jz 1f
+	subq $16, KEY_POWERS
+1:
 
 	load_msg 0
 	pxor SUM, %xmm0
@@ -279,6 +301,11 @@
 	jz .LpartialDone\@
 	schoolbook1 1
 .LpartialDone\@:
+	test TAIL_LEN, TAIL_LEN
+	jz .Lreduce\@
+	movaps TAIL, %xmm0
+	mul_add (H_PTR)
+.Lreduce\@:
 	schoolbook2
 	montgomery_reduction SUM
 .endm
@@ -305,21 +332,40 @@ SYM_FUNC_END(polyval_mul_pclmul_avx)
 /*
  * Perform polynomial evaluation as specified by POLYVAL.  This computes:
  *	h^n * accumulator + h^n * m_0 + ... + h^1 * m_{n-1}
- * where n=nblocks, h is the hash key, and m_i are the message blocks.
+ * where n=ceil(len/16), h is the hash key, and m_i are the message blocks.
  *
  * rdi - pointer to the accumulator
  * rsi - pointer to precomputed key powers h^8 ... h^1
  * rdx - pointer to message blocks
- * rcx - number of blocks to hash
+ * rcx - length in bytes, at least 16.
  *
  * GHASH additionally reverses the bytes of each input block.
  */
-.macro hash_blocks ghash
+.macro hash_bytes ghash
 	.set .Lghash, \ghash
 	vmovdqa .Lgstar(%rip), GSTAR
 	.if \ghash
 	movaps .Lbswap_mask(%rip), BSWAP
 	.endif
+	mov LEN, TAIL_LEN
+	and $15, TAIL_LEN
+	jz 1f
+	/*
+	 * Read the last 16 bytes, overlapping the preceding full block.
+	 * Select only the final TAIL_LEN bytes, padding on the right for
+	 * POLYVAL or reversing and padding on the left for GHASH.
+	 */
+	movups -16(MSG,LEN), TAIL
+	lea .Lpad(%rip), TMP
+	.if \ghash
+	vpshufb (TMP,TAIL_LEN), TAIL, TAIL
+	.else
+	sub TAIL_LEN, TMP
+	vpshufb (TMP), TAIL, TAIL
+	.endif
+	lea (16*(STRIDE_BLOCKS-1))(KEY_POWERS), H_PTR
+1:
+	shr $4, LEN
 	movups (ACCUMULATOR), SUM
 	subq $STRIDE_BLOCKS, BLOCKS_LEFT
 	js .LstrideLoopExit\@
@@ -334,22 +380,25 @@ SYM_FUNC_END(polyval_mul_pclmul_avx)
 	montgomery_reduction SUM
 .LstrideLoopExit\@:
 	add $STRIDE_BLOCKS, BLOCKS_LEFT
+	/* Skip the partial stride only if both counts are zero. */
+	mov BLOCKS_LEFT, TMP
+	or TAIL_LEN, TMP
 	jz .LskipPartial\@
 	partial_stride
 .LskipPartial\@:
 	movups SUM, (ACCUMULATOR)
 .endm
 
-SYM_FUNC_START(polyval_blocks_pclmul_avx)
+SYM_FUNC_START(polyval_pclmul_avx)
 	FRAME_BEGIN
-	hash_blocks 0
+	hash_bytes 0
 	FRAME_END
 	RET
-SYM_FUNC_END(polyval_blocks_pclmul_avx)
+SYM_FUNC_END(polyval_pclmul_avx)
 
-SYM_FUNC_START(ghash_blocks_pclmul_avx)
+SYM_FUNC_START(ghash_pclmul_avx)
 	FRAME_BEGIN
-	hash_blocks 1
+	hash_bytes 1
 	FRAME_END
 	RET
-SYM_FUNC_END(ghash_blocks_pclmul_avx)
+SYM_FUNC_END(ghash_pclmul_avx)

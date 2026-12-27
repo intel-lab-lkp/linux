@@ -85,6 +85,31 @@ static void test_polyval_allones_key_and_message(struct kunit *test)
 			   sizeof(hash));
 }
 
+/* Test the one-shot interface with doing the update interface a single byte at
+ * a time. The input data is always right next to the unmapped guard page, to
+ * make sure that polyval() isn't reading too much, and to test alignments.
+ */
+static void test_polyval_partial_stride(struct kunit *test)
+{
+	u8 expected[POLYVAL_BLOCK_SIZE], actual[POLYVAL_BLOCK_SIZE];
+	const size_t max_len = 16 * POLYVAL_BLOCK_SIZE;
+	u8 *end = test_buf + TEST_BUF_LEN;
+	struct polyval_ctx ctx;
+
+	rand_bytes(end - max_len, max_len);
+	for (size_t len = 0; len <= max_len; len++) {
+		u8 *data = end - len;
+
+		polyval_init(&ctx, &test_key);
+		for (size_t i = 0; i < len; i++)
+			polyval_update(&ctx, data + i, 1);
+		polyval_final(&ctx, expected);
+		polyval(&test_key, data, len, actual);
+		KUNIT_ASSERT_MEMEQ_MSG(test, actual, expected, sizeof(actual),
+				       "len=%zu", len);
+	}
+}
+
 #define MAX_LEN_FOR_KEY_CHECK 1024
 
 /*
@@ -199,6 +224,7 @@ static struct kunit_case polyval_test_cases[] = {
 	HASH_KUNIT_CASES,
 	KUNIT_CASE(test_polyval_rfc8452_testvec),
 	KUNIT_CASE(test_polyval_allones_key_and_message),
+	KUNIT_CASE(test_polyval_partial_stride),
 	KUNIT_CASE(test_polyval_with_guarded_key),
 	KUNIT_CASE(test_polyval_with_minimally_aligned_key),
 	KUNIT_CASE(test_polyval_preparekey_in_irqs),
