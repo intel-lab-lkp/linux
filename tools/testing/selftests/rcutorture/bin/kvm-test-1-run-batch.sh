@@ -45,19 +45,14 @@ done
 grep '^#' $1/qemu-cmd | sed -e 's/^# //' > $T/qemu-cmd-settings
 . $T/qemu-cmd-settings
 
-# Start up jitter, start each scenario, wait, end jitter.
-echo ---- System running test: `uname -a`
-echo ---- Starting kernels. `date` | tee -a log
-$TORTURE_JITTER_START
-kvm-assign-cpus.sh /sys/devices/system/node > $T/cpuarray.awk
+# Plan the whole batch before starting jitter or launching any guests.
+declare -A affinity_export
+kvm-assign-cpus.sh /sys/devices/system/node > $T/cpuarray.awk || exit $?
 for i in "$@"
 do
-	echo ---- System running test: `uname -a` > $i/kvm-test-1-run-qemu.sh.out
-	echo > $i/kvm-test-1-run-qemu.sh.out
-	export TORTURE_AFFINITY=
-	kvm-get-cpus-script.sh $T/cpuarray.awk $T/cpubatches.awk $T/cpustate
 	if test -z "${TORTURE_NO_AFFINITY}"
 	then
+		kvm-get-cpus-script.sh $T/cpuarray.awk $T/cpubatches.awk $T/cpustate || exit $?
 		cat << '		___EOF___' >> $T/cpubatches.awk
 		END {
 			affinitylist = "";
@@ -77,9 +72,21 @@ do
 		}
 		___EOF___
 		cpu_count="`grep '# TORTURE_CPU_COUNT=' $i/qemu-cmd | sed -e 's/^.*=//'`"
-		affinity_export="`awk -f $T/cpubatches.awk -v cpu_count="$cpu_count" -v scenario=$i < /dev/null`"
-		$affinity_export
+		affinity_export[$i]=$(gawk -f "$T/cpubatches.awk" -v cpu_count="$cpu_count" \
+			-v scenario="$i" < /dev/null) || exit $?
 	fi
+done
+
+# Start up jitter, start each scenario, wait, end jitter.
+echo ---- System running test: `uname -a`
+echo ---- Starting kernels. `date` | tee -a log
+$TORTURE_JITTER_START
+for i in "$@"
+do
+	echo ---- System running test: `uname -a` > $i/kvm-test-1-run-qemu.sh.out
+	echo > $i/kvm-test-1-run-qemu.sh.out
+	export TORTURE_AFFINITY=
+	${affinity_export[$i]}
 	kvm-test-1-run-qemu.sh $i >> $i/kvm-test-1-run-qemu.sh.out 2>&1 &
 done
 for i in $runfiles

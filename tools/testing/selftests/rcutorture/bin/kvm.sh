@@ -487,8 +487,8 @@ echo $scriptname $args >> $resdir/$ds/log
 echo ${TORTURE_SUITE} > $resdir/$ds/torture_suite
 mktestid.sh $resdir/$ds
 ___EOF___
-kvm-assign-cpus.sh /sys/devices/system/node > $T/cpuarray.awk
-kvm-get-cpus-script.sh $T/cpuarray.awk $T/dumpbatches.awk
+kvm-assign-cpus.sh /sys/devices/system/node > $T/cpuarray.awk || exit $?
+kvm-get-cpus-script.sh $T/cpuarray.awk $T/dumpbatches.awk || exit $?
 cat << '___EOF___' >> $T/dumpbatches.awk
 BEGIN {
 	i = 0;
@@ -534,7 +534,7 @@ function dump(first, pastlast, batchnum,  affinitylist)
 		print "mkdir " rd cfr[jn] " || :";
 		print "touch " builddir ".wait";
 		affinitylist = "";
-		if (gotcpus()) {
+		if (no_affinity == "" && gotcpus()) {
 			affinitylist = nextcpus(cpusr[jn]);
 		}
 		if (affinitylist ~ /^[0-9,-][0-9,-]*$/)
@@ -620,17 +620,19 @@ END {
 		dump(first, i, batchnum);
 }
 ___EOF___
-awk < $T/cfgcpu.pack \
+# The CPU selection helper uses GNU awk arrays of arrays.
+gawk < $T/cfgcpu.pack \
 	-v TORTURE_BUILDONLY="$TORTURE_BUILDONLY" \
 	-v CONFIGDIR="$CONFIGFRAG/" \
 	-v RCUTORTURE="$RCUTORTURE" \
 	-v ncpus=$cpus \
+	-v no_affinity="$TORTURE_NO_AFFINITY" \
 	-v jitter="$jitter" \
 	-v rd=$resdir/$ds/ \
 	-v dur=$dur \
 	-v TORTURE_QEMU_ARG="$TORTURE_QEMU_ARG" \
 	-v TORTURE_BOOTARGS="$TORTURE_BOOTARGS" \
-	-f $T/dumpbatches.awk >> $T/script
+	-f $T/dumpbatches.awk >> $T/script || exit $?
 echo kvm-end-run-stats.sh "$resdir/$ds" "$starttime" >> $T/script
 
 # Extract the tests and their batches from the script.
