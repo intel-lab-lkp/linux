@@ -72,6 +72,7 @@
 #define PKT_XBE2_FW_5_11    4
 
 #define FLAG_DELAY_INIT BIT(0)
+#define FLAG_KP20_INIT BIT(1)
 
 static bool dpad_to_buttons;
 module_param(dpad_to_buttons, bool, S_IRUGO);
@@ -343,6 +344,8 @@ static const struct xpad_device {
 	{ 0x1bad, 0xfd00, "Razer Onza TE", 0, XTYPE_XBOX360 },
 	{ 0x1bad, 0xfd01, "Razer Onza", 0, XTYPE_XBOX360 },
 	{ 0x1ee9, 0x1590, "ZOTAC Gaming Zone", 0, XTYPE_XBOX360 },
+	{ 0x20bc, 0x5126, "BEITONG BTP-KP20", 0, XTYPE_XBOX360, FLAG_KP20_INIT }, /* wired */
+	{ 0x20bc, 0x5128, "BEITONG BTP-KP20", 0, XTYPE_XBOX360, FLAG_KP20_INIT }, /* receiver */
 	{ 0x20bc, 0x5134, "BETOP BTP-KP50B Xinput Dongle", 0, XTYPE_XBOX360 },
 	{ 0x20bc, 0x514a, "BETOP BTP-KP50C Xinput Dongle", 0, XTYPE_XBOX360 },
 	{ 0x20d6, 0x2001, "BDA Xbox Series X Wired Controller", 0, XTYPE_XBOXONE },
@@ -1486,6 +1489,13 @@ static int xpad_send_command(struct usb_xpad *xpad, const u8 *data, size_t len)
 	return xpad_try_sending_next_out_packet(xpad);
 }
 
+static int xpad_kp20_init(struct usb_xpad *xpad)
+{
+	static const u8 led_p1[] = { 0x01, 0x03, 0x06 };
+
+	return xpad_send_command(xpad, led_p1, sizeof(led_p1));
+}
+
 static int xpad_inquiry_pad_presence(struct usb_xpad *xpad)
 {
 	static const u8 inquiry[12] = { 0x08, 0x00, 0x0f, 0xc0 };
@@ -2140,6 +2150,16 @@ static int xpad_probe(struct usb_interface *intf, const struct usb_device_id *id
 	if (error)
 		goto err_free_in_urb;
 
+	/*
+	 * The KP20 needs the steady P1 LED on command to stay
+	 * in XInput mode. Send it as soon as output is ready.
+	 */
+	if (xpad->flags & FLAG_KP20_INIT) {
+		error = xpad_kp20_init(xpad);
+		if (error)
+			goto err_deinit_output;
+	}
+
 	usb_fill_int_urb(xpad->irq_in, udev,
 			 usb_rcvintpipe(udev, ep_irq_in->bEndpointAddress),
 			 xpad->idata, XPAD_PKT_LEN, xpad_irq_in,
@@ -2192,7 +2212,6 @@ static int xpad_probe(struct usb_interface *intf, const struct usb_device_id *id
 		error = xpad360w_start_input(xpad);
 		if (error) {
 			xpad_deinit_input(xpad);
-			xpad_stop_output(xpad);
 			goto err_deinit_output;
 		}
 		/*
@@ -2211,6 +2230,7 @@ static int xpad_probe(struct usb_interface *intf, const struct usb_device_id *id
 	return 0;
 
 err_deinit_output:
+	xpad_stop_output(xpad);
 	xpad_deinit_output(xpad);
 err_free_in_urb:
 	usb_free_urb(xpad->irq_in);
