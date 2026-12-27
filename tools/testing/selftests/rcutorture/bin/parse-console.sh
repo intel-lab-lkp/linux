@@ -33,9 +33,38 @@ then
 fi
 cat /dev/null > $file.diags
 
+test_succeeded ()
+{
+	if test "$TORTURE_SUITE" != hazptr
+	then
+		grep -q SUCCESS "$1"
+		return
+	fi
+	# Accept a single hazptr result. Strip printk fields as in kvm-recheck-nmi.sh.
+	LC_ALL=C awk '
+	{
+		sub(/\r$/, "")
+		sub(/^<[0-9]+>/, "")
+		sub(/^\[[[:space:]]*[0-9]+\.[0-9]+\][[:space:]]*/, "")
+		sub(/^\[[[:space:]]*[CT][0-9]+\][[:space:]]*/, "")
+	}
+	/^hazptr(-stack)?-torture:--- End of test: / {
+		results++
+		ok = /^hazptr(-stack)?-torture:--- End of test: SUCCESS:([[:space:]]|$)/
+	}
+	END { exit !(results == 1 && ok) }
+	' "$1"
+}
+
 # Check for proper termination, except for rcuscale and refscale.
 if test "$TORTURE_SUITE" != rcuscale && test "$TORTURE_SUITE" != refscale
 then
+	summary_prefix=
+	if test "$TORTURE_SUITE" = hazptr
+	then
+		summary_prefix='Summary: '
+	fi
+
 	# check for abject failure
 
 	if grep -q FAILURE $file || grep -q -e '-torture.*!!!' $file
@@ -60,7 +89,7 @@ then
 			if (normalexit)
 				print sum " instances"
 		}'`
-		print_bug $title FAILURE, $nerrs
+		print_bug "$summary_prefix$title" FAILURE, $nerrs
 		exit
 	fi
 
@@ -133,25 +162,31 @@ then
 		}
 		}' > "$T/seq"
 
-	if grep -q SUCCESS $file
+	if test_succeeded "$file"
 	then
 		if test -s "$T/seq"
 		then
-			print_warning $title `cat "$T/seq"`
+			print_warning "$summary_prefix$title" `cat "$T/seq"`
 			echo "   " $file
 			exit 2
 		fi
 	else
 		if grep -q "_HOTPLUG:" $file
 		then
-			print_warning HOTPLUG FAILURES $title `cat "$T/seq"`
+			print_warning "${summary_prefix}HOTPLUG FAILURES" $title `cat "$T/seq"`
 			echo "   " $file
 			exit 3
+		elif test "$TORTURE_SUITE" = hazptr
+		then
+			echo "Summary: $title expected exactly one successful hazptr verdict"
+		else
+			versions=$(grep --binary-files=text 'ver:' "$file" | wc -l)
+			printf '%s no success message, %s successful version messages\n' \
+				"$title" "$versions"
 		fi
-		echo $title no success message, `grep --binary-files=text 'ver:' $file | wc -l` successful version messages
 		if test -s "$T/seq"
 		then
-			print_warning $title `cat "$T/seq"`
+			print_warning "$summary_prefix$title" `cat "$T/seq"`
 		fi
 	fi
 fi | tee -a $file.diags
