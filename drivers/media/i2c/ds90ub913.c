@@ -208,6 +208,7 @@ static int ub913_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
 	return ub913_gpio_direction_out(gc, offset, value);
 }
 
+#ifdef CONFIG_OF
 static int ub913_gpio_of_xlate(struct gpio_chip *gc,
 			       const struct of_phandle_args *gpiospec,
 			       u32 *flags)
@@ -217,6 +218,7 @@ static int ub913_gpio_of_xlate(struct gpio_chip *gc,
 
 	return gpiospec->args[0];
 }
+#endif /* CONFIG_OF */
 
 static int ub913_gpiochip_probe(struct ub913_data *priv)
 {
@@ -236,8 +238,10 @@ static int ub913_gpiochip_probe(struct ub913_data *priv)
 	gc->get_direction = ub913_gpio_get_direction;
 	gc->direction_output = ub913_gpio_direction_out;
 	gc->set = ub913_gpio_set;
+#ifdef CONFIG_OF
 	gc->of_xlate = ub913_gpio_of_xlate;
 	gc->of_gpio_n_cells = 2;
+#endif /* CONFIG_OF */
 
 	ret = gpiochip_add_data(gc, priv);
 	if (ret) {
