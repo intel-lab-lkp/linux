@@ -453,7 +453,15 @@ static void rt2500usb_config_intf(struct rt2x00_dev *rt2x00dev,
 		rt2500usb_register_write(rt2x00dev, TXRX_CSR18, reg);
 
 		reg = rt2500usb_register_read(rt2x00dev, TXRX_CSR19);
-		rt2x00_set_field16(&reg, TXRX_CSR19_TSF_SYNC, conf->sync);
+		/*
+		 * TXRX_CSR19 only defines TSF_SYNC values 0-2, where 2 is
+		 * ad-hoc/master mode.  TSF_SYNC_AP_NONE (3) leaves the
+		 * hardware beacon generator idle on RT2570, so map AP mode
+		 * to the master sync mode instead.
+		 */
+		rt2x00_set_field16(&reg, TXRX_CSR19_TSF_SYNC,
+				   conf->sync == TSF_SYNC_AP_NONE ?
+				   TSF_SYNC_ADHOC : conf->sync);
 		rt2500usb_register_write(rt2x00dev, TXRX_CSR19, reg);
 	}
 
