@@ -252,13 +252,17 @@ static void tcp_fastopen_cookie_gen(struct sock *sk,
 }
 
 /* If an incoming SYN or SYNACK frame contains a payload and/or FIN,
- * queue this additional data / FIN.
+ * queue this additional data / FIN, unless the skb has a frag_list.
  */
 void tcp_fastopen_add_skb(struct sock *sk, struct sk_buff *skb)
 {
 	struct tcp_sock *tp = tcp_sk(sk);
 
 	if (TCP_SKB_CB(skb)->end_seq == tp->rcv_nxt)
+		return;
+
+	/* A frag_list can hold much more memory than data */
+	if (skb_has_frag_list(skb))
 		return;
 
 	skb = skb_clone(skb, GFP_ATOMIC);
