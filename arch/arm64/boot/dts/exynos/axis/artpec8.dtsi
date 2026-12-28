@@ -139,6 +139,15 @@
 				     <GIC_SPI 466 IRQ_TYPE_LEVEL_HIGH>;
 		};
 
+		watchdog: watchdog@100a0000 {
+			compatible = "axis,artpec8-wdt", "samsung,exynos7-wdt";
+			reg = <0x100a0000 0x100>;
+			clocks = <&fin_pll>;
+			clock-names = "watchdog";
+			interrupts = <GIC_SPI 471 IRQ_TYPE_LEVEL_HIGH>;
+			samsung,syscon-phandle = <&pmu_system_controller>;
+		};
+
 		gic: interrupt-controller@10201000 {
 			compatible = "arm,gic-400";
 			reg = <0x10201000 0x1000>,
@@ -220,6 +229,11 @@
 			compatible = "axis,artpec8-pinctrl";
 			reg = <0x16c30000 0x1000>;
 			interrupts = <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		pmu_system_controller: system-controller@16c40000 {
+			compatible = "axis,artpec8-pmu", "samsung,exynos7-pmu", "syscon";
+			reg = <0x16c40000 0x10000>;
 		};
 
 		serial_0: serial@16cc0000 {
