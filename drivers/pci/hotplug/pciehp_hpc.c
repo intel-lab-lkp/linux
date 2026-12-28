@@ -940,6 +940,8 @@ int pciehp_reset_slot(struct hotplug_slot *hotplug_slot, bool probe)
 {
 	struct controller *ctrl = to_ctrl(hotplug_slot);
 	struct pci_dev *pdev = ctrl_dev(ctrl);
+	bool link_up = false, empty;
+	u8 state;
 	int rc;
 
 	if (probe)
@@ -947,11 +949,50 @@ int pciehp_reset_slot(struct hotplug_slot *hotplug_slot, bool probe)
 
 	down_write_nested(&ctrl->reset_lock, ctrl->depth);
 
-	pci_hp_ignore_link_change(pdev);
+	mutex_lock(&ctrl->state_lock);
+	state = ctrl->state;
+	mutex_unlock(&ctrl->state_lock);
+
+	if (state != OFF_STATE && state != BLINKINGON_STATE &&
+	    !pci_dev_is_disconnected(pdev))
+		link_up = pdev->link_active_reporting ?
+			  pciehp_check_link_active(ctrl) > 0 :
+			  pciehp_card_present(ctrl) > 0;
+
+	if (state != POWEROFF_STATE)
+		pci_hp_ignore_link_change(pdev);
 
 	rc = pci_bridge_secondary_bus_reset(ctrl->pcie->port);
+	if (!rc && link_up) {
+		down_read(&pci_bus_sem);
+		empty = !pdev->subordinate ||
+			list_empty(&pdev->subordinate->devices);
+		up_read(&pci_bus_sem);
+		if (empty && pcie_wait_for_link(pdev, true) &&
+		    pdev->subordinate)
+			pcie_update_link_speed(pdev->subordinate,
+					       PCIE_LINK_RETRAIN);
+	}
 
-	pci_hp_unignore_link_change(pdev);
+	/*
+	 * pciehp_ist() only ignores spurious link changes in ON_STATE.
+	 * If the slot is powering off, discard the reset-induced events
+	 * directly so they do not re-enable a slot without POWER_CTRL()
+	 * once ctrl->state reaches OFF_STATE.
+	 */
+	if (state != POWEROFF_STATE) {
+		pci_hp_unignore_link_change(pdev);
+	} else {
+		u16 events = PCI_EXP_SLTSTA_DLLSC;
+
+		if (!ctrl->inband_presence_disabled)
+			events |= PCI_EXP_SLTSTA_PDC;
+
+		pcie_capability_write_word(pdev, PCI_EXP_SLTSTA, events);
+		if (!pciehp_poll_mode)
+			synchronize_hardirq(ctrl->pcie->irq);
+		atomic_and(~events, &ctrl->pending_events);
+	}
 
 	up_write(&ctrl->reset_lock);
 	return rc;
