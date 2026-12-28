@@ -616,6 +616,7 @@ static int pxa_gpio_probe_dt(struct platform_device *pdev,
 
 static int pxa_gpio_probe(struct platform_device *pdev)
 {
+	struct resource *res;
 	struct pxa_gpio_chip *pchip;
 	struct pxa_gpio_bank *c;
 	struct clk *clk;
@@ -656,9 +657,16 @@ static int pxa_gpio_probe(struct platform_device *pdev)
 	pchip->irq0 = irq0;
 	pchip->irq1 = irq1;
 
-	gpio_reg_base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(gpio_reg_base))
-		return PTR_ERR(gpio_reg_base);
+	/*
+	 * The direction registers are shared with the pin controller, so the
+	 * region cannot be claimed exclusively.
+	 */
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -EINVAL;
+	gpio_reg_base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
+	if (!gpio_reg_base)
+		return -ENOMEM;
 
 	clk = devm_clk_get_enabled(&pdev->dev, NULL);
 	if (IS_ERR(clk)) {
