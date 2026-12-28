@@ -452,7 +452,7 @@ where
     /// If the registration data is `'static`, use the safe [`Registration::new()`] instead.
     pub unsafe fn new_with_lt<E>(
         parent: &'a device::Device<device::Bound>,
-        name: &CStr,
+        name: &'static CStr,
         id: u32,
         modname: &CStr,
         data: impl PinInit<F::Of<'a>, E>,
@@ -478,6 +478,7 @@ where
         let adev = boxed.get();
 
         // SAFETY: It's safe to set the fields of `struct auxiliary_device` on initialization.
+        // The name has a static lifetime, as required by the auxiliary bus.
         unsafe {
             (*adev).dev.parent = parent.as_raw();
             (*adev).dev.release = Some(Device::release);
@@ -531,7 +532,7 @@ where
     /// borrowed references.
     pub fn new<E>(
         parent: &'a device::Device<device::Bound>,
-        name: &CStr,
+        name: &'static CStr,
         id: u32,
         modname: &CStr,
         data: impl PinInit<F::Of<'a>, E>,
