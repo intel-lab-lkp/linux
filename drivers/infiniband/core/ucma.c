@@ -158,16 +158,19 @@ static void ucma_put_ctx(struct ucma_context *ctx)
 }
 
 /*
- * Same as ucm_get_ctx but requires that ->cm_id->device is valid, eg that the
- * CM_ID is bound.
+ * Same as ucma_get_ctx() but acquires ctx->mutex and requires that
+ * ->cm_id->device is valid, eg that the CM_ID is bound.
  */
-static struct ucma_context *ucma_get_ctx_dev(struct ucma_file *file, int id)
+static struct ucma_context *ucma_get_ctx_dev_lock(struct ucma_file *file,
+						  int id)
 {
 	struct ucma_context *ctx = ucma_get_ctx(file, id);
 
 	if (IS_ERR(ctx))
 		return ctx;
+	mutex_lock(&ctx->mutex);
 	if (!ctx->cm_id->device) {
+		mutex_unlock(&ctx->mutex);
 		ucma_put_ctx(ctx);
 		return ERR_PTR(-EINVAL);
 	}
@@ -766,11 +769,10 @@ static ssize_t ucma_resolve_route(struct ucma_file *file,
 	if (copy_from_user(&cmd, inbuf, sizeof(cmd)))
 		return -EFAULT;
 
-	ctx = ucma_get_ctx_dev(file, cmd.id);
+	ctx = ucma_get_ctx_dev_lock(file, cmd.id);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
-	mutex_lock(&ctx->mutex);
 	ret = rdma_resolve_route(ctx->cm_id, cmd.timeout_ms);
 	mutex_unlock(&ctx->mutex);
 	ucma_put_ctx(ctx);
@@ -1134,7 +1136,7 @@ static ssize_t ucma_connect(struct ucma_file *file, const char __user *inbuf,
 	if (!cmd.conn_param.valid)
 		return -EINVAL;
 
-	ctx = ucma_get_ctx_dev(file, cmd.id);
+	ctx = ucma_get_ctx_dev_lock(file, cmd.id);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
@@ -1144,7 +1146,6 @@ static ssize_t ucma_connect(struct ucma_file *file, const char __user *inbuf,
 		ece.attr_mod = cmd.ece.attr_mod;
 	}
 
-	mutex_lock(&ctx->mutex);
 	ret = rdma_connect_ece(ctx->cm_id, &conn_param, &ece);
 	mutex_unlock(&ctx->mutex);
 	ucma_put_ctx(ctx);
@@ -1192,7 +1193,7 @@ static ssize_t ucma_accept(struct ucma_file *file, const char __user *inbuf,
 	if (copy_from_user(&cmd, inbuf, in_size))
 		return -EFAULT;
 
-	ctx = ucma_get_ctx_dev(file, cmd.id);
+	ctx = ucma_get_ctx_dev_lock(file, cmd.id);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
@@ -1203,7 +1204,6 @@ static ssize_t ucma_accept(struct ucma_file *file, const char __user *inbuf,
 
 	if (cmd.conn_param.valid) {
 		ucma_copy_conn_param(ctx->cm_id, &conn_param, &cmd.conn_param);
-		mutex_lock(&ctx->mutex);
 		rdma_lock_handler(ctx->cm_id);
 		ret = rdma_accept_ece(ctx->cm_id, &conn_param, &ece);
 		if (!ret) {
@@ -1211,14 +1211,12 @@ static ssize_t ucma_accept(struct ucma_file *file, const char __user *inbuf,
 			ctx->uid = cmd.uid;
 		}
 		rdma_unlock_handler(ctx->cm_id);
-		mutex_unlock(&ctx->mutex);
 	} else {
-		mutex_lock(&ctx->mutex);
 		rdma_lock_handler(ctx->cm_id);
 		ret = rdma_accept_ece(ctx->cm_id, NULL, &ece);
 		rdma_unlock_handler(ctx->cm_id);
-		mutex_unlock(&ctx->mutex);
 	}
+	mutex_unlock(&ctx->mutex);
 	ucma_put_ctx(ctx);
 	return ret;
 }
@@ -1244,11 +1242,10 @@ static ssize_t ucma_reject(struct ucma_file *file, const char __user *inbuf,
 		return -EINVAL;
 	}
 
-	ctx = ucma_get_ctx_dev(file, cmd.id);
+	ctx = ucma_get_ctx_dev_lock(file, cmd.id);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
-	mutex_lock(&ctx->mutex);
 	ret = rdma_reject(ctx->cm_id, cmd.private_data, cmd.private_data_len,
 			  cmd.reason);
 	mutex_unlock(&ctx->mutex);
@@ -1266,11 +1263,10 @@ static ssize_t ucma_disconnect(struct ucma_file *file, const char __user *inbuf,
 	if (copy_from_user(&cmd, inbuf, sizeof(cmd)))
 		return -EFAULT;
 
-	ctx = ucma_get_ctx_dev(file, cmd.id);
+	ctx = ucma_get_ctx_dev_lock(file, cmd.id);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
-	mutex_lock(&ctx->mutex);
 	ret = rdma_disconnect(ctx->cm_id);
 	mutex_unlock(&ctx->mutex);
 	ucma_put_ctx(ctx);
@@ -1296,20 +1292,20 @@ static ssize_t ucma_init_qp_attr(struct ucma_file *file,
 	if (cmd.qp_state > IB_QPS_ERR)
 		return -EINVAL;
 
-	ctx = ucma_get_ctx_dev(file, cmd.id);
+	ctx = ucma_get_ctx_dev_lock(file, cmd.id);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
 	resp.qp_attr_mask = 0;
 	memset(&qp_attr, 0, sizeof qp_attr);
 	qp_attr.qp_state = cmd.qp_state;
-	mutex_lock(&ctx->mutex);
 	ret = rdma_init_qp_attr(ctx->cm_id, &qp_attr, &resp.qp_attr_mask);
+	if (!ret)
+		ib_copy_qp_attr_to_user(ctx->cm_id->device, &resp, &qp_attr);
 	mutex_unlock(&ctx->mutex);
 	if (ret)
 		goto out;
 
-	ib_copy_qp_attr_to_user(ctx->cm_id->device, &resp, &qp_attr);
 	if (copy_to_user(u64_to_user_ptr(cmd.response),
 			 &resp, sizeof(resp)))
 		ret = -EFAULT;
@@ -1379,8 +1375,11 @@ static int ucma_set_ib_path(struct ucma_context *ctx,
 	if (!optlen)
 		return -EINVAL;
 
-	if (!ctx->cm_id->device)
+	mutex_lock(&ctx->mutex);
+	if (!ctx->cm_id->device) {
+		mutex_unlock(&ctx->mutex);
 		return -EINVAL;
+	}
 
 	memset(&sa_path, 0, sizeof(sa_path));
 
@@ -1391,14 +1390,11 @@ static int ucma_set_ib_path(struct ucma_context *ctx,
 		struct sa_path_rec opa;
 
 		sa_convert_path_ib_to_opa(&opa, &sa_path);
-		mutex_lock(&ctx->mutex);
 		ret = rdma_set_ib_path(ctx->cm_id, &opa);
-		mutex_unlock(&ctx->mutex);
 	} else {
-		mutex_lock(&ctx->mutex);
 		ret = rdma_set_ib_path(ctx->cm_id, &sa_path);
-		mutex_unlock(&ctx->mutex);
 	}
+	mutex_unlock(&ctx->mutex);
 	if (ret)
 		return ret;
 
@@ -1528,14 +1524,14 @@ static ssize_t ucma_process_join(struct ucma_file *file,
 	else
 		return -EINVAL;
 
-	ctx = ucma_get_ctx_dev(file, cmd->id);
+	ctx = ucma_get_ctx_dev_lock(file, cmd->id);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
 	mc = kzalloc_obj(*mc);
 	if (!mc) {
 		ret = -ENOMEM;
-		goto err_put_ctx;
+		goto err_unlock;
 	}
 
 	mc->ctx = ctx;
@@ -1543,7 +1539,6 @@ static ssize_t ucma_process_join(struct ucma_file *file,
 	mc->uid = cmd->uid;
 	memcpy(&mc->addr, addr, cmd->addr_size);
 
-	mutex_lock(&ctx->mutex);
 	list_for_each_entry(tmp, &ctx->mc_list, list)
 		if (!memcmp(&tmp->addr, addr, cmd->addr_size)) {
 			ret = -EADDRINUSE;
@@ -1584,8 +1579,8 @@ err_xa_erase:
 	xa_erase(&multicast_table, mc->id);
 err_free_mc:
 	kfree(mc);
+err_unlock:
 	mutex_unlock(&ctx->mutex);
-err_put_ctx:
 	ucma_put_ctx(ctx);
 	return ret;
 }
