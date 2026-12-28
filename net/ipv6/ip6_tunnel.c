@@ -728,7 +728,8 @@ static int ip4ip6_dscp_ecn_decapsulate(const struct ip6_tnl *t,
 {
 	__u8 dsfield = ipv6_get_dsfield(ipv6h) & ~INET_ECN_MASK;
 
-	if (t->parms.flags & IP6_TNL_F_RCV_DSCP_COPY)
+	if ((t->parms.flags & IP6_TNL_F_RCV_DSCP_COPY) &&
+	    skb_protocol(skb, true) == htons(ETH_P_IP))
 		ipv4_change_dsfield(ip_hdr(skb), INET_ECN_MASK, dsfield);
 
 	return IP6_ECN_decapsulate(ipv6h, skb);
@@ -738,7 +739,8 @@ static int ip6ip6_dscp_ecn_decapsulate(const struct ip6_tnl *t,
 				       const struct ipv6hdr *ipv6h,
 				       struct sk_buff *skb)
 {
-	if (t->parms.flags & IP6_TNL_F_RCV_DSCP_COPY)
+	if ((t->parms.flags & IP6_TNL_F_RCV_DSCP_COPY) &&
+	    skb_protocol(skb, true) == htons(ETH_P_IPV6))
 		ipv6_copy_dscp(ipv6_get_dsfield(ipv6h), ipv6_hdr(skb));
 
 	return IP6_ECN_decapsulate(ipv6h, skb);
