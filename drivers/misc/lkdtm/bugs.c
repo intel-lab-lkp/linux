@@ -7,9 +7,12 @@
  */
 #include "lkdtm.h"
 #include <linux/cpu.h>
+#include <linux/cpuhotplug.h>
+#include <linux/delay.h>
 #include <linux/efi.h>
 #include <linux/list.h>
 #include <linux/hrtimer.h>
+#include <linux/nmi.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task_stack.h>
@@ -336,6 +339,100 @@ static void lkdtm_HARDLOCKUP(void)
 	local_irq_disable();
 	for (;;)
 		cpu_relax();
+}
+
+static void lkdtm_HARDLOCKUP_TOUCH(void)
+{
+	local_irq_disable();
+	for (;;) {
+		touch_nmi_watchdog();
+		mdelay(100);
+	}
+}
+
+static void lkdtm_HARDLOCKUP_DAIF(void)
+{
+#ifdef CONFIG_ARM64
+	asm volatile("msr daifset, #2" ::: "memory");
+#else
+	local_irq_disable();
+#endif
+	for (;;)
+		cpu_relax();
+}
+
+static void lkdtm_HARDLOCKUP_WFI(void)
+{
+	local_irq_disable();
+	for (;;) {
+#ifdef CONFIG_ARM64
+		asm volatile("wfi" ::: "memory");
+#else
+		cpu_relax();
+#endif
+	}
+}
+
+static void lkdtm_allcpu_lockup_fn(void *unused)
+{
+	local_irq_disable();
+	for (;;)
+		cpu_relax();
+}
+
+static void lkdtm_HARDLOCKUP_ALLCPU(void)
+{
+	on_each_cpu(lkdtm_allcpu_lockup_fn, NULL, 0);
+}
+
+static int lkdtm_cpuhp_stall_cb(unsigned int cpu)
+{
+	unsigned long flags;
+
+	if (cpu == 0)
+		return 0;
+
+	local_irq_save(flags);
+	pr_info("lkdtm: CPU%u stalling inside cpuhp AP callback for 7s\n", cpu);
+	mdelay(7000);
+	local_irq_restore(flags);
+	return 0;
+}
+
+static void lkdtm_CPUHP_AP_STALL(void)
+{
+	int state;
+
+	state = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN,
+				  "lkdtm/cpuhp_ap_stall:online",
+				  lkdtm_cpuhp_stall_cb, NULL);
+	if (state < 0) {
+		pr_err("lkdtm: failed to register cpuhp stall state (%d)\n",
+		       state);
+		return;
+	}
+	cpuhp_remove_state_nocalls(state);
+}
+
+static void lkdtm_NOHZ_HB_STALL(void)
+{
+	unsigned int cpu = get_cpu();
+	int i;
+
+	pr_info("lkdtm: registering nohz_full heartbeat on CPU%u\n", cpu);
+	watchdog_nohz_heartbeat_register(cpu);
+	for (i = 0; i < 20; i++) {
+		watchdog_nohz_heartbeat_kick();
+		mdelay(50);
+	}
+	pr_info("lkdtm: stopping nohz_full heartbeat kicks on CPU%u for 4500ms\n",
+		cpu);
+	mdelay(4500);
+	watchdog_nohz_heartbeat_kick();
+	watchdog_nohz_heartbeat_unregister(cpu);
+	pr_info("lkdtm: unregistered nohz_full heartbeat on CPU%u cleanly\n",
+		cpu);
+	put_cpu();
 }
 
 static void __lkdtm_SMP_CALL_LOCKUP(void *unused)
@@ -894,6 +991,12 @@ static struct crashtype crashtypes[] = {
 	CRASHTYPE(UNALIGNED_LOAD_STORE_WRITE),
 	CRASHTYPE(SOFTLOCKUP),
 	CRASHTYPE(HARDLOCKUP),
+	CRASHTYPE(HARDLOCKUP_TOUCH),
+	CRASHTYPE(HARDLOCKUP_DAIF),
+	CRASHTYPE(HARDLOCKUP_WFI),
+	CRASHTYPE(HARDLOCKUP_ALLCPU),
+	CRASHTYPE(CPUHP_AP_STALL),
+	CRASHTYPE(NOHZ_HB_STALL),
 	CRASHTYPE(SMP_CALL_LOCKUP),
 	CRASHTYPE(SPINLOCKUP),
 	CRASHTYPE(HUNG_TASK),
