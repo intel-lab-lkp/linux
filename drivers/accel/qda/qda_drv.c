@@ -216,15 +216,15 @@ static void qda_postclose(struct drm_device *dev, struct drm_file *file)
 	 * memory that has been freed. What the session still holds is released
 	 * with it, by qda_session_mappings_destroy().
 	 *
-	 * Only a session that created a process has one to release. The
-	 * release is attempted whether or not the device is still plugged:
-	 * the init memory is the process heap, which the DSP uses for as long
-	 * as the process exists, so it must not be dropped while the DSP may
-	 * still be writing into it. If the transport is gone the request
-	 * fails, which is the one case where the DSP is known not to be using
-	 * it any more.
+	 * Only a session that created a process or attached to a DSP-resident
+	 * domain has something to release. The release is attempted whether or
+	 * not the device is still plugged: the init memory is the process
+	 * heap, which the DSP uses for as long as the process exists, so it
+	 * must not be dropped while the DSP may still be writing into it. If
+	 * the transport is gone the request fails, which is the one case where
+	 * the DSP is known not to be using it any more.
 	 */
-	if (READ_ONCE(session->init_mem_gem_obj))
+	if (qda_session_needs_release(session))
 		qda_release_dsp_process(session);
 
 	qda_session_put(session);
@@ -240,6 +240,7 @@ static const struct drm_ioctl_desc qda_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(QDA_REMOTE_SESSION_CREATE, qda_ioctl_init_create, 0),
 	DRM_IOCTL_DEF_DRV(QDA_REMOTE_MMAP, qda_ioctl_mmap, 0),
 	DRM_IOCTL_DEF_DRV(QDA_REMOTE_MUNMAP, qda_ioctl_munmap, 0),
+	DRM_IOCTL_DEF_DRV(QDA_REMOTE_SESSION_ATTACH, qda_ioctl_attach, 0),
 };
 
 static const struct drm_driver qda_drm_driver = {

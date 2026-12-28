@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+#include <linux/capability.h>
 #include <linux/string.h>
 #include <drm/drm_device.h>
 #include <drm/drm_file.h>
@@ -135,6 +136,15 @@ static int qda_fastrpc_invoke_obj(u32 type, void *data, struct qda_session *sess
 		qda_session_set_init_mem(session, ctx->init_mem_gem_obj);
 		if (!err)
 			WRITE_ONCE(session->pd, QDA_USER_PD);
+	} else if (!err && type == QDA_FASTRPC_RMID_INIT_ATTACH) {
+		/*
+		 * The session only moves to the attached domain once the DSP
+		 * has accepted it; a failed attach leaves it where it was.
+		 * @attached is published after @pd so that anything seeing the
+		 * flag also sees the domain it belongs to.
+		 */
+		WRITE_ONCE(session->pd, ctx->pd);
+		smp_store_release(&session->attached, true);
 	}
 
 	if (!err && map_obj && ctx->map_obj) {
@@ -180,7 +190,7 @@ int qda_ioctl_init_create(struct drm_device *dev, void *data, struct drm_file *f
 		.init = *(struct drm_qda_init_create *)data,
 	};
 
-	return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_CREATE, &create, file_priv->driver_priv);
+	return qda_session_init_create(file_priv->driver_priv, &create);
 }
 
 /**
@@ -192,10 +202,19 @@ int qda_ioctl_init_create(struct drm_device *dev, void *data, struct drm_file *f
  * For sessions with no handle table to name the ELF buffer by, such as those
  * of the legacy shim.
  *
- * Return: 0 on success, negative error code on failure
+ * Return: 0 on success, -EBUSY if the session has attached to a DSP-resident
+ * domain, negative error code on failure
  */
 int qda_session_init_create(struct qda_session *session, struct qda_init_create_args *create)
 {
+	/*
+	 * A session reaches exactly one protection domain, so an attached one
+	 * cannot also own a process; the attach would be left in place on the
+	 * DSP with nothing on this side tracking it.
+	 */
+	if (smp_load_acquire(&session->attached))
+		return -EBUSY;
+
 	return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_CREATE, create, session);
 }
 
@@ -208,6 +227,66 @@ int qda_session_init_create(struct qda_session *session, struct qda_init_create_
 int qda_release_dsp_process(struct qda_session *session)
 {
 	return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_RELEASE, NULL, session);
+}
+
+/**
+ * qda_session_needs_release() - Does this session still hold DSP-side state?
+ * @session: Session being closed
+ *
+ * True for a session that created a process, and for one that attached to a
+ * DSP-resident domain: an attach has no init memory of its own, so the two
+ * cases have to be asked about separately.
+ *
+ * Return: true if qda_release_dsp_process() must be issued
+ */
+bool qda_session_needs_release(struct qda_session *session)
+{
+	return READ_ONCE(session->init_mem_gem_obj) || smp_load_acquire(&session->attached);
+}
+
+/**
+ * qda_ioctl_attach() - Attach to a DSP-resident protection domain
+ * @dev: DRM device structure
+ * @data: User-space data (struct drm_qda_remote_attach)
+ * @file_priv: DRM file private data
+ *
+ * The domains this attaches to are shared by every client of the DSP rather
+ * than created for the caller, so attaching requires CAP_SYS_ADMIN.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+int qda_ioctl_attach(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+	struct drm_qda_remote_attach *args = data;
+	struct qda_session *session = file_priv->driver_priv;
+	int pd;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	switch (args->pd_type) {
+	case QDA_ATTACH_ROOT_PD:
+		pd = QDA_ROOT_PD;
+		break;
+	case QDA_ATTACH_SENSORS_PD:
+		pd = QDA_SENSORS_PD;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	/*
+	 * Root and Sensors are unnamed domains, so a caller that supplied a
+	 * name asked for something this attach does not do.
+	 */
+	if (args->namelen || !mem_is_zero(args->name, sizeof(args->name)))
+		return -EINVAL;
+
+	/* A session reaches one domain, so it may neither own a process nor attach twice */
+	if (qda_session_needs_release(session))
+		return -EBUSY;
+
+	return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_ATTACH, &pd, session);
 }
 
 /**

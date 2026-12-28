@@ -102,6 +102,12 @@ struct qda_session {
 	/** @pd: Protection domain this session's requests are directed at */
 	int pd;
 	/**
+	 * @attached: Set once the DSP has accepted an attach to one of its
+	 * own domains. Such a session has no init memory, so this is what
+	 * tells the close path it still has something to release.
+	 */
+	bool attached;
+	/**
 	 * @init_mem_gem_obj: Memory the DSP loaded this session's process
 	 * into, held for as long as the process runs. Swapped with xchg(), as
 	 * ioctls on one file can run concurrently.
@@ -207,6 +213,7 @@ void qda_session_put(struct qda_session *session);
 
 /* DSP process management */
 int qda_release_dsp_process(struct qda_session *session);
+bool qda_session_needs_release(struct qda_session *session);
 
 /* DSP address space mappings */
 int qda_session_mapping_add(struct qda_session *session, struct drm_gem_object *obj,

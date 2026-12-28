@@ -72,8 +72,8 @@ static int legacy_init_create(struct qda_session *session, struct drm_gem_object
  */
 static int legacy_release(struct qda_session *session)
 {
-	/* Only a session that created a process has one to release */
-	if (!READ_ONCE(session->init_mem_gem_obj))
+	/* Only a created process or an accepted attach leaves anything to release */
+	if (!qda_session_needs_release(session))
 		return 0;
 
 	return qda_release_dsp_process(session);
