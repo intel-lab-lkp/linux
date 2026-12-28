@@ -170,8 +170,9 @@ static void clmul64(u64 a, u64 b, u64 *out_lo, u64 *out_hi)
 #endif /* !CONFIG_ARCH_SUPPORTS_INT128 */
 
 /* Compute @a = @a * @b * x^-128 in the POLYVAL field. */
-static void __maybe_unused
-polyval_mul_generic(struct polyval_elem *a, const struct polyval_elem *b)
+static __always_inline void
+polyval_mul_core(struct polyval_elem *a, const struct polyval_elem *b,
+		 void (*mul)(u64, u64, u64 *, u64 *))
 {
 	u64 c0, c1, c2, c3, mi0, mi1;
 
@@ -179,10 +180,10 @@ polyval_mul_generic(struct polyval_elem *a, const struct polyval_elem *b)
 	 * Carryless-multiply @a by @b using Karatsuba multiplication.  Store
 	 * the 256-bit product in @c0 (low) through @c3 (high).
 	 */
-	clmul64(le64_to_cpu(a->lo), le64_to_cpu(b->lo), &c0, &c1);
-	clmul64(le64_to_cpu(a->hi), le64_to_cpu(b->hi), &c2, &c3);
-	clmul64(le64_to_cpu(a->lo ^ a->hi), le64_to_cpu(b->lo ^ b->hi),
-		&mi0, &mi1);
+	mul(le64_to_cpu(a->lo), le64_to_cpu(b->lo), &c0, &c1);
+	mul(le64_to_cpu(a->hi), le64_to_cpu(b->hi), &c2, &c3);
+	mul(le64_to_cpu(a->lo ^ a->hi), le64_to_cpu(b->lo ^ b->hi),
+	    &mi0, &mi1);
 	mi0 ^= c0 ^ c2;
 	mi1 ^= c1 ^ c3;
 	c1 ^= mi0;
@@ -218,6 +219,12 @@ polyval_mul_generic(struct polyval_elem *a, const struct polyval_elem *b)
 	/* Return (c2, c3).  This implicitly multiplies by x^-128. */
 	a->lo = cpu_to_le64(c2);
 	a->hi = cpu_to_le64(c3);
+}
+
+static void __maybe_unused
+polyval_mul_generic(struct polyval_elem *a, const struct polyval_elem *b)
+{
+	polyval_mul_core(a, b, clmul64);
 }
 
 static void __maybe_unused ghash_blocks_generic(struct polyval_elem *acc,

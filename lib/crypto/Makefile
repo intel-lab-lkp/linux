@@ -41,7 +41,7 @@ targets += powerpc/ghashp8-ppc.S
 OBJECT_FILES_NON_STANDARD_powerpc/ghashp8-ppc.o := y
 endif
 
-libgf128hash-$(CONFIG_RISCV) += riscv/ghash-riscv64-zvkg.o
+libgf128hash-$(CONFIG_CRYPTO_LIB_RISCV_VECTOR) += riscv/ghash-riscv64-zvkg.o
 libgf128hash-$(CONFIG_X86_64) += x86/gf128hash-pclmul.o \
 				 x86/gf128hash-vpclmul-avx2.o \
 				 x86/gf128hash-vpclmul-avx512.o
