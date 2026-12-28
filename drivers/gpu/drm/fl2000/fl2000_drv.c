@@ -5,6 +5,7 @@
  */
 
 #include "fl2000.h"
+#include "fl2000_it66121.h"
 
 #define USB_VENDOR_FRESCO_LOGIC 0x1D5C
 #define USB_PRODUCT_FL2000	0x2000
@@ -33,6 +34,7 @@ MODULE_DEVICE_TABLE(usb, fl2000_id_table);
 struct fl2000_devs {
 	struct regmap *regmap;
 	struct i2c_adapter *adapter;
+	struct drm_bridge *bridge;
 };
 
 /* Interface 0 is what the driver is probing: claim the others */
@@ -103,6 +105,18 @@ static int fl2000_probe(struct usb_interface *interface, const struct usb_device
 		goto err_altsetting;
 	}
 
+	/*
+	 * Set the chip up before the I2C adapter exists, so that nothing uses the engine while it
+	 * is reset. The IT66121 is then looked for with it, ready as for reading the EDID.
+	 */
+	ret = fl2000_reset(devs->regmap);
+	if (!ret)
+		ret = fl2000_usb_magic(devs->regmap);
+	if (ret) {
+		dev_err(&interface->dev, "Cannot set the FL2000 up (%d)\n", ret);
+		goto err_altsetting;
+	}
+
 	devs->adapter = fl2000_i2c_init(interface, devs->regmap);
 	if (IS_ERR(devs->adapter)) {
 		ret = PTR_ERR(devs->adapter);
@@ -110,14 +124,22 @@ static int fl2000_probe(struct usb_interface *interface, const struct usb_device
 		goto err_altsetting;
 	}
 
+	devs->bridge = it66121_create(devs->adapter);
+	if (IS_ERR(devs->bridge)) {
+		ret = PTR_ERR(devs->bridge);
+		goto err_altsetting;
+	}
+
 	ret = fl2000_claim_interfaces(usb_dev, devs);
 	if (ret)
-		goto err_altsetting;
+		goto err_destroy_bridge;
 
 	usb_set_intfdata(interface, devs);
 
 	return 0;
 
+err_destroy_bridge:
+	it66121_destroy(devs->bridge);
 err_altsetting:
 	/* The USB core does not undo it when the probe fails */
 	usb_set_interface(usb_dev, FL2000_USBIF_AVCONTROL, 0);
@@ -136,6 +158,8 @@ static void fl2000_disconnect(struct usb_interface *interface)
 
 	for (int i = 0; i < FL2000_USBIF_NUM; i++)
 		usb_set_intfdata(usb_ifnum_to_if(usb_dev, i), NULL);
+
+	it66121_destroy(devs->bridge);
 
 	/* Last, as devs goes with interface 0, which may be one of these */
 	fl2000_release_interfaces(usb_dev, interface);
