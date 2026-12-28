@@ -71,10 +71,11 @@ void ntfs_stream_inode_refresh(struct inode *vi)
 	if (!ntfs_inode_is_named_stream(ni) || ni->nr_extents != -1)
 		return;
 
+	lockdep_assert_held(&ni->ext.base_ntfs_ino->mrec_lock);
 	base_vi = VFS_I(ni->ext.base_ntfs_ino);
 	vi->i_uid = base_vi->i_uid;
 	vi->i_gid = base_vi->i_gid;
-	vi->i_mode = (base_vi->i_mode & ~S_IFMT) | S_IFREG;
+	vi->i_mode = ntfs_stream_mode(base_vi->i_mode);
 	vi->i_flags = base_vi->i_flags;
 	inode_set_mtime_to_ts(vi, inode_get_mtime(base_vi));
 	inode_set_ctime_to_ts(vi, inode_get_ctime(base_vi));
@@ -82,49 +83,21 @@ void ntfs_stream_inode_refresh(struct inode *vi)
 	vi->i_generation = base_vi->i_generation;
 }
 
-/* Caller must hold the base inode's i_rwsem. */
-static void ntfs_stream_set_base_time(struct inode *base_vi)
-{
-	inode_set_mtime_to_ts(base_vi, inode_set_ctime_current(base_vi));
-	mark_inode_dirty(base_vi);
-}
-
 /*
- * ntfs_stream_update_base_time() - Update base timestamps after a stream change
+ * ntfs_stream_update_base_time() - Update timestamps on the stream's base inode
  * @base_ni: base inode containing the stream attribute
  *
- * Update the base inode's mtime and ctime and mark it dirty. The helper takes
- * the base inode lock.
+ * Taking the base i_rwsem while holding the stream lock can deadlock
+ * with rename. Serialize timestamp updates on the shared MFT record.
  */
 void ntfs_stream_update_base_time(struct ntfs_inode *base_ni)
 {
 	struct inode *base_vi = VFS_I(base_ni);
 
-	inode_lock_nested(base_vi, I_MUTEX_PARENT);
-	ntfs_stream_set_base_time(base_vi);
-	inode_unlock(base_vi);
-}
-
-/*
- * ntfs_update_base_time_for_dir() - Update base timestamps from
- * a directory operation
- * @base_ni: base inode containing the stream attribute
- * @locked_dir: parent directory locked by the VFS, or NULL
- *
- * The VFS already holds @locked_dir's i_rwsem for create and unlink. Avoid
- * recursively acquiring it when the base inode is that directory itself.
- */
-static void ntfs_update_base_time_for_dir(struct ntfs_inode *base_ni,
-					  struct inode *locked_dir)
-{
-	struct inode *base_vi = VFS_I(base_ni);
-
-	if (base_vi != locked_dir) {
-		ntfs_stream_update_base_time(base_ni);
-		return;
-	}
-
-	ntfs_stream_set_base_time(base_vi);
+	mutex_lock(&base_ni->mrec_lock);
+	inode_set_mtime_to_ts(base_vi, inode_set_ctime_current(base_vi));
+	mutex_unlock(&base_ni->mrec_lock);
+	mark_inode_dirty(base_vi);
 }
 
 /*
@@ -686,7 +659,7 @@ struct inode *ntfs_create_named_stream(const struct mnt_idmap *idmap,
 		}
 		mutex_unlock(&base_ni->mrec_lock);
 		if (stream_created)
-			ntfs_update_base_time_for_dir(base_ni, dir);
+			ntfs_stream_update_base_time(base_ni);
 		if (!IS_ERR(stream_vi))
 			iput(stream_vi);
 		if (rollback_vi)
@@ -696,7 +669,7 @@ struct inode *ntfs_create_named_stream(const struct mnt_idmap *idmap,
 	}
 	mutex_unlock(&base_ni->mrec_lock);
 	if (stream_created)
-		ntfs_update_base_time_for_dir(base_ni, dir);
+		ntfs_stream_update_base_time(base_ni);
 	iput(base_vi);
 	return stream_vi;
 
@@ -753,7 +726,7 @@ int ntfs_unlink_named_stream(struct inode *dir, struct dentry *dentry)
 	 * file write access. The shared helper enforces NTFS delete restrictions.
 	 */
 	err = ntfs_remove_named_stream(NTFS_I(base_vi), stream_name,
-			stream_len, dentry->d_inode, dir);
+			stream_len, dentry->d_inode);
 
 out_iput:
 	iput(base_vi);
@@ -863,7 +836,7 @@ static int ntfs_stream_getattr(const struct mnt_idmap *idmap,
 		stat->attributes |= STATX_ATTR_APPEND;
 	stat->attributes_mask |= STATX_ATTR_COMPRESSED | STATX_ATTR_ENCRYPTED |
 			STATX_ATTR_IMMUTABLE | STATX_ATTR_APPEND;
-	stat->mode = (stat->mode & ~S_IFMT) | S_IFREG;
+	stat->mode = ntfs_stream_mode(stat->mode);
 
 	if (request_mask & STATX_DIOALIGN) {
 		unsigned int align =
@@ -880,74 +853,136 @@ static int ntfs_stream_getattr(const struct mnt_idmap *idmap,
 }
 
 /*
- * Apply size changes to the stream and route shared inode metadata changes to
- * its base inode.
+ * VFS enters ->setattr with the stream locked. If the base comes first
+ * and is busy, the dentry pins the stream and the stream pins its base
+ * while we drop the stream lock. The base inode is authoritative for
+ * permissions, which are checked under its lock after this returns.
+ * Return true if EOF or the allocated size changed while unlocked.
  */
-static int ntfs_stream_setattr_common(const struct mnt_idmap *idmap,
-		struct inode *inode, struct iattr *attr)
+static bool ntfs_stream_lock_for_setattr(struct inode *inode,
+					 struct inode *base_vi)
+{
+	bool dir = S_ISDIR(base_vi->i_mode);
+	loff_t size;
+	s64 alloc_size;
+
+	lockdep_assert_held_write(&inode->i_rwsem);
+	if (!dir && inode < base_vi) {
+		inode_lock_nested(base_vi, I_MUTEX_NONDIR2);
+		return false;
+	}
+	if (inode_trylock(base_vi))
+		return false;
+
+	size = i_size_read(inode);
+	alloc_size = NTFS_I(inode)->allocated_size;
+	inode_unlock(inode);
+	if (dir) {
+		inode_lock_nested(base_vi, I_MUTEX_CHILD);
+		inode_lock(inode);
+	} else {
+		lock_two_nondirectories(inode, base_vi);
+	}
+	return size != i_size_read(inode) ||
+	       alloc_size != NTFS_I(inode)->allocated_size;
+}
+
+static bool ntfs_stream_kill_privs(unsigned int valid)
+{
+	return (valid & ATTR_FORCE) &&
+	       (valid & (ATTR_KILL_SUID | ATTR_KILL_SGID | ATTR_KILL_PRIV));
+}
+
+/* VFS chose the set-ID bits from the cached stream mode. */
+static unsigned int ntfs_stream_setattr_flags(const struct mnt_idmap *idmap,
+					      struct inode *base_vi,
+					      unsigned int valid)
+{
+	if (valid & (ATTR_KILL_SUID | ATTR_KILL_SGID))
+		valid &= ~ATTR_MODE;
+
+	/* Directory SGID controls group inheritance for new children. */
+	if (S_ISDIR(base_vi->i_mode))
+		return valid & ~(ATTR_KILL_SUID | ATTR_KILL_SGID);
+
+	/* The base mode may have changed while we waited for its lock. */
+	if (((valid & ATTR_SIZE) || ntfs_stream_kill_privs(valid)) &&
+	    !(valid & ~(ATTR_FILE | ATTR_SIZE | ATTR_OPEN | ATTR_MTIME |
+			ATTR_CTIME | ATTR_FORCE | ATTR_KILL_SUID |
+			ATTR_KILL_SGID | ATTR_KILL_PRIV))) {
+		int kill = setattr_should_drop_suidgid(idmap, base_vi);
+
+		valid &= ~(ATTR_KILL_SUID | ATTR_KILL_SGID);
+		if (kill)
+			valid |= kill | ATTR_FORCE;
+	} else if ((valid & (ATTR_KILL_SUID | ATTR_FORCE)) == ATTR_KILL_SUID) {
+		/* chown() also picked ATTR_KILL_SGID from the cached mode. */
+		valid &= ~ATTR_KILL_SGID;
+		valid |= setattr_should_drop_sgid(idmap, base_vi);
+	}
+	return valid;
+}
+
+/* Check the stream size and apply shared metadata to the locked base. */
+static int ntfs_stream_setattr_base(const struct mnt_idmap *idmap,
+				    struct inode *inode, struct iattr *attr)
 {
 	struct ntfs_inode *ni = NTFS_I(inode);
-	struct inode *base_vi = VFS_I(ni->ext.base_ntfs_ino);
-	struct dentry *base_dentry = NULL;
+	struct ntfs_inode *base_ni = ni->ext.base_ntfs_ino;
+	struct inode *base_vi = VFS_I(base_ni);
 	struct iattr base_attr = *attr;
 	int err;
 
+	lockdep_assert_held_write(&base_vi->i_rwsem);
+	base_attr.ia_valid = ntfs_stream_setattr_flags(idmap, base_vi,
+						       attr->ia_valid);
 	base_attr.ia_valid &= ~ATTR_FILE;
 	base_attr.ia_file = NULL;
-	if (base_attr.ia_valid & (ATTR_KILL_SUID | ATTR_KILL_SGID))
-		base_attr.ia_valid &= ~ATTR_MODE;
-	else if (base_attr.ia_valid & ATTR_MODE)
-		base_attr.ia_mode = (base_attr.ia_mode & ~S_IFMT) |
-				(base_vi->i_mode & S_IFMT);
+	if (base_attr.ia_valid & ATTR_MODE) {
+		umode_t mask = S_IFMT;
+
+		/* Directory set-ID bits are hidden from the stream. */
+		if (S_ISDIR(base_vi->i_mode))
+			mask |= S_ISUID | S_ISGID;
+		base_attr.ia_mode = (base_attr.ia_mode & ~mask) |
+				    (base_vi->i_mode & mask);
+	}
 
 	if (attr->ia_valid & ATTR_SIZE) {
 		err = inode_permission(idmap, base_vi, MAY_WRITE);
 		if (err)
-			goto out;
-		if (IS_APPEND(base_vi) || IS_IMMUTABLE(base_vi)) {
-			err = -EPERM;
-			goto out;
-		}
+			return err;
+		if (IS_APPEND(base_vi) || IS_IMMUTABLE(base_vi))
+			return -EPERM;
+
+		/* Check the stream before notify_change() updates the base. */
+		err = ntfs_check_stream_size(inode, attr->ia_size);
+		if (err)
+			return err;
+
 		if (!(ni->vol->vol_flags & VOLUME_IS_DIRTY)) {
 			err = ntfs_set_volume_flags(ni->vol, VOLUME_IS_DIRTY);
 			if (err)
-				goto out;
+				return err;
 		}
 		base_attr.ia_valid &= ~ATTR_SIZE;
 	}
 
-	if ((attr->ia_valid & ATTR_SIZE) || base_attr.ia_valid) {
-		base_dentry = ntfs_stream_base_dentry(inode);
-		if (IS_ERR(base_dentry)) {
-			err = PTR_ERR(base_dentry);
-			base_dentry = NULL;
-			goto out;
-		}
-		inode_lock_nested(base_vi, I_MUTEX_PARENT);
-		err = ntfs_stream_validate_for_mutation(inode, false);
-		if (err) {
-			inode_unlock(base_vi);
-			goto out;
-		}
-		if (base_attr.ia_valid)
-			err = notify_change(idmap, base_dentry, &base_attr,
-					NULL);
-		else
-			err = 0;
-		if (!err)
-			ntfs_stream_inode_refresh(inode);
-		inode_unlock(base_vi);
+	if (base_attr.ia_valid & ~ATTR_FORCE) {
+		struct dentry *base_dentry = ntfs_stream_base_dentry(inode);
+
+		if (IS_ERR(base_dentry))
+			return PTR_ERR(base_dentry);
+		err = notify_change(idmap, base_dentry, &base_attr, NULL);
+		dput(base_dentry);
 		if (err)
-			goto out;
+			return err;
+		mutex_lock(&base_ni->mrec_lock);
+		ntfs_stream_inode_refresh(inode);
+		mutex_unlock(&base_ni->mrec_lock);
 	}
 
-	if (attr->ia_valid & ATTR_SIZE)
-		err = ntfs_setattr_size(inode, attr);
-	else
-		err = 0;
-out:
-	dput(base_dentry);
-	return err;
+	return 0;
 }
 
 /* Hold the stream against unlink while applying VFS setattr operations. */
@@ -956,6 +991,8 @@ static int ntfs_stream_setattr(const struct mnt_idmap *idmap,
 {
 	struct inode *inode = d_inode(dentry);
 	struct ntfs_inode *ni = NTFS_I(inode);
+	struct inode *base_vi = VFS_I(ni->ext.base_ntfs_ino);
+	unsigned int valid = attr->ia_valid;
 	bool claimed = false;
 	int err;
 
@@ -963,14 +1000,27 @@ static int ntfs_stream_setattr(const struct mnt_idmap *idmap,
 	if (err)
 		return err;
 
-	if (!(attr->ia_valid & ATTR_FILE)) {
-		err = ntfs_stream_claim(inode);
-		if (err)
-			return err;
-		claimed = true;
+	/* Recheck write limits and fallocate ranges before removing privileges. */
+	if (ntfs_stream_lock_for_setattr(inode, base_vi) &&
+	    !(valid & ATTR_SIZE) && ntfs_stream_kill_privs(valid)) {
+		inode_unlock(base_vi);
+		return -EAGAIN;
 	}
 
-	err = ntfs_stream_setattr_common(idmap, inode, attr);
+	/* Let unlink finish while we wait. Open files already hold the stream. */
+	if (attr->ia_valid & ATTR_FILE) {
+		err = ntfs_stream_validate_for_mutation(inode, false);
+	} else {
+		err = ntfs_stream_claim(inode);
+		claimed = !err;
+	}
+
+	if (!err)
+		err = ntfs_stream_setattr_base(idmap, inode, attr);
+	inode_unlock(base_vi);
+
+	if (!err && (attr->ia_valid & ATTR_SIZE))
+		err = ntfs_setattr_size(inode, attr);
 	if (claimed)
 		ntfs_stream_put(inode);
 	return err;
@@ -1072,6 +1122,8 @@ static int ntfs_stream_finish_remove(struct inode *attr_vi)
 	}
 	err = ntfs_attr_rm(attr_ni);
 	if (!err) {
+		/* Unlink holds the stream lock, so use the MFT record lock. */
+		generic_update_time(VFS_I(ni), FS_UPD_CMTIME, 0);
 		NInoClearDirty(attr_ni);
 		remove_inode_hash(attr_vi);
 	} else {
@@ -1109,7 +1161,6 @@ int ntfs_stream_put(struct inode *vi)
  * @uname: UTF-16LE stream name
  * @uname_len: length of @uname in UTF-16 code units
  * @expected_vi: expected cached stream inode, or NULL
- * @locked_dir: parent directory locked by the VFS, or NULL
  *
  * Refuse removal while the stream is open. If @expected_vi is non-NULL, it
  * must be the inode currently associated with the named attribute.
@@ -1118,8 +1169,7 @@ int ntfs_stream_put(struct inode *vi)
  * errno.
  */
 int ntfs_remove_named_stream(struct ntfs_inode *ni, __le16 *uname,
-		u32 uname_len, struct inode *expected_vi,
-		struct inode *locked_dir)
+		u32 uname_len, struct inode *expected_vi)
 {
 	struct inode *attr_vi;
 	struct ntfs_inode *attr_ni;
@@ -1172,8 +1222,6 @@ int ntfs_remove_named_stream(struct ntfs_inode *ni, __le16 *uname,
 	mutex_unlock(&ni->mrec_lock);
 
 	err = ntfs_stream_finish_remove(attr_vi);
-	if (!err)
-		ntfs_update_base_time_for_dir(ni, locked_dir);
 	iput(attr_vi);
 	return err;
 
@@ -1483,8 +1531,7 @@ static long ntfs_ioctl_stream(struct file *filp, unsigned long arg,
 		err = mnt_want_write_file(filp);
 		if (err)
 			goto out_free;
-		err = ntfs_remove_named_stream(base_ni, sname,
-					       sname_len, NULL, NULL);
+		err = ntfs_remove_named_stream(base_ni, sname, sname_len, NULL);
 		mnt_drop_write_file(filp);
 		goto out_free;
 	}

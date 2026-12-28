@@ -488,12 +488,13 @@ static struct ntfs_inode *__ntfs_create(const struct mnt_idmap *idmap, struct in
 
 	inode_inc_iversion(vi);
 
-	simple_inode_init_ts(vi);
-	ni->i_crtime = inode_get_ctime(vi);
-
+	if (name)
+		mutex_lock(&dir_ni->mrec_lock);
+	ni->i_crtime = simple_inode_init_ts(vi);
 	if (name) {
 		inode_set_mtime_to_ts(dir, ni->i_crtime);
 		inode_set_ctime_to_ts(dir, ni->i_crtime);
+		mutex_unlock(&dir_ni->mrec_lock);
 		mark_inode_dirty(dir);
 	}
 
@@ -1206,7 +1207,21 @@ search:
 	}
 
 	ntfs_attr_put_search_ctx(actx);
-	if (need_lock == true) {
+	if (need_lock) {
+		struct inode *vi = VFS_I(ni);
+		struct timespec64 now;
+
+		if (S_ISDIR(vi->i_mode)) {
+			now = current_time(vi);
+			inode_set_atime_to_ts(vi, now);
+			inode_set_mtime_to_ts(vi, now);
+		} else {
+			struct inode *dir = VFS_I(dir_ni);
+
+			now = inode_set_ctime_current(dir);
+			inode_set_mtime_to_ts(dir, now);
+			inode_set_ctime_to_ts(vi, now);
+		}
 		mutex_unlock(&dir_ni->mrec_lock);
 		mutex_unlock(&ni->mrec_lock);
 		if (link_count_zero)
@@ -1263,9 +1278,7 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
 	if (err)
 		goto out;
 
-	inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
 	mark_inode_dirty(dir);
-	inode_set_ctime_to_ts(vi, inode_get_ctime(dir));
 	if (vi->i_nlink)
 		mark_inode_dirty(vi);
 out:
@@ -1355,11 +1368,6 @@ static int ntfs_rmdir(struct inode *dir, struct dentry *dentry)
 	ntfs_set_volume_flags(vol, VOLUME_IS_DIRTY);
 
 	err = ntfs_delete(ni, NTFS_I(dir), uname, uname_len, true);
-	if (err)
-		goto out;
-
-	inode_set_mtime_to_ts(vi, inode_set_atime_to_ts(vi, current_time(vi)));
-out:
 	kmem_cache_free(ntfs_name_cache, uname);
 	return err;
 }

@@ -267,12 +267,14 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 	mutex_lock(&ni->mrec_lock);
 	err = ntfs_ea_set_linuxflags(vi, linuxflags);
+	if (!err) {
+		inode_set_flags(vi, new_fl, S_IMMUTABLE | S_APPEND | S_NOATIME);
+		inode_set_ctime_current(vi);
+	}
 	mutex_unlock(&ni->mrec_lock);
 	if (err)
 		return err;
 
-	inode_set_flags(vi, new_fl, S_IMMUTABLE | S_APPEND | S_NOATIME);
-	inode_set_ctime_current(vi);
 	mark_inode_dirty(vi);
 	return 0;
 }
@@ -485,19 +487,10 @@ void ntfs_pagecache_zero_eof(struct inode *vi, loff_t to)
 	folio_put(folio);
 }
 
-int ntfs_setattr_size(struct inode *vi, struct iattr *attr)
+/* Check stream size before applying shared metadata to the base. */
+int ntfs_check_stream_size(struct inode *vi, loff_t size)
 {
 	struct ntfs_inode *ni = NTFS_I(vi);
-	struct ntfs_inode *base_ni = ntfs_base_inode(ni);
-	bool stream = ntfs_inode_is_named_stream(ni);
-	int err;
-	loff_t old_size = vi->i_size;
-
-	if (stream) {
-		err = ntfs_emergency_state(ni->vol);
-		if (err)
-			return err;
-	}
 
 	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni)) {
 		ntfs_warning(
@@ -507,9 +500,16 @@ int ntfs_setattr_size(struct inode *vi, struct iattr *attr)
 		return -EOPNOTSUPP;
 	}
 
-	err = inode_newsize_ok(vi, attr->ia_size);
-	if (err)
-		return err;
+	return inode_newsize_ok(vi, size);
+}
+
+int ntfs_setattr_size(struct inode *vi, struct iattr *attr)
+{
+	struct ntfs_inode *ni = NTFS_I(vi);
+	struct ntfs_inode *base_ni = ntfs_base_inode(ni);
+	bool stream = ntfs_inode_is_named_stream(ni);
+	int err;
+	loff_t old_size = vi->i_size;
 
 	inode_dio_wait(vi);
 
@@ -519,6 +519,10 @@ int ntfs_setattr_size(struct inode *vi, struct iattr *attr)
 	 * updates below have completed.
 	 */
 	if (stream) {
+		err = ntfs_emergency_state(ni->vol);
+		if (err)
+			return err;
+
 		filemap_invalidate_lock(vi->i_mapping);
 		err = filemap_write_and_wait(vi->i_mapping);
 		if (err)
@@ -585,6 +589,7 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	unsigned int ia_valid = attr->ia_valid;
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct ntfs_volume *vol = ni->vol;
+	struct timespec64 now;
 
 	err = ntfs_emergency_state(vol);
 	if (err)
@@ -611,9 +616,19 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		ia_valid |= ATTR_MTIME | ATTR_CTIME;
 	}
 
+	/* Stream I/O may have advanced the times since notify_change(). */
+	mutex_lock(&ni->mrec_lock);
+	now = current_time(vi);
+	if (!(ia_valid & ATTR_ATIME_SET))
+		attr->ia_atime = now;
+	if (!(ia_valid & ATTR_MTIME_SET))
+		attr->ia_mtime = now;
+	if (!(ia_valid & ATTR_CTIME_SET))
+		attr->ia_ctime = now;
 	setattr_copy(idmap, vi, attr);
+	mutex_unlock(&ni->mrec_lock);
 
-	if (vol->sb->s_flags & SB_POSIXACL && !S_ISLNK(vi->i_mode)) {
+	if ((ia_valid & ATTR_MODE) && IS_POSIXACL(vi) && !S_ISLNK(vi->i_mode)) {
 		err = posix_acl_chmod(idmap, dentry, vi->i_mode);
 		if (err)
 			goto out;
@@ -1096,6 +1111,9 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	struct inode *vi = file->f_mapping->host;
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct ntfs_volume *vol = ni->vol;
+	bool stream = ntfs_inode_is_named_stream(ni);
+	size_t orig_count = iov_iter_count(from);
+	loff_t stream_size = 0;
 	ssize_t ret;
 	ssize_t count;
 	loff_t pos, end;
@@ -1124,6 +1142,7 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	} else
 		inode_lock(vi);
 
+retry:
 	ret = generic_write_checks(iocb, from);
 	if (ret <= 0)
 		goto out_lock;
@@ -1143,7 +1162,21 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		goto out_lock;
 	}
 
+	/*
+	 * If stream sizes changed while the lock was dropped, recheck
+	 * the append offset and limits with the original length.
+	 */
+	if (stream) {
+		stream_size = i_size_read(vi);
+		old_alloc_size = ni->allocated_size;
+	}
 	err = ntfs_file_modified(iocb);
+	if (err == -EAGAIN && stream && !(iocb->ki_flags & IOCB_NOWAIT) &&
+	    (stream_size != i_size_read(vi) ||
+	     old_alloc_size != ni->allocated_size)) {
+		iov_iter_reexpand(from, orig_count);
+		goto retry;
+	}
 	if (err) {
 		ret = err;
 		goto out_lock;
@@ -1488,25 +1521,21 @@ long ntfs_compat_ioctl(struct file *filp, unsigned int cmd,
 }
 #endif
 
-static int ntfs_allocate_range(struct ntfs_inode *ni, int mode, loff_t offset,
-		loff_t len)
+static int ntfs_check_allocate_range(struct ntfs_inode *ni, loff_t offset,
+				     loff_t len)
 {
 	struct inode *vi = VFS_I(ni);
 	struct ntfs_volume *vol = ni->vol;
 	s64 need_space;
-	loff_t old_size, new_size;
 	s64 start_vcn, end_vcn;
 	int err;
 
-	old_size = i_size_read(vi);
-	new_size = max_t(loff_t, old_size, offset + len);
+	err = inode_newsize_ok(vi, max(i_size_read(vi), offset + len));
+	if (err)
+		return err;
+
 	start_vcn = ntfs_bytes_to_cluster(vol, offset);
 	end_vcn = ntfs_bytes_to_cluster(vol, offset + len - 1) + 1;
-
-	err = inode_newsize_ok(vi, new_size);
-	if (err)
-		goto out;
-
 	need_space = ntfs_bytes_to_cluster(vol, ni->allocated_size);
 	if (need_space > start_vcn)
 		need_space = end_vcn - need_space;
@@ -1514,10 +1543,50 @@ static int ntfs_allocate_range(struct ntfs_inode *ni, int mode, loff_t offset,
 		need_space = end_vcn - start_vcn;
 	if (need_space > 0 &&
 	    need_space > (atomic64_read(&vol->free_clusters) -
-			  atomic64_read(&vol->dirty_clusters))) {
-		err = -ENOSPC;
-		goto out;
+			  atomic64_read(&vol->dirty_clusters)))
+		return -ENOSPC;
+	return 0;
+}
+
+static int ntfs_check_fallocate(struct ntfs_inode *ni, int mode, loff_t offset,
+				loff_t len)
+{
+	struct ntfs_volume *vol = ni->vol;
+	loff_t size = ni->allocated_size;
+
+	if ((mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_INSERT_RANGE)) &&
+	    NVolDisableSparse(vol))
+		return -EOPNOTSUPP;
+
+	switch (mode & FALLOC_FL_MODE_MASK) {
+	case FALLOC_FL_ALLOCATE_RANGE:
+		return ntfs_check_allocate_range(ni, offset, len);
+	case FALLOC_FL_PUNCH_HOLE:
+		return 0;
+	case FALLOC_FL_COLLAPSE_RANGE:
+		/* Only whole clusters can be collapsed. */
+		size = round_down(size, vol->cluster_size);
+		fallthrough;
+	case FALLOC_FL_INSERT_RANGE:
+		if (((offset | len) & vol->cluster_size_mask) || offset >= size)
+			return -EINVAL;
+		if (mode & FALLOC_FL_COLLAPSE_RANGE)
+			return 0;
+		if (check_add_overflow(size, len, &size))
+			return -EFBIG;
+		return inode_newsize_ok(VFS_I(ni), size);
+	default:
+		return -EOPNOTSUPP;
 	}
+}
+
+static int ntfs_allocate_range(struct ntfs_inode *ni, int mode, loff_t offset,
+		loff_t len)
+{
+	struct inode *vi = VFS_I(ni);
+	loff_t old_size = i_size_read(vi);
+	loff_t new_size = max(old_size, offset + len);
+	int err;
 
 	if (!(mode & FALLOC_FL_KEEP_SIZE) && new_size > old_size)
 		ntfs_pagecache_zero_eof(vi, new_size);
@@ -1526,7 +1595,6 @@ static int ntfs_allocate_range(struct ntfs_inode *ni, int mode, loff_t offset,
 
 	if (!(mode & FALLOC_FL_KEEP_SIZE) && new_size != old_size)
 		i_size_write(vi, ni->data_size);
-out:
 	return err;
 }
 
@@ -1542,11 +1610,6 @@ static int ntfs_punch_hole(struct ntfs_inode *ni, int mode, loff_t offset,
 
 	loff_t offset_down = round_down(offset, max_t(unsigned int,
 				vol->cluster_size, PAGE_SIZE));
-
-	if (NVolDisableSparse(vol)) {
-		err = -EOPNOTSUPP;
-		goto out;
-	}
 
 	if (offset >= ni->data_size)
 		goto out;
@@ -1618,13 +1681,6 @@ static int ntfs_collapse_range(struct ntfs_inode *ni, loff_t offset, loff_t len)
 	loff_t offset_down = round_down(offset,
 			max_t(unsigned long, vol->cluster_size, PAGE_SIZE));
 
-	if ((offset & vol->cluster_size_mask) ||
-	    (len & vol->cluster_size_mask) ||
-	    offset >= ni->allocated_size) {
-		err = -EINVAL;
-		goto out;
-	}
-
 	old_size = i_size_read(vi);
 	start_vcn = ntfs_bytes_to_cluster(vol, offset);
 	end_vcn = ntfs_bytes_to_cluster(vol, offset + len - 1) + 1;
@@ -1660,38 +1716,16 @@ static int ntfs_insert_range(struct ntfs_inode *ni, loff_t offset, loff_t len)
 	struct inode *vi = VFS_I(ni);
 	loff_t offset_down = round_down(offset,
 			max_t(unsigned long, vol->cluster_size, PAGE_SIZE));
-	loff_t alloc_size, end_offset = offset + len;
+	loff_t end_offset = offset + len;
 	loff_t old_size, new_size;
 	s64 start_vcn, end_vcn;
 	int err;
-
-	if (NVolDisableSparse(vol)) {
-		err = -EOPNOTSUPP;
-		goto out;
-	}
-
-	if ((offset & vol->cluster_size_mask) ||
-	    (len & vol->cluster_size_mask) ||
-	     offset >= ni->allocated_size) {
-		err = -EINVAL;
-		goto out;
-	}
 
 	old_size = i_size_read(vi);
 	start_vcn = ntfs_bytes_to_cluster(vol, offset);
 	end_vcn = ntfs_bytes_to_cluster(vol, end_offset - 1) + 1;
 
 	new_size = old_size + ntfs_cluster_to_bytes(vol, end_vcn - start_vcn);
-	alloc_size = ni->allocated_size +
-		ntfs_cluster_to_bytes(vol, end_vcn - start_vcn);
-	if (alloc_size < 0) {
-		err = -EFBIG;
-		goto out;
-	}
-	err = inode_newsize_ok(vi, alloc_size);
-	if (err)
-		goto out;
-
 	err = filemap_write_and_wait_range(vi->i_mapping,
 			offset_down, LLONG_MAX);
 	if (err)
@@ -1751,18 +1785,32 @@ long ntfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 		return err;
 
 	inode_lock(vi);
+retry:
 	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni)) {
-		inode_unlock(vi);
-		return -EOPNOTSUPP;
+		err = -EOPNOTSUPP;
+		goto out_unlock;
 	}
 	if (stream) {
 		err = ntfs_stream_validate_for_mutation(vi, false);
-		if (err) {
-			inode_unlock(vi);
-			return err;
-		}
+		if (err)
+			goto out_unlock;
 	}
+	err = ntfs_check_fallocate(ni, mode, offset, len);
+	if (err)
+		goto out_unlock;
+
 	old_size = i_size_read(vi);
+	if (stream) {
+		s64 alloc_size = ni->allocated_size;
+
+		/* Recheck the range if privilege removal dropped the lock. */
+		err = file_remove_privs(file);
+		if (err == -EAGAIN && (old_size != i_size_read(vi) ||
+				       alloc_size != ni->allocated_size))
+			goto retry;
+		if (err)
+			goto out_unlock;
+	}
 
 	inode_dio_wait(vi);
 	/* Take invalidate_lock for all fallocate operations to prevent races */
@@ -1789,7 +1837,7 @@ long ntfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 	if (err)
 		goto out;
 
-	err = file_modified(file);
+	err = stream ? file_update_time(file) : file_modified(file);
 out:
 	if (!err && mode == 0 && NInoNonResident(ni)) {
 		new_size = i_size_read(vi);
@@ -1804,11 +1852,14 @@ out:
 			ntfs_stream_update_base_time(base_ni);
 		} else {
 			NInoSetFileNameDirty(ni);
+			mutex_lock(&ni->mrec_lock);
 			inode_set_mtime_to_ts(vi, inode_set_ctime_current(vi));
+			mutex_unlock(&ni->mrec_lock);
 			mark_inode_dirty(vi);
 		}
 	}
 
+out_unlock:
 	inode_unlock(vi);
 	return err;
 }
@@ -1831,7 +1882,29 @@ const struct file_operations ntfs_file_ops = {
 	.setlease	= generic_setlease,
 };
 
+/* Stream I/O can update the base timestamps without i_rwsem. */
+static int ntfs_file_update_time(struct inode *inode, enum fs_update_time type,
+				 unsigned int flags)
+{
+	struct ntfs_inode *ni = NTFS_I(inode);
+	int err;
+
+	if (type != FS_UPD_CMTIME)
+		return generic_update_time(inode, type, flags);
+
+	if (flags & IOCB_NOWAIT) {
+		if (!mutex_trylock(&ni->mrec_lock))
+			return -EAGAIN;
+	} else {
+		mutex_lock(&ni->mrec_lock);
+	}
+	err = generic_update_time(inode, type, flags);
+	mutex_unlock(&ni->mrec_lock);
+	return err;
+}
+
 const struct inode_operations ntfs_file_inode_ops = {
+	.update_time	= ntfs_file_update_time,
 	.setattr	= ntfs_setattr,
 	.getattr	= ntfs_getattr,
 	.fileattr_get	= ntfs_fileattr_get,

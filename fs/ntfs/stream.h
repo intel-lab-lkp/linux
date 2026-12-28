@@ -39,6 +39,14 @@ int ntfs_unlink_named_stream(struct inode *dir, struct dentry *dentry);
 
 void ntfs_set_default_dentry_ops(struct super_block *sb);
 
+/* Directory set-ID bits would trigger privilege removal on stream writes. */
+static inline umode_t ntfs_stream_mode(umode_t mode)
+{
+	if (S_ISDIR(mode))
+		mode &= ~(S_ISUID | S_ISGID);
+	return (mode & ~S_IFMT) | S_IFREG;
+}
+
 void ntfs_stream_inode_refresh(struct inode *inode);
 int ntfs_stream_inode_validate(struct inode *inode);
 void ntfs_stream_update_base_time(struct ntfs_inode *base_ni);
@@ -46,8 +54,7 @@ bool ntfs_stream_unlinked(struct ntfs_inode *base_ni,
 		const __le16 *name, u32 name_len);
 int ntfs_stream_put(struct inode *inode);
 int ntfs_remove_named_stream(struct ntfs_inode *ni, __le16 *name,
-		u32 name_len, struct inode *expected_inode,
-		struct inode *locked_dir);
+		u32 name_len, struct inode *expected_inode);
 
 int ntfs_stream_validate_for_mutation(struct inode *inode, bool nowait);
 long ntfs_ioctl_stream_read(struct file *file, unsigned long arg);
@@ -66,6 +73,7 @@ int ntfs_file_open(struct inode *inode, struct file *file);
 int ntfs_file_release(struct inode *inode, struct file *file);
 int ntfs_file_fsync(struct file *file, loff_t start, loff_t end,
 		int datasync);
+int ntfs_check_stream_size(struct inode *vi, loff_t size);
 int ntfs_setattr_size(struct inode *inode, struct iattr *attr);
 void ntfs_pagecache_zero_eof(struct inode *vi, loff_t to);
 loff_t ntfs_file_llseek(struct file *file, loff_t offset, int whence);

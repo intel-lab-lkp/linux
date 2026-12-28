@@ -1443,10 +1443,11 @@ static int ntfs_read_locked_attr_inode(struct inode *base_vi, struct inode *vi)
 	vi->i_generation = ni->seq_no = base_ni->seq_no;
 
 	/* Named data streams are regular files throughout initialization. */
-	vi->i_mode = base_vi->i_mode & ~S_IFMT;
-	if (ni->type == AT_DATA && ni->name_len) {
-		vi->i_mode |= S_IFREG;
+	if (ntfs_inode_is_named_stream(ni)) {
+		vi->i_mode = ntfs_stream_mode(base_vi->i_mode);
 		vi->i_flags = base_vi->i_flags;
+	} else {
+		vi->i_mode = base_vi->i_mode & ~S_IFMT;
 	}
 
 	m = map_mft_record(base_ni);
@@ -2714,18 +2715,19 @@ int ntfs_truncate_vfs(struct inode *vi, loff_t new_size, loff_t i_size)
 {
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct ntfs_inode *mrec_ni = ntfs_base_inode(ni);
+	bool stream = ntfs_inode_is_named_stream(ni);
 	int err;
 
 	mutex_lock(&mrec_ni->mrec_lock);
 	err = __ntfs_attr_truncate_vfs(ni, new_size, i_size);
+	if (err >= 0 && !stream)
+		inode_set_mtime_to_ts(vi, inode_set_ctime_current(vi));
 	mutex_unlock(&mrec_ni->mrec_lock);
 	if (err < 0)
 		return err;
 
-	if (ntfs_inode_is_named_stream(ni))
+	if (stream)
 		ntfs_stream_update_base_time(mrec_ni);
-	else
-		inode_set_mtime_to_ts(vi, inode_set_ctime_current(vi));
 	return 0;
 }
 

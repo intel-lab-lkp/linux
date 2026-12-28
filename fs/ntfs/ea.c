@@ -977,6 +977,7 @@ set_fattr:
 		if (err)
 			goto out;
 
+		mutex_lock(&ni->mrec_lock);
 		if ((ni->flags ^ fattr) & FILE_ATTR_READONLY) {
 			if (fattr & FILE_ATTR_READONLY)
 				inode->i_mode &= ~0222;
@@ -986,21 +987,19 @@ set_fattr:
 		if (ni->flags != fattr) {
 			ni->flags = fattr;
 			NInoSetFileNameDirty(ni);
-			mark_inode_dirty(inode);
 		}
-		err = 0;
-		goto out;
+		goto out_unlock;
 	}
 
 	mutex_lock(&ni->mrec_lock);
 	err = ntfs_set_ea(inode, name, strlen(name), value, size, flags, NULL);
-	mutex_unlock(&ni->mrec_lock);
-
-out:
-	if (!err) {
+out_unlock:
+	if (!err)
 		inode_set_ctime_current(inode);
+	mutex_unlock(&ni->mrec_lock);
+	if (!err)
 		mark_inode_dirty(inode);
-	}
+out:
 	return err;
 }
 
@@ -1148,8 +1147,6 @@ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
 	err = ntfs_set_ea(inode, name, name_len, value, size, flags, NULL);
 	if (!err)
 		acl_committed = true;
-out_unlock:
-	mutex_unlock(&NTFS_I(inode)->mrec_lock);
 	if (err == -ENODATA && !size)
 		err = 0; /* Removing non existed xattr. */
 	if (!err) {
@@ -1157,7 +1154,6 @@ out_unlock:
 		umode_t old_mode = inode->i_mode;
 
 		inode->i_mode = mode;
-		mutex_lock(&NTFS_I(inode)->mrec_lock);
 		err = ntfs_ea_set_wsl_inode(inode, 0, &ea_size, NTFS_EA_MODE);
 		if (err) {
 			if (acl_committed) {
@@ -1192,18 +1188,18 @@ out_unlock:
 						   undo_err);
 				}
 			}
-			mutex_unlock(&NTFS_I(inode)->mrec_lock);
 			inode->i_mode = old_mode;
-			goto out;
+			goto out_unlock;
 		}
-		mutex_unlock(&NTFS_I(inode)->mrec_lock);
-
-		set_cached_acl(inode, type, acl);
 		inode_set_ctime_current(inode);
+	}
+out_unlock:
+	mutex_unlock(&NTFS_I(inode)->mrec_lock);
+	if (!err) {
+		set_cached_acl(inode, type, acl);
 		mark_inode_dirty(inode);
 	}
 
-out:
 	kfree(old_value);
 	kfree(value);
 
