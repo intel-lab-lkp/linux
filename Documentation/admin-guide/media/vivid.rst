@@ -600,8 +600,8 @@ Metadata Output
 
 The Metadata output can be used to set brightness, contrast, saturation and hue.
 
-The Metadata device will only work for the Webcam output, it will give
-back an error for all other outputs.
+The Metadata device will only apply these settings if the vivid instance
+has a video capture node.
 
 
 Touch Capture
