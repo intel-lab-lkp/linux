@@ -18,9 +18,11 @@
 #include <linux/hashtable.h>
 #include <linux/list.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/refcount.h>
 #include <linux/scmi_protocol.h>
+#include <linux/semaphore.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
 
@@ -271,6 +273,56 @@ static inline void scmi_xfer_async_response_disarm(struct scmi_xfer *xfer)
 {
 	scmi_xfer_async_response_arm(xfer, NULL);
 }
+
+/**
+ * struct scmi_chan_lock - Lock held by a transport across a whole transfer
+ *
+ * Some transports take a channel lock in .send_message() and release it in
+ * .mark_txdone(). On the regular transfer path both calls are made by the
+ * task doing the transfer, so a mutex is used, keeping lockdep coverage and
+ * priority inheritance on PREEMPT_RT.
+ *
+ * SCMI Raw mode instead calls .mark_txdone() from its deferred worker, so the
+ * lock is released by a task other than the one that took it, which a mutex
+ * does not allow. When Raw mode support is built in, a binary semaphore is
+ * used instead; Raw mode is only meant for testing and debugging.
+ *
+ * @sem: Binary semaphore, used when Raw mode support is built in
+ * @mutex: Mutex, used otherwise
+ */
+struct scmi_chan_lock {
+#ifdef CONFIG_ARM_SCMI_RAW_MODE_SUPPORT
+	struct semaphore sem;
+#else
+	struct mutex mutex;
+#endif
+};
+
+#ifdef CONFIG_ARM_SCMI_RAW_MODE_SUPPORT
+#define scmi_chan_lock_init(__l)	sema_init(&(__l)->sem, 1)
+
+static inline void scmi_chan_lock(struct scmi_chan_lock *l)
+{
+	down(&l->sem);
+}
+
+static inline void scmi_chan_unlock(struct scmi_chan_lock *l)
+{
+	up(&l->sem);
+}
+#else
+#define scmi_chan_lock_init(__l)	mutex_init(&(__l)->mutex)
+
+static inline void scmi_chan_lock(struct scmi_chan_lock *l)
+{
+	mutex_lock(&l->mutex);
+}
+
+static inline void scmi_chan_unlock(struct scmi_chan_lock *l)
+{
+	mutex_unlock(&l->mutex);
+}
+#endif
 
 void scmi_xfer_raw_put(const struct scmi_handle *handle,
 		       struct scmi_xfer *xfer);
