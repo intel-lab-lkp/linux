@@ -120,6 +120,12 @@ immediately to ensure the user knows the fan has stopped.
  81JS           | YOGA 730-15IWL      | 0x06      | \_SB.PCI0.LPCB.EC0.ERPM        |  8-bit | 100
  83HM           | Yoga Slim 7 15ILL9  | 0x06/0xFE | \_SB.PC00.LPCB.EC0.FANS/FA2S   | 16-bit | 1
  83L0           | Yoga Pro 9 16IAH10  | 0x5A4     | \_SB.PC00.LPCB.H_EC.FANS/FA2S  | 16-bit | 1
+ 82XV           | LOQ 15IRH8          | 0x104/137 | \_SB.PC00.LPCB.EC0.FA1S/FA2S   |  8-bit | 100
+ 82B1           | Legion 5 15ARH05H   | 0x06/0xFE | \_SB.PCI0.LPC0.EC0.FANS/FA2S   |  8-bit | 100
+ 82JS           | Legion 5 Pro 16ACH6 | 0x06/0xFE | \_SB.PCI0.LPC0.EC0.FANS/FA2S   |  8-bit | 100
+ 82WM           | Legion Pro 5 16ARX8 | 0x06/0xFE | \_SB.PCI0.LPC0.EC0.FANS/FA2S   |  8-bit | 100
+ 82WM           | Legion R9000P ARX8  | 0x06/0xFE | \_SB.PCI0.LPC0.EC0.FANS/FA2S   |  8-bit | 100
+ 83V9           | Legion 7 15ASH11    | 0x03/0x06 | \_SB.PCI0.LPC0.EC0.FANS/FA2S   |  8-bit | 100
  *Legacy*       | Pre-2020 Models     | 0x06      | \_SB.PCI0.LPC.EC.FAN0          |  8-bit | 100
  -------------------------------------------------------------------------------------------------------
 
@@ -188,3 +194,14 @@ Contributors & DSDT Providers:
 - **Lassebq** (YOGA 730-15IWL - 81JS)
 - **msourada** (Yoga Slim 7 15ILL9 - 83HM)
 - **geniusss87** (Yoga Pro 9 16IAH10 - 83L0)
+- **derekhilborn-sketch** (Yoga 740-15IML - 81TD)
+- **repinger** (IdeaPad Pro 5 14IRH8 - 83AL)
+- **Elsensee** (IdeaPad Slim 5 15ARP10 - 83J3)
+- **fakasheh** (IdeaPad Slim 5 16AHP9 - 83DD)
+- **Magniquick** (Yoga Pro 7 14IAH10 - 83KF)
+- **Navon John Lukose** (Yoga Pro 7 14IAH10 - 83KF)
+- **kennysgithub** (Yoga 9 2-in-1 14ILL10 - 83LC)
+- **LI-JIA-EN** (Yoga 9 2-in-1 14ILL10 - 83LC)
+- **crabsgit** (Yoga 6 13ABR8 - 83B2)
+- **magnificar** (Yoga Slim 7 14IMH9 - 83GM)
+- **dels07** (IdeaPad Pro 5 14IMH9 - 83D2)
