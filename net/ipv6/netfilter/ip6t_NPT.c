@@ -80,14 +80,21 @@ static bool ip6t_npt_map_pfx(const struct ip6t_npt_tginfo *npt,
 static struct ipv6hdr *icmpv6_bounced_ipv6hdr(struct sk_buff *skb,
 					      struct ipv6hdr *_bounced_hdr)
 {
-	if (ipv6_hdr(skb)->nexthdr != IPPROTO_ICMPV6)
+	u8 nexthdr = ipv6_hdr(skb)->nexthdr;
+	struct icmp6hdr _icmp6h, *icmp6h;
+	__be16 frag_off;
+	int hdrlen;
+
+	hdrlen = ipv6_skip_exthdr(skb, sizeof(struct ipv6hdr),
+				  &nexthdr, &frag_off);
+	if (hdrlen < 0 || nexthdr != IPPROTO_ICMPV6)
 		return NULL;
 
-	if (!icmpv6_is_err(icmp6_hdr(skb)->icmp6_type))
+	icmp6h = skb_header_pointer(skb, hdrlen, sizeof(_icmp6h), &_icmp6h);
+	if (!icmp6h || !icmpv6_is_err(icmp6h->icmp6_type))
 		return NULL;
 
-	return skb_header_pointer(skb,
-				  skb_transport_offset(skb) + sizeof(struct icmp6hdr),
+	return skb_header_pointer(skb, hdrlen + sizeof(_icmp6h),
 				  sizeof(struct ipv6hdr),
 				  _bounced_hdr);
 }
