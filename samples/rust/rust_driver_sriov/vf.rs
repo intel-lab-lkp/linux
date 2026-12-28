@@ -48,7 +48,7 @@ impl pci::Driver for SampleVfDriver {
         dev_info!(pdev, "Submitted request {} through PF data.\n", request);
 
         let enable = pdev.enable_device()?;
-        pdev.set_master();
+        pdev.set_master(&enable)?;
 
         Ok(VfDriverData { _enable: enable })
     }

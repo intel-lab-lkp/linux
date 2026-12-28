@@ -114,7 +114,7 @@ impl pci::Driver for NovaCoreDriver {
 
             _enable: {
                 let enable = pdev.enable_device()?;
-                pdev.set_master();
+                pdev.set_master(&enable)?;
                 enable
             },
 

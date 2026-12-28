@@ -94,7 +94,7 @@ impl pci::Driver for SamplePfDriver {
             },
             _enable: {
                 let enable = pdev.enable_device()?;
-                pdev.set_master();
+                pdev.set_master(&enable)?;
                 enable
             },
             pdev,
