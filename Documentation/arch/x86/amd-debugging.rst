@@ -74,8 +74,8 @@ needed.  These commands can enable additional trace data: ::
   # echo 0x0800000f | sudo tee /sys/module/acpi/parameters/debug_level
   # echo 0xffff0000 | sudo tee /sys/module/acpi/parameters/debug_layer
 
-Spurious s2idle wakeups from a GPIO
-===================================
+Spurious wakeups from a GPIO
+============================
 
 If a GPIO is active when waking up the system ideally you would look at the
 schematic to determine what device it is associated with. If the schematic
@@ -130,6 +130,16 @@ to determine what PCI device that actually is. ::
   lrwxrwxrwx 1 root root 0 Feb 12 13:22 /sys/bus/acpi/devices/device:2d/physical_node -> ../../../../../pci0000:00/0000:00:08.1/0000:c2:00.4
 
 So there you have it: the PCI device associated with this GPIO wakeup was ``0000:c2:00.4``.
+
+If the GPIO should not wake the system, its wakeup can be disabled with the
+``gpiolib_acpi.ignore_wake=`` kernel command-line option.  It takes a comma
+separated list of ``controller@pin`` entries, with the pin in decimal.  For
+GPIO 59 of the AMD GPIO controller: ::
+
+  gpiolib_acpi.ignore_wake=AMDI0030:00@59
+
+The ``_EVT`` handler of the GPIO still runs while the system is awake.  This
+works for both s2idle and S3.
 
 The ``amd_s2idle.py`` script will capture most of these artifacts for you.
 
