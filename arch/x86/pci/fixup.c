@@ -3,10 +3,12 @@
  * Exceptions for specific devices. Usually work-arounds for fatal design flaws.
  */
 
+#include <linux/acpi.h>
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/dmi.h>
 #include <linux/pci.h>
+#include <linux/property.h>
 #include <linux/suspend.h>
 #include <linux/vgaarb.h>
 #include <asm/amd/node.h>
@@ -1226,3 +1228,33 @@ DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_INTEL, 0x7a48, intel_pcie_pme_unreliable);
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_INTEL, 0x7a49, intel_pcie_pme_unreliable);
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_INTEL, 0x7a4a, intel_pcie_pme_unreliable);
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_INTEL, 0x7a4b, intel_pcie_pme_unreliable);
+
+/*
+ * On AMD platforms with integrated USB4 routers, generating a PME MSI while
+ * the tunneled PCIe Root Port is in D3hot can trigger UR/DPC errors. Keep
+ * native PCIe PME enabled while in D0 so in-band PM_PME from downstream
+ * tunneled devices works, disable the PME interrupt while suspended in D3,
+ * and clear pme_poll since ACPI handles runtime wakeup from D3hot.
+ */
+static void quirk_amd_usb4_rp_no_d3_pme_irq(struct pci_dev *pdev)
+{
+	if (!pci_is_pcie(pdev) || pci_pcie_type(pdev) != PCI_EXP_TYPE_ROOT_PORT)
+		return;
+
+	struct fwnode_handle *fwnode __free(fwnode_handle) =
+		fwnode_find_reference(dev_fwnode(&pdev->dev),
+				      "usb4-host-interface", 0);
+	if (IS_ERR(fwnode))
+		return;
+
+	pdev->no_d3_pme_irq = 1;
+#ifdef CONFIG_ACPI
+	if (acpi_pm_device_can_wakeup(&pdev->dev) ||
+	    (pdev->bus->bridge && acpi_pm_device_can_wakeup(pdev->bus->bridge)))
+		pdev->pme_poll = false;
+#endif
+	pci_info(pdev, "Disabling PME IRQ in D3 for USB4 tunneled root port\n");
+}
+DECLARE_PCI_FIXUP_CLASS_FINAL(PCI_VENDOR_ID_AMD, PCI_ANY_ID,
+			      PCI_CLASS_BRIDGE_PCI, 8,
+			      quirk_amd_usb4_rp_no_d3_pme_irq);
