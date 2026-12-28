@@ -12,8 +12,6 @@
 
 pub(crate) mod bootloader;
 
-use core::marker::PhantomData;
-
 use kernel::{
     device::{
         self,
@@ -206,8 +204,8 @@ impl FalconFirmware for FwsecFirmware {
 
 impl FirmwareObject<FwsecFirmware, Unsigned> {
     fn new_fwsec(data: &[u8], desc: &FalconUCodeDesc, cmd: FwsecCommand) -> Result<Self> {
-        let mut ucode = KVVec::new();
-        ucode.extend_from_slice(data, GFP_KERNEL)?;
+        let mut image = Self::from_slice(data)?;
+        let ucode = &mut image.0;
 
         let hdr_offset = desc
             .imem_load_size()
@@ -296,7 +294,7 @@ impl FirmwareObject<FwsecFirmware, Unsigned> {
             }
 
             // Return early as we found and patched the DMEMMAPPER region.
-            return Ok(Self(ucode, PhantomData));
+            return Ok(image);
         }
 
         Err(ENOTSUPP)

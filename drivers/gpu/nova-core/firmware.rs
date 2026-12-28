@@ -237,6 +237,13 @@ struct FirmwareObject<F: FalconFirmware, S: SignedState>(KVVec<u8>, PhantomData<
 trait FirmwareSignature<F: FalconFirmware>: AsRef<[u8]> {}
 
 impl<F: FalconFirmware> FirmwareObject<F, Unsigned> {
+    fn from_slice(data: &[u8]) -> Result<Self> {
+        let mut ucode = KVVec::new();
+        ucode.extend_from_slice(data, GFP_KERNEL)?;
+
+        Ok(Self(ucode, PhantomData))
+    }
+
     /// Patches the firmware at offset `signature_start` with `signature`.
     fn patch_signature<S: FirmwareSignature<F>>(
         mut self,

@@ -5,8 +5,6 @@
 //! running on [`Sec2`], that is used on Turing/Ampere to load the GSP firmware into the GSP falcon
 //! (and optionally unload it through a separate firmware image).
 
-use core::marker::PhantomData;
-
 use kernel::{
     device,
     dma::Coherent,
@@ -32,8 +30,7 @@ use crate::{
         },
         FirmwareObject,
         FirmwareSignature,
-        Signed,
-        Unsigned, //
+        Signed, //
     },
     gpu::Chipset,
 };
@@ -69,15 +66,6 @@ pub(crate) struct BooterFirmware {
     brom_params: FalconBromParams,
     // Device-mapped firmware image.
     ucode: FirmwareObject<Self, Signed>,
-}
-
-impl FirmwareObject<BooterFirmware, Unsigned> {
-    fn new_booter(data: &[u8]) -> Result<Self> {
-        let mut ucode = KVVec::new();
-        ucode.extend_from_slice(data, GFP_KERNEL)?;
-
-        Ok(Self(ucode, PhantomData))
-    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -127,9 +115,7 @@ impl BooterFirmware {
             ucode_id: u8::try_from(ucode_id).map_err(|_| EINVAL)?,
         };
 
-        let ucode = tlv
-            .get_bytes(b"BLOB")
-            .and_then(FirmwareObject::<Self, _>::new_booter)?;
+        let ucode = FirmwareObject::<Self, _>::from_slice(tlv.get_bytes(b"BLOB")?)?;
 
         // Obtain the version from the fuse register, and extract the corresponding
         // signature.
