@@ -409,6 +409,15 @@ Plane Damage Tracking Functions Reference
 .. kernel-doc:: include/drm/drm_damage_helper.h
    :internal:
 
+Plane Damage Worker
+-------------------
+
+.. kernel-doc:: drivers/gpu/drm/drm_plane_damage_worker.c
+   :export:
+
+.. kernel-doc:: include/drm/drm_plane_damage_worker.h
+   :internal:
+
 Plane Panic Feature
 -------------------
 
