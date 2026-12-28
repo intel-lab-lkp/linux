@@ -235,7 +235,6 @@ ALLOW_ERROR_INJECTION(xe_sync_entry_parse, ERRNO);
 
 int xe_sync_entry_add_deps(struct xe_sync_entry *sync, struct xe_sched_job *job)
 {
-	struct dma_fence_unwrap iter;
 	struct dma_fence *fence;
 	int err = 0;
 
@@ -250,7 +249,7 @@ int xe_sync_entry_add_deps(struct xe_sync_entry *sync, struct xe_sched_job *job)
 	 * the container, which forces a full GPU completion wait and drains
 	 * the queue.
 	 */
-	dma_fence_unwrap_for_each(fence, &iter, sync->fence) {
+	dma_fence_unwrap_for_each(fence, sync->fence) {
 		/*
 		 * There is no dma_fence_unwrap_stop() helper to drop the
 		 * reference the iterator holds, so keep iterating without
