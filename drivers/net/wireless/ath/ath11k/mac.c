@@ -3105,6 +3105,32 @@ static bool ath11k_mac_vif_recalc_sta_he_txbf(struct ath11k *ar,
 	return true;
 }
 
+static int ath11k_mac_set_sta_txpwr(struct ath11k *ar, struct ath11k_vif *arvif,
+				    struct ieee80211_sta *sta)
+{
+	s16 txpwr = 0;
+	int ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	if (sta->deflink.txpwr.type != NL80211_TX_POWER_AUTOMATIC) {
+		txpwr = sta->deflink.txpwr.power;
+		if (!txpwr)
+			return -EINVAL;
+	}
+
+	if (txpwr > ATH11K_TX_POWER_MAX_VAL || txpwr < ATH11K_TX_POWER_MIN_VAL)
+		return -EINVAL;
+
+	ret = ath11k_wmi_set_peer_param(ar, sta->addr, arvif->vdev_id,
+					WMI_PEER_USE_FIXED_PWR, txpwr);
+	if (ret)
+		ath11k_warn(ar->ab, "failed to set tx power for station ret: %d\n",
+			    ret);
+
+	return ret;
+}
+
 static void ath11k_bss_assoc(struct ieee80211_hw *hw,
 			     struct ieee80211_vif *vif,
 			     struct ieee80211_bss_conf *bss_conf)
@@ -3160,6 +3186,10 @@ static void ath11k_bss_assoc(struct ieee80211_hw *hw,
 			    bss_conf->bssid, arvif->vdev_id);
 		return;
 	}
+
+	/* mac80211 does not repeat the limit after a firmware restart */
+	if (ap_sta->deflink.txpwr.type != NL80211_TX_POWER_AUTOMATIC)
+		ath11k_mac_set_sta_txpwr(ar, arvif, ap_sta);
 
 	ret = ath11k_setup_peer_smps(ar, arvif, bss_conf->bssid,
 				     &ap_sta->deflink.ht_cap,
@@ -4938,6 +4968,10 @@ static int ath11k_station_assoc(struct ath11k *ar,
 	if (reassoc)
 		return 0;
 
+	/* mac80211 does not repeat the limit after a firmware restart */
+	if (sta->deflink.txpwr.type != NL80211_TX_POWER_AUTOMATIC)
+		ath11k_mac_set_sta_txpwr(ar, arvif, sta);
+
 	ret = ath11k_setup_peer_smps(ar, arvif, sta->addr,
 				     &sta->deflink.ht_cap,
 				     le16_to_cpu(sta->deflink.he_6ghz_capa.capa));
@@ -5279,32 +5313,12 @@ static int ath11k_mac_op_sta_set_txpwr(struct ieee80211_hw *hw,
 {
 	struct ath11k *ar = hw->priv;
 	struct ath11k_vif *arvif = ath11k_vif_to_arvif(vif);
-	int ret = 0;
-	s16 txpwr;
-
-	if (sta->deflink.txpwr.type == NL80211_TX_POWER_AUTOMATIC) {
-		txpwr = 0;
-	} else {
-		txpwr = sta->deflink.txpwr.power;
-		if (!txpwr)
-			return -EINVAL;
-	}
-
-	if (txpwr > ATH11K_TX_POWER_MAX_VAL || txpwr < ATH11K_TX_POWER_MIN_VAL)
-		return -EINVAL;
+	int ret;
 
 	mutex_lock(&ar->conf_mutex);
-
-	ret = ath11k_wmi_set_peer_param(ar, sta->addr, arvif->vdev_id,
-					WMI_PEER_USE_FIXED_PWR, txpwr);
-	if (ret) {
-		ath11k_warn(ar->ab, "failed to set tx power for station ret: %d\n",
-			    ret);
-		goto out;
-	}
-
-out:
+	ret = ath11k_mac_set_sta_txpwr(ar, arvif, sta);
 	mutex_unlock(&ar->conf_mutex);
+
 	return ret;
 }
 
