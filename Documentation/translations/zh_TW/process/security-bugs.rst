@@ -268,7 +268,7 @@ CVE 分配
 
 安全團隊不分配 CVE，也不要求報告或修復必須有 CVE，因為這可能讓流程變得不必要地
 複雜，並可能延誤缺陷的處理。如果報告者希望為已確認的問題分配 CVE 識別碼，可以
-聯絡核心 CVE 分配團隊取得（請參閱 Documentation/process/cve.rst）。
+聯絡核心 CVE 分配團隊取得（請參閱 Documentation/translations/zh_TW/process/cve.rst）。
 
 保密協議
 --------
