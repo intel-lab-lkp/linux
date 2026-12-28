@@ -142,3 +142,13 @@ SCHED_FEAT(LATENCY_WARN, false)
  */
 SCHED_FEAT(NI_RANDOM, true)
 SCHED_FEAT(NI_RATE, true)
+
+/*
+ * On asymmetric-capacity (SD_ASYM_CPUCAPACITY) domains, select_idle_capacity()
+ * stops at the first idle CPU that fits the task on a fully-idle core. When
+ * enabled, continue scanning past the first such core and use the existing
+ * capacity tiebreak to pick the highest-capacity idle core instead. Useful on
+ * platforms (e.g. Intel hybrid client parts) where idle cores at the same
+ * fit-tier differ in actual capacity.
+ */
+SCHED_FEAT(CAS_PREFER_MAX_CAP, false)

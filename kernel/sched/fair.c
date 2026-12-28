@@ -9041,13 +9041,23 @@ static int select_idle_cpu(struct task_struct *p, struct sched_domain *sd, bool 
  * Idle-capacity scan converts util_fits_cpu() outcomes into preference ranks,
  * where lower values indicate a better fit - see select_idle_capacity().
  *
- * A CPU that both fits the task and sits on a fully-idle SMT core is returned
- * immediately and is never assigned one of these ranks. On !SMT every CPU is
- * its own "core", so the early return covers all fits-and-idle cases and the
- * core-tier ranks below become unreachable.
+ * By default, a CPU that both fits the task and sits on a fully-idle SMT
+ * core (or on a !SMT system) is returned immediately and is never assigned
+ * one of these ranks. With the CAS_PREFER_MAX_CAP sched_feat enabled, such a
+ * CPU is instead assigned the ASYM_IDLE_CORE_FITS rank so the scan keeps
+ * going, letting the capacity tiebreak below pick the highest-capacity CPU
+ * among all perfect-fit idle cores instead of just the first one found in
+ * scan order. On !SMT every CPU is its own "core", so the early return (or,
+ * with the feature on, the ASYM_IDLE_CORE_FITS rank) covers all
+ * fits-and-idle cases and the core-tier ranks below become unreachable.
  *
  *   Rank                            Val  Tier    Meaning
  *   ------------------------------  ---  ------  ---------------------------
+ *   ASYM_IDLE_CORE_FITS             -5   core    Idle core; fits util +
+ *                                                uclamp. Only assigned when
+ *                                                CAS_PREFER_MAX_CAP is set;
+ *                                                otherwise this case returns
+ *                                                immediately instead.
  *   ASYM_IDLE_UCLAMP_MISFIT         -4   core    Idle core; capacity fits
  *                                                util but uclamp_min misses.
  *   ASYM_IDLE_COMPLETE_MISFIT       -3   core    Idle core; capacity does
@@ -9071,11 +9081,21 @@ static int select_idle_cpu(struct task_struct *p, struct sched_domain *sd, bool 
  *   ASYM_IDLE_THREAD_UCLAMP_MISFIT (-1) + BIAS -> ASYM_IDLE_UCLAMP_MISFIT   (-4)
  *   ASYM_IDLE_THREAD_MISFIT         (0) + BIAS -> ASYM_IDLE_COMPLETE_MISFIT (-3)
  *
- * ASYM_IDLE_THREAD_FITS (-2) is never rebased because a fully-fitting idle-core
- * candidate early-returns from select_idle_capacity().
+ * ASYM_IDLE_CORE_BIAS deliberately shares its numeric value (-3) with
+ * ASYM_IDLE_COMPLETE_MISFIT: that is what makes the second rebase above
+ * land exactly on it. ASYM_IDLE_CORE_BIAS is only ever used as the addend
+ * in "fits += ASYM_IDLE_CORE_BIAS" above; it is never assigned to fits nor
+ * compared against it as a rank in its own right, so the shared value is
+ * not ambiguous at any comparison site in select_idle_capacity().
+ *
+ * ASYM_IDLE_THREAD_FITS (-2) is never rebased because a fully-fitting
+ * idle-core candidate either early-returns (CAS_PREFER_MAX_CAP off) or is
+ * assigned ASYM_IDLE_CORE_FITS directly (CAS_PREFER_MAX_CAP on) in
+ * select_idle_capacity().
  */
 enum asym_fits_state {
-	ASYM_IDLE_UCLAMP_MISFIT = -4,
+	ASYM_IDLE_CORE_FITS = -5,
+	ASYM_IDLE_UCLAMP_MISFIT,
 	ASYM_IDLE_COMPLETE_MISFIT,
 	ASYM_IDLE_THREAD_FITS,
 	ASYM_IDLE_THREAD_UCLAMP_MISFIT,
@@ -9143,41 +9163,53 @@ select_idle_capacity(struct task_struct *p, struct sched_domain *sd, int target)
 		 * Perfect fit: capacity satisfies util + uclamp and the CPU
 		 * sits on a fully-idle SMT core, this is a !SMT system, or
 		 * there is no idle core to find.
-		 * Short-circuit the rank-based selection and return
-		 * immediately.
-		 */
-		if (fits > 0 && preferred_core)
-			return cpu;
-		/*
-		 * Only the min performance hint (i.e. uclamp_min) doesn't fit.
-		 * Look for the CPU with best capacity.
-		 */
-		else if (fits < 0)
-			cpu_cap = get_actual_cpu_capacity(cpu);
-		/*
-		 * fits > 0 implies we are not on a preferred core, but the util
-		 * fits CPU capacity. Set fits to ASYM_IDLE_THREAD_FITS
-		 * so the effective range becomes
-		 * [ASYM_IDLE_THREAD_FITS, ASYM_IDLE_THREAD_MISFIT], where:
-		 *    ASYM_IDLE_THREAD_MISFIT - does not fit
-		 *    ASYM_IDLE_THREAD_UCLAMP_MISFIT - fits with the exception of UCLAMP_MIN
-		 *    ASYM_IDLE_THREAD_FITS - fits with the exception of preferred_core
-		 */
-		else if (fits > 0)
-			fits = ASYM_IDLE_THREAD_FITS;
-
-		/*
-		 * If we are on a preferred core, translate the range of fits
-		 * of [ASYM_IDLE_THREAD_UCLAMP_MISFIT, ASYM_IDLE_THREAD_MISFIT] to
-		 * [ASYM_IDLE_UCLAMP_MISFIT, ASYM_IDLE_COMPLETE_MISFIT].
-		 * This ensures that an idle core is always given priority over
-		 * (partially) busy core.
 		 *
-		 * A fully fitting idle core would have returned early and hence
-		 * fits > 0 for preferred_core need not be dealt with.
+		 * Without CAS_PREFER_MAX_CAP, short-circuit the rank-based
+		 * selection and return immediately - this is the default,
+		 * unchanged behavior. With CAS_PREFER_MAX_CAP, rank it above
+		 * every other state instead and let the scan continue: the
+		 * capacity tiebreak below then picks the highest-capacity CPU
+		 * among all such perfect fits rather than just the first one
+		 * found in scan order.
 		 */
-		if (preferred_core)
-			fits += ASYM_IDLE_CORE_BIAS;
+		if (fits > 0 && preferred_core) {
+			if (!sched_feat(CAS_PREFER_MAX_CAP))
+				return cpu;
+
+			fits = ASYM_IDLE_CORE_FITS;
+		} else {
+			/*
+			 * Only the min performance hint (i.e. uclamp_min)
+			 * doesn't fit. Look for the CPU with best capacity.
+			 */
+			if (fits < 0)
+				cpu_cap = get_actual_cpu_capacity(cpu);
+			/*
+			 * fits > 0 implies we are not on a preferred core, but
+			 * the util fits CPU capacity. Set fits to
+			 * ASYM_IDLE_THREAD_FITS so the effective range becomes
+			 * [ASYM_IDLE_THREAD_FITS, ASYM_IDLE_THREAD_MISFIT], where:
+			 *    ASYM_IDLE_THREAD_MISFIT - does not fit
+			 *    ASYM_IDLE_THREAD_UCLAMP_MISFIT - fits with the exception of UCLAMP_MIN
+			 *    ASYM_IDLE_THREAD_FITS - fits with the exception of preferred_core
+			 */
+			else if (fits > 0)
+				fits = ASYM_IDLE_THREAD_FITS;
+
+			/*
+			 * If we are on a preferred core, translate the range of fits
+			 * of [ASYM_IDLE_THREAD_UCLAMP_MISFIT, ASYM_IDLE_THREAD_MISFIT] to
+			 * [ASYM_IDLE_UCLAMP_MISFIT, ASYM_IDLE_COMPLETE_MISFIT].
+			 * This ensures that an idle core is always given priority over
+			 * (partially) busy core.
+			 *
+			 * A fully fitting idle core would have returned early (or been
+			 * assigned ASYM_IDLE_CORE_FITS above) and hence fits > 0 for
+			 * preferred_core need not be dealt with here.
+			 */
+			if (preferred_core)
+				fits += ASYM_IDLE_CORE_BIAS;
+		}
 
 		/*
 		 * First, select CPU which fits better (lower is more preferred).
@@ -9192,9 +9224,12 @@ select_idle_capacity(struct task_struct *p, struct sched_domain *sd, int target)
 	}
 
 	/*
-	 * A value in the [ASYM_IDLE_UCLAMP_MISFIT, ASYM_IDLE_COMPLETE_MISFIT]
-	 * range means the chosen CPU is in a fully idle SMT core. Values above
-	 * ASYM_IDLE_COMPLETE_MISFIT mean we never ranked such a CPU best.
+	 * A value in the [ASYM_IDLE_CORE_FITS, ASYM_IDLE_COMPLETE_MISFIT]
+	 * range means the chosen CPU is in a fully idle SMT core (the
+	 * ASYM_IDLE_CORE_FITS end of that range is only reachable with
+	 * CAS_PREFER_MAX_CAP, since otherwise that case returns early).
+	 * Values above ASYM_IDLE_COMPLETE_MISFIT mean we never ranked such a
+	 * CPU best.
 	 *
 	 * The asym-capacity wakeup path returns from select_idle_sibling()
 	 * after this function and never runs select_idle_cpu(), so the usual
