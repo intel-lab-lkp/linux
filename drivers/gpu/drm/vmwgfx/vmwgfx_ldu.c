@@ -92,25 +92,35 @@ static int vmw_ldu_commit_list(struct vmw_private *dev_priv)
 		int w = 0, h = 0;
 		list_for_each_entry(entry, &lds->active, active) {
 			crtc = &entry->base.crtc;
+			/*
+			 * A commit that disables several units takes them off
+			 * the list one at a time, after all of them already
+			 * have their new plane state, which has no framebuffer.
+			 */
+			if (!crtc->primary->state->fb)
+				continue;
+			fb = crtc->primary->state->fb;
 			w = max(w, crtc->x + crtc->mode.hdisplay);
 			h = max(h, crtc->y + crtc->mode.vdisplay);
 		}
 
-		if (crtc == NULL)
+		if (!fb)
 			return 0;
-		fb = crtc->primary->state->fb;
 
 		return vmw_kms_write_svga(dev_priv, w, h, fb->pitches[0],
 					  fb->format->cpp[0] * 8,
 					  fb->format->depth);
 	}
 
-	if (!list_empty(&lds->active)) {
-		entry = list_entry(lds->active.next, typeof(*entry), active);
+	/* Skip the units that are being disabled, as above. */
+	list_for_each_entry(entry, &lds->active, active) {
 		fb = entry->base.crtc.primary->state->fb;
-
-		vmw_kms_write_svga(dev_priv, fb->width, fb->height, fb->pitches[0],
-				   fb->format->cpp[0] * 8, fb->format->depth);
+		if (fb) {
+			vmw_kms_write_svga(dev_priv, fb->width, fb->height,
+					   fb->pitches[0], fb->format->cpp[0] * 8,
+					   fb->format->depth);
+			break;
+		}
 	}
 
 	/* Make sure we always show something. */
