@@ -1303,9 +1303,10 @@ static void mtk_pcie_shutdown(struct platform_device *pdev)
 
 static void mtk_pcie_irq_save(struct mtk_gen3_pcie *pcie)
 {
+	unsigned long flags;
 	int i;
 
-	raw_spin_lock(&pcie->irq_lock);
+	raw_spin_lock_irqsave(&pcie->irq_lock, flags);
 
 	pcie->saved_irq_state = readl_relaxed(pcie->base + PCIE_INT_ENABLE_REG);
 
@@ -1316,14 +1317,15 @@ static void mtk_pcie_irq_save(struct mtk_gen3_pcie *pcie)
 					   PCIE_MSI_SET_ENABLE_OFFSET);
 	}
 
-	raw_spin_unlock(&pcie->irq_lock);
+	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
 }
 
 static void mtk_pcie_irq_restore(struct mtk_gen3_pcie *pcie)
 {
+	unsigned long flags;
 	int i;
 
-	raw_spin_lock(&pcie->irq_lock);
+	raw_spin_lock_irqsave(&pcie->irq_lock, flags);
 
 	writel_relaxed(pcie->saved_irq_state, pcie->base + PCIE_INT_ENABLE_REG);
 
@@ -1334,7 +1336,7 @@ static void mtk_pcie_irq_restore(struct mtk_gen3_pcie *pcie)
 			       msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
 	}
 
-	raw_spin_unlock(&pcie->irq_lock);
+	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
 }
 
 static int mtk_pcie_turn_off_link(struct mtk_gen3_pcie *pcie)
