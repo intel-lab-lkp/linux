@@ -34,6 +34,9 @@
 #define POLL_DELAY		50000 /* us */
 #define POLL_TIMEOUT		5000000 /* us */
 
+#define PLL_POLL_DELAY		500 /* us */
+#define PLL_POLL_TIMEOUT	20000 /* us */
+
 #define I2C_IDX_DPTX		0
 #define I2C_IDX_TXCOM		1
 
@@ -91,6 +94,55 @@ static ssize_t anx6345_aux_transfer(struct drm_dp_aux *aux,
 	struct anx6345 *anx6345 = container_of(aux, struct anx6345, aux);
 
 	return anx_dp_aux_transfer(anx6345->map[I2C_IDX_DPTX], msg);
+}
+
+/*
+ * SERDES FIFO may get out of sync while PLL is starting up or changing its
+ * rate. In this case the sink gets a valid clock but garbage instead of
+ * symbols, and channel equalization fails until the FIFO is reset. Restart
+ * the PLL and reset the FIFO once the PLL is locked.
+ */
+static int anx6345_reset_pll_and_fifo(struct anx6345 *anx6345)
+{
+	unsigned int value;
+	int err;
+
+	err = anx6345_set_bits(anx6345->map[I2C_IDX_DPTX], SP_DP_PLL_CTRL_REG,
+			       SP_PLL_RST);
+	if (err)
+		return err;
+
+	usleep_range(1000, 2000);
+
+	err = anx6345_clear_bits(anx6345->map[I2C_IDX_DPTX],
+				 SP_DP_PLL_CTRL_REG, SP_PLL_RST);
+	if (err)
+		return err;
+
+	err = regmap_read_poll_timeout(anx6345->map[I2C_IDX_DPTX],
+				       SP_DP_DEBUG1_REG, value,
+				       value & SP_DEBUG_PLL_LOCK,
+				       PLL_POLL_DELAY, PLL_POLL_TIMEOUT);
+	if (err) {
+		DRM_ERROR("Failed to wait for PLL lock: %d\n", err);
+		return err;
+	}
+
+	err = anx6345_set_bits(anx6345->map[I2C_IDX_TXCOM], SP_RESET_CTRL2_REG,
+			       SP_SERDES_FIFO_RST);
+	if (err)
+		return err;
+
+	usleep_range(1000, 2000);
+
+	err = anx6345_clear_bits(anx6345->map[I2C_IDX_TXCOM],
+				 SP_RESET_CTRL2_REG, SP_SERDES_FIFO_RST);
+	if (err)
+		return err;
+
+	usleep_range(1000, 2000);
+
+	return 0;
 }
 
 static int anx6345_dp_link_training(struct anx6345 *anx6345)
@@ -204,6 +256,11 @@ static int anx6345_dp_link_training(struct anx6345 *anx6345)
 		DRM_ERROR("Failed to configure link: %d\n", err);
 		return err;
 	}
+
+	/* This has to be done after the link rate is set */
+	err = anx6345_reset_pll_and_fifo(anx6345);
+	if (err)
+		return err;
 
 	/* Start training on the source */
 	err = regmap_write(anx6345->map[I2C_IDX_DPTX], SP_DP_LT_CTRL_REG,
