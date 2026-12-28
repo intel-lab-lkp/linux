@@ -290,7 +290,7 @@ static void xfrmi_dev_uninit(struct net_device *dev)
 		xfrmi_unlink(xfrmn, xi);
 }
 
-static void xfrmi_scrub_packet(struct sk_buff *skb, bool xnet)
+static int xfrmi_scrub_packet(struct sk_buff *skb, bool xnet)
 {
 	skb_clear_tstamp(skb);
 	skb->pkt_type = PACKET_HOST;
@@ -301,12 +301,15 @@ static void xfrmi_scrub_packet(struct sk_buff *skb, bool xnet)
 	nf_reset_trace(skb);
 
 	if (!xnet)
-		return;
+		return 0;
 
 	ipvs_reset(skb);
-	secpath_reset(skb);
+	if (!secpath_reset_release(skb))
+		return -ENOMEM;
 	skb_orphan(skb);
 	skb->mark = 0;
+
+	return 0;
 }
 
 static int xfrmi_input(struct sk_buff *skb, int nexthdr, __be32 spi,
@@ -403,7 +406,8 @@ static int xfrmi_rcv_cb(struct sk_buff *skb, int err)
 			return -EPERM;
 	}
 
-	xfrmi_scrub_packet(skb, xnet);
+	if (xfrmi_scrub_packet(skb, xnet))
+		return -ENOMEM;
 	if (xi->p.collect_md) {
 		struct metadata_dst *md_dst;
 
@@ -503,7 +507,10 @@ xfrmi_xmit2(struct sk_buff *skb, struct net_device *dev, struct flowi *fl)
 	}
 
 xmit:
-	xfrmi_scrub_packet(skb, !net_eq(xi->net, dev_net(dev)));
+	if (xfrmi_scrub_packet(skb, !net_eq(xi->net, dev_net(dev)))) {
+		err = -ENOMEM;
+		goto tx_err_dst_release;
+	}
 	skb_dst_set(skb, dst);
 	skb->dev = tdev;
 

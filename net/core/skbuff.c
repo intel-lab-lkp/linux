@@ -7912,6 +7912,53 @@ void __skb_ext_del(struct sk_buff *skb, enum skb_ext_id id)
 }
 EXPORT_SYMBOL(__skb_ext_del);
 
+/**
+ * skb_ext_del_release - delete an extension and release its references
+ * @skb: buffer
+ * @id: extension to remove
+ *
+ * If @id is the only active extension, detach the skb from its chunk; the
+ * chunk releases the slot's references when freed.  Otherwise release the
+ * slot's references here when the chunk is private (including an inactive
+ * slot), or split a shared chunk with @id excluded from the copied active
+ * set so the references stay with the old chunk.  Returns false if the split
+ * allocation failed, leaving @skb unchanged.
+ */
+bool skb_ext_del_release(struct sk_buff *skb, enum skb_ext_id id)
+{
+	struct skb_ext *ext;
+	unsigned int active;
+
+	active = skb->active_extensions;
+	if (!active)
+		return true;
+
+	ext = skb->extensions;
+	if (!__skb_ext_exist(ext, id))
+		return true;
+
+	if (!(active & ~(1 << id))) {
+		skb->active_extensions = 0;
+		skb->extensions = NULL;
+		__skb_ext_put(ext);
+		return true;
+	}
+
+	if (refcount_read(&ext->refcnt) > 1) {
+		struct skb_ext *new;
+
+		new = skb_ext_maybe_cow(ext, active & ~(1 << id));
+		if (!new)
+			return false;
+		skb->extensions = new;
+		ext = new;
+	}
+	skb_ext_put_slot(ext, id);
+	skb->active_extensions = active & ~(1 << id);
+	return true;
+}
+EXPORT_SYMBOL(skb_ext_del_release);
+
 void __skb_ext_put(struct skb_ext *ext)
 {
 	/* If this is last clone, nothing can increment

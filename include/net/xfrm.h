@@ -1206,6 +1206,16 @@ secpath_reset(struct sk_buff *skb)
 #endif
 }
 
+static inline bool __must_check
+secpath_reset_release(struct sk_buff *skb)
+{
+#ifdef CONFIG_XFRM
+	return skb_ext_del_release(skb, SKB_EXT_SEC_PATH);
+#else
+	return true;
+#endif
+}
+
 static inline bool
 secpath_equal(const struct sk_buff *skb1, const struct sk_buff *skb2)
 {
