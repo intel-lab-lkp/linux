@@ -480,8 +480,16 @@ static void __sched_core_flip(bool enabled)
 			sched_core_lock(cpu, &flags);
 		}
 
-		for_each_cpu(t, smt_mask)
+		for_each_cpu(t, smt_mask) {
 			cpu_rq(t)->core_enabled = enabled;
+			/*
+			 * core_pick is only maintained while core
+			 * scheduling is enabled; drop a pick left for a
+			 * sibling so it cannot be used after a flip.
+			 */
+			cpu_rq(t)->core_pick = NULL;
+			cpu_rq(t)->core_dl_server = NULL;
+		}
 
 		cpu_rq(cpu)->core->core_forceidle_start = 0;
 
