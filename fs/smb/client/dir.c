@@ -221,6 +221,15 @@ static int __cifs_do_create(struct inode *dir, struct dentry *direntry,
 	if (tcon->ses->server->oplocks)
 		*oplock = REQ_OPLOCK;
 
+	/*
+	 * The owner of the new file is up to the server and the mount options,
+	 * it need not be the caller. Don't let the caller create a setuid or
+	 * setgid file for somebody else. An owner can still use chmod().
+	 */
+	if (!(sbflags & CIFS_MOUNT_NO_PERM) &&
+	    (mode & (S_ISUID | S_ISGID)) && !capable(CAP_FSETID))
+		mode &= ~(S_ISUID | S_ISGID);
+
 	/* If we're caching, we need to be able to fill in around partial writes. */
 	if (cifs_fscache_enabled(dir) && (oflags & O_ACCMODE) == O_WRONLY)
 		rdwr_for_fscache = 1;
