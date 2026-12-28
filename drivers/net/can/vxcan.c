@@ -77,10 +77,16 @@ static netdev_tx_t vxcan_xmit(struct sk_buff *oskb, struct net_device *dev)
 		goto out_unlock;
 	}
 
-	/* reset CAN GW hop counter */
-	csx->can_gw_hops = 0;
-	/* start with new CAN skb UID in the other namespace */
+	/* start with a new CAN skb UID for the peer */
 	csx->can_skb_uid = 0;
+
+	/* reset the hop counter and update the incoming interface only
+	 * when crossing network namespace boundaries
+	 */
+	if (!net_eq(dev_net_rcu(dev), dev_net_rcu(peer))) {
+		csx->can_gw_hops = 0;
+		csx->can_iif = READ_ONCE(peer->ifindex);
+	}
 
 	skb->pkt_type   = PACKET_BROADCAST;
 	skb->dev        = peer;
