@@ -473,8 +473,10 @@ static bool inode_do_switch_wbs(struct inode *inode,
 	 * Transfer to @new_wb's IO list if necessary.  If the @inode is dirty,
 	 * the specific list @inode was on is ignored and the @inode is put on
 	 * ->b_dirty which is always correct including from ->b_dirty_time.
-	 * If the @inode was clean, it means it was on the b_attached list, so
-	 * move it onto the b_attached list of @new_wb.
+	 * If the @inode was clean, it was on the b_attached list or on no
+	 * list at all, for example if @old_wb is the root wb, which keeps
+	 * none. Either way, put it on the b_attached list of @new_wb unless
+	 * that is the root wb, so that a dying @new_wb can find it.
 	 */
 	if (!list_empty(&inode->i_io_list)) {
 		inode->i_wb = new_wb;
@@ -495,6 +497,8 @@ static bool inode_do_switch_wbs(struct inode *inode,
 		}
 	} else {
 		inode->i_wb = new_wb;
+		if (!(inode_state_read(inode) & I_DIRTY_ALL))
+			inode_cgwb_move_to_attached(inode, new_wb);
 	}
 
 	/* ->i_wb_frn updates may race wbc_detach_inode() but doesn't matter */
