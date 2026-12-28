@@ -11,6 +11,7 @@
 #include <linux/regmap.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/spmi.h>
 #include <linux/string_choices.h>
 #include <linux/types.h>
 
@@ -144,6 +145,8 @@ struct pmic_mpp_state {
 	struct regmap	*map;
 	struct pinctrl_dev *ctrl;
 	struct gpio_chip chip;
+	u8 usid;
+	u8 pid_base;
 };
 
 static const struct pinconf_generic_params pmic_mpp_bindings[] = {
@@ -817,8 +820,29 @@ static int pmic_mpp_child_to_parent_hwirq(struct gpio_chip *chip,
 					   unsigned int *parent_hwirq,
 					   unsigned int *parent_type)
 {
-	*parent_hwirq = child_hwirq + 0xc0;
+	struct pmic_mpp_state *state = gpiochip_get_data(chip);
+
+	*parent_hwirq = child_hwirq + state->pid_base;
 	*parent_type = child_type;
+
+	return 0;
+}
+
+static int pmic_mpp_populate_parent_fwspec(struct gpio_chip *chip,
+					   union gpio_irq_fwspec *gfwspec,
+					   unsigned int parent_hwirq,
+					   unsigned int parent_type)
+{
+	struct pmic_mpp_state *state = gpiochip_get_data(chip);
+	struct irq_fwspec *fwspec = &gfwspec->fwspec;
+
+	fwspec->fwnode = chip->irq.parent_domain->fwnode;
+
+	fwspec->param_count = 4;
+	fwspec->param[0] = state->usid;
+	fwspec->param[1] = parent_hwirq;
+	/* param[2] must be left as 0 */
+	fwspec->param[3] = parent_type;
 
 	return 0;
 }
@@ -852,6 +876,7 @@ static const struct irq_chip pmic_mpp_irq_chip = {
 
 static int pmic_mpp_probe(struct platform_device *pdev)
 {
+	const struct spmi_device *parent_spmi_dev;
 	struct irq_domain *parent_domain;
 	struct device_node *parent_node;
 	struct device *dev = &pdev->dev;
@@ -881,6 +906,9 @@ static int pmic_mpp_probe(struct platform_device *pdev)
 
 	state->dev = &pdev->dev;
 	state->map = dev_get_regmap(dev->parent, NULL);
+	parent_spmi_dev = to_spmi_device(dev->parent);
+	state->usid = parent_spmi_dev->usid;
+	state->pid_base = reg >> 8;
 
 	pindesc = devm_kzalloc_objs(dev, *pindesc, npins);
 	if (!pindesc)
@@ -949,7 +977,7 @@ static int pmic_mpp_probe(struct platform_device *pdev)
 	girq->fwnode = dev_fwnode(state->dev);
 	girq->parent_domain = parent_domain;
 	girq->child_to_parent_hwirq = pmic_mpp_child_to_parent_hwirq;
-	girq->populate_parent_alloc_arg = gpiochip_populate_parent_fwspec_fourcell;
+	girq->populate_parent_alloc_arg = pmic_mpp_populate_parent_fwspec;
 	girq->child_offset_to_irq = pmic_mpp_child_offset_to_irq;
 	girq->child_irq_domain_ops.translate = pmic_mpp_domain_translate;
 
