@@ -1206,8 +1206,8 @@ static void copy_from_nullb(struct nullb *nullb, void *dest, loff_t pos,
 	}
 }
 
-blk_status_t null_handle_discard(struct nullb_device *dev,
-				 sector_t sector, sector_t nr_sectors)
+static blk_status_t null_discard_sectors(struct nullb_device *dev,
+					 sector_t sector, sector_t nr_sectors)
 {
 	struct nullb *nullb = dev->nullb;
 	size_t n = nr_sectors << SECTOR_SHIFT;
@@ -1223,6 +1223,36 @@ blk_status_t null_handle_discard(struct nullb_device *dev,
 		n -= temp;
 	}
 	spin_unlock_irq(&nullb->lock);
+
+	return BLK_STS_OK;
+}
+
+blk_status_t null_handle_discard(struct nullb_device *dev,
+				 sector_t sector, sector_t nr_sectors)
+{
+	sector_t end = sector + nr_sectors;
+	struct nullb_page *page;
+	unsigned long index;
+
+	if (null_cache_active(dev->nullb) || dev->blocksize != SECTOR_SIZE ||
+	    !nr_sectors || nr_sectors > SIZE_MAX >> SECTOR_SHIFT ||
+	    (end - 1) >> PAGE_SECTORS_SHIFT > ULONG_MAX)
+		return null_discard_sectors(dev, sector, nr_sectors);
+
+	spin_lock_irq(&dev->nullb->lock);
+	xa_for_each_range(&dev->data, index, page, sector >> PAGE_SECTORS_SHIFT,
+			  (end - 1) >> PAGE_SECTORS_SHIFT) {
+		sector_t start = (sector_t)index << PAGE_SECTORS_SHIFT;
+		unsigned int first = max(sector, start) - start;
+		unsigned int last = min_t(sector_t, end - start, PAGE_SECTORS);
+
+		bitmap_clear(page->bitmap, first, last - first);
+		if (null_page_empty(page)) {
+			xa_erase(&dev->data, index);
+			null_free_page(page);
+		}
+	}
+	spin_unlock_irq(&dev->nullb->lock);
 
 	return BLK_STS_OK;
 }
