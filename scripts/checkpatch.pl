@@ -1604,15 +1604,21 @@ sub line_stats {
 }
 
 my $sanitise_quote = '';
+my $sanitise_comment_depth = 0;
+my $sanitise_raw_close;
+my $sanitise_rust = 0;
 
 sub sanitise_line_reset {
 	my ($in_comment) = @_;
 
 	if ($in_comment) {
 		$sanitise_quote = '*/';
+		$sanitise_comment_depth = 1;
 	} else {
 		$sanitise_quote = '';
+		$sanitise_comment_depth = 0;
 	}
+	$sanitise_raw_close = undef;
 }
 sub sanitise_line {
 	my ($line) = @_;
@@ -1630,17 +1636,44 @@ sub sanitise_line {
 	for ($off = 1; $off < length($line); $off++) {
 		$c = substr($line, $off, 1);
 
+		# Inside a Rust raw string.
+		if (defined $sanitise_raw_close) {
+			my $clen = length($sanitise_raw_close);
+
+			if (substr($line, $off, $clen) eq $sanitise_raw_close) {
+				substr($res, $off, $clen,
+				       ('X' x ($clen - 1)) . '"');
+				$off += $clen - 1;
+				$sanitise_raw_close = undef;
+			} else {
+				substr($res, $off, 1, $c eq "\t" ? $c : 'X');
+			}
+			next;
+		}
+
 		# Comments we are whacking completely including the begin
 		# and end, all to $;.
 		if ($sanitise_quote eq '' && substr($line, $off, 2) eq '/*') {
 			$sanitise_quote = '*/';
+			$sanitise_comment_depth = 1;
 
 			substr($res, $off, 2, "$;$;");
 			$off++;
 			next;
 		}
+		if ($sanitise_quote eq '*/' && $sanitise_rust &&
+		    substr($line, $off, 2) eq '/*') {
+			$sanitise_comment_depth++;
+			substr($res, $off, 2, "$;$;");
+			$off++;
+			next;
+		}
 		if ($sanitise_quote eq '*/' && substr($line, $off, 2) eq '*/') {
-			$sanitise_quote = '';
+			$sanitise_comment_depth--;
+			if ($sanitise_comment_depth <= 0) {
+				$sanitise_comment_depth = 0;
+				$sanitise_quote = '';
+			}
 			substr($res, $off, 2, "$;$;");
 			$off++;
 			next;
@@ -1651,6 +1684,41 @@ sub sanitise_line {
 			substr($res, $off, 2, $sanitise_quote);
 			$off++;
 			next;
+		}
+
+		# Rust raw strings can contain quotes and span multiple lines.
+		if ($sanitise_rust && $sanitise_quote eq '' && $c eq '"') {
+			my $pos = $off - 1;
+			my $hashes = '';
+
+			while ($pos >= 0 && substr($line, $pos, 1) eq '#') {
+				$hashes .= '#';
+				$pos--;
+			}
+			if ($pos >= 0 && substr($line, $pos, 1) eq 'r') {
+				$pos--;
+				if ($pos >= 0 &&
+				    (substr($line, $pos, 1) eq 'b' ||
+				     substr($line, $pos, 1) eq 'c')) {
+					$pos--;
+				}
+				if ($pos < 0 ||
+				    substr($line, $pos, 1) !~ /\w/) {
+					$sanitise_raw_close = '"' . $hashes;
+					substr($res, $off, 1, $c);
+					next;
+				}
+			}
+		}
+
+		# Rust lifetimes are not char literals.
+		if ($sanitise_rust && $sanitise_quote eq '' && $c eq "'") {
+			my $char = substr($line, $off, 16);
+
+			if ($char !~ /\A'(?:\\u\{[0-9a-fA-F]+\}|\\x[0-9a-fA-F]{2}|\\.|[^'\\])'/) {
+				substr($res, $off, 1, $c);
+				next;
+			}
 		}
 
 		# A \ in a string means ignore the next character.
@@ -2768,6 +2836,7 @@ sub process {
 			if ($1 =~ m@Documentation/admin-guide/kernel-parameters.txt$@) {
 				$setup_docs = 1;
 			}
+			$sanitise_rust = ($1 =~ /\.rs$/);
 			#next;
 		}
 		if ($rawline =~ /^\@\@ -\d+(?:,\d+)? \+(\d+)(,(\d+))? \@\@/) {
@@ -3984,6 +4053,30 @@ sub process {
 		    $line =~ /^\+\s*(?:[A-Z]+_)?SYM_[A-Z]+_(?:START|END)(?:_[A-Z_]+)?\s*\(\s*\.L/) {
 			WARN("AVOID_L_PREFIX",
 			     "Avoid using '.L' prefixed local symbol names for denoting a range of code via 'SYM_*_START/END' annotations; see Documentation/core-api/asm-annotations.rst\n" . $herecurr);
+		}
+
+# check for panicking Rust methods
+		if ($realfile =~ /\.rs$/ &&
+		    !is_userspace($realfile) &&
+		    $realfile !~ m@^rust/(?:
+		                        macros |
+		                        pin-init/(?:internal|examples) |
+		                        proc-macro2 |
+		                        quote |
+		                        syn |
+		                        zerocopy-derive
+		                    )/@x &&
+		    $sline =~ /^\+\s*.*
+		                (?:
+		                    (?<!\.)\.\s*((?:unwrap|expect)(?:_err)?)\s*\(
+		                |
+		                    ::\s*((?:unwrap|expect)(?:_err)?)\b
+		                )/x) {
+			my $method = defined $1 ? $1 : $2;
+
+			WARN("AVOID_UNWRAP",
+			     "Avoid using '$method()' unless it is absolutely unavoidable; " .
+			     "a Rust panic crashes the kernel\n" . $herecurr);
 		}
 
 # check we are in a valid source file C or perl if not then ignore this hunk
