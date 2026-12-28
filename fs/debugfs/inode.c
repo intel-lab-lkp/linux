@@ -875,9 +875,9 @@ int __printf(2, 3) debugfs_change_name(struct dentry *dentry, const char *fmt, .
 	release_dentry_name_snapshot(&old_name);
 	end_renaming(&rd);
 out:
-	dput(rd.old_parent);
 	dput(target);
 out_free:
+	dput(rd.old_parent);
 	kfree_const(new_name);
 	return error;
 }
