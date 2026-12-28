@@ -241,8 +241,8 @@ static const struct pci_device_id erdma_pci_tbl[] = {
 static int erdma_probe_dev(struct pci_dev *pdev)
 {
 	struct erdma_dev *dev;
-	int bars, err;
 	u32 version;
+	int err;
 
 	err = pci_enable_device(pdev);
 	if (err) {
@@ -262,12 +262,9 @@ static int erdma_probe_dev(struct pci_dev *pdev)
 	pci_set_drvdata(pdev, dev);
 	dev->pdev = pdev;
 
-	bars = pci_select_bars(pdev, IORESOURCE_MEM);
-	err = pci_request_selected_regions(pdev, bars, DRV_MODULE_NAME);
-	if (bars != ERDMA_BAR_MASK || err) {
-		err = err ? err : -EINVAL;
+	err = pci_request_mem_regions(pdev, DRV_MODULE_NAME);
+	if (err)
 		goto err_ib_device_release;
-	}
 
 	dev->func_bar_addr = pci_resource_start(pdev, ERDMA_FUNC_BAR);
 	dev->func_bar_len = pci_resource_len(pdev, ERDMA_FUNC_BAR);
@@ -341,7 +338,7 @@ err_iounmap_func_bar:
 	devm_iounmap(&pdev->dev, dev->func_bar);
 
 err_release_bars:
-	pci_release_selected_regions(pdev, bars);
+	pci_release_mem_regions(pdev);
 
 err_ib_device_release:
 	ib_dealloc_device(&dev->ibdev);
@@ -365,7 +362,7 @@ static void erdma_remove_dev(struct pci_dev *pdev)
 	erdma_device_uninit(dev);
 
 	devm_iounmap(&pdev->dev, dev->func_bar);
-	pci_release_selected_regions(pdev, ERDMA_BAR_MASK);
+	pci_release_mem_regions(pdev);
 
 	ib_dealloc_device(&dev->ibdev);
 

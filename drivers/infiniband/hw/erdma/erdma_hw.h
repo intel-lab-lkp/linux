@@ -14,9 +14,6 @@
 /* PCIe device related definition. */
 #define ERDMA_PCI_WIDTH 64
 #define ERDMA_FUNC_BAR 0
-#define ERDMA_MISX_BAR 2
-
-#define ERDMA_BAR_MASK (BIT(ERDMA_FUNC_BAR) | BIT(ERDMA_MISX_BAR))
 
 /* MSI-X related. */
 #define ERDMA_NUM_MSIX_VEC 32U
