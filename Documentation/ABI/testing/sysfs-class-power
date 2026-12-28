@@ -376,6 +376,25 @@ Description:
 
 		Valid values: 0 - 100 (percent)
 
+What:		/sys/class/power_supply/<supply_name>/calibrate
+Date:		December 2026
+Contact:	platform-driver-x86@vger.kernel.org
+Description:
+		Start or cancel a firmware battery calibration cycle. Writing
+		1 starts calibration and 0 cancels it. Reading returns whether
+		calibration is active. This describes acer-wmi-battery; other
+		drivers (e.g. sc27xx_fuel_gauge) interpret this attribute
+		differently.
+
+		On acer-wmi-battery, starting calibration requires external
+		power and turns off the "Long Life" charge type, which is not
+		restored automatically. Selecting "Long Life" while calibration
+		is active fails with EBUSY.
+
+		Access: Read, Write
+
+		Valid values: 0, 1
+
 What:		/sys/class/power_supply/<supply_name>/charge_type
 Date:		July 2009
 Contact:	linux-pm@vger.kernel.org
