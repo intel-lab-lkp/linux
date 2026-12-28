@@ -2290,13 +2290,36 @@ err_try_to_restore:
 	return err;
 }
 
+/* Program the highest remaining APP priority, or remove the old mapping. */
+static int dsa_user_dcbnl_update_dscp_prio(struct net_device *dev,
+					   struct dcb_app *app, u8 old_prio)
+{
+	struct dsa_port *dp = dsa_user_to_port(dev);
+	struct dsa_switch *ds = dp->ds;
+	unsigned long mask = dcb_ieee_getapp_mask(dev, app);
+
+	if (mask) {
+		if (!ds->ops->port_add_dscp_prio)
+			return -EOPNOTSUPP;
+
+		return ds->ops->port_add_dscp_prio(ds, dp->index, app->protocol,
+						 __fls(mask));
+	}
+
+	if (!ds->ops->port_del_dscp_prio)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_del_dscp_prio(ds, dp->index, app->protocol,
+					 old_prio);
+}
+
 static int __maybe_unused
 dsa_user_dcbnl_add_dscp_prio(struct net_device *dev, struct dcb_app *app)
 {
 	struct dsa_port *dp = dsa_user_to_port(dev);
 	struct dsa_switch *ds = dp->ds;
 	unsigned long mask, new_prio;
-	int err, port = dp->index;
+	int err, restore_err, port = dp->index;
 	u8 dscp = app->protocol;
 
 	if (!ds->ops->port_add_dscp_prio)
@@ -2316,23 +2339,26 @@ dsa_user_dcbnl_add_dscp_prio(struct net_device *dev, struct dcb_app *app)
 	new_prio = __fls(mask);
 
 	err = ds->ops->port_add_dscp_prio(ds, port, dscp, new_prio);
-	if (err) {
-		dcb_ieee_delapp(dev, app);
-		return err;
-	}
+	if (err)
+		goto restore_app;
 
 	if (!ds->dscp_prio_mapping_is_global)
 		return 0;
 
 	err = dsa_user_dcbnl_ieee_global_dscp_setdel(dev, app, false);
-	if (err) {
-		if (ds->ops->port_del_dscp_prio)
-			ds->ops->port_del_dscp_prio(ds, port, dscp, new_prio);
-		dcb_ieee_delapp(dev, app);
-		return err;
-	}
+	if (!err)
+		return 0;
 
-	return 0;
+restore_app:
+	/* Restore the APP table before choosing the hardware priority. */
+	restore_err = dcb_ieee_delapp(dev, app);
+	if (!restore_err)
+		restore_err = dsa_user_dcbnl_update_dscp_prio(dev, app, new_prio);
+	if (restore_err)
+		netdev_err(dev, "Failed to restore DSCP priority mapping: %d\n",
+			   restore_err);
+
+	return err;
 }
 
 static int __maybe_unused dsa_user_dcbnl_ieee_setapp(struct net_device *dev,
@@ -2386,8 +2412,7 @@ dsa_user_dcbnl_del_dscp_prio(struct net_device *dev, struct dcb_app *app)
 {
 	struct dsa_port *dp = dsa_user_to_port(dev);
 	struct dsa_switch *ds = dp->ds;
-	int err, port = dp->index;
-	u8 dscp = app->protocol;
+	int err, restore_err;
 
 	if (!ds->ops->port_del_dscp_prio)
 		return -EOPNOTSUPP;
@@ -2396,25 +2421,28 @@ dsa_user_dcbnl_del_dscp_prio(struct net_device *dev, struct dcb_app *app)
 	if (err)
 		return err;
 
-	err = ds->ops->port_del_dscp_prio(ds, port, dscp, app->priority);
-	if (err) {
-		dcb_ieee_setapp(dev, app);
-		return err;
-	}
+	err = dsa_user_dcbnl_update_dscp_prio(dev, app, app->priority);
+	if (err)
+		goto restore_app;
 
 	if (!ds->dscp_prio_mapping_is_global)
 		return 0;
 
 	err = dsa_user_dcbnl_ieee_global_dscp_setdel(dev, app, true);
-	if (err) {
-		if (ds->ops->port_add_dscp_prio)
-			ds->ops->port_add_dscp_prio(ds, port, dscp,
-						    app->priority);
-		dcb_ieee_setapp(dev, app);
-		return err;
-	}
+	if (!err)
+		return 0;
 
-	return 0;
+restore_app:
+	/* The deleted entry need not have been the highest priority. */
+	restore_err = dcb_ieee_setapp(dev, app);
+	if (!restore_err)
+		restore_err = dsa_user_dcbnl_update_dscp_prio(dev, app,
+							      app->priority);
+	if (restore_err)
+		netdev_err(dev, "Failed to restore DSCP priority mapping: %d\n",
+			   restore_err);
+
+	return err;
 }
 
 static int __maybe_unused dsa_user_dcbnl_ieee_delapp(struct net_device *dev,
