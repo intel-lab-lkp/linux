@@ -2450,6 +2450,33 @@ static int pwm_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
 	return pwm_set_waveform_might_sleep(pwm, &wf, true);
 }
 
+static int pwmchip_register(struct pwm_chip *chip)
+{
+	int ret;
+
+	guard(mutex)(&pwm_lock);
+
+	/*
+	 * Only reserve the id here. Consumers must not find the chip as long
+	 * as its registration can fail.
+	 */
+	ret = idr_alloc(&pwm_chips, NULL, 0, 0, GFP_KERNEL);
+	if (ret < 0)
+		return ret;
+
+	chip->id = ret;
+
+	dev_set_name(&chip->dev, "pwmchip%u", chip->id);
+
+	if (IS_ENABLED(CONFIG_OF))
+		of_pwmchip_add(chip);
+
+	scoped_guard(pwmchip, chip)
+		chip->operational = true;
+
+	return 0;
+}
+
 static void pwmchip_unregister(struct pwm_chip *chip)
 {
 	unsigned int i;
@@ -2511,35 +2538,9 @@ int __pwmchip_add(struct pwm_chip *chip, struct module *owner)
 	else
 		mutex_init(&chip->nonatomic_lock);
 
-	guard(mutex)(&pwm_lock);
-
-	ret = idr_alloc(&pwm_chips, chip, 0, 0, GFP_KERNEL);
-	if (ret < 0)
-		return ret;
-
-	chip->id = ret;
-
-	dev_set_name(&chip->dev, "pwmchip%u", chip->id);
-
-	if (IS_ENABLED(CONFIG_OF))
-		of_pwmchip_add(chip);
-
-	scoped_guard(pwmchip, chip)
-		chip->operational = true;
-
-	if (chip->ops->write_waveform) {
-		if (chip->id < PWM_MINOR_COUNT)
-			chip->dev.devt = MKDEV(MAJOR(pwm_devt), chip->id);
-		else
-			dev_warn(&chip->dev, "chip id too high to create a chardev\n");
-	}
-
-	cdev_init(&chip->cdev, &pwm_cdev_fileops);
-	chip->cdev.owner = owner;
-
-	ret = cdev_device_add(&chip->cdev, &chip->dev);
+	ret = pwmchip_register(chip);
 	if (ret)
-		goto err_device_add;
+		return ret;
 
 	if (IS_ENABLED(CONFIG_PWM_PROVIDE_GPIO) && chip->ops->write_waveform) {
 		struct device *parent = pwmchip_parent(chip);
@@ -2556,25 +2557,44 @@ int __pwmchip_add(struct pwm_chip *chip, struct module *owner)
 			.can_sleep = true,
 		};
 
+		/*
+		 * This must be called without pwm_lock: gpiolib requests the
+		 * lines that the firmware hogs in here and frees them again if
+		 * it fails, and both take pwm_lock. It comes before the device
+		 * is added, so that user space cannot take a PWM that is to be
+		 * hogged.
+		 */
 		ret = gpiochip_add_data(&chip->gpio, chip);
 		if (ret)
 			goto err_gpiochip_add;
 	}
 
+	if (chip->ops->write_waveform) {
+		if (chip->id < PWM_MINOR_COUNT)
+			chip->dev.devt = MKDEV(MAJOR(pwm_devt), chip->id);
+		else
+			dev_warn(&chip->dev, "chip id too high to create a chardev\n");
+	}
+
+	cdev_init(&chip->cdev, &pwm_cdev_fileops);
+	chip->cdev.owner = owner;
+
+	ret = cdev_device_add(&chip->cdev, &chip->dev);
+	if (ret)
+		goto err_device_add;
+
+	scoped_guard(mutex, &pwm_lock)
+		idr_replace(&pwm_chips, chip, chip->id);
+
 	return 0;
 
-err_gpiochip_add:
-
-	cdev_device_del(&chip->cdev, &chip->dev);
 err_device_add:
 
-	scoped_guard(pwmchip, chip)
-		chip->operational = false;
+	if (IS_ENABLED(CONFIG_PWM_PROVIDE_GPIO) && chip->ops->write_waveform)
+		gpiochip_remove(&chip->gpio);
+err_gpiochip_add:
 
-	if (IS_ENABLED(CONFIG_OF))
-		of_pwmchip_remove(chip);
-
-	idr_remove(&pwm_chips, chip->id);
+	pwmchip_unregister(chip);
 
 	return ret;
 }
