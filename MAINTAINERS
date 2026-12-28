@@ -21930,7 +21930,6 @@ T:	git git://git.kernel.org/pub/scm/linux/kernel/git/pci/pci.git
 F:	rust/helpers/pci.c
 F:	rust/kernel/pci.rs
 F:	rust/kernel/pci/
-F:	samples/rust/rust_driver_pci.rs
 F:	samples/rust/rust_driver_sriov/
 
 PCIE BANDWIDTH CONTROLLER
