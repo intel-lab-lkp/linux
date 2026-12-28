@@ -5602,6 +5602,7 @@ static int send_extent_data(struct send_ctx *sctx, struct btrfs_path *path,
 			    const u64 offset, const u64 len)
 {
 	const u64 end = offset + len;
+	const u32 min_folio_size = btrfs_min_folio_size(sctx->send_root->fs_info);
 	struct extent_buffer *leaf = path->nodes[0];
 	struct btrfs_file_extent_item *ei;
 	u64 read_size = max_send_read_size(sctx);
@@ -5667,7 +5668,7 @@ static int send_extent_data(struct send_ctx *sctx, struct btrfs_path *path,
 		 * extent as well.
 		 */
 		sctx->clean_page_cache = (sctx->cur_inode->i_mapping->nrpages == 0);
-		sctx->page_cache_clear_start = round_down(offset, PAGE_SIZE);
+		sctx->page_cache_clear_start = round_down(offset, min_folio_size);
 	}
 
 	while (sent < len) {
@@ -5680,13 +5681,10 @@ static int send_extent_data(struct send_ctx *sctx, struct btrfs_path *path,
 		sent += size;
 	}
 
-	if (sctx->clean_page_cache && PAGE_ALIGNED(end)) {
+	if (sctx->clean_page_cache && IS_ALIGNED(end, min_folio_size)) {
 		/*
-		 * Always operate only on ranges that are a multiple of the page
-		 * size. This is not only to prevent zeroing parts of a page in
-		 * the case of subpage sector size, but also to guarantee we evict
-		 * pages, as passing a range that is smaller than page size does
-		 * not evict the respective page (only zeroes part of its content).
+		 * Use invalidate_mapping_pages() to avoid modifying the content
+		 * of the page cache.
 		 *
 		 * Always start from the end offset of the last range cleared.
 		 * This is because the readahead code may (and very often does)
@@ -5699,14 +5697,14 @@ static int send_extent_data(struct send_ctx *sctx, struct btrfs_path *path,
 		 * may also trigger reads for pages of extent B. If we are doing
 		 * an incremental send and extent B has not changed between the
 		 * parent and send snapshots, some or all of its pages may end
-		 * up being read and placed in the page cache. So when truncating
-		 * the page cache we always start from the end offset of the
-		 * previously processed extent up to the end of the current
-		 * extent.
+		 * up being read and placed in the page cache. So when
+		 * invalidating the page cache we always start from the end
+		 * offset of the previously processed extent up to the end of
+		 * the current extent.
 		 */
-		truncate_inode_pages_range(&sctx->cur_inode->i_data,
-					   sctx->page_cache_clear_start,
-					   end - 1);
+		invalidate_mapping_pages(sctx->cur_inode->i_mapping,
+					 sctx->page_cache_clear_start >> PAGE_SHIFT,
+					 (end - 1) >> PAGE_SHIFT);
 		sctx->page_cache_clear_start = end;
 	}
 
@@ -6792,10 +6790,14 @@ static void close_current_inode(struct send_ctx *sctx)
 	 * because they haven't changed but we may have read some of their pages
 	 * through readahead, see the comments at send_extent_data().
 	 */
-	if (sctx->clean_page_cache && sctx->page_cache_clear_start < i_size)
-		truncate_inode_pages_range(&sctx->cur_inode->i_data,
-					   sctx->page_cache_clear_start,
-					   round_up(i_size, PAGE_SIZE) - 1);
+	if (sctx->clean_page_cache && sctx->page_cache_clear_start < i_size) {
+		const u32 min_folio_size =
+			btrfs_min_folio_size(inode_to_fs_info(sctx->cur_inode));
+
+		invalidate_mapping_pages(sctx->cur_inode->i_mapping,
+			sctx->page_cache_clear_start >> PAGE_SHIFT,
+			(round_up(i_size, min_folio_size) - 1) >> PAGE_SHIFT);
+	}
 
 	iput(sctx->cur_inode);
 	sctx->cur_inode = NULL;
