@@ -386,6 +386,8 @@ static void mt7925u_disconnect(struct usb_interface *usb_intf)
 		mt792xu_reset_work_cleanup(dev);
 		cancel_work_sync(&dev->nan_deferred_work);
 		cancel_work_sync(&dev->clear_airtime_work);
+		cancel_work_sync(&dev->ba_offload_work);
+		skb_queue_purge(&dev->ba_offload_events);
 	}
 
 	mt792xu_disconnect(usb_intf);
