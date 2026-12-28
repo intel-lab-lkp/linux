@@ -31,11 +31,13 @@
 #include "analogix-i2c-dptx.h"
 #include "analogix-i2c-txcommon.h"
 
-#define POLL_DELAY		50000 /* us */
-#define POLL_TIMEOUT		5000000 /* us */
+#define POLL_DELAY		1000 /* us */
+#define POLL_TIMEOUT		500000 /* us */
 
 #define PLL_POLL_DELAY		500 /* us */
 #define PLL_POLL_TIMEOUT	20000 /* us */
+
+#define MAX_START_TRIES		3
 
 #define I2C_IDX_DPTX		0
 #define I2C_IDX_TXCOM		1
@@ -147,7 +149,8 @@ static int anx6345_reset_pll_and_fifo(struct anx6345 *anx6345)
 
 static int anx6345_dp_link_training(struct anx6345 *anx6345)
 {
-	unsigned int value;
+	u8 link_status[DP_LINK_STATUS_SIZE];
+	unsigned int value, lane_count;
 	u8 dp_bw, dpcd[2];
 	int err;
 
@@ -268,10 +271,42 @@ static int anx6345_dp_link_training(struct anx6345 *anx6345)
 	if (err)
 		return err;
 
-	return regmap_read_poll_timeout(anx6345->map[I2C_IDX_DPTX],
-				       SP_DP_LT_CTRL_REG,
-				       value, !(value & SP_DP_LT_INPROGRESS),
+	/*
+	 * SP_LT_EN is cleared by the chip once training is finished, while
+	 * SP_DP_LT_INPROGRESS may be not set yet, so wait for both of them.
+	 */
+	err = regmap_read_poll_timeout(anx6345->map[I2C_IDX_DPTX],
+				       SP_DP_LT_CTRL_REG, value,
+				       !(value & (SP_DP_LT_INPROGRESS | SP_LT_EN)),
 				       POLL_DELAY, POLL_TIMEOUT);
+	if (err)
+		return err;
+
+	/*
+	 * The chip may report no error even if channel equalization failed, so
+	 * check the link status on the sink as well.
+	 */
+	err = drm_dp_dpcd_read_link_status(&anx6345->aux, link_status);
+	if (err < 0)
+		return err;
+
+	/* The chip may have reduced the lane count during training */
+	err = regmap_read(anx6345->map[I2C_IDX_DPTX], SP_DP_LANE_COUNT_SET_REG,
+			  &lane_count);
+	if (err)
+		return err;
+
+	lane_count &= DP_LANE_COUNT_MASK;
+
+	if ((value & SP_LT_ERROR_TYPE_MASK) || !lane_count ||
+	    !drm_dp_channel_eq_ok(link_status, lane_count)) {
+		dev_warn(&anx6345->client->dev,
+			 "Link is not trained: LT_CTRL %#04x, link status %*ph\n",
+			 value, DP_LINK_STATUS_SIZE, link_status);
+		return -EIO;
+	}
+
+	return 0;
 }
 
 static int anx6345_tx_initialization(struct anx6345 *anx6345)
@@ -404,7 +439,7 @@ static void anx6345_poweroff(struct anx6345 *anx6345)
 	anx6345->powered = false;
 }
 
-static int anx6345_start(struct anx6345 *anx6345)
+static int anx6345_start_once(struct anx6345 *anx6345)
 {
 	int err;
 
@@ -437,6 +472,27 @@ static int anx6345_start(struct anx6345 *anx6345)
 	usleep_range(10000, 15000);
 
 	return 0;
+}
+
+static int anx6345_start(struct anx6345 *anx6345)
+{
+	int err, try;
+
+	/*
+	 * Link training fails occasionally. anx6345_start_once() powers off the
+	 * bridge and the panel on failure, so every retry is a full power cycle.
+	 */
+	for (try = 1; try <= MAX_START_TRIES; try++) {
+		err = anx6345_start_once(anx6345);
+		if (!err)
+			break;
+
+		dev_warn(&anx6345->client->dev,
+			 "Failed to start, attempt %d of %d: %d\n",
+			 try, MAX_START_TRIES, err);
+	}
+
+	return err;
 }
 
 static int anx6345_config_dp_output(struct anx6345 *anx6345)
