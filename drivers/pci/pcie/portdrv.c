@@ -327,6 +327,8 @@ static int pcie_port_device_register(struct pci_dev *dev)
 {
 	int irqs[PCIE_PORT_DEVICE_MAXSERVICES];
 	int status, capabilities, i;
+	u16 cmd;
+	bool bme_set;
 
 	/* Enable PCI Express port device */
 	status = pci_enable_device(dev);
@@ -338,7 +340,10 @@ static int pcie_port_device_register(struct pci_dev *dev)
 	if (!capabilities)
 		return 0;
 
+	pci_read_config_word(dev, PCI_COMMAND, &cmd);
+	bme_set = cmd & PCI_COMMAND_MASTER;
 	pci_set_master(dev);
+
 	/*
 	 * Initialize service irqs. Don't use service devices that
 	 * require interrupts if there is no way to generate them.
@@ -364,12 +369,14 @@ static int pcie_port_device_register(struct pci_dev *dev)
 
 out:
 	/*
-	 * With no child services, we shouldn't need bus mastering or any IRQ
-	 * vectors we allocated.
+	 * With no child services, we shouldn't need any IRQ vectors we
+	 * allocated. Clear bus mastering only if it wasn't already enabled
+	 * before probe.
 	 */
 	if (!capabilities) {
 		pci_free_irq_vectors(dev);
-		pci_clear_master(dev);
+		if (!bme_set)
+			pci_clear_master(dev);
 	}
 
 	return 0;
