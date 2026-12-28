@@ -380,6 +380,9 @@ err:
 
 int udl_drop_usb(struct udl_device *udl)
 {
+	/* No more damage flushes once the URB list is gone */
+	drm_plane_damage_worker_cleanup(&udl->damage_worker);
+
 	udl_free_urb_list(udl);
 
 	return 0;
