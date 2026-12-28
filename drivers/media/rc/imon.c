@@ -1083,14 +1083,19 @@ static void usb_tx_callback(struct urb *urb)
 static void imon_touch_display_timeout(struct timer_list *t)
 {
 	struct imon_context *ictx = timer_container_of(ictx, t, ttimer);
+	struct input_dev *touch;
 
 	if (ictx->display_type != IMON_DISPLAY_TYPE_VGA)
 		return;
 
-	input_report_abs(ictx->touch, ABS_X, ictx->touch_x);
-	input_report_abs(ictx->touch, ABS_Y, ictx->touch_y);
-	input_report_key(ictx->touch, BTN_TOUCH, 0x00);
-	input_sync(ictx->touch);
+	touch = ictx->touch;
+	if (!touch)
+		return;
+
+	input_report_abs(touch, ABS_X, ictx->touch_x);
+	input_report_abs(touch, ABS_Y, ictx->touch_y);
+	input_report_key(touch, BTN_TOUCH, 0x00);
+	input_sync(touch);
 }
 
 /*
@@ -2358,8 +2363,12 @@ static struct imon_context *imon_init_intf1(struct usb_interface *intf,
 	return ictx;
 
 urb_submit_failed:
-	if (ictx->touch)
-		input_unregister_device(ictx->touch);
+	if (ictx->touch) {
+		struct input_dev *touch = ictx->touch;
+
+		ictx->touch = NULL;
+		input_unregister_device(touch);
+	}
 touch_setup_failed:
 find_endpoint_failed:
 	if (ictx->display_type == IMON_DISPLAY_TYPE_VGA)
