@@ -132,6 +132,38 @@
 		.id = did,						\
 	}
 
+#define Q6AFE_PCM_RX_DAI(pre, did, dname) {				\
+		.playback = {						\
+			.stream_name = pre" PCM Playback",	\
+			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |\
+				SNDRV_PCM_RATE_24000 | SNDRV_PCM_RATE_32000 |\
+				SNDRV_PCM_RATE_48000,			\
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,		\
+			.channels_min = 1,				\
+			.channels_max = 4,				\
+			.rate_min = 8000,				\
+			.rate_max = 48000,				\
+		},							\
+		.name = dname,						\
+		.id = did,						\
+	}
+
+#define Q6AFE_PCM_TX_DAI(pre, did, dname) {				\
+		.capture = {						\
+			.stream_name = pre" PCM Capture",	\
+			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |\
+				SNDRV_PCM_RATE_24000 | SNDRV_PCM_RATE_32000 |\
+				SNDRV_PCM_RATE_48000,			\
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,		\
+			.channels_min = 1,				\
+			.channels_max = 4,				\
+			.rate_min = 8000,				\
+			.rate_max = 48000,				\
+		},							\
+		.name = dname,						\
+		.id = did,						\
+	}
+
 static struct snd_soc_dai_driver q6dsp_audio_fe_dais[] = {
 	{
 		.playback = {
@@ -623,6 +655,18 @@ static struct snd_soc_dai_driver q6dsp_audio_fe_dais[] = {
 	Q6AFE_TDM_CAP_DAI("AIF TX10", 10, AIF_TDM_TX_10),
 	Q6AFE_TDM_CAP_DAI("AIF TX11", 11, AIF_TDM_TX_11),
 	Q6AFE_TDM_CAP_DAI("AIF TX12", 12, AIF_TDM_TX_12),
+	Q6AFE_PCM_RX_DAI("Primary", PRIMARY_PCM_RX, "PRI_PCM_RX"),
+	Q6AFE_PCM_RX_DAI("Secondary", SECONDARY_PCM_RX, "SEC_PCM_RX"),
+	Q6AFE_PCM_RX_DAI("Tertiary", TERTIARY_PCM_RX, "TERT_PCM_RX"),
+	Q6AFE_PCM_RX_DAI("Quaternary", QUATERNARY_PCM_RX, "QUAT_PCM_RX"),
+	Q6AFE_PCM_RX_DAI("Quinary", QUINARY_PCM_RX, "QUIN_PCM_RX"),
+	Q6AFE_PCM_RX_DAI("Senary", SENARY_PCM_RX, "SEN_PCM_RX"),
+	Q6AFE_PCM_TX_DAI("Primary", PRIMARY_PCM_TX, "PRI_PCM_TX"),
+	Q6AFE_PCM_TX_DAI("Secondary", SECONDARY_PCM_TX, "SEC_PCM_TX"),
+	Q6AFE_PCM_TX_DAI("Tertiary", TERTIARY_PCM_TX, "TERT_PCM_TX"),
+	Q6AFE_PCM_TX_DAI("Quaternary", QUATERNARY_PCM_TX, "QUAT_PCM_TX"),
+	Q6AFE_PCM_TX_DAI("Quinary", QUINARY_PCM_TX, "QUIN_PCM_TX"),
+	Q6AFE_PCM_TX_DAI("Senary", SENARY_PCM_TX, "SEN_PCM_TX"),
 	Q6AFE_TDM_PB_DAI("Primary", 0, PRIMARY_TDM_RX_0),
 	Q6AFE_TDM_PB_DAI("Primary", 1, PRIMARY_TDM_RX_1),
 	Q6AFE_TDM_PB_DAI("Primary", 2, PRIMARY_TDM_RX_2),
@@ -780,6 +824,9 @@ struct snd_soc_dai_driver *q6dsp_audio_ports_set_config(struct device *dev,
 		case LPI_MI2S_RX_5 ... LPI_MI2S_TX_6:
 		case AIF_MI2S_RX_0 ... AIF_MI2S_TX_12:
 			q6dsp_audio_fe_dais[i].ops = cfg->q6i2s_ops;
+			break;
+		case PRIMARY_PCM_RX ... SENARY_PCM_TX:
+			q6dsp_audio_fe_dais[i].ops = cfg->q6pcm_ops;
 			break;
 		case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
 		case AIF_TDM_RX_0 ... AIF_TDM_TX_12:
