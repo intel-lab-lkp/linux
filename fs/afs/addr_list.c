@@ -283,7 +283,7 @@ struct afs_vlserver_list *afs_dns_query(struct afs_cell *cell, time64_t *_expiry
 int afs_merge_fs_addr4(struct afs_net *net, struct afs_addr_list *alist,
 		       __be32 xdr, u16 port)
 {
-	struct sockaddr_rxrpc srx;
+	struct sockaddr_rxrpc srx = {};
 	struct rxrpc_peer *peer;
 	int i;
 
@@ -327,7 +327,7 @@ int afs_merge_fs_addr4(struct afs_net *net, struct afs_addr_list *alist,
 int afs_merge_fs_addr6(struct afs_net *net, struct afs_addr_list *alist,
 		       __be32 *xdr, u16 port)
 {
-	struct sockaddr_rxrpc srx;
+	struct sockaddr_rxrpc srx = {};
 	struct rxrpc_peer *peer;
 	int i;
 
