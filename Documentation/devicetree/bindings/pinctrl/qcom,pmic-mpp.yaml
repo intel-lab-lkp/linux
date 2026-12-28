@@ -112,6 +112,9 @@ $defs:
       bias-disable: true
       bias-pull-up: true
       bias-high-impedance: true
+      drive-strength:
+        description: Current limit in mA of the "sink" function
+        enum: [5, 10, 15, 20, 25, 30, 35, 40]
       input-enable: true
       output-high: true
       output-low: true
