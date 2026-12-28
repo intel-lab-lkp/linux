@@ -3,6 +3,7 @@
 #include <linux/array_size.h>
 #include <linux/bitfield.h>
 #include <linux/completion.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/rpmsg.h>
@@ -117,12 +118,29 @@ out_exit:
  * qda_rpmsg_wait_for_rsp() - Wait for the DSP to answer an invocation
  * @ctx: FastRPC invocation context
  *
- * Return: 0 once the response arrived, or -ERESTARTSYS if a signal
- * interrupted the wait
+ * An ordinary invocation is interruptible, so a stuck DSP cannot make a
+ * process unkillable. A teardown request tells the DSP to stop using memory
+ * that is released as soon as this returns, so it waits uninterruptibly,
+ * bounded by a timeout rather than by a signal: it issues from the close of
+ * the file, where a killed client already has a fatal signal pending.
+ *
+ * Return: 0 once the response arrived, -ERESTARTSYS if a signal interrupted
+ * an interruptible wait, or -ETIMEDOUT if a teardown request went unanswered
  */
 int qda_rpmsg_wait_for_rsp(struct qda_fastrpc_invoke_ctx *ctx)
 {
-	return wait_for_completion_interruptible(&ctx->work);
+	if (!ctx->is_teardown)
+		return wait_for_completion_interruptible(&ctx->work);
+
+	if (!wait_for_completion_timeout(&ctx->work,
+					 msecs_to_jiffies(QDA_FASTRPC_TEARDOWN_TIMEOUT_MS))) {
+		drm_err_ratelimited(&ctx->qdev->drm_dev,
+				    "Timed out waiting for the DSP to drop session %d state\n",
+				    ctx->session->remote_session_id);
+		return -ETIMEDOUT;
+	}
+
+	return 0;
 }
 
 static int qda_rpmsg_cb(struct rpmsg_device *rpdev, void *data, int len,
