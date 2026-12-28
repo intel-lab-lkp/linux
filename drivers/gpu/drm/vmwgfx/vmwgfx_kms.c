@@ -902,14 +902,18 @@ static int vmw_kms_check_implicit(struct drm_device *dev,
 		if (IS_ERR(crtc_state))
 			return PTR_ERR(crtc_state);
 
-		if (!crtc_state || !crtc_state->enable)
-			continue;
-
 		/*
-		 * Can't move primary planes across crtcs, so this is OK.
-		 * It also means we don't need to take the plane mutex.
+		 * Check the new plane state if the commit changes the plane.
+		 * Otherwise use the current one, without taking the plane
+		 * mutex: every commit takes the locks of all the implicit crtcs
+		 * here, and a primary plane can only be on its own crtc.
+		 *
+		 * Don't skip disabled crtcs. A primary plane can keep its
+		 * framebuffer on one, and its unit is then still active.
 		 */
-		plane_state = du->primary.state;
+		plane_state = drm_atomic_get_new_plane_state(state, &du->primary);
+		if (!plane_state)
+			plane_state = du->primary.state;
 		if (plane_state->crtc != crtc)
 			continue;
 
