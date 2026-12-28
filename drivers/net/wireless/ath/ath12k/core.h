@@ -538,6 +538,9 @@ struct ath12k_link_sta {
 };
 
 struct ath12k_sta {
+	/* mac80211 does not repeat it after a restart, must be first */
+	bool enable_4addr;
+
 	struct ath12k_vif *ahvif;
 	enum hal_pn_type pn_type;
 	struct ath12k_link_sta deflink;
@@ -550,8 +553,6 @@ struct ath12k_sta {
 	u16 free_logical_link_idx_map;
 
 	enum ieee80211_sta_state state;
-
-	bool enable_4addr;
 
 	bool is_authorized;
 };
