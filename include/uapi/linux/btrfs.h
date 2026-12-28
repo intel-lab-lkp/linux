@@ -272,6 +272,8 @@ struct btrfs_ioctl_dev_info_args {
 #define BTRFS_FS_INFO_FLAG_GENERATION			(1 << 1)
 /* Request information about filesystem metadata UUID */
 #define BTRFS_FS_INFO_FLAG_METADATA_UUID		(1 << 2)
+/* Request information about filesystem csum unit size */
+#define BTRFS_FS_INFO_FLAG_CSUM_UNIT			(1 << 3)
 
 struct btrfs_ioctl_fs_info_args {
 	__u64 max_id;				/* out */
@@ -286,7 +288,8 @@ struct btrfs_ioctl_fs_info_args {
 	__u64 flags;				/* in/out */
 	__u64 generation;			/* out */
 	__u8 metadata_uuid[BTRFS_FSID_SIZE];	/* out */
-	__u8 reserved[944];			/* pad to 1k */
+	__u32 csum_unit;			/* out */
+	__u8 reserved[940];			/* pad to 1k */
 };
 
 /*
@@ -337,6 +340,13 @@ struct btrfs_ioctl_fs_info_args {
 #define BTRFS_FEATURE_INCOMPAT_RAID_STRIPE_TREE	(1ULL << 14)
 #define BTRFS_FEATURE_INCOMPAT_SIMPLE_QUOTA	(1ULL << 16)
 #define BTRFS_FEATURE_INCOMPAT_REMAP_TREE	(1ULL << 17)
+
+/*
+ * Data checksums are computed at a smaller granularity (csum_unit) than
+ * sectorsize.  The csum_unit size is stored in the super block and must be a
+ * power of 2 in [BTRFS_MIN_BLOCKSIZE, sectorsize).
+ */
+#define BTRFS_FEATURE_INCOMPAT_CSUM_UNIT	(1ULL << 18)
 
 struct btrfs_ioctl_feature_flags {
 	__u64 compat_flags;
@@ -1129,6 +1139,9 @@ struct btrfs_ioctl_get_csums_entry {
 	__u32 reserved;
 };
 
+/* Input flags for struct btrfs_ioctl_get_csums_args::flags. */
+#define BTRFS_GET_CSUMS_FLAG_CSUM_UNIT			(1ULL << 0)
+
 struct btrfs_ioctl_get_csums_args {
 	/* In/out: file offset in bytes. */
 	__u64 offset;
@@ -1136,7 +1149,7 @@ struct btrfs_ioctl_get_csums_args {
 	__u64 length;
 	/* In/out: buffer capacity / bytes written. */
 	__u64 buf_size;
-	/* In: flags, must be 0 for now. */
+	/* In: flags, see BTRFS_GET_CSUMS_FLAG_*. */
 	__u64 flags;
 	/* Out: entries of type btrfs_ioctl_get_csums_entry + csum data */
 	__u8 buf[];

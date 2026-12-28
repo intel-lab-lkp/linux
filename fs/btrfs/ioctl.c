@@ -2818,6 +2818,11 @@ static long btrfs_ioctl_fs_info(const struct btrfs_fs_info *fs_info,
 		fi_args->flags |= BTRFS_FS_INFO_FLAG_METADATA_UUID;
 	}
 
+	if (flags_in & BTRFS_FS_INFO_FLAG_CSUM_UNIT) {
+		fi_args->csum_unit = fs_info->csum_unit;
+		fi_args->flags |= BTRFS_FS_INFO_FLAG_CSUM_UNIT;
+	}
+
 	if (copy_to_user(arg, fi_args, sizeof(*fi_args)))
 		return -EFAULT;
 
@@ -5371,8 +5376,11 @@ static int btrfs_ioctl_get_csums(struct file *file, void __user *argp)
 		return -EINVAL;
 	if (args.offset + args.length < args.offset)
 		return -EOVERFLOW;
-	if (args.flags != 0)
+	if (args.flags & ~BTRFS_GET_CSUMS_FLAG_CSUM_UNIT)
 		return -EINVAL;
+	if (btrfs_fs_incompat(fs_info, CSUM_UNIT) &&
+	    !(args.flags & BTRFS_GET_CSUMS_FLAG_CSUM_UNIT))
+		return -EOPNOTSUPP;
 	if (args.buf_size < sizeof(struct btrfs_ioctl_get_csums_entry))
 		return -EINVAL;
 

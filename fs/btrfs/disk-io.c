@@ -2537,6 +2537,19 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 		return -EINVAL;
 	}
 
+	if (btrfs_super_incompat_flags(sb) & BTRFS_FEATURE_INCOMPAT_CSUM_UNIT) {
+		const u32 csum_unit = btrfs_super_csum_unit(sb);
+
+		if (unlikely(!is_power_of_2(csum_unit) ||
+			     csum_unit < BTRFS_MIN_BLOCKSIZE ||
+			     csum_unit >= sectorsize)) {
+			btrfs_err(fs_info,
+				  "invalid csum_unit %u for sectorsize %u",
+				  csum_unit, sectorsize);
+			return -EINVAL;
+		}
+	}
+
 	/* Root alignment check */
 	if (unlikely(!IS_ALIGNED(btrfs_super_root(sb), sectorsize))) {
 		btrfs_err(fs_info, "tree_root block unaligned: %llu",
@@ -3536,8 +3549,11 @@ int __cold open_ctree(struct super_block *sb, struct btrfs_fs_devices *fs_device
 	fs_info->nodesize_bits = ilog2(nodesize);
 	fs_info->sectorsize = sectorsize;
 	fs_info->sectorsize_bits = ilog2(sectorsize);
-	fs_info->csum_unit = sectorsize;
-	fs_info->csum_unit_bits = ilog2(sectorsize);
+	if (btrfs_fs_incompat(fs_info, CSUM_UNIT))
+		fs_info->csum_unit = btrfs_super_csum_unit(disk_super);
+	else
+		fs_info->csum_unit = sectorsize;
+	fs_info->csum_unit_bits = ilog2(fs_info->csum_unit);
 	fs_info->block_min_order = ilog2(round_up(sectorsize, PAGE_SIZE) >> PAGE_SHIFT);
 	/*
 	 * For HIGHMEM, a large folio cannot be mapped in one go, breaking a lot
