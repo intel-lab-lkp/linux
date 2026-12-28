@@ -17,9 +17,7 @@
 
 #define SMEM_FLASH_PART_MAGIC1		0x55ee73aa
 #define SMEM_FLASH_PART_MAGIC2		0xe35ebddb
-#define SMEM_FLASH_PTABLE_V3		3
 #define SMEM_FLASH_PTABLE_V4		4
-#define SMEM_FLASH_PTABLE_MAX_PARTS_V3	16
 #define SMEM_FLASH_PTABLE_MAX_PARTS_V4	48
 #define SMEM_FLASH_PTABLE_HDR_LEN	(4 * sizeof(u32))
 #define SMEM_FLASH_PTABLE_NAME_SIZE	16
@@ -58,7 +56,7 @@ static int parse_qcomsmem_part(struct mtd_info *mtd,
 			       const struct mtd_partition **pparts,
 			       struct mtd_part_parser_data *data)
 {
-	size_t len = SMEM_FLASH_PTABLE_HDR_LEN;
+	size_t len;
 	int ret, i, j, tmpparts, numparts = 0;
 	struct smem_flash_pentry *pentry;
 	struct smem_flash_ptable *ptable;
@@ -80,6 +78,11 @@ static int parse_qcomsmem_part(struct mtd_info *mtd,
 		return PTR_ERR(ptable);
 	}
 
+	if (len < SMEM_FLASH_PTABLE_HDR_LEN) {
+		pr_err("Partition table header is truncated\n");
+		return -EINVAL;
+	}
+
 	/* Verify ptable magic */
 	if (le32_to_cpu(ptable->magic1) != SMEM_FLASH_PART_MAGIC1 ||
 	    le32_to_cpu(ptable->magic2) != SMEM_FLASH_PART_MAGIC2) {
@@ -94,27 +97,16 @@ static int parse_qcomsmem_part(struct mtd_info *mtd,
 		return -EINVAL;
 	}
 
-	/* Find out length of partition data based on table version */
-	if (le32_to_cpu(ptable->version) <= SMEM_FLASH_PTABLE_V3) {
-		len = SMEM_FLASH_PTABLE_HDR_LEN + SMEM_FLASH_PTABLE_MAX_PARTS_V3 *
-			sizeof(struct smem_flash_pentry);
-	} else if (le32_to_cpu(ptable->version) == SMEM_FLASH_PTABLE_V4) {
-		len = SMEM_FLASH_PTABLE_HDR_LEN + SMEM_FLASH_PTABLE_MAX_PARTS_V4 *
-			sizeof(struct smem_flash_pentry);
-	} else {
+	if (le32_to_cpu(ptable->version) > SMEM_FLASH_PTABLE_V4) {
 		pr_err("Unknown ptable version (%d)", le32_to_cpu(ptable->version));
 		return -EINVAL;
 	}
 
-	/*
-	 * Now that the partition table header has been parsed, verified
-	 * and the length of the partition table calculated, read the
-	 * complete partition table
-	 */
-	ptable = qcom_smem_get(SMEM_APPS, SMEM_AARM_PARTITION_TABLE, &len);
-	if (IS_ERR(ptable)) {
-		pr_err("Error reading partition table\n");
-		return PTR_ERR(ptable);
+	/* The boot loader sizes the item: make sure that it holds all entries */
+	if (len < SMEM_FLASH_PTABLE_HDR_LEN +
+		  tmpparts * sizeof(struct smem_flash_pentry)) {
+		pr_err("Partition table is truncated\n");
+		return -EINVAL;
 	}
 
 	for (i = 0; i < tmpparts; i++) {
