@@ -315,6 +315,7 @@ enum {
 	CXT_FIXUP_ACER_SWIFT_HP,
 	CXT_FIXUP_HUAWEI_MATEBOOK_HP,
 	CXT_FIXUP_MATEBOOK14_SN6140,
+	CXT_FIXUP_MATEBOOK16S_SN6140,
 };
 
 /* for hda_fixup_thinkpad_acpi() */
@@ -888,6 +889,52 @@ static void cxt_fixup_matebook14_sn6140(struct hda_codec *codec,
 	cxt_mb14_route_unmute(codec);
 }
 
+/* Huawei MateBook 16s (SN6140): pin 0x17 ignores its own connection select
+ * and follows pin 0x16, so both outputs share one DAC at a time.  The
+ * headphone tap is enabled only while GPIO1 is low.
+ */
+static void cxt_mb16s_select_output(struct hda_codec *codec)
+{
+	struct conexant_spec *spec = codec->spec;
+	bool hp = spec->gen.hp_jack_present;
+
+	snd_hda_codec_write(codec, 0x16, 0, AC_VERB_SET_EAPD_BTLENABLE, 0x02);
+	snd_hda_codec_write(codec, 0x17, 0, AC_VERB_SET_EAPD_BTLENABLE,
+			    hp ? 0x00 : 0x02);
+	snd_hda_codec_write_cache(codec, 0x16, 0, AC_VERB_SET_CONNECT_SEL,
+				  hp ? 0x00 : 0x01);
+	snd_hda_codec_set_gpio(codec, 0x02, 0x02, hp ? 0x00 : 0x02, 0);
+}
+
+static void cxt_mb16s_automute(struct hda_codec *codec)
+{
+	snd_hda_gen_update_outputs(codec);
+	cxt_mb16s_select_output(codec);
+}
+
+static void cxt_mb16s_hp_automute(struct hda_codec *codec,
+				  struct hda_jack_callback *jack)
+{
+	snd_hda_gen_hp_automute(codec, jack);
+	cxt_mb16s_select_output(codec);
+}
+
+static void cxt_fixup_matebook16s_sn6140(struct hda_codec *codec,
+					 const struct hda_fixup *fix, int action)
+{
+	struct conexant_spec *spec = codec->spec;
+
+	switch (action) {
+	case HDA_FIXUP_ACT_PRE_PROBE:
+		snd_hda_codec_set_pincfg(codec, 0x16, 0x03211020);
+		snd_hda_codec_set_pincfg(codec, 0x17, 0x90170110);
+		spec->gen.automute_hook = cxt_mb16s_automute;
+		spec->gen.hp_automute_hook = cxt_mb16s_hp_automute;
+		spec->dynamic_eapd = true;
+		break;
+	}
+}
+
 /* ThinkPad X200 & co with cxt5051 */
 static const struct hda_pintbl cxt_pincfg_lenovo_x200[] = {
 	{ 0x16, 0x042140ff }, /* HP (seq# overridden) */
@@ -1149,6 +1196,10 @@ static const struct hda_fixup cxt_fixups[] = {
 		.type = HDA_FIXUP_FUNC,
 		.v.func = cxt_fixup_matebook14_sn6140,
 	},
+	[CXT_FIXUP_MATEBOOK16S_SN6140] = {
+		.type = HDA_FIXUP_FUNC,
+		.v.func = cxt_fixup_matebook16s_sn6140,
+	},
 };
 
 static const struct hda_quirk cxt5045_fixups[] = {
@@ -1256,6 +1307,11 @@ static const struct hda_quirk cxt5066_fixups[] = {
 	SND_PCI_QUIRK_VENDOR(0x17aa, "Thinkpad/Ideapad", CXT_FIXUP_LENOVO_XPAD_ACPI),
 	SND_PCI_QUIRK(0x19e5, 0x3289, "Huawei Matebook", CXT_FIXUP_HUAWEI_MATEBOOK_HP),
 	SND_PCI_QUIRK(0x19e5, 0x329e, "Huawei MateBook 14", CXT_FIXUP_MATEBOOK14_SN6140),
+	SND_PCI_QUIRK(0x19e5, 0x3e5f, "Huawei MateBook 16s", CXT_FIXUP_MATEBOOK16S_SN6140),
+	HDA_CODEC_QUIRK(0x19e5, 0x3291, "Huawei MateBook 16s", CXT_FIXUP_MATEBOOK16S_SN6140),
+	HDA_CODEC_QUIRK(0x19e5, 0x3292, "Huawei MateBook 16s", CXT_FIXUP_MATEBOOK16S_SN6140),
+	HDA_CODEC_QUIRK(0x19e5, 0x3293, "Huawei MateBook 16s", CXT_FIXUP_MATEBOOK16S_SN6140),
+	HDA_CODEC_QUIRK(0x19e5, 0x3294, "Huawei MateBook 16s", CXT_FIXUP_MATEBOOK16S_SN6140),
 	SND_PCI_QUIRK(0x1c06, 0x2011, "Lemote A1004", CXT_PINCFG_LEMOTE_A1004),
 	SND_PCI_QUIRK(0x1c06, 0x2012, "Lemote A1205", CXT_PINCFG_LEMOTE_A1205),
 	SND_PCI_QUIRK(0x1d05, 0x3012, "MECHREVO Wujie 15X Pro", CXT_FIXUP_HEADSET_MIC),
