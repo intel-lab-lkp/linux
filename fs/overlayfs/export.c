@@ -220,7 +220,7 @@ static int ovl_check_encode_origin(struct inode *inode)
 
 	dentry = d_find_any_alias(inode);
 	if (!dentry)
-		return -ENOENT;
+		return !READ_ONCE(inode->i_nlink) ? 1 : -ENOENT;
 
 	err = ovl_connect_layer(dentry);
 	dput(dentry);
