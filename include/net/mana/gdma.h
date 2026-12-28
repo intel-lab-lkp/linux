@@ -241,6 +241,7 @@ enum gdma_page_type {
 
 struct mana_serv_work {
 	struct work_struct serv_work;
+	struct gdma_context *gc;	/* admission ref held until the epilogue */
 	struct pci_dev *pdev;
 	enum gdma_eqe_type type;
 };
@@ -438,9 +439,27 @@ struct gdma_irq_context {
 	bool dyn_msix;
 };
 
-enum gdma_context_flags {
-	GC_PROBE_SUCCEEDED	= 0,
-	GC_IN_SERVICE		= 1,
+/* Service-cycle admission state.  An EQE arriving during probe latches
+ * PROBE_LATCHED; the probe tail then publishes LIVE or the terminal DEAD
+ * from the same serv_lock section that read the latch, so admission is
+ * never open on an unwinding probe.
+ */
+enum mana_serv_state {
+	MANA_SERV_PROBING,
+	MANA_SERV_PROBE_LATCHED,
+	MANA_SERV_LIVE,
+	MANA_SERV_DEAD,
+};
+
+/* Who owns the right to stop/remove/rescan the function: the service
+ * cycle (SERVICE) or an external teardown (ABORTED, published under the
+ * device lock).
+ */
+enum mana_serv_pci_owner {
+	MANA_SERV_PCI_NONE,
+	MANA_SERV_PCI_SERVICE,
+	MANA_SERV_PCI_WAIT_VFS,
+	MANA_SERV_PCI_ABORTED,
 };
 
 struct gdma_context;
@@ -564,7 +583,23 @@ struct gdma_context {
 
 	struct workqueue_struct *service_wq;
 
-	unsigned long		flags;
+	/* Service-cycle lifetime.  serv_lock is a leaf spinlock, taken
+	 * irqsave, never held across sleep, nestable under the device
+	 * lock.  Admission takes a kref reference in the same serv_lock
+	 * section that marks the cycle in flight; the worker's epilogue
+	 * drops it as its last gc access.
+	 */
+	struct kref		kref;
+	spinlock_t		serv_lock; /* protects the service state below */
+	wait_queue_head_t	serv_waitq;
+	enum mana_serv_state	serv_state;
+	enum mana_serv_pci_owner serv_pci_owner;
+	bool			serv_in_flight;
+	bool			serv_tail_fpga;
+	struct work_struct	serv_tail_work;
+
+	/* Set under the device lock when this task commits removal. */
+	struct task_struct	*serv_worker;
 
 	/* Protect access to GIC context */
 	struct mutex		gic_mutex;
@@ -613,6 +648,10 @@ ssize_t mana_gd_read_ring(struct gdma_queue *q, char __user *buf,
 			  size_t count, loff_t *pos);
 
 int mana_schedule_serv_work(struct gdma_context *gc, enum gdma_eqe_type type);
+
+bool mana_service_probe_complete(struct gdma_context *gc);
+void mana_service_put(struct gdma_context *gc);
+bool mana_service_active(struct gdma_context *gc);
 
 int mana_gd_alloc_service_wq(struct gdma_context *gc);
 

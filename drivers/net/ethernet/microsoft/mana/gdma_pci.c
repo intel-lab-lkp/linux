@@ -33,68 +33,144 @@ static struct mana_dev_recovery_work {
 
 static int mana_gd_suspend(struct pci_dev *pdev, pm_message_t state);
 static int mana_gd_resume(struct pci_dev *pdev);
+static struct pci_driver mana_driver;
 
 #define MANA_SERVICE_PERIOD 10
 
-static void mana_serv_rescan(struct pci_dev *pdev)
+/* Retire a non-removing exit.  Wake under the lock: the waitqueue head
+ * lives in gc.
+ */
+static void mana_service_cycle_gc_done(struct gdma_context *gc)
 {
-	struct pci_bus *parent;
+	unsigned long flags;
 
-	pci_lock_rescan_remove();
+	spin_lock_irqsave(&gc->serv_lock, flags);
+	gc->serv_in_flight = false;
+	wake_up(&gc->serv_waitq);
+	spin_unlock_irqrestore(&gc->serv_lock, flags);
+}
 
-	parent = pdev->bus;
-	if (!parent) {
-		dev_err(&pdev->dev, "MANA service: no parent bus\n");
-		goto out;
+/* Close admission and drain an in-flight cycle.  A SERVICE claim is
+ * kept only when this task is the executing cycle (gc->serv_worker);
+ * any other task is an external teardown and revokes it.
+ */
+static void mana_service_quiesce(struct gdma_context *gc)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&gc->serv_lock, flags);
+	gc->serv_state = MANA_SERV_DEAD;
+
+	if (gc->serv_pci_owner != MANA_SERV_PCI_SERVICE ||
+	    current != gc->serv_worker)
+		WRITE_ONCE(gc->serv_pci_owner, MANA_SERV_PCI_ABORTED);
+
+	spin_unlock_irqrestore(&gc->serv_lock, flags);
+
+	wait_event(gc->serv_waitq, !READ_ONCE(gc->serv_in_flight));
+}
+
+/* Retire the cycle and claim the PCI tail in one serv_lock section (a
+ * second cycle admitted in between would race this tail's teardown).
+ * Only serv_lock: a teardown waiting for the retire may already hold
+ * the device lock.
+ */
+static bool mana_service_claim_pci_tail(struct gdma_context *gc)
+{
+	unsigned long flags;
+	bool claimed = false;
+
+	/* Skip the lock if teardown already revoked the claim. */
+	if (smp_load_acquire(&gc->serv_pci_owner) != MANA_SERV_PCI_NONE)
+		return false;
+
+	spin_lock_irqsave(&gc->serv_lock, flags);
+	if (gc->serv_state == MANA_SERV_LIVE &&
+	    gc->serv_pci_owner == MANA_SERV_PCI_NONE) {
+		WRITE_ONCE(gc->serv_pci_owner, MANA_SERV_PCI_SERVICE);
+		gc->serv_in_flight = false;
+		wake_up(&gc->serv_waitq);
+		claimed = true;
 	}
+	spin_unlock_irqrestore(&gc->serv_lock, flags);
 
-	pci_stop_and_remove_bus_device(pdev);
-	pci_rescan_bus(parent);
+	return claimed;
+}
 
-out:
+static bool mana_serv_claim_driverless_device(struct pci_dev *pdev)
+{
+	bool claimed = false;
+
+	device_lock(&pdev->dev);
+	if (device_is_registered(&pdev->dev) && !pdev->driver &&
+	    !pci_get_drvdata(pdev) && pdev->bus)
+		claimed = kill_device(&pdev->dev);
+	device_unlock(&pdev->dev);
+
+	return claimed;
+}
+
+/* Detach before taking the rescan lock: MANA remove disables SR-IOV,
+ * which takes that lock itself.  Nothing can rebind after kill_device().
+ */
+static void mana_serv_rescan(struct pci_dev *pdev, struct gdma_context *gc,
+			     bool fpga)
+{
+	struct pci_bus *bus;
+	unsigned long flags;
+	bool claimed = false;
+
+	device_lock(&pdev->dev);
+	spin_lock_irqsave(&gc->serv_lock, flags);
+	if (gc->serv_pci_owner != MANA_SERV_PCI_SERVICE)
+		goto unlock;
+
+	if (!device_is_registered(&pdev->dev) || pdev->driver != &mana_driver ||
+	    pci_get_drvdata(pdev) != gc || !pdev->bus) {
+		gc->serv_pci_owner = MANA_SERV_PCI_NONE;
+	} else if (pci_num_vf(pdev)) {
+		/* The VF-disable callback holds this same device lock. */
+		gc->serv_tail_fpga = fpga;
+		gc->serv_pci_owner = MANA_SERV_PCI_WAIT_VFS;
+	} else if (kill_device(&pdev->dev)) {
+		gc->serv_worker = current;
+		claimed = true;
+	} else {
+		gc->serv_pci_owner = MANA_SERV_PCI_ABORTED;
+	}
+unlock:
+	spin_unlock_irqrestore(&gc->serv_lock, flags);
+	device_unlock(&pdev->dev);
+	if (!claimed)
+		return;
+
+	device_release_driver(&pdev->dev);
+	pci_lock_rescan_remove();
+	if (device_is_registered(&pdev->dev)) {
+		bus = pdev->bus;
+		pci_stop_and_remove_bus_device(pdev);
+		if (fpga)
+			msleep(MANA_SERVICE_PERIOD * 1000);
+		if (READ_ONCE(gc->serv_pci_owner) == MANA_SERV_PCI_SERVICE &&
+		    system_state == SYSTEM_RUNNING)
+			pci_rescan_bus(bus);
+	}
 	pci_unlock_rescan_remove();
 }
 
-static void mana_serv_fpga(struct pci_dev *pdev)
+static void mana_serv_remove_function(struct pci_dev *pdev,
+				      struct gdma_context *gc, bool fpga)
 {
-	struct pci_bus *bus, *parent;
-
-	pci_lock_rescan_remove();
-
-	bus = pdev->bus;
-	if (!bus) {
-		dev_err(&pdev->dev, "MANA service: no bus\n");
-		goto out;
-	}
-
-	parent = bus->parent;
-	if (!parent) {
-		dev_err(&pdev->dev, "MANA service: no parent bus\n");
-		goto out;
-	}
-
-	pci_stop_and_remove_bus_device(bus->self);
-
-	msleep(MANA_SERVICE_PERIOD * 1000);
-
-	pci_rescan_bus(parent);
-
-out:
-	pci_unlock_rescan_remove();
+	if (mana_service_claim_pci_tail(gc))
+		mana_serv_rescan(pdev, gc, fpga);
+	else
+		mana_service_cycle_gc_done(gc);
 }
 
-static void mana_serv_reset(struct pci_dev *pdev)
+static void mana_serv_reset(struct pci_dev *pdev, struct gdma_context *gc)
 {
-	struct gdma_context *gc = pci_get_drvdata(pdev);
 	struct hw_channel_context *hwc;
 	int ret;
-
-	if (!gc) {
-		/* Perform PCI rescan on device if GC is not set up */
-		dev_err(&pdev->dev, "MANA service: GC not setup, rescanning\n");
-		mana_serv_rescan(pdev);
-		return;
-	}
 
 	hwc = gc->hwc.driver_data;
 	if (!hwc) {
@@ -113,9 +189,11 @@ static void mana_serv_reset(struct pci_dev *pdev)
 
 	ret = mana_gd_resume(pdev);
 	if (ret == -ETIMEDOUT || ret == -EPROTO) {
-		/* Perform PCI rescan on device if we failed on HWC */
+		/* A rejected claim must still retire, or the teardown
+		 * would wait for this cycle forever.
+		 */
 		dev_err(&pdev->dev, "MANA service: resume failed, rescanning\n");
-		mana_serv_rescan(pdev);
+		mana_serv_remove_function(pdev, gc, false);
 		return;
 	}
 
@@ -125,24 +203,76 @@ static void mana_serv_reset(struct pci_dev *pdev)
 		dev_info(&pdev->dev, "MANA reset cycle completed\n");
 
 out:
-	clear_bit(GC_IN_SERVICE, &gc->flags);
+	mana_service_cycle_gc_done(gc);
 }
 
-static void mana_do_service(enum gdma_eqe_type type, struct pci_dev *pdev)
+static void mana_do_service(enum gdma_eqe_type type, struct pci_dev *pdev,
+			    struct gdma_context *gc)
 {
 	switch (type) {
 	case GDMA_EQE_HWC_FPGA_RECONFIG:
-		mana_serv_fpga(pdev);
+		mana_serv_remove_function(pdev, gc, true);
 		break;
 
 	case GDMA_EQE_HWC_RESET_REQUEST:
-		mana_serv_reset(pdev);
+		mana_serv_reset(pdev, gc);
 		break;
 
 	default:
 		dev_err(&pdev->dev, "MANA service: unknown type %d\n", type);
+		mana_service_cycle_gc_done(gc);
 		break;
 	}
+}
+
+/* Late half of a failed probe: re-request the reset against the
+ * current device state - by admission, by claiming the driverless
+ * function, or not at all.
+ */
+static void mana_service_recovery_entry(enum gdma_eqe_type type,
+					struct pci_dev *pdev)
+{
+	struct gdma_context *gc = NULL;
+	bool registered, driverless = false;
+
+	device_lock(&pdev->dev);
+	registered = device_is_registered(&pdev->dev);
+	if (registered && pdev->driver == &mana_driver) {
+		gc = pci_get_drvdata(pdev);
+		if (gc)
+			mana_schedule_serv_work(gc, type);
+	} else if (registered && !pdev->driver) {
+		driverless = true;
+	}
+	device_unlock(&pdev->dev);
+
+	if (!registered || !driverless)
+		return;
+
+	/* Once killed, no driver-core probe may claim the old pci_dev
+	 * before the rescan creates a new one.
+	 */
+	if (!try_module_get(THIS_MODULE))
+		return;
+
+	if (mana_serv_claim_driverless_device(pdev)) {
+		struct pci_bus *bus;
+
+		pci_lock_rescan_remove();
+		if (!device_is_registered(&pdev->dev))
+			goto out_unlock;
+
+		bus = pdev->bus;
+		pci_stop_and_remove_bus_device(pdev);
+
+		if (bus && system_state == SYSTEM_RUNNING)
+			pci_rescan_bus(bus);
+
+out_unlock:
+		pci_unlock_rescan_remove();
+	}
+
+	module_put(THIS_MODULE);
 }
 
 static void mana_recovery_delayed_func(struct work_struct *w)
@@ -161,7 +291,7 @@ static void mana_recovery_delayed_func(struct work_struct *w)
 		list_del(&dev->list);
 		spin_unlock_irqrestore(&work->lock, flags);
 
-		mana_do_service(dev->type, dev->pdev);
+		mana_service_recovery_entry(dev->type, dev->pdev);
 		pci_dev_put(dev->pdev);
 		kfree(dev);
 
@@ -171,17 +301,50 @@ static void mana_recovery_delayed_func(struct work_struct *w)
 	spin_unlock_irqrestore(&work->lock, flags);
 }
 
+static void mana_service_tail_work(struct work_struct *work)
+{
+	struct gdma_context *gc = container_of(work, struct gdma_context,
+					       serv_tail_work);
+	struct pci_dev *pdev = to_pci_dev(gc->dev);
+
+	mana_serv_rescan(pdev, gc, gc->serv_tail_fpga);
+	mana_service_put(gc);
+	pci_dev_put(pdev);
+	module_put(THIS_MODULE);
+}
+
+/* Called with the PF device lock held after disabling its VFs. */
+static void mana_service_resume_tail(struct pci_dev *pdev,
+				     struct gdma_context *gc)
+{
+	unsigned long flags;
+
+	device_lock_assert(&pdev->dev);
+	spin_lock_irqsave(&gc->serv_lock, flags);
+	if (gc->serv_pci_owner == MANA_SERV_PCI_WAIT_VFS &&
+	    !pci_num_vf(pdev) && try_module_get(THIS_MODULE)) {
+		gc->serv_pci_owner = MANA_SERV_PCI_SERVICE;
+		kref_get(&gc->kref);
+		pci_dev_get(pdev);
+		schedule_work(&gc->serv_tail_work);
+	}
+	spin_unlock_irqrestore(&gc->serv_lock, flags);
+}
+
 static void mana_serv_func(struct work_struct *w)
 {
 	struct mana_serv_work *mns_wk;
+	struct gdma_context *gc;
 	struct pci_dev *pdev;
 
 	mns_wk = container_of(w, struct mana_serv_work, serv_work);
+	gc = mns_wk->gc;
 	pdev = mns_wk->pdev;
 
-	if (pdev)
-		mana_do_service(mns_wk->type, pdev);
+	mana_do_service(mns_wk->type, pdev, gc);
 
+	/* The admission reference is the callback's last gc access. */
+	mana_service_put(gc);
 	pci_dev_put(pdev);
 	kfree(mns_wk);
 	module_put(THIS_MODULE);
@@ -191,29 +354,65 @@ static int mana_pci_schedule_serv_work(struct gdma_context *gc,
 				       enum gdma_eqe_type type)
 {
 	struct mana_serv_work *mns_wk;
+	struct device *dev = gc->dev;
+	struct pci_dev *pdev;
+	unsigned long flags;
+	bool admit = false;
+	bool dead = false;
 
-	if (test_and_set_bit(GC_IN_SERVICE, &gc->flags)) {
-		dev_info(gc->dev, "Already in service\n");
+	spin_lock_irqsave(&gc->serv_lock, flags);
+	if (gc->serv_state == MANA_SERV_PROBING ||
+	    gc->serv_state == MANA_SERV_PROBE_LATCHED) {
+		spin_unlock_irqrestore(&gc->serv_lock, flags);
+		return -EAGAIN;
+	}
+	if (gc->serv_pci_owner == MANA_SERV_PCI_WAIT_VFS &&
+	    type == GDMA_EQE_HWC_FPGA_RECONFIG)
+		gc->serv_tail_fpga = true;
+	if (gc->serv_state == MANA_SERV_LIVE && !gc->serv_in_flight &&
+	    READ_ONCE(gc->serv_pci_owner) == MANA_SERV_PCI_NONE) {
+		if (kref_get_unless_zero(&gc->kref)) {
+			gc->serv_in_flight = true;
+			admit = true;
+		} else {
+			dead = true;
+		}
+	} else if (gc->serv_state == MANA_SERV_DEAD) {
+		dead = true;
+	}
+	spin_unlock_irqrestore(&gc->serv_lock, flags);
+
+	if (!admit) {
+		if (dead)
+			return -ENODEV;
+		/* A rejection holds no ref: log through the pointer
+		 * captured before the critical section.
+		 */
+		dev_info(dev, "Already in service\n");
 		return -EBUSY;
 	}
 
 	if (!try_module_get(THIS_MODULE)) {
-		dev_info(gc->dev, "Module is unloading\n");
-		clear_bit(GC_IN_SERVICE, &gc->flags);
+		dev_info(dev, "Module is unloading\n");
+		mana_service_cycle_gc_done(gc);
+		mana_service_put(gc);
 		return -ENODEV;
 	}
 
 	mns_wk = kzalloc_obj(*mns_wk, GFP_ATOMIC);
 	if (!mns_wk) {
+		mana_service_cycle_gc_done(gc);
+		mana_service_put(gc);
 		module_put(THIS_MODULE);
-		clear_bit(GC_IN_SERVICE, &gc->flags);
 		return -ENOMEM;
 	}
 
-	dev_info(gc->dev, "Start MANA service type:%d\n", type);
-	mns_wk->pdev = to_pci_dev(gc->dev);
+	pdev = to_pci_dev(dev);
+	dev_info(dev, "Start MANA service type:%d\n", type);
+	mns_wk->gc = gc;
+	mns_wk->pdev = pdev;
 	mns_wk->type = type;
-	pci_dev_get(mns_wk->pdev);
+	pci_dev_get(pdev);
 	INIT_WORK(&mns_wk->serv_work, mana_serv_func);
 	schedule_work(&mns_wk->serv_work);
 	return 0;
@@ -589,6 +788,11 @@ static int mana_gd_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	mutex_init(&gc->eq_test_event_mutex);
 	mutex_init(&gc->gic_mutex);
+	kref_init(&gc->kref);
+	spin_lock_init(&gc->serv_lock);
+	init_waitqueue_head(&gc->serv_waitq);
+	INIT_WORK(&gc->serv_tail_work, mana_service_tail_work);
+	gc->serv_state = MANA_SERV_PROBING;
 	pci_set_drvdata(pdev, gc);
 	gc->bar0_pa = pci_resource_start(pdev, 0);
 	gc->bar0_size = pci_resource_len(pdev, 0);
@@ -622,7 +826,7 @@ static int mana_gd_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	 * If a hardware reset event has occurred over HWC during probe,
 	 * rollback and perform hardware reset procedure.
 	 */
-	if (test_and_set_bit(GC_PROBE_SUCCEEDED, &gc->flags)) {
+	if (mana_service_probe_complete(gc)) {
 		err = -EPROTO;
 		goto cleanup_mana_rdma;
 	}
@@ -639,8 +843,9 @@ unmap_bar:
 	xa_destroy(&gc->irq_contexts);
 	pci_iounmap(pdev, bar0_va);
 free_gc:
+	mana_service_quiesce(gc);
 	pci_set_drvdata(pdev, NULL);
-	vfree(gc);
+	mana_service_put(gc);
 release_region:
 	pci_release_regions(pdev);
 disable_dev:
@@ -682,6 +887,14 @@ static void mana_gd_remove(struct pci_dev *pdev)
 {
 	struct gdma_context *gc = pci_get_drvdata(pdev);
 
+	/* NULL: a teardown already completed; shutdown quiesced but
+	 * kept gc attached for this final cleanup.
+	 */
+	if (!gc)
+		return;
+
+	mana_service_quiesce(gc);
+
 	pci_disable_sriov(pdev);
 
 	mana_rdma_remove(&gc->mana_ib);
@@ -693,10 +906,20 @@ static void mana_gd_remove(struct pci_dev *pdev)
 
 	pci_iounmap(pdev, gc->bar0_va);
 
-	vfree(gc);
+	/* After the drain and the drvdata clear: an in-flight worker may
+	 * still hold its own reference; its epilogue is what frees gc.
+	 */
+	pci_set_drvdata(pdev, NULL);
+	mana_service_put(gc);
 
 	pci_release_regions(pdev);
-	pci_disable_device(pdev);
+
+	/* Shutdown may already have disabled the device (it keeps the gc
+	 * attached so this final cleanup still runs); disabling twice
+	 * would trip the enable_cnt warning without changing state.
+	 */
+	if (pci_is_enabled(pdev))
+		pci_disable_device(pdev);
 
 	dev_dbg(&pdev->dev, "mana gdma remove successful\n");
 }
@@ -743,7 +966,16 @@ static void mana_gd_shutdown(struct pci_dev *pdev)
 {
 	struct gdma_context *gc = pci_get_drvdata(pdev);
 
+	if (!gc)
+		return;
+
 	dev_info(&pdev->dev, "Shutdown was called\n");
+
+	/* The suspend-style teardown below keeps netdevs and mana_context
+	 * alive (both reference gc): final cleanup belongs to
+	 * mana_gd_remove(), which the core can still run later.
+	 */
+	mana_service_quiesce(gc);
 
 	mana_rdma_remove(&gc->mana_ib);
 	mana_remove(&gc->mana, true);
@@ -755,11 +987,17 @@ static void mana_gd_shutdown(struct pci_dev *pdev)
 
 static int mana_sriov_configure(struct pci_dev *pdev, int numvfs)
 {
+	struct gdma_context *gc = pci_get_drvdata(pdev);
 	int err = 0;
 
 	dev_info(&pdev->dev, "Requested num VFs: %d\n", numvfs);
 
 	if (numvfs > 0) {
+		/* A late VF enable would make remove re-enter the
+		 * rescan lock via sriov_del_vfs().
+		 */
+		if (gc && mana_service_active(gc))
+			return -EBUSY;
 		err = pci_enable_sriov(pdev, numvfs);
 	} else {
 		if (pci_vfs_assigned(pdev)) {
@@ -769,6 +1007,8 @@ static int mana_sriov_configure(struct pci_dev *pdev, int numvfs)
 		}
 
 		pci_disable_sriov(pdev);
+		if (gc)
+			mana_service_resume_tail(pdev, gc);
 	}
 
 	return err ? err : numvfs;

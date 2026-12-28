@@ -221,6 +221,10 @@ static int mana_cdx_gd_probe(struct cdx_device *cdx_dev)
 
 	mutex_init(&gc->eq_test_event_mutex);
 	mutex_init(&gc->gic_mutex);
+	kref_init(&gc->kref);
+	spin_lock_init(&gc->serv_lock);
+	init_waitqueue_head(&gc->serv_waitq);
+	gc->serv_state = MANA_SERV_PROBING;
 	dev_set_drvdata(&cdx_dev->dev, gc);
 	gc->bar0_pa = cdx_resource_start(cdx_dev, 0);
 	gc->bar0_size = cdx_resource_len(cdx_dev, 0);
@@ -259,10 +263,14 @@ static int mana_cdx_gd_probe(struct cdx_device *cdx_dev)
 	if (err)
 		goto remove_mana;
 
-	/* If a hardware reset event arrived over HWC during probe, roll back:
-	 * the device state the rest of probe observed is no longer valid.
+	/* If a hardware reset event arrived over HWC during probe, roll
+	 * back: the device state the rest of probe observed is no longer
+	 * valid.  The probe tail publishes the admission outcome (or the
+	 * terminal rollback state) in the same serv_lock section that
+	 * read the latch.  This bus provides no service path, so a
+	 * latched event here only forces the rollback.
 	 */
-	if (test_and_set_bit(GC_PROBE_SUCCEEDED, &gc->flags)) {
+	if (mana_service_probe_complete(gc)) {
 		err = -EPROTO;
 		goto remove_rdma;
 	}
@@ -279,7 +287,7 @@ unmap_bar:
 	iounmap(bar0_va);
 free_gc:
 	dev_set_drvdata(&cdx_dev->dev, NULL);
-	vfree(gc);
+	mana_service_put(gc);
 clear_master:
 	cdx_clear_master(cdx_dev);
 	return err;
@@ -298,7 +306,7 @@ static int mana_cdx_gd_remove(struct cdx_device *cdx_dev)
 	iounmap(gc->bar0_va);
 
 	dev_set_drvdata(&cdx_dev->dev, NULL);
-	vfree(gc);
+	mana_service_put(gc);
 	return 0;
 }
 

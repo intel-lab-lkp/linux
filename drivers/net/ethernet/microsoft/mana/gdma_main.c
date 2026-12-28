@@ -676,6 +676,85 @@ int mana_schedule_serv_work(struct gdma_context *gc, enum gdma_eqe_type type)
 
 	return gc->bus_ops->schedule_serv_work(gc, type);
 }
+EXPORT_SYMBOL_NS(mana_schedule_serv_work, "NET_MANA");
+
+static void mana_gd_release_gc(struct kref *kref)
+{
+	vfree(container_of(kref, struct gdma_context, kref));
+}
+
+/*
+ * mana_service_put - drop a gc service reference.  Only the teardown
+ * owner (after drvdata is NULL) and the worker's epilogue (as its last
+ * gc access) may drop the final reference.
+ */
+void mana_service_put(struct gdma_context *gc)
+{
+	kref_put(&gc->kref, mana_gd_release_gc);
+}
+EXPORT_SYMBOL_NS(mana_service_put, "NET_MANA");
+
+/*
+ * mana_service_probe_complete - publish the probe's admission outcome
+ * from the transport probe tail: LIVE, or the terminal DEAD when an
+ * EQE latched PROBE_LATCHED, in the same serv_lock section that read
+ * the latch.  Returns true when the probe must roll back.
+ */
+bool mana_service_probe_complete(struct gdma_context *gc)
+{
+	unsigned long flags;
+	bool rollback;
+
+	spin_lock_irqsave(&gc->serv_lock, flags);
+	rollback = gc->serv_state == MANA_SERV_PROBE_LATCHED;
+	gc->serv_state = rollback ? MANA_SERV_DEAD : MANA_SERV_LIVE;
+	spin_unlock_irqrestore(&gc->serv_lock, flags);
+
+	return rollback;
+}
+EXPORT_SYMBOL_NS(mana_service_probe_complete, "NET_MANA");
+
+/*
+ * mana_service_active - true while driver-level recovery actions must
+ * hold off: a cycle is in flight, owns its PCI tail, or the gc is not
+ * fully probed and living.
+ */
+bool mana_service_active(struct gdma_context *gc)
+{
+	unsigned long flags;
+	bool active;
+
+	spin_lock_irqsave(&gc->serv_lock, flags);
+	active = gc->serv_state != MANA_SERV_LIVE || gc->serv_in_flight ||
+		 gc->serv_pci_owner != MANA_SERV_PCI_NONE;
+	spin_unlock_irqrestore(&gc->serv_lock, flags);
+
+	return active;
+}
+
+/* An event during probe latches PROBE_LATCHED; the probe tail
+ * decides its fate in the same lock section.
+ */
+static void mana_service_eqe_event(struct gdma_context *gc,
+				   enum gdma_eqe_type type)
+{
+	unsigned long flags;
+	bool latched = false;
+
+	spin_lock_irqsave(&gc->serv_lock, flags);
+	if (gc->serv_state == MANA_SERV_PROBING) {
+		gc->serv_state = MANA_SERV_PROBE_LATCHED;
+		latched = true;
+	}
+	spin_unlock_irqrestore(&gc->serv_lock, flags);
+
+	if (latched) {
+		dev_info(gc->dev, "Service is to be processed in probe\n");
+		return;
+	}
+
+	mana_schedule_serv_work(gc, type);
+}
 
 /* The servicing workqueue is owned by the GDMA core because the queueing
  * sites live here and in mana_en.c, which every transport shares. Each bus
@@ -843,18 +922,7 @@ static void mana_gd_process_eqe(struct gdma_queue *eq)
 	case GDMA_EQE_HWC_FPGA_RECONFIG:
 	case GDMA_EQE_HWC_RESET_REQUEST:
 		dev_info(gc->dev, "Recv MANA service type:%d\n", type);
-
-		if (!test_and_set_bit(GC_PROBE_SUCCEEDED, &gc->flags)) {
-			/*
-			 * Device is in probe and we received a hardware reset
-			 * event, the probe function will detect that the flag
-			 * has changed and perform service procedure.
-			 */
-			dev_info(gc->dev,
-				 "Service is to be processed in probe\n");
-			break;
-		}
-		mana_schedule_serv_work(gc, type);
+		mana_service_eqe_event(gc, type);
 		break;
 
 	default:

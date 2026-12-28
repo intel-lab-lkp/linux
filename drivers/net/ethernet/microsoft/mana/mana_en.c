@@ -1041,8 +1041,11 @@ static void mana_tx_timeout(struct net_device *netdev, unsigned int txqueue)
 		return;
 	}
 
-	/* Already in service, hence tx queue reset is not required.*/
-	if (test_bit(GC_IN_SERVICE, &gc->flags))
+	/* Already in service, hence tx queue reset is not required.
+	 * This also holds off while the gc is not a fully probed, living
+	 * device, so a reset cannot be queued into an unwinding probe.
+	 */
+	if (mana_service_active(gc))
 		return;
 
 	if (!apc->port_is_up || txqueue >= apc->num_queues)
@@ -4281,15 +4284,18 @@ static void mana_gf_stats_work_handler(struct work_struct *work)
 
 	err = mana_query_gf_stats(ac);
 	if (err == -ETIMEDOUT) {
-		/* HWC timeout detected - reset stats and stop rescheduling */
+		/* Retry while the probe is running or on a temporary
+		 * admission failure; a running cycle re-arms on resume.
+		 */
 		ac->hwc_timeout_occurred = true;
 		memset(&ac->hc_stats, 0, sizeof(ac->hc_stats));
 		dev_warn(gc->dev,
 			 "Gf stats wk handler: gf stats query timed out.\n");
-		/* As HWC timed out, indicating a faulty HW state and needs a
-		 * reset.
-		 */
-		mana_schedule_serv_work(gc, GDMA_EQE_HWC_RESET_REQUEST);
+
+		err = mana_schedule_serv_work(gc, GDMA_EQE_HWC_RESET_REQUEST);
+		if (err == -EAGAIN || err == -ENOMEM)
+			schedule_delayed_work(&ac->gf_stats_work,
+					      MANA_GF_STATS_PERIOD);
 		return;
 	}
 	schedule_delayed_work(&ac->gf_stats_work, MANA_GF_STATS_PERIOD);
