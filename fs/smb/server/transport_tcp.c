@@ -991,11 +991,14 @@ int ksmbd_tcp_set_interfaces(char *ifc_list, int ifc_list_sz)
 	}
 
 	while (ifc_list_sz > 0) {
-		if (!alloc_iface(kstrdup(ifc_list, KSMBD_DEFAULT_GFP)))
+		sz = strnlen(ifc_list, ifc_list_sz);
+		if (!sz)
+			break;
+
+		if (!alloc_iface(kstrndup(ifc_list, sz, KSMBD_DEFAULT_GFP)))
 			return -ENOMEM;
 
-		sz = strlen(ifc_list);
-		if (!sz)
+		if (sz == ifc_list_sz)
 			break;
 
 		ifc_list += sz + 1;
