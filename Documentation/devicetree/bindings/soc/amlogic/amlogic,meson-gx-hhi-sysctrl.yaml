@@ -24,8 +24,17 @@ properties:
   reg:
     maxItems: 1
 
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 1
+
   clock-controller:
     type: object
+
+  video-dac:
+    $ref: /schemas/phy/amlogic,meson-cvbs-dac.yaml#
 
   power-controller:
     $ref: /schemas/power/amlogic,meson-ee-pwrc.yaml
