@@ -4692,7 +4692,6 @@ static const struct ib_device_ops mlx5_ib_dev_ops = {
 	.query_ah = mlx5_ib_query_ah,
 	.query_device = mlx5_ib_query_device,
 	.query_gid = mlx5_ib_query_gid,
-	.query_pkey = mlx5_ib_query_pkey,
 	.query_port_speed = mlx5_ib_query_port_speed,
 	.query_qp = mlx5_ib_query_qp,
 	.query_srq = mlx5_ib_query_srq,
@@ -4910,6 +4909,7 @@ err_ucaps:
 static const struct ib_device_ops mlx5_ib_dev_port_ops = {
 	.get_port_immutable = mlx5_port_immutable,
 	.query_port = mlx5_ib_query_port,
+	.query_pkey = mlx5_ib_query_pkey,
 };
 
 static int mlx5_ib_stage_non_default_cb(struct mlx5_ib_dev *dev)
