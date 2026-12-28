@@ -11,11 +11,15 @@
 #include <linux/rseq.h>
 
 typedef long (*syscall_fn_t)(const struct pt_regs *regs);
+typedef long (*syscall_call_t)(const struct pt_regs *regs, unsigned int nr);
 
+noinstr long arm64_sys_call(const struct pt_regs *regs, unsigned int nr);
+
+/* Not used for dispatch; init_ftrace_syscalls() resolves addresses from it. */
 extern const syscall_fn_t sys_call_table[];
 
 #ifdef CONFIG_COMPAT
-extern const syscall_fn_t compat_sys_call_table[];
+noinstr long arm64_compat_sys_call(const struct pt_regs *regs, unsigned int nr);
 #endif
 
 static inline int syscall_get_nr(struct task_struct *task,

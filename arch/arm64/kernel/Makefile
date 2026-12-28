@@ -13,6 +13,14 @@ CFLAGS_REMOVE_return_address.o = $(CC_FLAGS_FTRACE)
 CFLAGS_REMOVE_syscall.o	 = -fstack-protector -fstack-protector-strong
 CFLAGS_syscall.o	+= -fno-stack-protector
 
+# The syscall dispatchers must compile into binary decision trees of direct
+# (tail) calls rather than jump tables: the syscall entry points are __nobti
+# and cannot be the target of an indirect branch.  Kernel builds normally
+# disable sibling calls when frame pointers are enabled; the dispatchers
+# explicitly want them so that the syscall entry points return straight to
+# the syscall entry path.
+CFLAGS_syscall.o	+= -fno-jump-tables -foptimize-sibling-calls
+
 # When KASAN is enabled, a stack trace is recorded for every alloc/free, which
 # can significantly impact performance. Avoid instrumenting the stack trace
 # collection code to minimize this impact.

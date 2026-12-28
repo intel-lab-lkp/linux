@@ -20,6 +20,48 @@
 long compat_arm_syscall(struct pt_regs *regs, int scno);
 long sys_ni_syscall(void);
 
+#define __SYSCALL(nr, sym)		asmlinkage long __arm64_##sym(const struct pt_regs *);
+#define __SYSCALL_NORETURN(nr, sym)	__SYSCALL(nr, sym)
+#define __SYSCALL_WITH_COMPAT(nr, native, compat)	__SYSCALL(nr, native)
+#include <asm/syscall_table_64.h>
+
+/*
+ * Dispatch system calls with a binary decision tree of direct (tail) calls.
+ *
+ * This file is built with -fno-jump-tables, so the compiler cannot turn the
+ * switches below into jump tables; @nr is therefore never used as an array
+ * index.
+ */
+#undef __SYSCALL
+#define __SYSCALL(nr, sym)	case nr: return __arm64_##sym(regs);
+
+noinstr long arm64_sys_call(const struct pt_regs *regs, unsigned int nr)
+{
+	switch (nr) {
+#include <asm/syscall_table_64.h>
+	default: return __arm64_sys_ni_syscall(regs);
+	}
+}
+
+#ifdef CONFIG_COMPAT
+#undef __SYSCALL
+#define __SYSCALL(nr, sym)		asmlinkage long __arm64_##sym(const struct pt_regs *);
+#undef __SYSCALL_WITH_COMPAT
+#define __SYSCALL_WITH_COMPAT(nr, native, compat)	__SYSCALL(nr, compat)
+#include <asm/syscall_table_32.h>
+
+#undef __SYSCALL
+#define __SYSCALL(nr, sym)	case nr: return __arm64_##sym(regs);
+
+noinstr long arm64_compat_sys_call(const struct pt_regs *regs, unsigned int nr)
+{
+	switch (nr) {
+#include <asm/syscall_table_32.h>
+	default: return __arm64_sys_ni_syscall(regs);
+	}
+}
+#endif
+
 static long do_ni_syscall(struct pt_regs *regs, int scno)
 {
 	if (is_compat_task()) {
@@ -31,23 +73,16 @@ static long do_ni_syscall(struct pt_regs *regs, int scno)
 	return sys_ni_syscall();
 }
 
-static long __invoke_syscall(struct pt_regs *regs, syscall_fn_t syscall_fn)
-{
-	return syscall_fn(regs);
-}
-
 static void invoke_syscall(struct pt_regs *regs, unsigned int scno,
-			   unsigned int sc_nr,
-			   const syscall_fn_t syscall_table[])
+			   unsigned int sc_nr, syscall_call_t syscall_call)
 {
 	long ret;
 
 	add_random_kstack_offset();
 
 	if (likely(scno < sc_nr)) {
-		syscall_fn_t syscall_fn;
-		syscall_fn = syscall_table[array_index_nospec(scno, sc_nr)];
-		ret = __invoke_syscall(regs, syscall_fn);
+		scno = array_index_nospec(scno, sc_nr);
+		ret = syscall_call(regs, scno);
 	} else {
 		ret = do_ni_syscall(regs, scno);
 	}
@@ -56,7 +91,7 @@ static void invoke_syscall(struct pt_regs *regs, unsigned int scno,
 }
 
 static __always_inline void el0_svc_common(struct pt_regs *regs, int scno, int sc_nr,
-					   const syscall_fn_t syscall_table[])
+					   syscall_call_t syscall_call)
 {
 	unsigned long flags = read_thread_flags();
 	unsigned long work;
@@ -120,20 +155,20 @@ static __always_inline void el0_svc_common(struct pt_regs *regs, int scno, int s
 			goto trace_exit;
 	}
 
-	invoke_syscall(regs, scno, sc_nr, syscall_table);
+	invoke_syscall(regs, scno, sc_nr, syscall_call);
 trace_exit:
 	syscall_exit_to_user_mode_work(regs);
 }
 
 void do_el0_svc(struct pt_regs *regs)
 {
-	el0_svc_common(regs, regs->regs[8], __NR_syscalls, sys_call_table);
+	el0_svc_common(regs, regs->regs[8], __NR_syscalls, arm64_sys_call);
 }
 
 #ifdef CONFIG_COMPAT
 void do_el0_svc_compat(struct pt_regs *regs)
 {
 	el0_svc_common(regs, regs->regs[7], __NR_compat32_syscalls,
-		       compat_sys_call_table);
+		       arm64_compat_sys_call);
 }
 #endif
