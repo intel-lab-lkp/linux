@@ -371,6 +371,8 @@ struct ntfs_inode {
 	 * Usually i_valid <= inode->i_size.
 	 */
 	u64 i_valid;
+	/* A shared mapping that may write was made, see ntfs_grow_mapped(). */
+	bool rw_mapped;
 	struct timespec64 i_crtime;
 
 	struct mutex ni_lock;

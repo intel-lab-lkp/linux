@@ -356,19 +356,51 @@ static void ntfs_zero_tail(struct address_space *mapping, loff_t from)
 	folio_batch_release(&fbatch);
 }
 
+/*
+ * i_valid is not raised here: nobody has zeroed what is behind it, and the file
+ * would show what the disk held there before.  It covers the mapping already,
+ * see ntfs_file_mmap_prepare() and ntfs_grow_mapped().
+ */
 static void ntfs_filemap_close(struct vm_area_struct *vma)
 {
 	struct inode *inode = file_inode(vma->vm_file);
-	struct ntfs_inode *ni = ntfs_i(inode);
-	u64 i_size = i_size_read(inode);
-	u64 from = (u64)vma->vm_pgoff << PAGE_SHIFT;
-	u64 to = min(i_size, from + vma->vm_end - vma->vm_start);
 
-	if (ni->i_valid < to) {
-		ni->i_valid = to;
-		mark_inode_dirty(inode);
+	ntfs_zero_tail(inode->i_mapping, ntfs_i(inode)->i_valid);
+}
+
+/*
+ * ntfs_grow_mapped - Make a file longer that may be mapped.
+ *
+ * A mapping made before the file was this long can store there from now on,
+ * and only up to i_valid is it kept: zero what the file gains, before anybody
+ * can have a page of it.  The caller holds the inode's lock.
+ */
+static int ntfs_grow_mapped(struct inode *inode, loff_t new_size)
+{
+	struct address_space *mapping = inode->i_mapping;
+	struct ntfs_inode *ni = ntfs_i(inode);
+	loff_t old_size = i_size_read(inode);
+	int err;
+
+	filemap_invalidate_lock(mapping);
+
+	err = ntfs_set_size(inode, new_size);
+	if (err)
+		goto out;
+
+	/* Pairs with ntfs_file_mmap_prepare(): it sees the size, or we it. */
+	smp_mb();
+	if (!READ_ONCE(ni->rw_mapped) || is_compressed(ni))
+		goto out;
+
+	err = ntfs_extend_initialized_size(NULL, ni, new_size);
+	if (err) {
+		truncate_setsize(inode, old_size);
+		ntfs_set_size(inode, old_size);
 	}
-	ntfs_zero_tail(inode->i_mapping, ni->i_valid);
+out:
+	filemap_invalidate_unlock(mapping);
+	return err;
 }
 
 /* Copy of generic_file_vm_ops. */
@@ -415,6 +447,13 @@ static int ntfs_file_mmap_prepare(struct vm_area_desc *desc)
 		}
 		/* Turn off readahead for compressed files. */
 		file->f_ra.ra_pages = 0;
+	}
+
+	if (vma_desc_test(desc, VMA_SHARED_BIT) &&
+	    vma_desc_test(desc, VMA_MAYWRITE_BIT)) {
+		WRITE_ONCE(ni->rw_mapped, true);
+		/* Pairs with ntfs_grow_mapped(). */
+		smp_mb();
 	}
 
 	if (rw) {
@@ -656,7 +695,9 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 			/*
 			 * Allocate clusters, do not change 'valid' size.
 			 */
-			err = ntfs_set_size(inode, new_size);
+			err = mode & FALLOC_FL_KEEP_SIZE ?
+				      ntfs_set_size(inode, new_size) :
+				      ntfs_grow_mapped(inode, new_size);
 			if (err)
 				goto out;
 		}
@@ -740,13 +781,19 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		newsize = attr->ia_size;
 
 		if (newsize != oldsize) {
-			truncate_setsize(inode, newsize);
+			if (newsize < oldsize)
+				truncate_setsize(inode, newsize);
 
-			err = ntfs_set_size(inode, newsize);
+			err = newsize > oldsize ?
+				      ntfs_grow_mapped(inode, newsize) :
+				      ntfs_set_size(inode, newsize);
 			if (err) {
 				i_size_write(inode, oldsize);
 				goto out;
 			}
+
+			if (newsize > oldsize)
+				pagecache_isize_extended(inode, oldsize, newsize);
 
 			ni->std_fa |= FILE_ATTRIBUTE_ARCHIVE;
 			ni->ni_flags |= NI_FLAG_UPDATE_PARENT;
