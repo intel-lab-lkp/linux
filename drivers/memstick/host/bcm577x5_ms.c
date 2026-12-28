@@ -290,7 +290,8 @@ static irqreturn_t bcm577x5_irq(int irq, void *data)
 				dev_info(&dev->pci_dev->dev, "Card inserted\n");
 			else
 				dev_info(&dev->pci_dev->dev, "Card removed\n");
-			memstick_detect_change(dev->host);
+			if (!dev->host->removing)
+				memstick_detect_change(dev->host);
 		}
 
 		ret = IRQ_HANDLED;
@@ -820,6 +821,7 @@ static void bcm577x5_remove(struct pci_dev *pdev)
 	debugfs_remove(dev->debugfs);
 
 	dev->host->removing = true;
+	synchronize_irq(dev->irq);
 	memstick_remove_host(dev->host);
 
 	/* Cancel the work before interrupts are disabled */
