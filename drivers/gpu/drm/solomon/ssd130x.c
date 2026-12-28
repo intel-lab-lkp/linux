@@ -14,6 +14,7 @@
 #include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/log2.h>
 #include <linux/math.h>
 #include <linux/property.h>
 #include <linux/pwm.h>
@@ -46,7 +47,7 @@
 
 #define SSD130X_PAGE_HEIGHT 8
 
-#define SSD132X_SEGMENT_WIDTH 2
+#define SSD132X_PIXELS_PER_BYTE 2
 
 /* ssd13xx commands */
 #define SSD13XX_CONTRAST			0x81
@@ -121,6 +122,28 @@
 #define SSD130X_SET_VCOMH_VOLTAGE		0xbe
 #define SSD132X_SET_FUNCTION_SELECT_B		0xd5
 
+/* ssd1322 commands */
+#define SSD1322_WRITE_RAM			0x5c
+#define SSD1322_SET_DISPLAY_NORMAL		0xa6
+#define SSD1322_EXIT_PARTIAL_DISPLAY		0xa9
+#define SSD1322_SET_DISPLAY_ENHANCE_A		0xb4
+#define SSD1322_SET_PRECHARGE_VOLTAGE		0xbb
+#define SSD1322_SET_CONTRAST_CURRENT		0xc1
+#define SSD1322_SET_MASTER_CONTRAST		0xc7
+#define SSD1322_SET_MULTIPLEX_RATIO		0xca
+#define SSD1322_SET_DISPLAY_ENHANCE_B		0xd1
+#define SSD1322_SET_COMMAND_LOCK		0xfd
+
+/* ssd1322 remap first byte (data of SSD13XX_SET_SEG_REMAP) */
+#define SSD1322_SET_REMAP_NIBBLE		BIT(2)
+#define SSD1322_SET_REMAP_COM_SCAN		BIT(4)
+/* ssd1322 remap second byte (data of SSD13XX_SET_SEG_REMAP) */
+#define SSD1322_SET_REMAP_B_RESERVED		BIT(0)
+#define SSD1322_SET_REMAP_DUAL_COM		BIT(4)
+
+#define SSD1322_CLOCK_DIV_MAX			1024
+#define SSD1322_DUAL_COM_MAX_HEIGHT		64
+
 /* ssd133x commands */
 #define SSD133X_SET_COL_RANGE			0x15
 #define SSD133X_SET_ROW_RANGE			0x75
@@ -183,82 +206,6 @@
 #define SSD135X_SET_REMAP_65K			BIT(6)
 
 #define MAX_CONTRAST 255
-
-const struct ssd130x_deviceinfo ssd130x_variants[] = {
-	[SH1106_ID] = {
-		.default_vcomh = 0x40,
-		.default_dclk_div = 1,
-		.default_dclk_frq = 5,
-		.default_width = 132,
-		.default_height = 64,
-		.page_mode_only = 1,
-		.family_id = SSD130X_FAMILY,
-	},
-	[SSD1305_ID] = {
-		.default_vcomh = 0x34,
-		.default_dclk_div = 1,
-		.default_dclk_frq = 7,
-		.default_width = 132,
-		.default_height = 64,
-		.family_id = SSD130X_FAMILY,
-	},
-	[SSD1306_ID] = {
-		.default_vcomh = 0x20,
-		.default_dclk_div = 1,
-		.default_dclk_frq = 8,
-		.need_chargepump = 1,
-		.default_width = 128,
-		.default_height = 64,
-		.family_id = SSD130X_FAMILY,
-	},
-	[SSD1307_ID] = {
-		.default_vcomh = 0x20,
-		.default_dclk_div = 2,
-		.default_dclk_frq = 12,
-		.need_pwm = 1,
-		.default_width = 128,
-		.default_height = 39,
-		.family_id = SSD130X_FAMILY,
-	},
-	[SSD1309_ID] = {
-		.default_vcomh = 0x34,
-		.default_dclk_div = 1,
-		.default_dclk_frq = 10,
-		.default_width = 128,
-		.default_height = 64,
-		.family_id = SSD130X_FAMILY,
-	},
-	/* ssd132x family */
-	[SSD1322_ID] = {
-		.default_width = 480,
-		.default_height = 128,
-		.family_id = SSD132X_FAMILY,
-	},
-	[SSD1325_ID] = {
-		.default_width = 128,
-		.default_height = 80,
-		.family_id = SSD132X_FAMILY,
-	},
-	[SSD1327_ID] = {
-		.default_width = 128,
-		.default_height = 128,
-		.family_id = SSD132X_FAMILY,
-	},
-	/* ssd133x family */
-	[SSD1331_ID] = {
-		.default_width = 96,
-		.default_height = 64,
-		.family_id = SSD133X_FAMILY,
-	},
-	/* ssd135x family */
-	[SSD1351_ID] = {
-		.default_width = 128,
-		.default_height = 128,
-		.family_id = SSD135X_FAMILY,
-		.cmd_params_are_data = true,
-	},
-};
-EXPORT_SYMBOL_NS_GPL(ssd130x_variants, "DRM_SSD130X");
 
 struct ssd130x_crtc_state {
 	struct drm_crtc_state base;
@@ -626,9 +573,12 @@ static int ssd130x_init(struct ssd130x_device *ssd130x)
 
 static int ssd132x_init(struct ssd130x_device *ssd130x)
 {
+	unsigned int columns = DIV_ROUND_UP(ssd130x->width,
+					    ssd130x->device_info->segment_width);
 	const u8 cmds[] = {
 		2, SSD13XX_CONTRAST, 0x80,
-		3, SSD132X_SET_COL_RANGE, 0x00, ssd130x->width / SSD132X_SEGMENT_WIDTH - 1,
+		3, SSD132X_SET_COL_RANGE, ssd130x->col_offset,
+		   ssd130x->col_offset + columns - 1,
 		3, SSD132X_SET_ROW_RANGE, 0x00, ssd130x->height - 1,
 		/*
 		 * Horizontal Address Increment
@@ -653,6 +603,76 @@ static int ssd132x_init(struct ssd130x_device *ssd130x)
 	};
 
 	return ssd130x_run_cmd_seq(ssd130x, cmds);
+}
+
+static int ssd1322_set_contrast(struct ssd130x_device *ssd130x, u32 brightness)
+{
+	return ssd130x_write_cmd(ssd130x, 2, SSD1322_SET_CONTRAST_CURRENT, brightness);
+}
+
+static int ssd1322_init(struct ssd130x_device *ssd130x)
+{
+	unsigned int columns = DIV_ROUND_UP(ssd130x->width,
+					    ssd130x->device_info->segment_width);
+	/*
+	 * Horizontal address increment, nibble remap and reversed COM scan
+	 * direction. Rotation is not supported, so the remap bytes are fixed.
+	 */
+	const u8 remap = SSD1322_SET_REMAP_NIBBLE | SSD1322_SET_REMAP_COM_SCAN;
+	const u8 remap_b = SSD1322_SET_REMAP_B_RESERVED |
+			   (ssd130x->height <= SSD1322_DUAL_COM_MAX_HEIGHT ?
+			    SSD1322_SET_REMAP_DUAL_COM : 0);
+	const u8 *cmds;
+	u8 dclk;
+	int ret;
+
+	if (!is_power_of_2(ssd130x->dclk_div) ||
+	    ssd130x->dclk_div > SSD1322_CLOCK_DIV_MAX) {
+		drm_err(&ssd130x->drm, "Invalid display clock divisor %u\n",
+			ssd130x->dclk_div);
+		return -EINVAL;
+	}
+
+	dclk = SSD130X_SET_CLOCK_DIV_SET(ilog2(ssd130x->dclk_div)) |
+	       SSD130X_SET_CLOCK_FREQ_SET(ssd130x->dclk_frq);
+
+	cmds = (const u8[]) {
+		/* Unlock the controller */
+		2, SSD1322_SET_COMMAND_LOCK, 0x12,
+		1, SSD13XX_DISPLAY_OFF,
+		3, SSD132X_SET_COL_RANGE, ssd130x->col_offset,
+		   ssd130x->col_offset + columns - 1,
+		3, SSD132X_SET_ROW_RANGE, 0x00, ssd130x->height - 1,
+		2, SSD132X_SET_CLOCK_FREQ, dclk,
+		2, SSD1322_SET_MULTIPLEX_RATIO, ssd130x->height - 1,
+		2, SSD132X_SET_DISPLAY_OFFSET, 0x00,
+		2, SSD132X_SET_DISPLAY_START, 0x00,
+		3, SSD13XX_SET_SEG_REMAP, remap, remap_b,
+		2, SSD132X_SET_GPIO, 0x00,
+		2, SSD132X_SET_FUNCTION_SELECT_A, 0x01,
+		3, SSD1322_SET_DISPLAY_ENHANCE_A, 0xa0, 0xfd,
+		2, SSD1322_SET_MASTER_CONTRAST, 0x0f,
+		1, SSD132X_SELECT_DEFAULT_TABLE,
+		2, SSD132X_SET_PHASE_LENGTH, 0xe2,
+		3, SSD1322_SET_DISPLAY_ENHANCE_B, 0xa2, 0x20,
+		2, SSD1322_SET_PRECHARGE_VOLTAGE, 0x1f,
+		2, SSD132X_SET_PRECHARGE_PERIOD, 0x08,
+		2, SSD130X_SET_VCOMH_VOLTAGE, 0x07,
+		1, SSD1322_SET_DISPLAY_NORMAL,
+		1, SSD1322_EXIT_PARTIAL_DISPLAY,
+		0,
+	};
+
+	ret = ssd130x_run_cmd_seq(ssd130x, cmds);
+	if (ret < 0)
+		return ret;
+
+	return ssd1322_set_contrast(ssd130x, ssd130x->contrast);
+}
+
+static int ssd130x_set_contrast(struct ssd130x_device *ssd130x, u32 brightness)
+{
+	return ssd130x_write_cmd(ssd130x, 2, SSD13XX_CONTRAST, brightness);
 }
 
 /* Scale a channel's white-balance calibration contrast by the requested brightness */
@@ -774,6 +794,110 @@ static int ssd135x_init(struct ssd130x_device *ssd130x)
 	return ssd135x_set_contrast(ssd130x, ssd130x->contrast);
 }
 
+const struct ssd130x_deviceinfo ssd130x_variants[] = {
+	[SH1106_ID] = {
+		.default_vcomh = 0x40,
+		.default_dclk_div = 1,
+		.default_dclk_frq = 5,
+		.default_width = 132,
+		.default_height = 64,
+		.page_mode_only = 1,
+		.family_id = SSD130X_FAMILY,
+		.init = ssd130x_init,
+		.set_contrast = ssd130x_set_contrast,
+	},
+	[SSD1305_ID] = {
+		.default_vcomh = 0x34,
+		.default_dclk_div = 1,
+		.default_dclk_frq = 7,
+		.default_width = 132,
+		.default_height = 64,
+		.family_id = SSD130X_FAMILY,
+		.init = ssd130x_init,
+		.set_contrast = ssd130x_set_contrast,
+	},
+	[SSD1306_ID] = {
+		.default_vcomh = 0x20,
+		.default_dclk_div = 1,
+		.default_dclk_frq = 8,
+		.need_chargepump = 1,
+		.default_width = 128,
+		.default_height = 64,
+		.family_id = SSD130X_FAMILY,
+		.init = ssd130x_init,
+		.set_contrast = ssd130x_set_contrast,
+	},
+	[SSD1307_ID] = {
+		.default_vcomh = 0x20,
+		.default_dclk_div = 2,
+		.default_dclk_frq = 12,
+		.need_pwm = 1,
+		.default_width = 128,
+		.default_height = 39,
+		.family_id = SSD130X_FAMILY,
+		.init = ssd130x_init,
+		.set_contrast = ssd130x_set_contrast,
+	},
+	[SSD1309_ID] = {
+		.default_vcomh = 0x34,
+		.default_dclk_div = 1,
+		.default_dclk_frq = 10,
+		.default_width = 128,
+		.default_height = 64,
+		.family_id = SSD130X_FAMILY,
+		.init = ssd130x_init,
+		.set_contrast = ssd130x_set_contrast,
+	},
+	/* ssd132x family */
+	[SSD1322_ID] = {
+		.default_dclk_div = 2,
+		.default_dclk_frq = 9,
+		.default_width = 480,
+		.default_height = 128,
+		.segment_width = 4,
+		.cmd_params_are_data = true,
+		.needs_write_ram = true,
+		.nibble_hi_first = true,
+		.family_id = SSD132X_FAMILY,
+		.init = ssd1322_init,
+		.set_contrast = ssd1322_set_contrast,
+	},
+	[SSD1325_ID] = {
+		.default_width = 128,
+		.default_height = 80,
+		.segment_width = 2,
+		.family_id = SSD132X_FAMILY,
+		.init = ssd132x_init,
+		.set_contrast = ssd130x_set_contrast,
+	},
+	[SSD1327_ID] = {
+		.default_width = 128,
+		.default_height = 128,
+		.segment_width = 2,
+		.family_id = SSD132X_FAMILY,
+		.init = ssd132x_init,
+		.set_contrast = ssd130x_set_contrast,
+	},
+	/* ssd133x family */
+	[SSD1331_ID] = {
+		.default_width = 96,
+		.default_height = 64,
+		.family_id = SSD133X_FAMILY,
+		.init = ssd133x_init,
+		.set_contrast = ssd133x_set_contrast,
+	},
+	/* ssd135x family */
+	[SSD1351_ID] = {
+		.default_width = 128,
+		.default_height = 128,
+		.family_id = SSD135X_FAMILY,
+		.cmd_params_are_data = true,
+		.init = ssd135x_init,
+		.set_contrast = ssd135x_set_contrast,
+	},
+};
+EXPORT_SYMBOL_NS_GPL(ssd130x_variants, "DRM_SSD130X");
+
 static int ssd130x_update_rect(struct ssd130x_device *ssd130x,
 			       struct drm_rect *rect, u8 *buf,
 			       u8 *data_array)
@@ -882,12 +1006,13 @@ static int ssd132x_update_rect(struct ssd130x_device *ssd130x,
 			       struct drm_rect *rect, u8 *buf,
 			       u8 *data_array)
 {
-	unsigned int segment_width = SSD132X_SEGMENT_WIDTH;
-	unsigned int col = rect->x1 / segment_width;
+	unsigned int segment_width = ssd130x->device_info->segment_width;
+	unsigned int col = ssd130x->col_offset + rect->x1 / segment_width;
 	unsigned int row = rect->y1;
 	unsigned int width = drm_rect_width(rect);
 	unsigned int height = drm_rect_height(rect);
 	unsigned int columns = DIV_ROUND_UP(width, segment_width);
+	unsigned int pitch = DIV_ROUND_UP(width, SSD132X_PIXELS_PER_BYTE);
 	unsigned int rows = height;
 	struct drm_device *drm = &ssd130x->drm;
 	u32 array_idx = 0;
@@ -904,10 +1029,9 @@ static int ssd132x_update_rect(struct ssd130x_device *ssd130x,
 	 * Each Segment has a 4-bit pixel and each Common output has a
 	 * row of pixels. When using the (default) horizontal address
 	 * increment mode, each byte of data sent to the controller has
-	 * two Segments (e.g: SEG0 and SEG1) that are stored in the lower
-	 * and higher nibbles of a single byte representing one column.
-	 * That is, the first byte are SEG0 (D0[3:0]) and SEG1 (D0[7:4]),
-	 * the second byte are SEG2 (D1[3:0]) and SEG3 (D1[7:4]) and so on.
+	 * two Segments (e.g: SEG0 and SEG1) stored in the lower and
+	 * higher nibbles of a byte, or the reverse when nibble_hi_first
+	 * is set. Each column address covers segment_width Segments.
 	 */
 
 	/* Set address range for horizontal addressing mode */
@@ -919,20 +1043,27 @@ static int ssd132x_update_rect(struct ssd130x_device *ssd130x,
 	if (ret < 0)
 		return ret;
 
+	if (ssd130x->device_info->needs_write_ram) {
+		ret = ssd130x_write_cmd(ssd130x, 1, SSD1322_WRITE_RAM);
+		if (ret < 0)
+			return ret;
+	}
+
 	for (i = 0; i < height; i++) {
 		/* Process pair of pixels and combine them into a single byte */
-		for (j = 0; j < width; j += segment_width) {
+		for (j = 0; j < width; j += SSD132X_PIXELS_PER_BYTE) {
 			u8 n1 = buf[i * width + j];
-			u8 n2 = buf[i * width + j + 1];
+			u8 n2 = j + 1 < width ? buf[i * width + j + 1] : 0;
 
-			data_array[array_idx++] = (n2 & 0xf0) | (n1 >> 4);
+			if (ssd130x->device_info->nibble_hi_first)
+				data_array[array_idx++] = (n1 & 0xf0) | (n2 >> 4);
+			else
+				data_array[array_idx++] = (n2 & 0xf0) | (n1 >> 4);
 		}
 	}
 
 	/* Write out update in one go since horizontal addressing mode is used */
-	ret = ssd130x_write_data(ssd130x, data_array, columns * rows);
-
-	return ret;
+	return ssd130x_write_data(ssd130x, data_array, pitch * rows);
 }
 
 static int ssd133x_update_rect(struct ssd130x_device *ssd130x,
@@ -1063,13 +1194,15 @@ static void ssd130x_clear_screen(struct ssd130x_device *ssd130x, u8 *data_array)
 
 static void ssd132x_clear_screen(struct ssd130x_device *ssd130x, u8 *data_array)
 {
-	unsigned int columns = DIV_ROUND_UP(ssd130x->width, SSD132X_SEGMENT_WIDTH);
+	unsigned int columns = DIV_ROUND_UP(ssd130x->width,
+					    ssd130x->device_info->segment_width);
+	unsigned int pitch = DIV_ROUND_UP(ssd130x->width, SSD132X_PIXELS_PER_BYTE);
 	unsigned int height = ssd130x->height;
 	int ret;
 
-	memset(data_array, 0, columns * height);
+	memset(data_array, 0, pitch * height);
 
-	ret = ssd132x_set_col_range(ssd130x, 0, columns);
+	ret = ssd132x_set_col_range(ssd130x, ssd130x->col_offset, columns);
 	if (ret < 0)
 		return;
 
@@ -1077,8 +1210,14 @@ static void ssd132x_clear_screen(struct ssd130x_device *ssd130x, u8 *data_array)
 	if (ret < 0)
 		return;
 
+	if (ssd130x->device_info->needs_write_ram) {
+		ret = ssd130x_write_cmd(ssd130x, 1, SSD1322_WRITE_RAM);
+		if (ret < 0)
+			return;
+	}
+
 	/* Write out update in one go since horizontal addressing mode is used */
-	ssd130x_write_data(ssd130x, data_array, columns * height);
+	ssd130x_write_data(ssd130x, data_array, pitch * height);
 }
 
 static void ssd133x_clear_screen(struct ssd130x_device *ssd130x, u8 *data_array)
@@ -1146,12 +1285,13 @@ static int ssd132x_fb_blit_rect(struct drm_framebuffer *fb,
 				struct drm_format_conv_state *fmtcnv_state)
 {
 	struct ssd130x_device *ssd130x = drm_to_ssd130x(fb->dev);
+	unsigned int segment_width = ssd130x->device_info->segment_width;
 	unsigned int dst_pitch;
 	struct iosys_map dst;
 
 	/* Align x to display segment boundaries */
-	rect->x1 = round_down(rect->x1, SSD132X_SEGMENT_WIDTH);
-	rect->x2 = min_t(unsigned int, round_up(rect->x2, SSD132X_SEGMENT_WIDTH),
+	rect->x1 = round_down(rect->x1, segment_width);
+	rect->x2 = min_t(unsigned int, round_up(rect->x2, segment_width),
 			 ssd130x->width);
 
 	dst_pitch = drm_rect_width(rect);
@@ -1712,14 +1852,14 @@ static int ssd132x_crtc_atomic_check(struct drm_crtc *crtc,
 	struct ssd130x_device *ssd130x = drm_to_ssd130x(drm);
 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
 	struct ssd130x_crtc_state *ssd130x_state = to_ssd130x_crtc_state(crtc_state);
-	unsigned int columns = DIV_ROUND_UP(ssd130x->width, SSD132X_SEGMENT_WIDTH);
+	unsigned int pitch = DIV_ROUND_UP(ssd130x->width, SSD132X_PIXELS_PER_BYTE);
 	int ret;
 
 	ret = drm_crtc_helper_atomic_check(crtc, state);
 	if (ret)
 		return ret;
 
-	ssd130x_state->data_array = kmalloc_array(columns, ssd130x->height, GFP_KERNEL);
+	ssd130x_state->data_array = kmalloc_array(pitch, ssd130x->height, GFP_KERNEL);
 	if (!ssd130x_state->data_array)
 		return -ENOMEM;
 
@@ -1844,83 +1984,7 @@ static void ssd130x_encoder_atomic_enable(struct drm_encoder *encoder,
 	if (ret)
 		return;
 
-	ret = ssd130x_init(ssd130x);
-	if (ret)
-		goto power_off;
-
-	ssd130x_write_cmd(ssd130x, 1, SSD13XX_DISPLAY_ON);
-
-	backlight_enable(ssd130x->bl_dev);
-
-	return;
-
-power_off:
-	ssd130x_power_off(ssd130x);
-	return;
-}
-
-static void ssd132x_encoder_atomic_enable(struct drm_encoder *encoder,
-					  struct drm_atomic_commit *state)
-{
-	struct drm_device *drm = encoder->dev;
-	struct ssd130x_device *ssd130x = drm_to_ssd130x(drm);
-	int ret;
-
-	ret = ssd130x_power_on(ssd130x);
-	if (ret)
-		return;
-
-	ret = ssd132x_init(ssd130x);
-	if (ret)
-		goto power_off;
-
-	ssd130x_write_cmd(ssd130x, 1, SSD13XX_DISPLAY_ON);
-
-	backlight_enable(ssd130x->bl_dev);
-
-	return;
-
-power_off:
-	ssd130x_power_off(ssd130x);
-}
-
-static void ssd133x_encoder_atomic_enable(struct drm_encoder *encoder,
-					  struct drm_atomic_commit *state)
-{
-	struct drm_device *drm = encoder->dev;
-	struct ssd130x_device *ssd130x = drm_to_ssd130x(drm);
-	int ret;
-
-	ret = ssd130x_power_on(ssd130x);
-	if (ret)
-		return;
-
-	ret = ssd133x_init(ssd130x);
-	if (ret)
-		goto power_off;
-
-	ssd130x_write_cmd(ssd130x, 1, SSD13XX_DISPLAY_ON);
-
-	backlight_enable(ssd130x->bl_dev);
-
-	return;
-
-power_off:
-	ssd130x_power_off(ssd130x);
-}
-
-static void ssd135x_encoder_atomic_enable(struct drm_encoder *encoder,
-					  struct drm_atomic_commit *state)
-{
-	struct drm_device *drm = encoder->dev;
-	struct ssd130x_device *ssd130x = drm_to_ssd130x(drm);
-	int ret;
-
-	ret = ssd130x_power_on(ssd130x);
-	if (ret)
-		return;
-
-	ret = ssd135x_init(ssd130x);
+	ret = ssd130x->device_info->init(ssd130x);
 	if (ret)
 		goto power_off;
 
@@ -1947,23 +2011,9 @@ static void ssd130x_encoder_atomic_disable(struct drm_encoder *encoder,
 	ssd130x_power_off(ssd130x);
 }
 
-static const struct drm_encoder_helper_funcs ssd130x_encoder_helper_funcs[] = {
-	[SSD130X_FAMILY] = {
-		.atomic_enable = ssd130x_encoder_atomic_enable,
-		.atomic_disable = ssd130x_encoder_atomic_disable,
-	},
-	[SSD132X_FAMILY] = {
-		.atomic_enable = ssd132x_encoder_atomic_enable,
-		.atomic_disable = ssd130x_encoder_atomic_disable,
-	},
-	[SSD133X_FAMILY] = {
-		.atomic_enable = ssd133x_encoder_atomic_enable,
-		.atomic_disable = ssd130x_encoder_atomic_disable,
-	},
-	[SSD135X_FAMILY] = {
-		.atomic_enable = ssd135x_encoder_atomic_enable,
-		.atomic_disable = ssd130x_encoder_atomic_disable,
-	},
+static const struct drm_encoder_helper_funcs ssd130x_encoder_helper_funcs = {
+	.atomic_enable = ssd130x_encoder_atomic_enable,
+	.atomic_disable = ssd130x_encoder_atomic_disable,
 };
 
 static const struct drm_encoder_funcs ssd130x_encoder_funcs = {
@@ -2015,53 +2065,14 @@ static const struct drm_driver ssd130x_drm_driver = {
 static int ssd130x_update_bl(struct backlight_device *bdev)
 {
 	struct ssd130x_device *ssd130x = bl_get_data(bdev);
-	int brightness = backlight_get_brightness(bdev);
-	int ret;
-
-	ssd130x->contrast = brightness;
-
-	ret = ssd130x_write_cmd(ssd130x, 1, SSD13XX_CONTRAST);
-	if (ret < 0)
-		return ret;
-
-	ret = ssd130x_write_cmd(ssd130x, 1, ssd130x->contrast);
-	if (ret < 0)
-		return ret;
-
-	return 0;
-}
-
-static int ssd133x_update_bl(struct backlight_device *bdev)
-{
-	struct ssd130x_device *ssd130x = bl_get_data(bdev);
 
 	ssd130x->contrast = backlight_get_brightness(bdev);
 
-	return ssd133x_set_contrast(ssd130x, ssd130x->contrast);
+	return ssd130x->device_info->set_contrast(ssd130x, ssd130x->contrast);
 }
 
-static int ssd135x_update_bl(struct backlight_device *bdev)
-{
-	struct ssd130x_device *ssd130x = bl_get_data(bdev);
-
-	ssd130x->contrast = backlight_get_brightness(bdev);
-
-	return ssd135x_set_contrast(ssd130x, ssd130x->contrast);
-}
-
-static const struct backlight_ops ssd130xfb_bl_ops[] = {
-	[SSD130X_FAMILY] = {
-		.update_status	= ssd130x_update_bl,
-	},
-	[SSD132X_FAMILY] = {
-		.update_status	= ssd130x_update_bl,
-	},
-	[SSD133X_FAMILY] = {
-		.update_status	= ssd133x_update_bl,
-	},
-	[SSD135X_FAMILY] = {
-		.update_status	= ssd135x_update_bl,
-	},
+static const struct backlight_ops ssd130xfb_bl_ops = {
+	.update_status	= ssd130x_update_bl,
 };
 
 static void ssd130x_parse_properties(struct ssd130x_device *ssd130x)
@@ -2135,18 +2146,9 @@ static int ssd130x_init_modeset(struct ssd130x_device *ssd130x)
 		return ret;
 	}
 
-	mode->type = DRM_MODE_TYPE_DRIVER;
-	mode->clock = 1;
-	mode->hdisplay = ssd130x->width;
-	mode->htotal = ssd130x->width;
-	mode->hsync_start = ssd130x->width;
-	mode->hsync_end = ssd130x->width;
-	mode->vdisplay = ssd130x->height;
-	mode->vtotal = ssd130x->height;
-	mode->vsync_start = ssd130x->height;
-	mode->vsync_end = ssd130x->height;
-	mode->width_mm = 27;
-	mode->height_mm = 27;
+	ssd130x->mode = (struct drm_display_mode) {
+		DRM_SIMPLE_MODE(ssd130x->width, ssd130x->height, 27, 27),
+	};
 
 	max_width = max_t(unsigned long, mode->hdisplay, DRM_SHADOW_PLANE_MAX_WIDTH);
 	max_height = max_t(unsigned long, mode->vdisplay, DRM_SHADOW_PLANE_MAX_HEIGHT);
@@ -2195,7 +2197,7 @@ static int ssd130x_init_modeset(struct ssd130x_device *ssd130x)
 		return ret;
 	}
 
-	drm_encoder_helper_add(encoder, &ssd130x_encoder_helper_funcs[family_id]);
+	drm_encoder_helper_add(encoder, &ssd130x_encoder_helper_funcs);
 
 	encoder->possible_crtcs = drm_crtc_mask(crtc);
 
@@ -2266,8 +2268,7 @@ struct ssd130x_device *ssd130x_probe(struct device *dev, struct regmap *regmap)
 		return ERR_PTR(ret);
 
 	bl = devm_backlight_device_register(dev, dev_name(dev), dev, ssd130x,
-					    &ssd130xfb_bl_ops[ssd130x->device_info->family_id],
-					    NULL);
+					    &ssd130xfb_bl_ops, NULL);
 	if (IS_ERR(bl))
 		return ERR_PTR(dev_err_probe(dev, PTR_ERR(bl),
 					     "Unable to register backlight device\n"));
