@@ -13,8 +13,9 @@
 #include <drm/intel/display_member.h>
 #include <drm/intel/display_parent_interface.h>
 
+#include "intel_ddi_mgr.h"
 #include "intel_display.h"
-#include "intel_display_core.h"
+#include "intel_display_power.h"
 #include "intel_display_device.h"
 #include "intel_display_driver.h"
 #include "intel_display_irq.h"
@@ -271,6 +272,7 @@ void xe_display_pm_suspend_late(struct xe_device *xe)
 		return;
 
 	intel_display_driver_pm_suspend_late(display, s2idle);
+	intel_display_driver_mmio_suspend_late(display);
 }
 
 void xe_display_pm_resume_early(struct xe_device *xe)
@@ -280,10 +282,16 @@ void xe_display_pm_resume_early(struct xe_device *xe)
 	if (!xe->info.probe_display)
 		return;
 
+	intel_display_driver_mmio_resume_early(display);
 	intel_display_driver_pm_resume_early(display);
 }
 
-void xe_display_pm_resume(struct xe_device *xe)
+/*
+ * FIXME: Disable display-only interrupts at the end of xe_display_pm_suspend()
+ * and reinitialize them here, including failed-suspend recovery. That would
+ * remove the need to distinguish recovery without an interrupt reset.
+ */
+void xe_display_pm_resume(struct xe_device *xe, bool suspend_failed)
 {
 	struct intel_display *display = xe->display;
 
@@ -291,6 +299,12 @@ void xe_display_pm_resume(struct xe_device *xe)
 		return;
 
 	intel_dmc_resume(display);
+
+	/*
+	 * TODO: Move this to display code, keeping it before
+	 * drm_mode_config_reset().
+	 */
+	intel_ddi_mgr_resume(display, suspend_failed);
 
 	if (intel_display_device_present(display))
 		drm_mode_config_reset(&xe->drm);
@@ -331,6 +345,12 @@ static void xe_display_disable_d3cold(struct xe_device *xe)
 		return;
 
 	intel_dmc_resume(display);
+
+	/*
+	 * TODO: Move this to display code, keeping it before
+	 * drm_mode_config_reset().
+	 */
+	intel_ddi_mgr_verify_state(display);
 
 	if (intel_display_device_present(display))
 		drm_mode_config_reset(&xe->drm);
@@ -379,6 +399,7 @@ void xe_display_pm_runtime_suspend_late(struct xe_device *xe)
 	}
 
 	intel_display_driver_pm_runtime_suspend_late(display);
+	intel_display_driver_mmio_suspend_late(display);
 }
 
 /* before irq resume */
@@ -392,6 +413,7 @@ void xe_display_pm_runtime_resume_early(struct xe_device *xe)
 	if (xe->d3cold.allowed)
 		return;
 
+	intel_display_driver_mmio_resume_early(display);
 	intel_display_driver_pm_runtime_resume_early(display);
 }
 

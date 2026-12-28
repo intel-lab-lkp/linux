@@ -54,12 +54,12 @@
 #include "display/i9xx_display_sr.h"
 #include "display/intel_cdclk.h"
 #include "display/intel_crtc.h"
+#include "display/intel_ddi_mgr.h"
 #include "display/intel_display_device.h"
 #include "display/intel_display_driver.h"
 #include "display/intel_display_power.h"
 #include "display/intel_dmc.h"
 #include "display/intel_dp.h"
-#include "display/intel_dpt.h"
 #include "display/intel_fbdev.h"
 #include "display/intel_gmbus.h"
 #include "display/intel_hotplug.h"
@@ -92,7 +92,6 @@
 #include "i915_bo.h"
 #include "i915_debugfs.h"
 #include "i915_display_pc8.h"
-#include "i915_dpt.h"
 #include "i915_driver.h"
 #include "i915_drm_client.h"
 #include "i915_drv.h"
@@ -749,7 +748,6 @@ static bool vgpu_active(struct drm_device *drm)
 
 static const struct intel_display_parent_interface parent = {
 	.bo = &i915_display_bo_interface,
-	.dpt = &i915_display_dpt_interface,
 	.dsb = &i915_display_dsb_interface,
 	.fb_pin = &i915_display_fb_pin_interface,
 	.frontbuffer = &i915_display_frontbuffer_interface,
@@ -1088,8 +1086,6 @@ static int i915_drm_suspend(struct drm_device *dev)
 
 	intel_irq_suspend(dev_priv);
 
-	/* Must be called before GGTT is suspended. */
-	intel_dpt_suspend(display);
 	i915_ggtt_suspend(to_gt(dev_priv)->ggtt);
 
 	i9xx_display_sr_save(display);
@@ -1136,6 +1132,8 @@ static int i915_drm_suspend_late(struct drm_device *dev, bool hibernation)
 
 	if (!dev_priv->uncore.user_forcewake_count)
 		intel_runtime_pm_driver_release(rpm);
+
+	intel_display_driver_mmio_suspend_late(display);
 
 	return ret;
 }
@@ -1218,9 +1216,6 @@ static int i915_drm_resume(struct drm_device *dev)
 		if (GRAPHICS_VER(gt->i915) >= 8)
 			setup_private_pat(gt);
 
-	/* Must be called after GGTT is resumed. */
-	intel_dpt_resume(display);
-
 	intel_dmc_resume(display);
 
 	i9xx_display_sr_restore(display);
@@ -1242,6 +1237,12 @@ static int i915_drm_resume(struct drm_device *dev)
 	 * interrupts.
 	 */
 	intel_irq_resume(dev_priv);
+
+	/*
+	 * TODO: Move this to display code, keeping it before
+	 * drm_mode_config_reset().
+	 */
+	intel_ddi_mgr_resume(display, false);
 
 	if (intel_display_device_present(display))
 		drm_mode_config_reset(dev);

@@ -305,6 +305,7 @@ i915-y += \
 	display/intel_pch.o \
 	display/intel_pch_display.o \
 	display/intel_pch_refclk.o \
+	display/intel_pipelock.o \
 	display/intel_plane.o \
 	display/intel_pmdemand.o \
 	display/intel_psr.o \
@@ -349,6 +350,7 @@ i915-y += \
 	display/intel_cx0_phy.o \
 	display/intel_ddi.o \
 	display/intel_ddi_buf_trans.o \
+	display/intel_ddi_mgr.o \
 	display/intel_dip.o \
 	display/intel_display_device.o \
 	display/intel_display_trace.o \

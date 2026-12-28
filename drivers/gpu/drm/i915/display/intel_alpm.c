@@ -14,6 +14,7 @@
 #include "intel_display_utils.h"
 #include "intel_dp.h"
 #include "intel_dp_aux.h"
+#include "intel_pipelock.h"
 #include "intel_psr.h"
 #include "intel_psr_regs.h"
 #include "intel_vrr.h"
@@ -293,6 +294,7 @@ void intel_alpm_lobf_compute_config_late(struct intel_dp *intel_dp,
 		return;
 
 	if (crtc_state->has_psr ||
+	    intel_pipelock_enabled(crtc_state) ||
 	    !intel_vrr_is_fixed_rr(crtc_state) ||
 	    !intel_alpm_lobf_is_window1_sufficient(crtc_state)) {
 		crtc_state->has_lobf = false;

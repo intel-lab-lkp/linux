@@ -148,8 +148,6 @@ struct intel_framebuffer {
 		struct intel_fb_view remapped_view;
 	};
 
-	struct intel_dpt *dpt;
-
 	unsigned int min_alignment;
 	unsigned int vtd_guard;
 
@@ -680,7 +678,6 @@ struct intel_plane_state {
 	} hw;
 
 	struct i915_vma *ggtt_vma;
-	struct i915_vma *dpt_vma;
 
 	struct intel_fb_view view;
 
@@ -1151,6 +1148,9 @@ struct intel_crtc_state {
 	 * work correctly, we need to track this at runtime.*/
 	bool sdvo_tv_clock;
 
+	/* Use spread spectrum clock (SSC)? */
+	bool ssc;
+
 	/*
 	 * crtc bandwidth limit, don't increase pipe bpp or clock if not really
 	 * required. This is set in the 2nd loop of calling encoder's
@@ -1389,11 +1389,21 @@ struct intel_crtc_state {
 
 	bool sdp_split_enable;
 
-	/* Pointer to master transcoder in case of tiled displays */
-	enum transcoder master_transcoder;
+	/* Primary transcoder this one is synced to, for tiled displays */
+	enum transcoder sync_primary_transcoder;
 
-	/* Bitmask to indicate slaves attached */
-	u16 sync_mode_slaves_mask;
+	/* Bitmask of secondary transcoders synced to this one */
+	u16 sync_secondaries_mask;
+
+	struct {
+		/* Valid on every tile that can be pipelocked */
+		bool tbt_alt_mode;
+
+		/* Only valid on a pipelock secondary */
+		bool enable;
+		u16 tg_start_delay;
+		bool per_frame_sync;
+	} pipelock;
 
 	/* Only valid on TGL+ */
 	enum transcoder mst_master_transcoder;

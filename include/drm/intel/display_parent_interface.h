@@ -17,7 +17,6 @@ struct drm_plane_state;
 struct drm_scanout_buffer;
 struct fb_info;
 struct i915_vma;
-struct intel_dpt;
 struct intel_dsb_buffer;
 struct intel_frontbuffer;
 struct intel_gtt_view;
@@ -66,13 +65,6 @@ struct intel_display_bo_interface {
 #endif
 };
 
-struct intel_display_dpt_interface {
-	struct intel_dpt *(*create)(struct drm_gem_object *obj, size_t size);
-	void (*destroy)(struct intel_dpt *dpt);
-	void (*suspend)(struct intel_dpt *dpt);
-	void (*resume)(struct intel_dpt *dpt);
-};
-
 struct intel_display_dsb_interface {
 	u32 (*ggtt_offset)(struct intel_dsb_buffer *dsb_buf);
 	void (*write)(struct intel_dsb_buffer *dsb_buf, u32 idx, u32 val);
@@ -92,13 +84,11 @@ struct intel_display_fb_pin_interface {
 	void (*ggtt_unpin)(struct i915_vma *ggtt_vma,
 			   int fence_id);
 	int (*dpt_pin)(struct drm_gem_object *obj,
-		       struct intel_dpt *dpt,
 		       const struct intel_fb_pin_params *pin_params,
-		       struct i915_vma **out_dpt_vma,
 		       struct i915_vma **out_ggtt_vma,
 		       u32 *out_offset);
-	void (*dpt_unpin)(struct intel_dpt *dpt,
-			  struct i915_vma *dpt_vma,
+	void (*dpt_unpin)(struct drm_gem_object *obj,
+			  const struct intel_gtt_view *view,
 			  struct i915_vma *ggtt_vma);
 	struct i915_vma *(*reuse_vma)(struct i915_vma *old_ggtt_vma,
 				      struct drm_gem_object *old_obj,
@@ -251,9 +241,6 @@ struct intel_display_wa_interface {
 struct intel_display_parent_interface {
 	/** @bo: BO interface */
 	const struct intel_display_bo_interface *bo;
-
-	/** @dpt: DPT interface. Optional. */
-	const struct intel_display_dpt_interface *dpt;
 
 	/** @dsb: DSB buffer interface */
 	const struct intel_display_dsb_interface *dsb;
