@@ -542,7 +542,11 @@ static void lowcomms_listen_data_ready(struct sock *sk)
 {
 	trace_sk_data_ready(sk);
 
-	queue_work(io_workqueue, &listen_con.rwork);
+	read_lock_bh(&sk->sk_callback_lock);
+	if (sk->sk_data_ready == lowcomms_listen_data_ready &&
+	    READ_ONCE(sk->sk_state) == TCP_LISTEN)
+		queue_work(io_workqueue, &listen_con.rwork);
+	read_unlock_bh(&sk->sk_callback_lock);
 }
 
 int dlm_lowcomms_connect_node(int nodeid)
@@ -1721,7 +1725,10 @@ void dlm_lowcomms_shutdown(void)
 
 	/* stop lowcomms_listen_data_ready calls */
 	lock_sock(listen_con.sock->sk);
-	listen_con.sock->sk->sk_data_ready = listen_sock.sk_data_ready;
+	write_lock_bh(&listen_con.sock->sk->sk_callback_lock);
+	WRITE_ONCE(listen_con.sock->sk->sk_data_ready,
+		   listen_sock.sk_data_ready);
+	write_unlock_bh(&listen_con.sock->sk->sk_callback_lock);
 	release_sock(listen_con.sock->sk);
 
 	cancel_work_sync(&listen_con.rwork);
@@ -1778,6 +1785,7 @@ static int dlm_listen_for_all(void)
 		goto out;
 
 	lock_sock(sock->sk);
+	write_lock_bh(&sock->sk->sk_callback_lock);
 	listen_sock.sk_data_ready = sock->sk->sk_data_ready;
 	listen_sock.sk_write_space = sock->sk->sk_write_space;
 	listen_sock.sk_error_report = sock->sk->sk_error_report;
@@ -1787,7 +1795,8 @@ static int dlm_listen_for_all(void)
 
 	sock->sk->sk_allocation = GFP_NOFS;
 	sock->sk->sk_use_task_frag = false;
-	sock->sk->sk_data_ready = lowcomms_listen_data_ready;
+	WRITE_ONCE(sock->sk->sk_data_ready, lowcomms_listen_data_ready);
+	write_unlock_bh(&sock->sk->sk_callback_lock);
 	release_sock(sock->sk);
 
 	result = sock->ops->listen(sock, 128);
