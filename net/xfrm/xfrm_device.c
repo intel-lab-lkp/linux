@@ -482,6 +482,24 @@ void xfrm_dev_resume(struct sk_buff *skb)
 	unsigned long flags;
 
 	rcu_read_lock();
+
+	/* The caller holds a reference on dev, taken before the async crypto
+	 * request was submitted.  That keeps the net_device allocated, but
+	 * the device may have been closed or unregistered in the meantime.
+	 * Like the lockless path of __dev_queue_xmit(), only call into the
+	 * driver while the device is up: unregistration clears
+	 * __LINK_STATE_START and waits for RCU readers before dev_shutdown()
+	 * and ndo_uninit().  __LINK_STATE_START is set before ndo_open() is
+	 * called, so also require IFF_UP, which is only set once ndo_open()
+	 * has succeeded.
+	 */
+	if (unlikely(!netif_running(dev) || !(dev->flags & IFF_UP))) {
+		dev_core_stats_tx_dropped_inc(dev);
+		kfree_skb(skb);
+		dev_put(dev);
+		goto out;
+	}
+
 	txq = netdev_core_pick_tx(dev, skb, NULL);
 
 	HARD_TX_LOCK(dev, txq, smp_processor_id());
@@ -495,7 +513,10 @@ void xfrm_dev_resume(struct sk_buff *skb)
 		skb_queue_tail(&sd->xfrm_backlog, skb);
 		raise_softirq_irqoff(NET_TX_SOFTIRQ);
 		local_irq_restore(flags);
+	} else {
+		dev_put(dev);
 	}
+out:
 	rcu_read_unlock();
 }
 EXPORT_SYMBOL_GPL(xfrm_dev_resume);

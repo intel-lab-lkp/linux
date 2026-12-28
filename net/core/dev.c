@@ -6807,6 +6807,26 @@ static void flush_backlog(struct work_struct *work)
 		}
 	}
 	local_unlock_nested_bh(&softnet_data.process_queue_bh_lock);
+
+#ifdef CONFIG_XFRM_OFFLOAD
+	/* xfrm_dev_resume() parks skbs on xfrm_backlog with a reference on
+	 * skb->dev.  Drop the ones whose device is going away, together with
+	 * that reference, so it does not block unregistration.
+	 */
+	{
+		unsigned long flags;
+
+		spin_lock_irqsave(&sd->xfrm_backlog.lock, flags);
+		skb_queue_walk_safe(&sd->xfrm_backlog, skb, tmp) {
+			if (READ_ONCE(skb->dev->reg_state) == NETREG_UNREGISTERING) {
+				__skb_unlink(skb, &sd->xfrm_backlog);
+				dev_put(skb->dev);
+				__skb_queue_tail(&list, skb);
+			}
+		}
+		spin_unlock_irqrestore(&sd->xfrm_backlog.lock, flags);
+	}
+#endif
 	local_bh_enable();
 
 	__skb_queue_purge_reason(&list, SKB_DROP_REASON_DEV_READY);
@@ -6825,6 +6845,9 @@ static bool flush_required(int cpu)
 	 */
 	do_flush = !skb_queue_empty(&sd->input_pkt_queue) ||
 		   !skb_queue_empty_lockless(&sd->process_queue);
+#ifdef CONFIG_XFRM_OFFLOAD
+	do_flush = do_flush || !skb_queue_empty_lockless(&sd->xfrm_backlog);
+#endif
 	backlog_unlock_irq_enable(sd);
 
 	return do_flush;

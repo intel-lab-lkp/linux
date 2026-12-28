@@ -266,6 +266,7 @@ static void esp_output_done(void *data, int err)
 	if (xo && (xo->flags & XFRM_DEV_RESUME)) {
 		if (err) {
 			XFRM_INC_STATS(xs_net(x), LINUX_MIB_XFRMOUTSTATEPROTOERROR);
+			dev_put(skb->dev);
 			kfree_skb(skb);
 			return;
 		}
@@ -547,6 +548,9 @@ int esp6_output_tail(struct xfrm_state *x, struct sk_buff *skb, struct esp_info 
 	struct crypto_aead *aead;
 	struct scatterlist *sg, *dsg;
 	struct esp_output_extra *extra;
+	struct xfrm_offload *xo = xfrm_offload(skb);
+	bool resume = xo && (xo->flags & XFRM_DEV_RESUME);
+	struct net_device *dev = skb->dev;
 	int err = -ENOMEM;
 
 	assoclen = sizeof(struct ip_esp_hdr);
@@ -629,7 +633,19 @@ int esp6_output_tail(struct xfrm_state *x, struct sk_buff *skb, struct esp_info 
 	       min(ivlen, 8));
 
 	ESP_SKB_CB(skb)->tmp = tmp;
+
+	/* xfrm_dev_resume() uses skb->dev from the async completion, which
+	 * may run after the device has been unregistered.  Pin the device
+	 * before the request is submitted, as the completion can run before
+	 * crypto_aead_encrypt() returns.  The reference is dropped here if
+	 * no completion is coming, otherwise by esp_output_done() or
+	 * xfrm_dev_resume().
+	 */
+	if (resume)
+		dev_hold(dev);
 	err = crypto_aead_encrypt(req);
+	if (resume && err != -EINPROGRESS)
+		dev_put(dev);
 
 	switch (err) {
 	case -EINPROGRESS:
