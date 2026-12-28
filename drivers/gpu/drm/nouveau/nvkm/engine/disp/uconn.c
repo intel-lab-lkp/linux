@@ -97,7 +97,7 @@ nvkm_uconn_uevent(struct nvkm_object *object, void *argv, u32 argc, struct nvkm_
 	struct nvkm_conn *conn = nvkm_uconn(object);
 	struct nvkm_disp *disp = conn->disp;
 	struct nvkm_device *device = disp->engine.subdev.device;
-	struct nvkm_outp *outp;
+	struct nvkm_outp *outp = NULL, *outt;
 	union nvif_conn_event_args *args = argv;
 	u64 bits = 0;
 
@@ -110,12 +110,27 @@ nvkm_uconn_uevent(struct nvkm_object *object, void *argv, u32 argc, struct nvkm_
 	if (argc != sizeof(args->v0) || args->v0.version != 0)
 		return -ENOSYS;
 
-	list_for_each_entry(outp, &conn->disp->outps, head) {
-		if (outp->info.connector == conn->index)
+	/* Dual-mode DP connectors have both a TMDS and a DP output path, in
+	 * whichever order the VBIOS lists them.  DP IRQs need the one with an
+	 * AUX channel, anything else can use the first match.
+	 */
+	list_for_each_entry(outt, &conn->disp->outps, head) {
+		if (outt->info.connector != conn->index)
+			continue;
+
+		if (!outp)
+			outp = outt;
+
+		if (!(args->v0.types & NVIF_CONN_EVENT_V0_IRQ))
 			break;
+
+		if (outt->info.type == DCB_OUTPUT_DP && outt->dp.aux) {
+			outp = outt;
+			break;
+		}
 	}
 
-	if (&outp->head == &conn->disp->outps)
+	if (!outp)
 		return -EINVAL;
 
 	if (disp->rm.client.gsp) {
