@@ -3302,9 +3302,13 @@ mt7996_reconfig_complete(struct ieee80211_hw *hw,
 	struct mt7996_phy *phy;
 
 	ieee80211_wake_queues(hw);
-	mt7996_for_each_phy(dev, phy)
+	mt7996_for_each_phy(dev, phy) {
+		if (!test_bit(MT76_STATE_RUNNING, &phy->mt76->state))
+			continue;
+
 		ieee80211_queue_delayed_work(hw, &phy->mt76->mac_work,
 					     MT7996_WATCHDOG_TIME);
+	}
 }
 
 static int
