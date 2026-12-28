@@ -150,26 +150,23 @@ then:
     required:
       - mdc-gpios
       - mdio-gpios
-      - mdio
 
   properties:
     mdc-gpios: false
     mdio-gpios: false
-    mdio: false
 
 else:
   required:
     - mdc-gpios
     - mdio-gpios
-    - mdio
 
 required:
   - compatible
+  - mdio
 
     #  - mdc-gpios
     #  - mdio-gpios
     #  - reset-gpios
-    #  - mdio
 
 unevaluatedProperties: false
 
@@ -384,26 +381,31 @@ examples:
                             ethernet-port@0 {
                                     reg = <0>;
                                     label = "lan4";
+                                    phy-handle = <&swphy0>;
                             };
 
                             ethernet-port@1 {
                                     reg = <1>;
                                     label = "lan3";
+                                    phy-handle = <&swphy1>;
                             };
 
                             ethernet-port@2 {
                                     reg = <2>;
                                     label = "lan2";
+                                    phy-handle = <&swphy2>;
                             };
 
                             ethernet-port@3 {
                                     reg = <3>;
                                     label = "lan1";
+                                    phy-handle = <&swphy3>;
                             };
 
                             ethernet-port@4 {
                                     reg = <4>;
                                     label = "wan";
+                                    phy-handle = <&swphy4>;
                             };
 
                             ethernet-port@7 {
@@ -417,6 +419,41 @@ examples:
                                             speed = <1000>;
                                             full-duplex;
                                     };
+                            };
+                    };
+
+                    mdio {
+                            #address-cells = <1>;
+                            #size-cells = <0>;
+
+                            swphy0: ethernet-phy@0 {
+                                    reg = <0>;
+                                    interrupt-parent = <&switch_intc3>;
+                                    interrupts = <0>;
+                            };
+
+                            swphy1: ethernet-phy@1 {
+                                    reg = <1>;
+                                    interrupt-parent = <&switch_intc3>;
+                                    interrupts = <1>;
+                            };
+
+                            swphy2: ethernet-phy@2 {
+                                    reg = <2>;
+                                    interrupt-parent = <&switch_intc3>;
+                                    interrupts = <2>;
+                            };
+
+                            swphy3: ethernet-phy@3 {
+                                    reg = <3>;
+                                    interrupt-parent = <&switch_intc3>;
+                                    interrupts = <3>;
+                            };
+
+                            swphy4: ethernet-phy@4 {
+                                    reg = <4>;
+                                    interrupt-parent = <&switch_intc3>;
+                                    interrupts = <4>;
                             };
                     };
             };
