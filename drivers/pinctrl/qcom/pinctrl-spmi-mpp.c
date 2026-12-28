@@ -32,9 +32,9 @@
  * configuration when operating in other modes.
  */
 #define PMIC_MPP_PULL_UP_0P6KOHM		0
-#define PMIC_MPP_PULL_UP_10KOHM			1
-#define PMIC_MPP_PULL_UP_30KOHM			2
-#define PMIC_MPP_PULL_UP_OPEN			3
+#define PMIC_MPP_PULL_UP_OPEN			1
+#define PMIC_MPP_PULL_UP_10KOHM			2
+#define PMIC_MPP_PULL_UP_30KOHM			3
 
 /* type registers base address bases */
 #define PMIC_MPP_REG_TYPE			0x4
@@ -525,7 +525,7 @@ static void pmic_mpp_config_dbg_show(struct pinctrl_dev *pctldev,
 	int ret;
 
 	static const char *const biases[] = {
-		"0.6kOhm", "10kOhm", "30kOhm", "Disabled"
+		"0.6kOhm", "Disabled", "10kOhm", "30kOhm"
 	};
 
 	pad = pctldev->desc->pins[pin].drv_data;
