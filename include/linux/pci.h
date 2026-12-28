@@ -2301,6 +2301,11 @@ static inline unsigned int pci_irq_type(struct pci_dev *pdev)
 {
 	return 0;
 }
+
+static inline struct pci_dev *pci_real_dma_dev(struct pci_dev *dev)
+{
+	return dev;
+}
 #endif /* CONFIG_PCI */
 
 /* Include architecture-dependent settings and functions */
