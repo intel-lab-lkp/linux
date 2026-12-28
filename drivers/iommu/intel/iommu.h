@@ -186,6 +186,7 @@
  * Extended Capability Register
  */
 
+#define ecap_adms(e)		(((e) >> 52) & 0x1)
 #define ecap_pms(e)		(((e) >> 51) & 0x1)
 #define ecap_rps(e)		(((e) >> 49) & 0x1)
 #define ecap_smpwc(e)		(((e) >> 48) & 0x1)
@@ -290,6 +291,7 @@
 
 /* DMA_RTADDR_REG */
 #define DMA_RTADDR_SMT (((u64)1) << 10)
+#define DMA_RTADDR_ABORT_DMA (((u64)3) << 10)
 
 /* CCMD_REG */
 #define DMA_CCMD_ICC (((u64)1) << 63)
@@ -527,6 +529,7 @@ enum {
 #define VTD_FLAG_TRANS_PRE_ENABLED	(1 << 0)
 #define VTD_FLAG_IRQ_REMAP_PRE_ENABLED	(1 << 1)
 #define VTD_FLAG_SVM_CAPABLE		(1 << 2)
+#define VTD_FLAG_ABORT_DMA		(1 << 3)
 
 #define sm_supported(iommu)	(intel_iommu_sm && ecap_smts((iommu)->ecap))
 #define pasid_supported(iommu)	(sm_supported(iommu) &&			\
@@ -1414,6 +1417,7 @@ static inline bool dmar_policy_force_on(void)
 }
 
 bool dmar_can_force_on(enum dmar_force_on force_on);
+int intel_iommu_enable_abort_dma(void);
 
 extern int intel_iommu_enabled;
 extern int intel_iommu_tboot_noforce;

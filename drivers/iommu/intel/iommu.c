@@ -230,7 +230,13 @@ static void init_translation_status(struct intel_iommu *iommu)
 	u32 gsts;
 
 	gsts = readl(iommu->reg + DMAR_GSTS_REG);
-	if (gsts & DMA_GSTS_TES)
+
+	/*
+	 * Translation enabled by intel_iommu_enable_abort_dma() is not a
+	 * leftover of a previous kernel. There are no tables to copy and it
+	 * has to stay enabled until the real root table is installed.
+	 */
+	if ((gsts & DMA_GSTS_TES) && !(iommu->flags & VTD_FLAG_ABORT_DMA))
 		iommu->flags |= VTD_FLAG_TRANS_PRE_ENABLED;
 }
 
@@ -995,8 +1001,10 @@ static void iommu_disable_translation(struct intel_iommu *iommu)
 	u32 sts;
 	unsigned long flag;
 
+	/* Never leave a unit in abort-dma mode, it would block all DMA. */
 	if (iommu_skip_te_disable && iommu->drhd->gfx_dedicated &&
-	    (cap_read_drain(iommu->cap) || cap_write_drain(iommu->cap)))
+	    (cap_read_drain(iommu->cap) || cap_write_drain(iommu->cap)) &&
+	    !(iommu->flags & VTD_FLAG_ABORT_DMA))
 		return;
 
 	raw_spin_lock_irqsave(&iommu->register_lock, flag);
@@ -1008,6 +1016,75 @@ static void iommu_disable_translation(struct intel_iommu *iommu)
 		      readl, (!(sts & DMA_GSTS_TES)), sts);
 
 	raw_spin_unlock_irqrestore(&iommu->register_lock, flag);
+}
+
+/*
+ * Program the remapping hardware into abort-dma mode and enable DMA
+ * remapping. The hardware then blocks all DMA without referencing any
+ * structure in memory, so this needs register writes only.
+ */
+static void __init iommu_enable_abort_dma(struct intel_iommu *iommu)
+{
+	unsigned long flags;
+	u32 sts;
+
+	raw_spin_lock_irqsave(&iommu->register_lock, flags);
+
+	writeq(DMA_RTADDR_ABORT_DMA, iommu->reg + DMAR_RTADDR_REG);
+	writel(iommu->gcmd | DMA_GCMD_SRTP, iommu->reg + DMAR_GCMD_REG);
+	IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG, readl, (sts & DMA_GSTS_RTPS), sts);
+
+	iommu->gcmd |= DMA_GCMD_TE;
+	writel(iommu->gcmd, iommu->reg + DMAR_GCMD_REG);
+	IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG, readl, (sts & DMA_GSTS_TES), sts);
+
+	iommu->flags |= VTD_FLAG_ABORT_DMA;
+
+	raw_spin_unlock_irqrestore(&iommu->register_lock, flags);
+}
+
+/**
+ * intel_iommu_enable_abort_dma - Put all remapping hardware into abort-dma mode
+ *
+ * Block all DMA before the translation structures exist. This can be done as
+ * soon as the DMAR table is parsed. The units leave abort-dma mode at the end
+ * of intel_iommu_init(), after DMA translation is enabled, when the real root
+ * table is installed. If DMA remapping ends up not being used,
+ * intel_iommu_init() disables it again.
+ *
+ * Return: 0 if all units are in abort-dma mode, -EOPNOTSUPP if no unit was
+ * switched because of an RMRR or a unit without the required capabilities.
+ */
+int __init intel_iommu_enable_abort_dma(void)
+{
+	struct dmar_drhd_unit *drhd;
+	struct intel_iommu *iommu;
+
+	/* Abort-dma mode would block devices using the RMRRs (VT-d spec 3.4.4). */
+	if (!list_empty(&dmar_rmrr_units)) {
+		pr_info("RMRRs present, not using abort-dma mode\n");
+		return -EOPNOTSUPP;
+	}
+
+	/*
+	 * Enhanced SRTP invalidates the translation caches in hardware and
+	 * allows changing the translation table mode with DMA remapping
+	 * enabled. Abort-dma mode needs 256-bit invalidation descriptors,
+	 * which are only set up for scalable mode capable hardware.
+	 */
+	for_each_iommu(iommu, drhd) {
+		if (ecap_adms(iommu->ecap) && cap_esrtps(iommu->cap) &&
+		    ecap_smts(iommu->ecap))
+			continue;
+
+		pr_info("%s: No abort-dma mode support\n", iommu->name);
+		return -EOPNOTSUPP;
+	}
+
+	for_each_iommu(iommu, drhd)
+		iommu_enable_abort_dma(iommu);
+
+	return 0;
 }
 
 static void disable_dmar_iommu(struct intel_iommu *iommu)
@@ -1846,6 +1923,10 @@ static int __init init_dmars(void)
 	 * flush_context function will loop forever and the boot hangs.
 	 */
 	for_each_active_iommu(iommu, drhd) {
+		/* Kept in abort-dma mode until translation is enabled. */
+		if (iommu->flags & VTD_FLAG_ABORT_DMA)
+			continue;
+
 		iommu_flush_write_buffer(iommu);
 		iommu_set_root_entry(iommu);
 	}
@@ -2835,6 +2916,11 @@ int __init intel_iommu_init(void)
 		if (!drhd->ignored && !translation_pre_enabled(iommu))
 			iommu_enable_translation(iommu);
 
+		if (!drhd->ignored && (iommu->flags & VTD_FLAG_ABORT_DMA)) {
+			iommu_set_root_entry(iommu);
+			iommu->flags &= ~VTD_FLAG_ABORT_DMA;
+		}
+
 		iommu_disable_protect_mem_regions(iommu);
 	}
 	up_read(&dmar_global_lock);
@@ -2846,6 +2932,16 @@ int __init intel_iommu_init(void)
 	return 0;
 
 out_free_dmar:
+	/*
+	 * DMA remapping is not going to be used. Do not leave the units in
+	 * abort-dma mode, which blocks all DMA.
+	 */
+	for_each_iommu(iommu, drhd) {
+		if ((iommu->flags & VTD_FLAG_ABORT_DMA) &&
+		    (iommu->gcmd & DMA_GCMD_TE))
+			iommu_disable_translation(iommu);
+	}
+
 	intel_iommu_free_dmars();
 	up_write(&dmar_global_lock);
 	return ret;
