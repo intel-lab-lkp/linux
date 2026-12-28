@@ -10921,6 +10921,19 @@ int smb2_write(struct ksmbd_work *work)
 		goto out;
 	}
 
+	/*
+	 * An RDMA write has Length 0, so smb2_validate_credit_charge() does
+	 * not see its size. Refuse it if CreditCharge does not cover it,
+	 * before smb2_write_rdma() allocates a buffer of that size.
+	 */
+	if (is_rdma_channel &&
+	    length > (size_t)work->credit_charge * SMB2_MAX_BUFFER_SIZE) {
+		ksmbd_debug(SMB, "Insufficient credit charge for RDMA write, given: %u, length: %zu\n",
+			    work->credit_charge, length);
+		err = -EINVAL;
+		goto out;
+	}
+
 	ksmbd_debug(SMB, "flags %u\n", le32_to_cpu(req->Flags));
 	if (le32_to_cpu(req->Flags) & SMB2_WRITEFLAG_WRITE_THROUGH)
 		writethrough = true;
