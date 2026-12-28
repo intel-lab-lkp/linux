@@ -15,6 +15,7 @@
 #include <linux/slab.h>
 #include <linux/syscalls.h>
 
+#include <asm/bti.h>
 #include <asm/cpufeature.h>
 #include <asm/syscall.h>
 
@@ -38,7 +39,7 @@ SYSCALL_DEFINE1(arm64_personality, unsigned int, personality)
 
 asmlinkage long sys_ni_syscall(void);
 
-asmlinkage long __arm64_sys_ni_syscall(const struct pt_regs *__unused)
+asmlinkage long __nobti __arm64_sys_ni_syscall(const struct pt_regs *__unused)
 {
 	return sys_ni_syscall();
 }
@@ -54,6 +55,12 @@ asmlinkage long __arm64_sys_ni_syscall(const struct pt_regs *__unused)
 #define __SYSCALL(nr, sym)	asmlinkage long __arm64_##sym(const struct pt_regs *);
 #include <asm/syscall_table_64.h>
 
+/*
+ * The sys_call_table[] is no longer used for system calls, but
+ * kernel/trace/trace_syscalls.c still wants to know the system
+ * call address.  All syscall entry points are __nobti, so anything
+ * trying to dispatch through this table will fault with kernel BTI.
+ */
 #undef __SYSCALL
 #define __SYSCALL(nr, sym)	[nr] = __arm64_##sym,
 

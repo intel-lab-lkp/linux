@@ -29,7 +29,8 @@ long sys_ni_syscall(void);
  *
  * This file is built with -fno-jump-tables, so the compiler cannot turn the
  * switches below into jump tables; @nr is therefore never used as an array
- * index.
+ * index.  The syscall entry points carry no BTI landing pad (__nobti) and
+ * must only ever be reached by these direct calls.
  */
 #undef __SYSCALL
 #define __SYSCALL(nr, sym)	case nr: return __arm64_##sym(regs);
