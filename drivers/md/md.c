@@ -4805,6 +4805,7 @@ array_state_store(struct mddev *mddev, const char *buf, size_t len)
 {
 	int err = 0;
 	enum array_state st = match_word(buf, array_states);
+	bool suspend = st == clear || st == inactive;
 	bool set_closing = false;
 
 	/* No lock dependent actions */
@@ -4853,7 +4854,7 @@ array_state_store(struct mddev *mddev, const char *buf, size_t len)
 		spin_unlock(&mddev->lock);
 		return err ?: len;
 	}
-	err = mddev_lock(mddev);
+	err = suspend ? mddev_suspend_and_lock(mddev) : mddev_lock(mddev);
 	if (err) {
 		/* Interrupted before any teardown ran, don't leak MD_CLOSING */
 		if (set_closing)
@@ -4930,7 +4931,7 @@ array_state_store(struct mddev *mddev, const char *buf, size_t len)
 			mddev->hold_active = 0;
 		sysfs_notify_dirent_safe(mddev->sysfs_state);
 	}
-	mddev_unlock(mddev);
+	suspend ? mddev_unlock_and_resume(mddev) : mddev_unlock(mddev);
 
 	/* A successful clear must keep MD_CLOSING set, see md_clean() */
 	if (set_closing && (st != clear || err))
