@@ -1930,17 +1930,13 @@ void mem_cgroup_print_oom_meminfo(struct mem_cgroup *memcg)
  */
 unsigned long mem_cgroup_get_max(const struct mem_cgroup *memcg)
 {
-	unsigned long max = READ_ONCE(memcg->memory.max);
+	unsigned long max = min(READ_ONCE(memcg->memory.max), totalram_pages());
 
-	if (do_memsw_account()) {
-		if (mem_cgroup_swappiness(memcg)) {
-			/* Calculate swap excess capacity from memsw limit */
-			unsigned long swap = READ_ONCE(memcg->memsw.max) - max;
-
-			max += min(swap, (unsigned long)total_swap_pages);
-		}
-	} else {
-		if (mem_cgroup_swappiness(memcg))
+	if (mem_cgroup_swappiness(memcg)) {
+		if (do_memsw_account())
+			max = min(READ_ONCE(memcg->memsw.max),
+				  max + (unsigned long)total_swap_pages);
+		else
 			max += min(READ_ONCE(memcg->swap.max),
 				   (unsigned long)total_swap_pages);
 	}
