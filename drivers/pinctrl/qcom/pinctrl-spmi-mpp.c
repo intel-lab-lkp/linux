@@ -406,12 +406,14 @@ static int pmic_mpp_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 			       unsigned long *configs, unsigned nconfs)
 {
 	struct pmic_mpp_state *state = pinctrl_dev_get_drvdata(pctldev);
-	struct pmic_mpp_pad *pad;
+	struct pmic_mpp_pad *old, *pad, cpy;
 	unsigned param, arg;
 	unsigned int val;
 	int i, ret;
 
-	pad = pctldev->desc->pins[pin].drv_data;
+	old = pctldev->desc->pins[pin].drv_data;
+	cpy = *old;
+	pad = &cpy;
 
 	/* Make it possible to enable the pin, by not setting high impedance */
 	pad->is_enabled = true;
@@ -514,7 +516,12 @@ static int pmic_mpp_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 
 	val = pad->is_enabled << PMIC_MPP_REG_MASTER_EN_SHIFT;
 
-	return pmic_mpp_write(state, pad, PMIC_MPP_REG_EN_CTL, val);
+	ret = pmic_mpp_write(state, pad, PMIC_MPP_REG_EN_CTL, val);
+	if (ret < 0)
+		return ret;
+
+	*old = cpy;
+	return 0;
 }
 
 static void pmic_mpp_config_dbg_show(struct pinctrl_dev *pctldev,
