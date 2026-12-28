@@ -218,11 +218,16 @@ static int pseries_add_processor(struct device_node *np)
 	cpumask_var_t cpu_mask;
 	const __be32 *intserv;
 
+	if (!of_node_is_type(np, "cpu"))
+		return 0;
+
 	intserv = of_get_property(np, "ibm,ppc-interrupt-server#s", &len);
 	if (!intserv)
 		return 0;
 
 	nthreads = len / sizeof(u32);
+	if (!nthreads)
+		return -ENOSPC;
 
 	if (!alloc_cpumask_var(&cpu_mask, GFP_KERNEL))
 		return -ENOMEM;
@@ -300,11 +305,16 @@ static void pseries_remove_processor(struct device_node *np)
 	const __be32 *intserv;
 	u32 thread;
 
+	if (!of_node_is_type(np, "cpu"))
+		return;
+
 	intserv = of_get_property(np, "ibm,ppc-interrupt-server#s", &len);
 	if (!intserv)
 		return;
 
 	nthreads = len / sizeof(u32);
+	if (!nthreads)
+		return;
 
 	cpu_maps_update_begin();
 	for (i = 0; i < nthreads; i++) {
@@ -333,11 +343,18 @@ static int dlpar_offline_cpu(struct device_node *dn)
 	const __be32 *intserv;
 	u32 thread;
 
+	if (!of_node_is_type(dn, "cpu")) {
+		pr_warn("Not a valid CPU node %pOFn\n", dn);
+		return -EINVAL;
+	}
+
 	intserv = of_get_property(dn, "ibm,ppc-interrupt-server#s", &len);
 	if (!intserv)
 		return -EINVAL;
 
 	nthreads = len / sizeof(u32);
+	if (!nthreads)
+		return -EINVAL;
 
 	cpu_maps_update_begin();
 	for (i = 0; i < nthreads; i++) {
@@ -389,11 +406,18 @@ static int dlpar_online_cpu(struct device_node *dn)
 	const __be32 *intserv;
 	u32 thread;
 
+	if (!of_node_is_type(dn, "cpu")) {
+		pr_warn("Not a valid CPU node %pOFn\n", dn);
+		return -EINVAL;
+	}
+
 	intserv = of_get_property(dn, "ibm,ppc-interrupt-server#s", &len);
 	if (!intserv)
 		return -EINVAL;
 
 	nthreads = len / sizeof(u32);
+	if (!nthreads)
+		return -EINVAL;
 
 	cpu_maps_update_begin();
 	for (i = 0; i < nthreads; i++) {
