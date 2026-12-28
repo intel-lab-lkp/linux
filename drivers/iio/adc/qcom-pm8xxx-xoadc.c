@@ -742,6 +742,7 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
 	const char *name = fwnode_get_name(fwnode);
 	const struct xoadc_channel *hwchan;
 	u32 pre_scale_mux, amux_channel, reg[2];
+	const char *prop_name;
 	u32 rsv, dec;
 	int ret;
 	int chid;
@@ -781,7 +782,12 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
 	/* Everyone seems to use default ("type 2") decimation */
 	ch->decimation = VADC_DEF_DECIMATION;
 
-	if (!fwnode_property_read_u32(fwnode, "qcom,ratiometric", &rsv)) {
+	prop_name = "qcom,ratiometric";
+	if (fwnode_property_present(fwnode, prop_name)) {
+		ret = fwnode_property_read_u32(fwnode, prop_name, &rsv);
+		if (ret)
+			return ret;
+
 		ch->calibration = VADC_CALIB_RATIOMETRIC;
 		if (rsv > XOADC_RSV_MAX) {
 			dev_err(dev, "%s too large RSV value %d\n", name, rsv);
@@ -791,6 +797,9 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
 			dev_err(dev, "%s invalid RSV value %d\n", name, rsv);
 			return -EINVAL;
 		}
+		ch->amux_ip_rsv = rsv;
+	} else {
+		ch->amux_ip_rsv = hwchan->amux_ip_rsv;
 	}
 
 	/* Optional decimation, if omitted we use the default */
