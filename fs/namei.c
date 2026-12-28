@@ -4921,7 +4921,7 @@ static int do_open(struct nameidata *nd,
 	struct vfsmount *mnt;
 	const struct mnt_idmap *idmap;
 	int open_flag = op->open_flag;
-	bool do_truncate;
+	bool do_truncate, mnt_write = false;
 	int acc_mode;
 	int error;
 
@@ -4957,18 +4957,22 @@ static int do_open(struct nameidata *nd,
 		open_flag &= ~O_TRUNC;
 		acc_mode = 0;
 	} else if (d_is_reg(nd->path.dentry) && open_flag & O_TRUNC) {
-		error = mnt_want_write(nd->path.mnt);
-		if (error)
-			return error;
-		/*
-		 * A dedicated reference is needed because after the call to
-		 * vfs_open_consume() we no longer own the reference in nd->path.mnt
-		 * while we need to undo write access below.
-		 */
-		mnt = mntget(nd->path.mnt);
 		do_truncate = true;
 	}
 	error = may_open(idmap, &nd->path, acc_mode, open_flag);
+	if (!error && do_truncate)
+		error = fsnotify_truncate_perm(&nd->path, 0);
+	if (!error && do_truncate) {
+		error = mnt_want_write(nd->path.mnt);
+		if (!error) {
+			/*
+			 * Keep a reference while vfs_open_consume() transfers
+			 * ownership of nd->path.mnt to the file.
+			 */
+			mnt = mntget(nd->path.mnt);
+			mnt_write = true;
+		}
+	}
 	if (!error && !(file->f_mode & FMODE_OPENED))
 		error = vfs_open_consume(&nd->path, file);
 	if (!error)
@@ -4979,7 +4983,7 @@ static int do_open(struct nameidata *nd,
 		WARN_ON(1);
 		error = -EINVAL;
 	}
-	if (do_truncate) {
+	if (mnt_write) {
 		mnt_drop_write(mnt);
 		mntput(mnt);
 	}
