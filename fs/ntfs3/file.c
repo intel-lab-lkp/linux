@@ -119,7 +119,7 @@ int ntfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
 	if (is_encrypted(ni))
 		flags |= FS_ENCRYPT_FL;
 
-	if (ni->nodump)
+	if (ni->base->nodump)
 		flags |= FS_NODUMP_FL;
 
 	fileattr_fill_flags(fa, flags);
@@ -148,6 +148,11 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
 	if (flags & ~(FS_IMMUTABLE_FL | FS_APPEND_FL | FS_NODUMP_FL))
 		return -EOPNOTSUPP;
 
+	if (!is_ni_base(ni)) {
+		/* The flags belong to the file. Change them there. */
+		return -EOPNOTSUPP;
+	}
+
 	if (flags & FS_IMMUTABLE_FL)
 		new_fl |= S_IMMUTABLE;
 
@@ -155,6 +160,7 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
 		new_fl |= S_APPEND;
 
 	inode_set_flags(inode, new_fl, S_IMMUTABLE | S_APPEND);
+	ntfs_share_perm(inode);
 
 	/* Save nodump flag to return in ntfs_getattr. */
 	if (flags & FS_NODUMP_FL)
@@ -289,7 +295,7 @@ int ntfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
 	if (inode->i_flags & S_APPEND)
 		stat->attributes |= STATX_ATTR_APPEND;
 
-	if (ni->nodump)
+	if (ni->base->nodump)
 		stat->attributes |= STATX_ATTR_NODUMP;
 
 	if (is_compressed(ni)) {
@@ -759,6 +765,13 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	if (unlikely(ntfs3_forced_shutdown(inode->i_sb)))
 		return -EIO;
 
+	if (!is_ni_base(ni) &&
+	    (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE))) {
+		/* They belong to the file. Change them there. */
+		ntfs_share_perm(&ni->base->vfs_inode);
+		return -EOPNOTSUPP;
+	}
+
 	err = setattr_prepare(idmap, dentry, attr);
 	if (err)
 		goto out;
@@ -791,6 +804,8 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	}
 
 	setattr_copy(idmap, inode, attr);
+	if (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE))
+		ntfs_share_perm(inode);
 
 	if (!is_ni_base(ni)) {
 		ia_valid &= ~ATTR_SIZE;

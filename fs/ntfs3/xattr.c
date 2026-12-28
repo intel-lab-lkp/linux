@@ -187,6 +187,18 @@ out:
 }
 
 /*
+ * ntfs_is_file_cap - Are these the capabilities of the file of an ADS?
+ *
+ * They are for the program in the file, not for what is in the ADS.
+ */
+static bool ntfs_is_file_cap(const struct ntfs_inode *ni, const char *name,
+			     size_t name_len)
+{
+	return !is_ni_base(ni) && name_len == sizeof(XATTR_NAME_CAPS) - 1 &&
+	       !memcmp(name, XATTR_NAME_CAPS, name_len);
+}
+
+/*
  * ntfs_list_ea
  *
  * Copy a list of xattrs names into the buffer
@@ -229,6 +241,12 @@ static ssize_t ntfs_list_ea(struct ntfs_inode *ni, char *buffer,
 			ntfs_set_state(ni->mi.sbi, NTFS_DIRTY_ERROR);
 			err = -EINVAL; /* corrupted fs. */
 			break;
+		}
+
+		if (off + ea_size <= size &&
+		    ntfs_is_file_cap(ni, ea->name, name_len)) {
+			off += ea_size;
+			continue;
 		}
 
 		if (buffer) {
@@ -694,6 +712,7 @@ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
 			inode->i_mode = old_mode;
 			goto out;
 		}
+		ntfs_share_perm(inode);
 	}
 	set_cached_acl(inode, type, acl);
 	ntfs_forget_ads_acl(inode, type);
@@ -876,6 +895,11 @@ static int ntfs_getxattr(const struct xattr_handler *handler, struct dentry *de,
 		goto out;
 	}
 
+	if (ntfs_is_file_cap(ni, name, strlen(name))) {
+		err = -ENODATA;
+		goto out;
+	}
+
 	/* Deal with NTFS extended attribute. */
 	err = ntfs_get_ea(inode, name, strlen(name), buffer, size, NULL);
 
@@ -902,6 +926,13 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
 	struct ntfs_inode *ni = ntfs_i(inode);
 	enum FILE_ATTRIBUTE new_fa;
 
+	if (!is_ni_base(ni)) {
+		/* The VFS may have changed i_flags. */
+		ntfs_share_perm(&ni->base->vfs_inode);
+		if (ntfs_is_file_cap(ni, name, strlen(name)))
+			return -EOPNOTSUPP;
+	}
+
 	/*
 	 * system.dos_attrib and system.ntfs_attrib affect file permissions
 	 * because the READONLY flag is mapped to write permission bits.
@@ -916,6 +947,9 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
 	    !strcmp(name, SYSTEM_NTFS_SECURITY)) {
 		if (!inode_owner_or_capable(idmap, inode))
 			return -EPERM;
+		/* They belong to the file. Change them there. */
+		if (!is_ni_base(ni))
+			return -EOPNOTSUPP;
 	}
 
 	/* Dispatch request. */
@@ -961,6 +995,7 @@ set_new_fa:
 				inode->i_mode &= ~0222;
 			else
 				inode->i_mode |= 0222;
+			ntfs_share_perm(inode);
 			/* Std attribute always in primary record. */
 			ni->mi.dirty = true;
 			mark_inode_dirty(inode);

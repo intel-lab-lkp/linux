@@ -521,6 +521,33 @@ out:
 	return err;
 }
 
+static void ntfs_copy_perm(struct inode *ads, const struct inode *base)
+{
+	ads->i_mode = base->i_mode & ~(S_ISUID | S_ISGID);
+	ads->i_uid = base->i_uid;
+	ads->i_gid = base->i_gid;
+	/* Without setuid and capabilities a write has nothing to remove. */
+	inode_set_flags(ads,
+			(base->i_flags & (S_IMMUTABLE | S_APPEND)) | S_NOSEC,
+			S_IMMUTABLE | S_APPEND | S_NOSEC);
+}
+
+/*
+ * ntfs_share_perm - Copy the permissions of a base inode to its ADS inodes.
+ *
+ * The owner, the mode and the flags belong to the file. The VFS reads them
+ * from the inode it has, so each ADS inode needs a copy.
+ */
+void ntfs_share_perm(struct inode *inode)
+{
+	struct ntfs_inode *ads;
+
+	spin_lock(&inode->i_lock);
+	list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list)
+		ntfs_copy_perm(&ads->vfs_inode, inode);
+	spin_unlock(&inode->i_lock);
+}
+
 /*
  * ntfs_init_ads_node
  *
@@ -627,12 +654,10 @@ ok:
 	inode->i_fop = nb->vfs_inode.i_fop;
 	inode->i_mapping->a_ops = nb->vfs_inode.i_mapping->a_ops;
 	inode->i_flags = nb->vfs_inode.i_flags;
-	inode->i_mode = nb->vfs_inode.i_mode;
-	inode->i_uid = nb->vfs_inode.i_uid;
-	inode->i_gid = nb->vfs_inode.i_gid;
 	inode->i_generation = nb->vfs_inode.i_generation;
 
 	spin_lock(&nb->vfs_inode.i_lock);
+	ntfs_copy_perm(inode, &nb->vfs_inode);
 	list_add(&ni->ads_list, &nb->ads_list);
 	spin_unlock(&nb->vfs_inode.i_lock);
 
