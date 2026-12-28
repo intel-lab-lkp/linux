@@ -2450,8 +2450,8 @@ void fdls_fdmi_timer_callback(struct timer_list *t)
 	FNIC_FCS_DBG(KERN_INFO, fnic,
 		"iport->fabric.fdmi_pending: 0x%x\n", iport->fabric.fdmi_pending);
 
-	if (!iport->fabric.fdmi_pending) {
-		/* timer expired after fdmi responses received. */
+	if (!iport->fabric.fdmi_pending || timer_pending(t)) {
+		/* timer expired after fdmi responses received or rearmed. */
 		spin_unlock_irqrestore(&fnic->fnic_lock, flags);
 		return;
 	}
@@ -2657,8 +2657,6 @@ static void fnic_fdls_start_plogi(struct fnic_iport_s *iport)
 	if ((fnic_fdmi_support == 1) && (!(iport->flags & FNIC_FDMI_ACTIVE))) {
 		/* we can do FDMI at the same time */
 		iport->fabric.fdmi_retry = 0;
-		timer_setup(&iport->fabric.fdmi_timer, fdls_fdmi_timer_callback,
-					0);
 		fdls_send_fdmi_plogi(iport);
 		iport->flags |= FNIC_FDMI_ACTIVE;
 	}
@@ -3865,8 +3863,8 @@ static void fdls_process_fdmi_plogi_rsp(struct fnic_iport_s *iport,
 	fdls_free_oxid(iport, oxid, &iport->active_oxid_fdmi_plogi);
 
 	if (ntoh24(fchdr->fh_s_id) == FC_FID_MGMT_SERV) {
-		timer_delete_sync(&iport->fabric.fdmi_timer);
 		iport->fabric.fdmi_pending = 0;
+		timer_delete(&iport->fabric.fdmi_timer);
 		switch (plogi_rsp->els.fl_cmd) {
 		case ELS_LS_ACC:
 			FNIC_FCS_DBG(KERN_INFO, fnic,
@@ -3934,7 +3932,7 @@ static void fdls_process_fdmi_reg_ack(struct fnic_iport_s *iport,
 		 iport->fcid);
 
 	if (!iport->fabric.fdmi_pending) {
-		timer_delete_sync(&iport->fabric.fdmi_timer);
+		timer_delete(&iport->fabric.fdmi_timer);
 		FNIC_FCS_DBG(KERN_INFO, fnic,
 					 "iport fcid: 0x%x: Canceling FDMI timer\n",
 					 iport->fcid);
@@ -4029,7 +4027,7 @@ static void fdls_process_fdmi_abts_rsp(struct fnic_iport_s *iport,
 	 * Otherwise, let the timer pop and take the appropriate action.
 	 */
 	if (!(iport->fabric.fdmi_pending & FDLS_FDMI_ABORT_PENDING)) {
-		timer_delete_sync(&iport->fabric.fdmi_timer);
+		timer_delete(&iport->fabric.fdmi_timer);
 		if (!iport->fabric.fdmi_pending)
 			fdls_fdmi_retry_plogi(iport);
 	}
@@ -5260,6 +5258,7 @@ void fnic_fdls_recv_frame(struct fnic_iport_s *iport, void *rx_frame,
 
 void fnic_fdls_disc_init(struct fnic_iport_s *iport)
 {
+	timer_setup(&iport->fabric.fdmi_timer, fdls_fdmi_timer_callback, 0);
 	fdls_reset_oxid_pool(iport);
 	fdls_set_state((&iport->fabric), FDLS_STATE_INIT);
 }
@@ -5291,8 +5290,8 @@ void fnic_fdls_link_down(struct fnic_iport_s *iport)
 
 	if (fnic_fdmi_support == 1) {
 		if (iport->fabric.fdmi_pending > 0) {
-			timer_delete_sync(&iport->fabric.fdmi_timer);
 			iport->fabric.fdmi_pending = 0;
+			timer_delete(&iport->fabric.fdmi_timer);
 		}
 		iport->flags &= ~FNIC_FDMI_ACTIVE;
 	}

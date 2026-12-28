@@ -1322,8 +1322,7 @@ static void fnic_remove(struct pci_dev *pdev)
 		fnic_fcoe_reset_vlans(fnic);
 	}
 
-	if ((fnic_fdmi_support == 1) && (fnic->iport.fabric.fdmi_pending > 0))
-		timer_delete_sync(&fnic->iport.fabric.fdmi_timer);
+	timer_delete_sync(&fnic->iport.fabric.fdmi_timer);
 
 	fnic_nvmef_debugfs_remove(fnic);
 	fnic_stats_debugfs_remove(fnic);
