@@ -52,6 +52,7 @@
 #define I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND	BIT(5)
 #define I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME BIT(6)
 #define I2C_HID_QUIRK_RE_POWER_ON		BIT(7)
+#define I2C_HID_QUIRK_SALVAGE_MISALIGNED	BIT(8)
 
 /* Command opcodes */
 #define I2C_HID_OPCODE_RESET			0x01
@@ -153,6 +154,22 @@ static const struct i2c_hid_quirks {
 	{ USB_VENDOR_ID_ELAN, HID_ANY_ID,
 		 I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET |
 		 I2C_HID_QUIRK_BOGUS_IRQ },
+	/*
+	 * ELAN2514 touchscreen / MPP pen digitizer on HP OmniBook X Flip 14
+	 * (04F3:4428) and sibling 04F3:442A: the device raises its level IRQ
+	 * before report data is ready, so the read clocks out 0xff filler
+	 * with the real report starting at a non-zero offset. Salvage those
+	 * reports instead of dropping them. These must follow the generic
+	 * ELAN entry above so the more specific entries take precedence.
+	 */
+	{ USB_VENDOR_ID_ELAN, 0x4428,
+		 I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET |
+		 I2C_HID_QUIRK_BOGUS_IRQ |
+		 I2C_HID_QUIRK_SALVAGE_MISALIGNED },
+	{ USB_VENDOR_ID_ELAN, 0x442A,
+		 I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET |
+		 I2C_HID_QUIRK_BOGUS_IRQ |
+		 I2C_HID_QUIRK_SALVAGE_MISALIGNED },
 	{ I2C_VENDOR_ID_GOODIX, I2C_DEVICE_ID_GOODIX_0D42,
 		 I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME },
 	{ I2C_VENDOR_ID_BLTP, I2C_PRODUCT_ID_BLTP7853,
@@ -550,6 +567,33 @@ static void i2c_hid_get_input(struct i2c_hid *ihid)
 
 	/* Receiving buffer is properly aligned */
 	ret_size = le16_to_cpup((__le16 *)ihid->inbuf);
+
+	/*
+	 * Some devices raise the interrupt before report data is ready.
+	 * The bus read then clocks out 0xff filler bytes and the actual
+	 * report can start at a non-zero offset within the same transfer.
+	 * Skip the filler and re-validate the length field found there
+	 * instead of discarding the whole transfer.
+	 */
+	if ((ihid->quirks & I2C_HID_QUIRK_SALVAGE_MISALIGNED) &&
+	    ret_size == 0xffff) {
+		u16 off = 0;
+
+		while (off < size && ihid->inbuf[off] == 0xff)
+			off++;
+
+		/* need at least the 2-byte length field */
+		if (off == 0 || off > size - sizeof(__le16))
+			return;
+
+		ret_size = get_unaligned_le16(ihid->inbuf + off);
+		if (ret_size < sizeof(__le16) || ret_size > size - off)
+			return;
+
+		memmove(ihid->inbuf, ihid->inbuf + off, ret_size);
+		put_unaligned_le16(ret_size, ihid->inbuf);
+	}
+
 	if (!ret_size) {
 		/* host or device initiated RESET completed */
 		if (test_and_clear_bit(I2C_HID_RESET_PENDING, &ihid->flags))
