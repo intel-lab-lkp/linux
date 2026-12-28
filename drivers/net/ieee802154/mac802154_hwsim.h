@@ -32,7 +32,7 @@ enum {
 	__MAC802154_HWSIM_CMD_MAX,
 };
 
-#define MAC802154_HWSIM_CMD_MAX (__MAC802154_HWSIM_MAX - 1)
+#define MAC802154_HWSIM_CMD_MAX (__MAC802154_HWSIM_CMD_MAX - 1)
 
 /* mac802154 hwsim netlink attributes
  *
