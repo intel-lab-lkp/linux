@@ -64,8 +64,8 @@ Documentation/admin-guide/reporting-issues.rst 中概述的步驟。以下資訊
 的修復（例如可能遺漏合理的使用情境、測試能力有限）。
 
 事實上，透過安全團隊回報的缺陷，大多只是一般缺陷，只因為不了解 Linux 核心的
-威脅模型（如 Documentation/process/threat-model.rst 所述）而被錯誤地認定為
-安全缺陷；它們原本應該透過 Documentation/admin-guide/reporting-issues.rst
+威脅模型（如 Documentation/translations/zh_TW/process/threat-model.rst 所述）
+而被錯誤地認定為安全缺陷；它們原本應該透過 Documentation/admin-guide/reporting-issues.rst
 所述的一般管道回報。
 
 安全列表是為緊急缺陷而設的：這類缺陷讓攻擊者在設定正確的生產系統上獲得原本不
@@ -153,10 +153,10 @@ Documentation/admin-guide/reporting-issues.rst 中概述的步驟。以下資訊
     **務必把報告轉換成純文字**，不要帶任何格式裝飾。
 
   * **影響評估**：許多 AI 產生的報告缺乏對核心威脅模型的理解（請參閱
-    Documentation/process/threat-model.rst），並費盡心思杜撰理論上的後果。
-    這只會增加雜訊，讓分流更複雜。請只陳述可驗證的事實（例如「這個缺陷讓任何
-    使用者都能取得 CAP_NET_ADMIN」），不要列舉推測性的影響。請在評估過程中讓
-    你的工具閱讀這份文件。
+    Documentation/translations/zh_TW/process/threat-model.rst），並費盡心思
+    杜撰理論上的後果。這只會增加雜訊，讓分流更複雜。請只陳述可驗證的事實
+    （例如「這個缺陷讓任何使用者都能取得 CAP_NET_ADMIN」），不要列舉推測性的
+    影響。請在評估過程中讓你的工具閱讀這份文件。
 
   * **重現程式**：AI 工具通常有能力產生重現程式。請務必確保你的工具提供重現
     程式，並 **徹底測試它**。如果重現程式無法運作，或工具無法產生重現程式，就
@@ -177,7 +177,7 @@ Documentation/admin-guide/reporting-issues.rst 中概述的步驟。以下資訊
 時間。如果問題顯然微不足道且可被公開發現，你應該直接回報到公開的郵件列表。
 
 至少，在使用 AI 助理尋找並回報缺陷時，要讓助理在開始之前先閱讀這份文件與
-Documentation/process/threat-model.rst，並讓它遵循
+Documentation/translations/zh_TW/process/threat-model.rst，並讓它遵循
 Documentation/process/coding-assistants.rst 中描述的程序：在最新的 mainline 樹上
 工作並記下 commit ID、確認缺陷確實存在、撰寫修復、建置時沒有警告且通過
 checkpatch 檢查、以 Fixes 標籤提交 commit，並用 get_maintainer.pl 找出維護者。
