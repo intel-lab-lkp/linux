@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 #include <linux/array_size.h>
+#include <linux/bitfield.h>
+#include <linux/completion.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/rpmsg.h>
-#include <linux/string.h>
+#include <linux/wait.h>
 #include <drm/drm_print.h>
 
 #include "qda_cb.h"
 #include "qda_drv.h"
+#include "qda_fastrpc.h"
+#include "qda_rpmsg.h"
 #include "qda_soc.h"
 
 static const struct of_device_id qda_rpmsg_of_match[] = {
@@ -62,16 +66,113 @@ static struct qda_dev *qda_rpmsg_alloc_and_init_qdev(struct rpmsg_device *rpdev)
 	return qdev;
 }
 
-/*
- * Registering a callback is what makes the rpmsg core create the endpoint
- * for this channel in rpmsg_dev_probe(), which the driver needs in order to
- * reach the DSP at all, so the callback is registered from the start and
- * drops the messages it has no use for.
+/**
+ * qda_rpmsg_send_msg() - Send a packed invocation to the remote processor
+ * @qdev: QDA device structure
+ * @msg: Packed message to send
+ *
+ * Takes a reference on the invocation context on behalf of whoever finishes
+ * the invocation, which keeps the context alive until the DSP has replied.
+ *
+ * The reference is recorded in @send_ref_held under the xarray lock before
+ * the message goes out, so a response that arrives while this function is
+ * still running already finds it set. Only one of the response callback and
+ * the teardown that fails outstanding invocations can then claim it, and a
+ * failed send claims it back the same way rather than assuming it is still
+ * the owner.
+ *
+ * Return: 0 on success, negative error code on failure
  */
+int qda_rpmsg_send_msg(struct qda_dev *qdev, struct qda_msg *msg)
+{
+	struct qda_fastrpc_invoke_ctx *ctx = msg->fastrpc_ctx;
+	int ret, idx;
+
+	if (!drm_dev_enter(&qdev->drm_dev, &idx))
+		return -ENODEV;
+
+	if (!qdev->rpdev) {
+		ret = -ENODEV;
+		goto out_exit;
+	}
+
+	kref_get(&ctx->refcount);
+	scoped_guard(spinlock_irqsave, &qdev->ctx_xa.xa_lock)
+		ctx->send_ref_held = true;
+
+	ret = rpmsg_send(qdev->rpdev->ept, &msg->fastrpc, sizeof(msg->fastrpc));
+	if (ret) {
+		drm_err_ratelimited(&qdev->drm_dev, "Failed to send rpmsg: %d\n", ret);
+		if (qda_fastrpc_claim_send_ref(ctx))
+			kref_put(&ctx->refcount, qda_fastrpc_context_free);
+	}
+
+out_exit:
+	drm_dev_exit(idx);
+
+	return ret;
+}
+
+/**
+ * qda_rpmsg_wait_for_rsp() - Wait for the DSP to answer an invocation
+ * @ctx: FastRPC invocation context
+ *
+ * Return: 0 once the response arrived, or -ERESTARTSYS if a signal
+ * interrupted the wait
+ */
+int qda_rpmsg_wait_for_rsp(struct qda_fastrpc_invoke_ctx *ctx)
+{
+	return wait_for_completion_interruptible(&ctx->work);
+}
+
 static int qda_rpmsg_cb(struct rpmsg_device *rpdev, void *data, int len,
 			void *priv, u32 src)
 {
-	return 0;
+	struct qda_dev *qdev = dev_get_drvdata(&rpdev->dev);
+	struct qda_invoke_rsp *resp_msg = data;
+	struct qda_fastrpc_invoke_ctx *ctx;
+	int ret = 0, idx;
+
+	if (!qdev)
+		return -ENODEV;
+
+	if (!drm_dev_enter(&qdev->drm_dev, &idx))
+		return -ENODEV;
+
+	if (len < sizeof(*resp_msg)) {
+		ret = -EINVAL;
+		goto out_exit;
+	}
+
+	/*
+	 * The lookup, the stale-response check and taking the send path's
+	 * reference all happen under the xarray lock, so the invocation cannot
+	 * be freed between being found and being claimed. Anything the response
+	 * does not match, or that something else has already finished, leaves
+	 * nothing to do here.
+	 */
+	ctx = qda_fastrpc_claim_response(qdev, resp_msg->ctx);
+	if (!ctx) {
+		drm_dbg_driver(&qdev->drm_dev, "Nothing to complete for response 0x%llx\n",
+			       resp_msg->ctx);
+		ret = -ENOENT;
+		goto out_exit;
+	}
+
+	ctx->retval = resp_msg->retval;
+	complete(&ctx->work);
+
+	/*
+	 * Release the reference just claimed. This callback runs in atomic
+	 * context, and if it drops the last reference the context's DMA
+	 * buffers are freed, which must not happen here.
+	 */
+	schedule_work(&ctx->put_work);
+
+out_exit:
+	drm_dev_exit(idx);
+
+	return ret;
 }
 
 static void qda_rpmsg_remove(struct rpmsg_device *rpdev)
