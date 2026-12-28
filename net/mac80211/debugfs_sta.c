@@ -1328,7 +1328,7 @@ void ieee80211_sta_debugfs_remove(struct sta_info *sta)
 
 void ieee80211_link_sta_debugfs_add(struct link_sta_info *link_sta)
 {
-	if (WARN_ON(!link_sta->sta->debugfs_dir))
+	if (!link_sta->sta->debugfs_dir)
 		return;
 
 	/* For non-MLO, leave the files in the main directory. */
@@ -1379,7 +1379,7 @@ void ieee80211_link_sta_debugfs_remove(struct link_sta_info *link_sta)
 
 void ieee80211_link_sta_debugfs_drv_add(struct link_sta_info *link_sta)
 {
-	if (WARN_ON(!link_sta->debugfs_dir))
+	if (!link_sta->debugfs_dir)
 		return;
 
 	drv_link_sta_add_debugfs(link_sta->sta->local, link_sta->sta->sdata,

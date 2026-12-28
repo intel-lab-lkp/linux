@@ -80,8 +80,9 @@ int drv_add_interface(struct ieee80211_local *local,
 		sdata->flags |= IEEE80211_SDATA_IN_DRIVER;
 
 		drv_vif_add_debugfs(local, sdata);
-		/* initially vif is not MLD */
-		ieee80211_link_debugfs_drv_add(&sdata->deflink);
+		/* initially vif is not MLD, but it can be on resume */
+		if (!sdata->vif.valid_links)
+			ieee80211_link_debugfs_drv_add(&sdata->deflink);
 	}
 
 	return 0;
