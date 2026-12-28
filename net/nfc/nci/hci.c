@@ -500,8 +500,15 @@ void nci_hci_data_received_cb(void *context,
 		nci_hci_hcp_message_rx(ndev, pipe, type,
 				       NCI_STATUS_OK, hcp_skb);
 	} else {
-		skb_queue_tail(&ndev->hci_dev->msg_rx_queue, hcp_skb);
+		spin_lock_irq(&ndev->hci_dev->msg_rx_queue.lock);
+		if (test_bit(NCI_DESTROYING, &ndev->flags)) {
+			spin_unlock_irq(&ndev->hci_dev->msg_rx_queue.lock);
+			kfree_skb(hcp_skb);
+			return;
+		}
+		__skb_queue_tail(&ndev->hci_dev->msg_rx_queue, hcp_skb);
 		schedule_work(&ndev->hci_dev->msg_rx_work);
+		spin_unlock_irq(&ndev->hci_dev->msg_rx_queue.lock);
 	}
 }
 
