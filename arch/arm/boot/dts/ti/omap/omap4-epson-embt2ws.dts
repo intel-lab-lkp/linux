@@ -35,13 +35,13 @@
 		charge-term-current-microamp = <200000>;
 	};
 
-	backlight-left {
+	bl_left: backlight-left {
 		compatible = "pwm-backlight";
 		pwms = <&twl_pwm 1 7812500>;
 		power-supply = <&lb_v50>;
 	};
 
-	backlight-right {
+	bl_right: backlight-right {
 		compatible = "pwm-backlight";
 		pwms = <&twl_pwm 0 7812500>;
 		power-supply = <&lb_v50>;
@@ -120,6 +120,23 @@
 		enable-active-high;
 	};
 
+	tc358762_refclk: clock-tc358762ref {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		/*
+		 * No documentation for this value but it seems to fit the
+		 * maths.
+		 */
+		clock-frequency = <19200000>;
+		clock-output-names = "tc358762_refclk";
+	};
+
+	unknown_reg: regulator-unknown {
+		compatible = "regulator-fixed";
+		regulator-name = "unknown";
+		regulator-always-on;
+	};
+
 	wl12xx_pwrseq: wl12xx-pwrseq {
 		compatible = "mmc-pwrseq-simple";
 		clocks = <&twl 1>;
@@ -137,6 +154,126 @@
 		gpio = <&gpio1 24 GPIO_ACTIVE_HIGH>;
 		startup-delay-us = <70000>;
 		enable-active-high;
+	};
+};
+
+&dss {
+	status = "okay";
+};
+
+&dsi1 {
+	status = "okay";
+
+	bridge@0 {
+		compatible = "toshiba,tc358762";
+		reg = <0>;
+		vddc-supply = <&unknown_reg>;
+		reset-gpios = <&gpio1 15 GPIO_ACTIVE_LOW>;
+		clocks = <&tc358762_refclk>;
+		dsi-lanes = <2>;
+		toshiba,lptxtimecnt = <7>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				bridge_in_right: endpoint {
+					remote-endpoint = <&dsi_out_right>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				bridge_out_right: endpoint {
+					remote-endpoint = <&panel_in_right>;
+				};
+			};
+		};
+
+		spi {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			display@0 {
+				compatible = "epson,panel-bt200";
+				reg = <0>;
+				backlight = <&bl_right>;
+				nvmem-cells = <&panel_right_config>;
+
+				port {
+					panel_in_right: endpoint {
+						remote-endpoint = <&bridge_out_right>;
+					};
+				};
+			};
+		};
+	};
+
+	port {
+		dsi_out_right: endpoint {
+			remote-endpoint = <&bridge_in_right>;
+			lanes = <2 3 4 5 0 1>;
+		};
+	};
+};
+
+&dsi2 {
+	status = "okay";
+
+	bridge@0 {
+		compatible = "toshiba,tc358762";
+		reg = <0>;
+		vddc-supply = <&unknown_reg>;
+		reset-gpios = <&gpio1 15 GPIO_ACTIVE_LOW>;
+		clocks = <&tc358762_refclk>;
+		dsi-lanes = <2>;
+		toshiba,lptxtimecnt = <7>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				bridge_in_left: endpoint {
+					remote-endpoint = <&dsi_out_left>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				bridge_out_left: endpoint {
+					remote-endpoint = <&panel_in_left>;
+				};
+			};
+		};
+
+		spi {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			display@0 {
+				compatible = "epson,panel-bt200";
+				reg = <0>;
+				backlight = <&bl_left>;
+				nvmem-cells = <&panel_left_config>;
+
+				port {
+					panel_in_left: endpoint {
+						remote-endpoint = <&bridge_out_left>;
+					};
+				};
+			};
+		};
+	};
+
+	port {
+		dsi_out_left: endpoint {
+			remote-endpoint = <&bridge_in_left>;
+			lanes = <2 3 0 1 4 5>;
+		};
 	};
 };
 
@@ -189,8 +326,7 @@
 
 	high-hog {
 		gpio-hog;
-		gpios = <15 GPIO_ACTIVE_HIGH /* maybe dsi to dpi chip reset? */
-			 21 GPIO_ACTIVE_HIGH
+		gpios = <21 GPIO_ACTIVE_HIGH
 			 26 GPIO_ACTIVE_HIGH>;
 		output-high;
 		line-name = "unknown-high";
