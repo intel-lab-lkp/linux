@@ -715,6 +715,13 @@ static const struct dmi_system_id hp_wmi_charge_control_quirks[] __initconst = {
 			DMI_MATCH(DMI_BOARD_NAME, "8E3B"),
 		},
 	},
+	{
+		/* HP OmniBook X Flip 14-fm0xxx */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "HP"),
+			DMI_MATCH(DMI_BOARD_NAME, "8D9F"),
+		},
+	},
 	{}
 };
 #endif
