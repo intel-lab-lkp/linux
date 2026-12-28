@@ -534,25 +534,46 @@ static int sd_zbc_check_capacity(struct scsi_disk *sdkp, unsigned char *buf,
 static void sd_zbc_check_depop_supported(struct scsi_disk *sdkp,
 					 unsigned char *buf)
 {
+	/*
+	 * Reporting storage elements without the ability to remove any element
+	 * is not useful. So mandate support for both reporting and removing
+	 * storage elements. A user can still access a disk storage elements
+	 * health using a passthrough command if remove and modify zones is not
+	 * supported.
+	 */
 	sdkp->early_zone_info.depop_report_supported =
 		scsi_report_opcode(sdkp->device, buf, SD_BUF_SIZE,
 				   SERVICE_ACTION_IN_16,
 				   SAI_GET_PHYSICAL_ELEMENT_STATUS) == 1;
-	if (!sdkp->early_zone_info.depop_report_supported) {
-		sdkp->early_zone_info.depop_modify_zones_supported = false;
-		sdkp->early_zone_info.depop_restore_supported = false;
-		return;
-	}
+	if (!sdkp->early_zone_info.depop_report_supported)
+		goto not_supported;
 
 	sdkp->early_zone_info.depop_modify_zones_supported =
 		scsi_report_opcode(sdkp->device, buf, SD_BUF_SIZE,
 				   SERVICE_ACTION_IN_16,
 				   SAI_REMOVE_ELEMENT_AND_MODIFY_ZONES) == 1;
+	if (!sdkp->early_zone_info.depop_modify_zones_supported)
+		goto not_supported;
 
 	sdkp->early_zone_info.depop_restore_supported =
 		scsi_report_opcode(sdkp->device, buf, SD_BUF_SIZE,
 				   SERVICE_ACTION_IN_16,
 				   SAI_RESTORE_ELEMENTS_AND_REBUILD) == 1;
+	return;
+
+not_supported:
+	if ((sdkp->first_scan || sdkp->zone_info.depop_report_supported) &&
+	    sdkp->early_zone_info.depop_report_supported &&
+	    !sdkp->early_zone_info.depop_modify_zones_supported) {
+		sd_printk(KERN_NOTICE, sdkp,
+			  "Remove and modify zones not supported\n");
+		sd_printk(KERN_NOTICE, sdkp,
+			  "Ignoring storage element management feature\n");
+	}
+
+	sdkp->early_zone_info.depop_report_supported = false;
+	sdkp->early_zone_info.depop_modify_zones_supported = false;
+	sdkp->early_zone_info.depop_restore_supported = false;
 }
 
 static void sd_zbc_print_zones(struct scsi_disk *sdkp)
