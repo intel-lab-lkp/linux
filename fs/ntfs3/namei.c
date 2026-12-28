@@ -43,12 +43,24 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
 		fname->name_len = uni->len;
 
 	} else {
-		/* Convert input string to unicode. */
-		err = ntfs_nls_to_utf16(sbi, name->name, name->len,
-					(struct cpu_str *)&fname->name_len,
-					NTFS_NAME_LEN, UTF16_LITTLE_ENDIAN);
+		struct cpu_str *cpu = (struct cpu_str *)&fname->name_len;
+		int i;
+
+		/*
+		 * Convert input string to unicode. The colon of an ADS is
+		 * found in the host byte order only.
+		 */
+		err = ntfs_nls_to_utf16(sbi, name->name, name->len, cpu,
+					NTFS_NAME_LEN, UTF16_HOST_ENDIAN);
 		if (err < 0)
 			return err;
+
+		/* The name of an ADS is not a name for a directory entry. */
+		if (cpu->ads_len)
+			return -EINVAL;
+
+		for (i = 0; i < err; i++)
+			fname->name[i] = cpu_to_le16(cpu->name[i]);
 	}
 
 	fname->type = FILE_NAME_POSIX;
@@ -322,17 +334,6 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 		return -EINVAL;
 	}
 
-	if (new_inode) {
-		/* Target name exists. Unlink it. */
-		dget(new_dentry);
-		ni_lock_dir(new_dir_ni);
-		err = ntfs_unlink_inode(new_dir, new_dentry);
-		ni_unlock(new_dir_ni);
-		dput(new_dentry);
-		if (err)
-			return err;
-	}
-
 	de = kmalloc(PATH_MAX, GFP_KERNEL);
 	if (!de)
 		return -ENOMEM;
@@ -350,6 +351,17 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 		new_de = Add2Ptr(de, 2048);
 		err = fill_name_de(sbi, new_de, &new_dentry->d_name, NULL);
 		if (err < 0)
+			goto out;
+	}
+
+	if (new_inode) {
+		/* Target name exists. Unlink it. */
+		dget(new_dentry);
+		ni_lock_dir(new_dir_ni);
+		err = ntfs_unlink_inode(new_dir, new_dentry);
+		ni_unlock(new_dir_ni);
+		dput(new_dentry);
+		if (err)
 			goto out;
 	}
 
