@@ -174,6 +174,9 @@ EXPORT_SYMBOL(mipi_dbi_command_stackbuf);
  * @swap: When true, swap MSB/LSB of 16-bit values
  * @fmtcnv_state: Format-conversion state
  *
+ * The caller has to call drm_gem_fb_begin_cpu_access() before, and
+ * drm_gem_fb_end_cpu_access() after.
+ *
  * Returns:
  * Zero on success, negative error code on failure.
  */
@@ -184,11 +187,7 @@ int mipi_dbi_buf_copy(void *dst, struct iosys_map *src, struct drm_framebuffer *
 	struct mipi_dbi_dev *dbidev = drm_to_mipi_dbi_dev(fb->dev);
 	struct drm_gem_object *gem = drm_gem_fb_get_obj(fb, 0);
 	struct iosys_map dst_map = IOSYS_MAP_INIT_VADDR(dst);
-	int ret;
-
-	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
-	if (ret)
-		return ret;
+	int ret = 0;
 
 	switch (fb->format->format) {
 	case DRM_FORMAT_RGB565:
@@ -222,8 +221,6 @@ int mipi_dbi_buf_copy(void *dst, struct iosys_map *src, struct drm_framebuffer *
 			     &fb->format->format);
 		ret = -EINVAL;
 	}
-
-	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
 
 	return ret;
 }
@@ -358,17 +355,30 @@ void drm_mipi_dbi_plane_helper_atomic_update(struct drm_plane *plane,
 	struct drm_framebuffer *fb = plane_state->fb;
 	struct drm_plane_state *old_plane_state = drm_atomic_get_old_plane_state(state, plane);
 	struct drm_rect rect;
-	int idx;
+	int idx, ret;
 
 	if (!fb)
 		return;
 
-	if (drm_dev_enter(plane->dev, &idx)) {
-		if (drm_atomic_helper_damage_merged(old_plane_state, plane_state, &rect))
-			mipi_dbi_fb_dirty(&shadow_plane_state->data[0], fb, &rect,
-					  &shadow_plane_state->fmtcnv_state);
-		drm_dev_exit(idx);
+	if (!drm_dev_enter(plane->dev, &idx))
+		return;
+
+	if (!drm_atomic_helper_damage_merged(old_plane_state, plane_state, &rect))
+		goto out_drm_dev_exit;
+
+	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+	if (ret) {
+		drm_err_once(fb->dev, "Failed to update display %d\n", ret);
+		goto out_drm_dev_exit;
 	}
+
+	mipi_dbi_fb_dirty(&shadow_plane_state->data[0], fb, &rect,
+			  &shadow_plane_state->fmtcnv_state);
+
+	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
+
+out_drm_dev_exit:
+	drm_dev_exit(idx);
 }
 EXPORT_SYMBOL(drm_mipi_dbi_plane_helper_atomic_update);
 
