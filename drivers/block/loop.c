@@ -1500,6 +1500,17 @@ static int loop_set_block_size(struct loop_device *lo, blk_mode_t mode,
 		goto unlock;
 	}
 
+	/*
+	 * The ioctl argument is unsigned long, while loop_update_limits()
+	 * takes unsigned int.  Queue limit validation only sees the truncated
+	 * value, so check the full argument first.  Zero still selects the
+	 * default block size.
+	 */
+	if (arg && blk_validate_block_size(arg)) {
+		err = -EINVAL;
+		goto unlock;
+	}
+
 	if (lo->lo_queue->limits.logical_block_size == arg)
 		goto unlock;
 
