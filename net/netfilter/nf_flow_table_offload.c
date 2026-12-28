@@ -917,7 +917,6 @@ static int nf_flow_offload_tuple(struct nf_flowtable *flowtable,
 	if (cmd == FLOW_CLS_REPLACE)
 		cls_flow.rule = flow_rule->rule;
 
-	down_read(&flowtable->flow_block_lock);
 	list_for_each_entry(block_cb, block_cb_list, list) {
 		err = block_cb->cb(TC_SETUP_CLSFLOWER, &cls_flow,
 				   block_cb->cb_priv);
@@ -926,7 +925,6 @@ static int nf_flow_offload_tuple(struct nf_flowtable *flowtable,
 
 		i++;
 	}
-	up_read(&flowtable->flow_block_lock);
 
 	if (stats)
 		memcpy(stats, &cls_flow.stats, sizeof(*stats));
@@ -1049,10 +1047,18 @@ static void flow_offload_work_stats(struct flow_offload_work *offload)
 static void flow_offload_work_handler(struct work_struct *work)
 {
 	struct flow_offload_work *offload;
+	struct nf_flowtable *flowtable;
 	struct net *net;
 
 	offload = container_of(work, struct flow_offload_work, work);
+
+	if (unlikely(test_bit(NF_FLOW_HW_DEAD, &offload->flow->flags)))
+		goto out;
+
+	flowtable = offload->flowtable;
 	net = read_pnet(&offload->flowtable->net);
+
+	down_read(&flowtable->flow_block_lock);
 	switch (offload->cmd) {
 		case FLOW_CLS_REPLACE:
 			flow_offload_work_add(offload);
@@ -1069,6 +1075,8 @@ static void flow_offload_work_handler(struct work_struct *work)
 		default:
 			WARN_ON_ONCE(1);
 	}
+	up_read(&flowtable->flow_block_lock);
+out:
 	smp_mb__before_atomic();
 	clear_bit(NF_FLOW_PENDING, &offload->flow->flags);
 
@@ -1202,6 +1210,7 @@ void nf_flow_table_offload_purge(struct nf_flowtable *flowtable,
 		return;
 
 	flow_offload_work_del(&offload);
+	flow_offload_teardown(flow);
 }
 
 static int nf_flow_table_block_setup(struct nf_flowtable *flowtable,
@@ -1252,8 +1261,8 @@ static void nf_flow_table_indr_cleanup(struct flow_block_cb *block_cb)
 	struct nf_flowtable *flowtable = block_cb->indr.data;
 	struct net_device *dev = block_cb->indr.dev;
 
-	nf_flow_table_gc_cleanup(flowtable, dev);
 	down_write(&flowtable->flow_block_lock);
+	nf_flow_table_gc_offload_cleanup(flowtable, dev);
 	list_del(&block_cb->list);
 	list_del(&block_cb->driver_list);
 	flow_block_cb_free(block_cb);
@@ -1283,9 +1292,7 @@ static int nf_flow_table_offload_cmd(struct flow_block_offload *bo,
 
 	nf_flow_table_block_offload_init(bo, dev_net(dev), cmd, flowtable,
 					 extack);
-	down_write(&flowtable->flow_block_lock);
 	err = dev->netdev_ops->ndo_setup_tc(dev, TC_SETUP_FT, bo);
-	up_write(&flowtable->flow_block_lock);
 	if (err < 0)
 		return err;
 
@@ -1303,12 +1310,20 @@ int nf_flow_table_offload_setup(struct nf_flowtable *flowtable,
 	if (!nf_flowtable_hw_offload(flowtable))
 		return nf_flow_offload_xdp_setup(flowtable, dev, cmd);
 
+	down_write(&flowtable->flow_block_lock);
+
+	if (cmd == FLOW_BLOCK_UNBIND)
+		nf_flow_table_gc_offload_cleanup(flowtable, dev);
+
 	if (dev->netdev_ops->ndo_setup_tc)
 		err = nf_flow_table_offload_cmd(&bo, flowtable, dev, cmd,
 						&extack);
 	else
 		err = nf_flow_table_indr_offload_cmd(&bo, flowtable, dev, cmd,
 						     &extack);
+
+	up_write(&flowtable->flow_block_lock);
+
 	if (err < 0)
 		return err;
 

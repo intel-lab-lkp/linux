@@ -773,10 +773,69 @@ void nf_flow_table_cleanup(struct net_device *dev)
 }
 EXPORT_SYMBOL_GPL(nf_flow_table_cleanup);
 
+#define NF_FLOW_FLUSH_BATCH	64
+
+void nf_flow_table_gc_offload_cleanup(struct nf_flowtable *flowtable,
+				      struct net_device *dev)
+{
+	struct flow_offload *flows[NF_FLOW_FLUSH_BATCH];
+	struct flow_offload_tuple_rhash *tuplehash;
+	unsigned int num_flows = 0, i;
+	struct rhashtable_iter hti;
+	struct flow_offload *flow;
+
+	lockdep_assert_held(&flowtable->flow_block_lock);
+
+	cancel_delayed_work_sync(&flowtable->gc_work);
+
+	rhashtable_walk_enter(&flowtable->rhashtable, &hti);
+	rhashtable_walk_start(&hti);
+
+	while ((tuplehash = rhashtable_walk_next(&hti))) {
+		if (IS_ERR(tuplehash)) {
+			if (PTR_ERR(tuplehash) != -EAGAIN) {
+				DEBUG_NET_WARN_ON_ONCE(1);
+				break;
+			}
+			num_flows = 0;
+			continue;
+		}
+		if (tuplehash->tuple.dir)
+			continue;
+
+		flow = container_of(tuplehash, struct flow_offload, tuplehash[0]);
+
+		if (dev &&
+		    flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple.iifidx != dev->ifindex &&
+		    flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple.iifidx != dev->ifindex)
+			continue;
+
+		if (!test_bit(NF_FLOW_HW, &flow->flags) ||
+		    test_bit(NF_FLOW_HW_DEAD, &flow->flags))
+			continue;
+
+		if (num_flows >= NF_FLOW_FLUSH_BATCH) {
+			rhashtable_walk_stop(&hti);
+			for (i = 0; i < num_flows; i++)
+				nf_flow_table_offload_purge(flowtable, flows[i]);
+
+			rhashtable_walk_start(&hti);
+			num_flows = 0;
+		}
+		flows[num_flows++] = flow;
+	}
+	rhashtable_walk_stop(&hti);
+	rhashtable_walk_exit(&hti);
+
+	for (i = 0; i < num_flows; i++)
+		nf_flow_table_offload_purge(flowtable, flows[i]);
+
+	queue_delayed_work(system_power_efficient_wq, &flowtable->gc_work, HZ);
+}
+
 static void nf_flow_table_do_purge(void *ptr, void *arg)
 {
 	struct flow_offload_tuple_rhash *tuplehash = ptr;
-	struct nf_flowtable *flow_table = arg;
 	struct flow_offload *flow;
 	int dir;
 
@@ -788,11 +847,6 @@ static void nf_flow_table_do_purge(void *ptr, void *arg)
 		return;
 
 	flow_offload_teardown(flow);
-
-	if (nf_flowtable_hw_offload(flow_table) &&
-	    !test_bit(NF_FLOW_HW_DEAD, &flow->flags))
-		nf_flow_table_offload_purge(flow_table, flow);
-
 	flow_offload_free(flow);
 }
 
