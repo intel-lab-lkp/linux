@@ -7136,7 +7136,10 @@ static int ath11k_mac_op_add_interface(struct ieee80211_hw *hw,
 		goto err;
 	}
 
-	memset(arvif, 0, sizeof(*arvif));
+	if (ar->state == ATH11K_STATE_RESTARTED)
+		memset_after(arvif, 0, has_user_bitrate_mask);
+	else
+		memset(arvif, 0, sizeof(*arvif));
 
 	arvif->ar = ar;
 	arvif->vif = vif;
@@ -9263,6 +9266,9 @@ ath11k_mac_op_set_bitrate_mask(struct ieee80211_hw *hw,
 	if (ret) {
 		ath11k_warn(ar->ab, "failed to set rate params on vdev %i: %d\n",
 			    arvif->vdev_id, ret);
+	} else {
+		arvif->user_bitrate_mask = *mask;
+		arvif->has_user_bitrate_mask = true;
 	}
 
 	mutex_unlock(&ar->conf_mutex);
@@ -9281,6 +9287,11 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 
 	if (reconfig_type != IEEE80211_RECONFIG_TYPE_RESTART)
 		return;
+
+	list_for_each_entry(arvif, &ar->arvifs, list)
+		if (arvif->has_user_bitrate_mask)
+			ath11k_mac_op_set_bitrate_mask(hw, arvif->vif,
+						       &arvif->user_bitrate_mask);
 
 	mutex_lock(&ar->conf_mutex);
 
