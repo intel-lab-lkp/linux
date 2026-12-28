@@ -303,6 +303,13 @@ API usage
 
     See: https://www.kernel.org/doc/html/latest/process/deprecated.html#bug-and-bug-on
 
+  **AVOID_UNWRAP**
+    unwrap(), expect(), unwrap_err(), and expect_err() should be avoided in
+    kernel Rust code unless absolutely unavoidable.  A Rust panic crashes the
+    kernel, so prefer proper error handling.  Calls inside comments or string
+    literals, including raw strings, and in userspace or host-side Rust code
+    are ignored.
+
   **CONSIDER_KSTRTO**
     The simple_strtol(), simple_strtoll(), simple_strtoul(), and
     simple_strtoull() functions explicitly ignore overflows, which

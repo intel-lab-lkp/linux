@@ -1604,14 +1604,19 @@ sub line_stats {
 }
 
 my $sanitise_quote = '';
+my $sanitise_comment_depth = 0;
+my $sanitise_raw_close;
+my $sanitise_rust = 0;
 
 sub sanitise_line_reset {
 	my ($in_comment) = @_;
 
 	if ($in_comment) {
 		$sanitise_quote = '*/';
+		$sanitise_comment_depth = 1;
 	} else {
 		$sanitise_quote = '';
+		$sanitise_comment_depth = 0;
 	}
 }
 sub sanitise_line {
@@ -1630,17 +1635,53 @@ sub sanitise_line {
 	for ($off = 1; $off < length($line); $off++) {
 		$c = substr($line, $off, 1);
 
+		# Inside a Rust raw string.
+		if (defined $sanitise_raw_close) {
+			my $clen = length($sanitise_raw_close);
+			my $close = index($line, $sanitise_raw_close, $off);
+
+			if ($close < 0) {
+				my $rest = substr($line, $off);
+
+				$rest =~ s/[^\t]/X/g;
+				substr($res, $off, length($line) - $off, $rest);
+				last;
+			}
+			if ($close > $off) {
+				my $content = substr($line, $off, $close - $off);
+
+				$content =~ s/[^\t]/X/g;
+				substr($res, $off, $close - $off, $content);
+			}
+			substr($res, $close, $clen, ('X' x ($clen - 1)) . '"');
+			$off = $close + $clen - 1;
+			$sanitise_raw_close = undef;
+			next;
+		}
+
 		# Comments we are whacking completely including the begin
 		# and end, all to $;.
 		if ($sanitise_quote eq '' && substr($line, $off, 2) eq '/*') {
 			$sanitise_quote = '*/';
+			$sanitise_comment_depth = 1;
 
 			substr($res, $off, 2, "$;$;");
 			$off++;
 			next;
 		}
+		if ($sanitise_quote eq '*/' && $sanitise_rust &&
+		    substr($line, $off, 2) eq '/*') {
+			$sanitise_comment_depth++;
+			substr($res, $off, 2, "$;$;");
+			$off++;
+			next;
+		}
 		if ($sanitise_quote eq '*/' && substr($line, $off, 2) eq '*/') {
-			$sanitise_quote = '';
+			$sanitise_comment_depth--;
+			if ($sanitise_comment_depth <= 0) {
+				$sanitise_comment_depth = 0;
+				$sanitise_quote = '';
+			}
 			substr($res, $off, 2, "$;$;");
 			$off++;
 			next;
@@ -1651,6 +1692,53 @@ sub sanitise_line {
 			substr($res, $off, 2, $sanitise_quote);
 			$off++;
 			next;
+		}
+
+		# Rust raw strings can contain quotes and span multiple lines.
+		if ($sanitise_rust && $sanitise_quote eq '' && $c eq '"') {
+			my $pos = $off - 1;
+			my $hashes = '';
+
+			while ($pos >= 0 && substr($line, $pos, 1) eq '#') {
+				$hashes .= '#';
+				$pos--;
+			}
+			if ($pos >= 0 && substr($line, $pos, 1) eq 'r') {
+				$pos--;
+				if ($pos >= 0 &&
+				    (substr($line, $pos, 1) eq 'b' ||
+				     substr($line, $pos, 1) eq 'c')) {
+					$pos--;
+				}
+				if ($pos < 0 ||
+				    substr($line, $pos, 1) !~ /\w/) {
+					$sanitise_raw_close = '"' . $hashes;
+					substr($res, $off, 1, $c);
+					next;
+				}
+			}
+		}
+
+		# Rust lifetimes are not char literals.
+		if ($sanitise_rust && $sanitise_quote eq '' && $c eq "'") {
+			my $char = substr($line, $off, 64);
+
+			if ($char !~ /\A'(?:
+			        \\u\{[0-9a-fA-F_]+\}
+			      | \\x[0-9a-fA-F]{2}
+			      | \\.
+			      | [^\x80-\xFF'\\]
+			      | [\xC2-\xDF][\x80-\xBF]
+			      | \xE0[\xA0-\xBF][\x80-\xBF]
+			      | [\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}
+			      | \xED[\x80-\x9F][\x80-\xBF]
+			      | \xF0[\x90-\xBF][\x80-\xBF]{2}
+			      | [\xF1-\xF3][\x80-\xBF]{3}
+			      | \xF4[\x80-\x8F][\x80-\xBF]{2}
+			    )'/x) {
+				substr($res, $off, 1, $c);
+				next;
+			}
 		}
 
 		# A \ in a string means ignore the next character.
@@ -2755,7 +2843,13 @@ sub process {
 
 	my $checklicenseline = 1;
 
+	$sanitise_rust = 0;
+	$sanitise_raw_close = undef;
 	sanitise_line_reset();
+	my $plus_header = 0;
+	my $pre_hunk = 0;
+	my $pre_old_left = 0;
+	my $pre_new_left = 0;
 	my $line;
 	foreach my $rawline (@rawlines) {
 		$linenr++;
@@ -2763,17 +2857,43 @@ sub process {
 
 		push(@fixed, $rawline) if ($fix);
 
-		if ($rawline=~/^\+\+\+\s+(\S+)/) {
+		# Diff lines inside a hunk can look like file headers.
+		my $in_hunk = 0;
+		if ($pre_hunk && $rawline !~ /^\\/) {
+			$in_hunk = 1;
+			if ($rawline =~ /^-/) {
+				$pre_old_left--;
+			} elsif ($rawline =~ /^\+/) {
+				$pre_new_left--;
+			} else {
+				$pre_old_left--;
+				$pre_new_left--;
+			}
+			$pre_hunk = 0 if ($pre_old_left <= 0 && $pre_new_left <= 0);
+		}
+
+		if (!$in_hunk && $rawline =~ /^---\s+\S+/) {
+			$plus_header = 1;
+		} elsif (!$in_hunk && $plus_header && $rawline =~ /^\+\+\+\s+(\S+)/) {
 			$setup_docs = 0;
 			if ($1 =~ m@Documentation/admin-guide/kernel-parameters.txt$@) {
 				$setup_docs = 1;
 			}
+			$sanitise_rust = ($1 =~ /\.rs$/);
+			$sanitise_raw_close = undef;
+			$plus_header = 0;
 			#next;
+		} else {
+			$plus_header = 0;
 		}
-		if ($rawline =~ /^\@\@ -\d+(?:,\d+)? \+(\d+)(,(\d+))? \@\@/) {
-			$realline=$1-1;
-			if (defined $2) {
-				$realcnt=$3+1;
+		if (!$in_hunk &&
+		    $rawline =~ /^\@\@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? \@\@/) {
+			$pre_hunk = 1;
+			$pre_old_left = defined $2 ? $2 : 1;
+			$pre_new_left = defined $4 ? $4 : 1;
+			$realline=$3-1;
+			if (defined $4) {
+				$realcnt=$4+1;
 			} else {
 				$realcnt=1+1;
 			}
@@ -2785,16 +2905,41 @@ sub process {
 			# at context start.
 			my $edge;
 			my $cnt = $realcnt;
-			for (my $ln = $linenr + 1; $cnt > 0; $ln++) {
-				next if (defined $rawlines[$ln - 1] &&
-					 $rawlines[$ln - 1] =~ /^-/);
-				$cnt--;
-				#print "RAW<$rawlines[$ln - 1]>\n";
-				last if (!defined $rawlines[$ln - 1]);
-				if ($rawlines[$ln - 1] =~ m@(/\*|\*/)@ &&
-				    $rawlines[$ln - 1] !~ m@"[^"]*(?:/\*|\*/)[^"]*"@) {
-					($edge) = $1;
-					last;
+			if ($sanitise_rust) {
+				my ($saved_quote, $saved_depth, $saved_raw) =
+					($sanitise_quote, $sanitise_comment_depth, $sanitise_raw_close);
+
+				$sanitise_quote = '';
+				$sanitise_comment_depth = 0;
+				for (my $ln = $linenr + 1; $cnt > 0; $ln++) {
+					next if (defined $rawlines[$ln - 1] &&
+						 $rawlines[$ln - 1] =~ /^-/);
+					$cnt--;
+					last if (!defined $rawlines[$ln - 1]);
+					my $scanline = sanitise_line($rawlines[$ln - 1]);
+					$scanline =~ s@//.*@@;
+					my $start = index($scanline, $; . $;);
+					my $end = index($scanline, '*/');
+					if ($start >= 0 || $end >= 0) {
+						$edge = ($start >= 0 &&
+							 ($end < 0 || $start < $end)) ? '/*' : '*/';
+						last;
+					}
+				}
+				($sanitise_quote, $sanitise_comment_depth, $sanitise_raw_close) =
+					($saved_quote, $saved_depth, $saved_raw);
+			} else {
+				for (my $ln = $linenr + 1; $cnt > 0; $ln++) {
+					next if (defined $rawlines[$ln - 1] &&
+						 $rawlines[$ln - 1] =~ /^-/);
+					$cnt--;
+					#print "RAW<$rawlines[$ln - 1]>\n";
+					last if (!defined $rawlines[$ln - 1]);
+					if ($rawlines[$ln - 1] =~ m@(/\*|\*/)@ &&
+					    $rawlines[$ln - 1] !~ m@"[^"]*(?:/\*|\*/)[^"]*"@) {
+						($edge) = $1;
+						last;
+					}
 				}
 			}
 			if (defined $edge && $edge eq '*/') {
@@ -3984,6 +4129,31 @@ sub process {
 		    $line =~ /^\+\s*(?:[A-Z]+_)?SYM_[A-Z]+_(?:START|END)(?:_[A-Z_]+)?\s*\(\s*\.L/) {
 			WARN("AVOID_L_PREFIX",
 			     "Avoid using '.L' prefixed local symbol names for denoting a range of code via 'SYM_*_START/END' annotations; see Documentation/core-api/asm-annotations.rst\n" . $herecurr);
+		}
+
+# check for panicking Rust methods
+		if ($realfile =~ /\.rs$/ &&
+		    !is_userspace($realfile) &&
+		    $realfile !~ m@^rust/(?:
+		                        macros |
+		                        pin-init/(?:internal|examples) |
+		                        proc-macro2 |
+		                        quote |
+		                        syn |
+		                        zerocopy-derive |
+		                        zerocopy/benches
+		                    )/@x &&
+		    $sline =~ /^\+
+		                (?:
+		                    .*?(?<!\.)\.\s*((?:unwrap|expect)(?:_err)?)\s*\(
+		                |
+		                    .*?\b(?:Option|Result)\s*::\s*((?:unwrap|expect)(?:_err)?)\b
+		                )/x) {
+			my $method = defined $1 ? $1 : $2;
+
+			WARN("AVOID_UNWRAP",
+			     "Avoid using '$method()' unless it is absolutely unavoidable; " .
+			     "a Rust panic crashes the kernel\n" . $herecurr);
 		}
 
 # check we are in a valid source file C or perl if not then ignore this hunk
