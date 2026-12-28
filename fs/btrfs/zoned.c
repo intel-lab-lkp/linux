@@ -2276,6 +2276,7 @@ static bool check_bg_is_active(struct btrfs_eb_write_context *ctx,
  *   0:        @ctx->eb is at the write pointer. You can write it.
  *   -EAGAIN:  There is a hole. The caller should handle the case.
  *   -EBUSY:   There is a hole, but the caller can just bail out.
+ *   -EIO:     The write pointer is past @ctx->eb, it can never be written.
  */
 int btrfs_check_meta_write_pointer(struct btrfs_fs_info *fs_info,
 				   struct btrfs_eb_write_context *ctx)
@@ -2320,9 +2321,28 @@ int btrfs_check_meta_write_pointer(struct btrfs_fs_info *fs_info,
 	/*
 	 * Since we may release fs_info->zoned_meta_io_lock, someone can already
 	 * start writing this eb. In that case, we can just bail out.
+	 *
+	 * The dirty flag is cleared before the write pointer moves on, both
+	 * under fs_info->zoned_meta_io_lock. So nobody has written a block that
+	 * is still dirty here, and nobody ever can. Do not let the super block
+	 * point to it.
+	 *
+	 * If the block group was removed while the lock was released, the block
+	 * is in a new one and gets written with that.
 	 */
-	if (block_group->meta_write_pointer > eb->start)
+	if (block_group->meta_write_pointer > eb->start) {
+		if (unlikely(wbc->sync_mode == WB_SYNC_ALL &&
+			     test_bit(EXTENT_BUFFER_DIRTY, &eb->bflags) &&
+			     !test_bit(EXTENT_BUFFER_ZONED_ZEROOUT, &eb->bflags) &&
+			     !test_bit(BLOCK_GROUP_FLAG_REMOVED, &block_group->runtime_flags))) {
+			btrfs_err_rl(fs_info,
+	"zoned: dirty tree block %llu is behind the write pointer %llu of block group %llu",
+				     eb->start, block_group->meta_write_pointer,
+				     block_group->start);
+			return -EIO;
+		}
 		return -EBUSY;
+	}
 
 	/* If for_sync, this hole will be filled with transaction commit. */
 	if (wbc->sync_mode == WB_SYNC_ALL && !wbc->for_sync)
