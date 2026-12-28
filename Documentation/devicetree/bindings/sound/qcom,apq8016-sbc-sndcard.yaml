@@ -14,17 +14,16 @@ properties:
   compatible:
     enum:
       - qcom,apq8016-sbc-sndcard
+      - qcom,mdm9607-sndcard
       - qcom,msm8916-qdsp6-sndcard
 
   reg:
-    items:
-      - description: Microphone I/O mux register address
-      - description: Speaker I/O mux register address
+    minItems: 1
+    maxItems: 2
 
   reg-names:
-    items:
-      - const: mic-iomux
-      - const: spkr-iomux
+    minItems: 1
+    maxItems: 2
 
   audio-routing:
     $ref: /schemas/types.yaml#/definitions/non-unique-string-array
@@ -69,11 +68,23 @@ patternProperties:
       cpu:
         description: Holds subnode which indicates cpu dai.
         type: object
+        $ref: tdm-slot.yaml#
         additionalProperties: false
 
         properties:
           sound-dai:
             maxItems: 1
+
+          dai-tdm-slot-num:
+            enum: [1, 2, 4, 8, 16]
+
+          dai-tdm-slot-width:
+            const: 16
+
+        patternProperties:
+          '^dai-tdm-slot-[rt]x-mask$':
+            minItems: 1
+            maxItems: 16
 
       platform:
         description: Holds subnode which indicates platform dai.
@@ -87,12 +98,18 @@ patternProperties:
       codec:
         description: Holds subnode which indicates codec dai.
         type: object
+        $ref: tdm-slot.yaml#
         additionalProperties: false
 
         properties:
           sound-dai:
             minItems: 1
             maxItems: 8
+
+        patternProperties:
+          '^dai-tdm-slot-[rt]x-mask$':
+            minItems: 1
+            maxItems: 16
 
     required:
       - link-name
@@ -105,6 +122,36 @@ required:
   - reg
   - reg-names
   - model
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: qcom,mdm9607-sndcard
+    then:
+      properties:
+        reg:
+          items:
+            - description: I/O mux registers
+        reg-names:
+          items:
+            - const: iomux
+    else:
+      patternProperties:
+        ".*-dai-link$":
+          patternProperties:
+            '^(cpu|codec)$':
+              patternProperties:
+                '^dai-tdm-slot-': false
+      properties:
+        reg:
+          items:
+            - description: Microphone I/O mux register address
+            - description: Speaker I/O mux register address
+        reg-names:
+          items:
+            - const: mic-iomux
+            - const: spkr-iomux
 
 additionalProperties: false
 
@@ -200,6 +247,42 @@ examples:
             };
             codec {
                 sound-dai = <&lpass_codec 0>, <&wcd_codec 0>;
+            };
+        };
+    };
+
+  - |
+    #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+    #include <dt-bindings/sound/qcom,q6asm.h>
+    sound@7702000 {
+        compatible = "qcom,mdm9607-sndcard";
+        reg = <0x07702000 0x18>;
+        reg-names = "iomux";
+
+        model = "SIM7600-NAU8810";
+
+        multimedia1-dai-link {
+            link-name = "MultiMedia1";
+            cpu {
+                sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+            };
+        };
+
+        primary-dai-link {
+            link-name = "Primary PCM RX";
+            cpu {
+                sound-dai = <&q6afedai PRIMARY_PCM_RX>;
+                dai-tdm-slot-num = <16>;
+                dai-tdm-slot-width = <16>;
+                dai-tdm-slot-tx-mask = <1>;
+            };
+            platform {
+                sound-dai = <&q6routing>;
+            };
+            codec {
+                sound-dai = <&nau8810>;
+                dai-tdm-slot-tx-mask = <1>;
+                dai-tdm-slot-rx-mask = <1>;
             };
         };
     };
