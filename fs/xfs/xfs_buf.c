@@ -309,11 +309,6 @@ xfs_buf_alloc(
 	bp = kmem_cache_zalloc(xfs_buf_cache,
 			GFP_KERNEL | __GFP_NOLOCKDEP | __GFP_NOFAIL);
 
-	/*
-	 * We don't want certain flags to appear in b_flags unless they are
-	 * specifically set by later operations on the buffer.
-	 */
-	flags &= ~(XBF_TRYLOCK | XBF_ASYNC | XBF_READ_AHEAD);
 	lockref_init(&bp->b_lockref);
 	sema_init(&bp->b_sema, 1); /* unlocked */
 	atomic_set(&bp->b_lru_ref, 1);
@@ -323,7 +318,11 @@ xfs_buf_alloc(
 	INIT_LIST_HEAD(&bp->b_li_list);
 	bp->b_target = target;
 	bp->b_mount = target->bt_mount;
-	WRITE_ONCE(bp->b_flags, flags);
+	/*
+	 * We don't want certain flags to appear in b_flags unless they are
+	 * specifically set by later operations on the buffer.
+	 */
+	WRITE_ONCE(bp->b_flags, flags & ~(XBF_TRYLOCK | XBF_ASYNC | XBF_READ_AHEAD));
 	bp->b_rhash_key = map[0].bm_bn;
 	bp->b_length = 0;
 	bp->b_map_count = nmaps;
