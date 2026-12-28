@@ -744,8 +744,7 @@ void kvm_parse_vcpu_pinning(const char *pcpus_string, u32 vcpu_to_pcpu[],
 			    int nr_vcpus)
 {
 	cpu_set_t allowed_mask;
-	char *cpu, *cpu_list;
-	char delim[2] = ",";
+	char *cpu, *cpu_list, *next;
 	int i;
 
 	cpu_list = strdup(pcpus_string);
@@ -753,22 +752,19 @@ void kvm_parse_vcpu_pinning(const char *pcpus_string, u32 vcpu_to_pcpu[],
 
 	kvm_sched_getaffinity(0, sizeof(allowed_mask), &allowed_mask);
 
-	cpu = strtok(cpu_list, delim);
+	next = cpu_list;
 
 	/* 1. Get all pcpus for vcpus. */
 	for (i = 0; i < nr_vcpus; i++) {
-		TEST_ASSERT(cpu, "pCPU not provided for vCPU '%d'", i);
+		cpu = strsep(&next, ",");
+		TEST_ASSERT(cpu && *cpu, "pCPU not provided for vCPU '%d'", i);
 		vcpu_to_pcpu[i] = parse_pcpu(cpu, &allowed_mask);
-		cpu = strtok(NULL, delim);
 	}
 
 	/* 2. Check if the main worker needs to be pinned. */
-	if (cpu) {
-		pin_self_to_cpu(parse_pcpu(cpu, &allowed_mask));
-		cpu = strtok(NULL, delim);
-	}
+	if (next)
+		pin_self_to_cpu(parse_pcpu(next, &allowed_mask));
 
-	TEST_ASSERT(!cpu, "pCPU list contains trailing garbage characters '%s'", cpu);
 	free(cpu_list);
 }
 
