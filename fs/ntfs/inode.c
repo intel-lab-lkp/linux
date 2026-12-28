@@ -2273,7 +2273,7 @@ int ntfs_read_inode_mount(struct inode *vi)
 				PTR_ERR(nrl));
 			goto put_err_out;
 		}
-		ni->runlist.rl = nrl;
+		ntfs_runlist_install(&ni->runlist, nrl);
 		ni->runlist.count = new_rl_count;
 
 		/* Are we in the first extent? */
@@ -2412,7 +2412,7 @@ static void __ntfs_clear_inode(struct ntfs_inode *ni)
 	/* Free all alocated memory. */
 	if (NInoNonResident(ni) && ni->runlist.rl) {
 		kvfree(ni->runlist.rl);
-		ni->runlist.rl = NULL;
+		ntfs_runlist_install(&ni->runlist, NULL);
 	}
 
 	if (ni->attr_list) {
