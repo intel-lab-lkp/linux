@@ -869,7 +869,7 @@ static int mipi_dbi_spi1_transfer(struct mipi_dbi *dbi, int dc,
 		unsigned int i;
 
 		if (bpw == 16) {
-			for (i = 0; i < (chunk * 2); i += 2) {
+			for (i = 0; i < chunk; i += 2) {
 				dst16[i]     = *src16 >> 8;
 				dst16[i + 1] = *src16++ & 0xFF;
 				if (dc) {
