@@ -453,6 +453,8 @@ static int ieee80211_vif_update_links(struct ieee80211_sub_if_data *sdata,
 		for_each_set_bit(link_id, &rem, IEEE80211_MLD_MAX_NUM_LINKS)
 			ieee80211_link_attach(old_data[link_id]);
 		ieee80211_set_vif_links_bitmaps(sdata, old_links, old_dormant);
+		if (!old_links)
+			ieee80211_debugfs_recreate_netdev(sdata, false);
 		/* the new links were published, wait before freeing them */
 		synchronize_rcu();
 		/* and free (only) the newly allocated links */
