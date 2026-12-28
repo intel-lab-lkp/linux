@@ -36,6 +36,17 @@ properties:
   phy:
     type: object
 
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 1
+
+patternProperties:
+  "^hdmi-phy@[0-9a-f]+$":
+    type: object
+    $ref: /schemas/phy/amlogic,meson-hdmi-tx-phy.yaml
+
 allOf:
   - if:
       properties:
@@ -80,6 +91,8 @@ allOf:
 
         power-controller: false
         phy: false
+      patternProperties:
+        "^hdmi-phy@[0-9a-f]+$": false
 
   - if:
       properties:
@@ -104,6 +117,8 @@ allOf:
           oneOf:
             - $ref: /schemas/phy/amlogic,g12a-mipi-dphy-analog.yaml
             - $ref: /schemas/phy/amlogic,meson-axg-mipi-pcie-analog.yaml
+      patternProperties:
+        "^hdmi-phy@[0-9a-f]+$": false
 
 required:
   - compatible
@@ -124,6 +139,8 @@ examples:
         sysctrl: system-controller@0 {
             compatible = "amlogic,meson-gx-hhi-sysctrl", "simple-mfd", "syscon";
             reg = <0 0x400>;
+            #address-cells = <1>;
+            #size-cells = <1>;
 
             clock-controller {
                 compatible = "amlogic,gxbb-clkc";
@@ -154,6 +171,12 @@ examples:
                               "vencl", "vid_lock";
                 clocks = <&clk_vpu>, <&clk_vapb>;
                 clock-names = "vpu", "vapb";
+            };
+
+            hdmi-phy@3a0 {
+                compatible = "amlogic,meson-g12a-hdmi-tx-phy";
+                reg = <0x3a0 0x1c>;
+                #phy-cells = <0>;
             };
         };
     };
