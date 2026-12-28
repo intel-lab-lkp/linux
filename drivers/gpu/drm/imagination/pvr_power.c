@@ -95,7 +95,10 @@ pvr_power_fw_disable(struct pvr_device *pvr_dev, bool hard_reset, bool rpm_suspe
 	int err;
 
 	if (!hard_reset) {
-		cancel_delayed_work_sync(&pvr_dev->watchdog.work);
+		if (rpm_suspend)
+			cancel_delayed_work_sync(&pvr_dev->watchdog.work);
+		else
+			cancel_delayed_work(&pvr_dev->watchdog.work);
 
 		err = pvr_power_request_idle(pvr_dev);
 		if (err)
@@ -216,10 +219,13 @@ pvr_watchdog_worker(struct work_struct *work)
 	if (pm_runtime_get_if_in_use(from_pvr_device(pvr_dev)->dev) <= 0)
 		goto out_requeue;
 
-	if (!READ_ONCE(pvr_dev->fw_dev.initialised))
+	if (!down_read_trylock(&pvr_dev->reset_sem))
 		goto out_pm_runtime_put;
 
-	stalled = pvr_watchdog_kccb_stalled(pvr_dev);
+	stalled = !pvr_dev->lost &&
+		  READ_ONCE(pvr_dev->fw_dev.initialised) &&
+		  pvr_watchdog_kccb_stalled(pvr_dev);
+	up_read(&pvr_dev->reset_sem);
 
 	if (stalled) {
 		drm_err(from_pvr_device(pvr_dev), "FW stalled, trying hard reset");
@@ -520,17 +526,20 @@ pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
 	 */
 	WARN_ON(pvr_power_get_clear(pvr_dev));
 
+	if (hard_reset)
+		disable_irq(pvr_dev->irq);
+
 	down_write(&pvr_dev->reset_sem);
 
 	if (pvr_dev->lost) {
+		if (hard_reset)
+			enable_irq(pvr_dev->irq);
 		err = -EIO;
 		goto err_up_write;
 	}
 
 	/* Disable IRQs for the duration of the reset. */
-	if (hard_reset) {
-		disable_irq(pvr_dev->irq);
-	} else {
+	if (!hard_reset) {
 		/*
 		 * Soft reset is triggered as a response to a FW command to the Host and is
 		 * processed from the threaded IRQ handler. This code cannot (nor needs to)
