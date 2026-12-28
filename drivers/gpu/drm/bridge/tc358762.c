@@ -11,6 +11,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
@@ -101,7 +102,18 @@
 #define SYSCTRL_PCLKDIV_DIV_2	2
 #define SYSCTRL_PCLKDIV_DIV_3	4
 
+#define SYSPLL3                         0x0470          /*  */
+#define SYSPLL3_INTE_MASK	GENMASK_U32(31, 26)
+#define SYSPLL3_REFDIV_MASK	GENMASK_U32(25, 21)
+#define SYSPLL3_OUTDIV_MASK	GENMASK_U32(20, 16)
+
 #define IDREG			0x04A0 /* Chip and Revision ID */
+
+#define MIN_ICO 200000
+#define MAX_ICO 400000
+
+/* define some invalid value to return if nothing is found */
+#define INVALID_SYSPLL3 0
 
 struct tc358762 {
 	struct device *dev;
@@ -111,12 +123,53 @@ struct tc358762 {
 	struct gpio_desc *reset_gpio;
 	struct mutex spi_lock; /* serialize SPI writes and pre_enabled */
 	struct spi_controller *spi;
+	struct clk *refclk;
 	bool pre_enabled;
 	int error;
 	u32 lcdctrl;
 	u32 lpx_period;
 	bool use_vtg;
 };
+
+static u32 tc358762_calc_syspll3(unsigned long refclk, u32 pclk)
+{
+	u32 sclk = pclk * 2;
+	u32 best_freq;
+	u32 syspll3 = INVALID_SYSPLL3;
+
+	/* lets use khz */
+	refclk /= 1000;
+	/* add some max margin */
+	best_freq = refclk * 4 / 5;
+
+	for (u8 outdiv = 1 ; outdiv < 32; outdiv++) {
+		u32 ico = sclk * outdiv;
+
+		if (ico < MIN_ICO)
+			continue;
+
+		if (ico > MAX_ICO)
+			break;
+
+		for (u8 refdiv = 1; refdiv < 32; refdiv++)
+			for (u8 inte = 1 ; inte < 64; inte++) {
+				u32 f = ico * refdiv / inte;
+
+				if (f > refclk)
+					continue;
+
+				if (f < best_freq)
+					continue;
+
+				best_freq = f;
+				syspll3 = FIELD_PREP(SYSPLL3_INTE_MASK, inte) |
+					  FIELD_PREP(SYSPLL3_REFDIV_MASK, refdiv) |
+					  FIELD_PREP(SYSPLL3_OUTDIV_MASK, outdiv);
+			}
+	}
+
+	return syspll3;
+}
 
 static int tc358762_clear_error(struct tc358762 *ctx)
 {
@@ -186,6 +239,7 @@ static void tc358762_post_disable(struct drm_bridge *bridge,
 	if (!ctx->pre_enabled)
 		return;
 
+	to_mipi_dsi_device(ctx->dev)->mode_flags |= MIPI_DSI_MODE_LPM;
 	guard(mutex)(&ctx->spi_lock);
 	ctx->pre_enabled = false;
 
@@ -210,12 +264,15 @@ static void tc358762_pre_enable(struct drm_bridge *bridge,
 	struct tc358762 *ctx = bridge_to_tc358762(bridge);
 	struct drm_connector_state *conn_state;
 	struct drm_bridge_state *bridge_state;
+	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
 	struct drm_crtc_state *crtc_state;
 	struct drm_connector *connector;
 	struct drm_display_mode *mode;
 	int ret;
 	u32 id;
+	u32 sysctrl;
 
+	to_mipi_dsi_device(ctx->dev)->mode_flags |= MIPI_DSI_MODE_LPM;
 	ret = regulator_enable(ctx->regulator);
 	if (ret < 0)
 		dev_err(ctx->dev, "error enabling regulators (%d)\n", ret);
@@ -240,15 +297,26 @@ static void tc358762_pre_enable(struct drm_bridge *bridge,
 
 	tc358762_write(ctx, RDPKTLN, 3);
 
-	tc358762_write(ctx, SYSCTRL,
-		       FIELD_PREP(SYSCTRL_DPIDATA_IO_MASK, SYSCTRL_DPIDATA_IO_4MA) |
-		       FIELD_PREP(SYSCTRL_DPISTB_IO_MASK, SYSCTRL_DPISTB_IO_4MA) |
-		       FIELD_PREP(SYSCTRL_PCLKDIV_MASK, SYSCTRL_PCLKDIV_DIV_3));
+	sysctrl = FIELD_PREP(SYSCTRL_DPIDATA_IO_MASK, SYSCTRL_DPIDATA_IO_4MA) |
+		  FIELD_PREP(SYSCTRL_DPISTB_IO_MASK, SYSCTRL_DPISTB_IO_4MA);
+
+	if (to_mipi_dsi_device(ctx->dev)->lanes == 2)
+		sysctrl |= FIELD_PREP(SYSCTRL_PCLKDIV_MASK, SYSCTRL_PCLKDIV_DIV_2);
+	else
+		sysctrl |= FIELD_PREP(SYSCTRL_PCLKDIV_MASK, SYSCTRL_PCLKDIV_DIV_3);
+
+	tc358762_write(ctx, SYSCTRL, sysctrl);
 
 	msleep(100);
 
-	tc358762_write(ctx, DSI_LANEENABLE,
-		       DSI_LANEENABLE_L0EN | DSI_LANEENABLE_CLEN);
+	if (to_mipi_dsi_device(ctx->dev)->lanes == 2)  {
+		tc358762_write(ctx, DSI_LANEENABLE,
+			       DSI_LANEENABLE_L0EN | DSI_LANEENABLE_CLEN |
+			       DSI_LANEENABLE_L1EN);
+	} else {
+		tc358762_write(ctx, DSI_LANEENABLE,
+			       DSI_LANEENABLE_L0EN | DSI_LANEENABLE_CLEN);
+	}
 	tc358762_write(ctx, PPI_D0S_CLRSIPOCOUNT, 5);
 	tc358762_write(ctx, PPI_D1S_CLRSIPOCOUNT, 5);
 	tc358762_write(ctx, PPI_D0S_ATMR, 0);
@@ -327,6 +395,52 @@ static void tc358762_pre_enable(struct drm_bridge *bridge,
 	else if (id != 0x6200)
 		dev_info(ctx->dev, "unknown chip with id %x\n", id);
 
+	if (dsi->lanes == 2) {
+		u32 syspll_wanted = tc358762_calc_syspll3(clk_get_rate(ctx->refclk), mode->clock);
+		u32 syspll;
+
+		dev_dbg(ctx->dev,
+			"clk rates: refclk: %lu mode clk: %d mode crtc_clk %d, syspll: %x\n",
+			clk_get_rate(ctx->refclk), mode->clock, mode->crtc_clock, syspll_wanted);
+
+		if (syspll_wanted == INVALID_SYSPLL3) {
+			dev_err(ctx->dev, "cannot find valid PLL setting\n");
+			return;
+		}
+
+		ret = tc358762_read(ctx, SYSPLL3, &syspll);
+		dev_dbg(ctx->dev, "syspll reg: %x\n", syspll);
+		/*
+		 * as handling of these registers is bound to certain
+		 * conditions, avoid write if already set
+		 */
+		if (syspll != syspll_wanted) {
+			dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+			/*
+			 * SYSPLL3 seems to get set to 0x47000000 without it.
+			 * Also trigger some stop mode transitions
+			 */
+			tc358762_write(ctx, SYSPLL3, syspll_wanted);
+			ret = tc358762_clear_error(ctx);
+			if (ret) {
+				dev_err(ctx->dev, "error writing to SYSPLL3: %d\n", ret);
+				return;
+			}
+
+			msleep(20);
+			/*
+			 * control read to see if this worked, probably also includes
+			 * stop mode transitions
+			 */
+			ret = tc358762_read(ctx, SYSPLL3, &syspll);
+
+			if (ret || (syspll != syspll_wanted)) {
+				dev_err(ctx->dev, "failed to configure PLL %d\n", ret);
+				return;
+			}
+		}
+	}
+
 	guard(mutex)(&ctx->spi_lock);
 	ctx->pre_enabled = true;
 }
@@ -368,6 +482,7 @@ static int tc358762_parse_dt(struct tc358762 *ctx)
 {
 	struct drm_bridge *panel_bridge;
 	struct device *dev = ctx->dev;
+	u32 lanes;
 
 	panel_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
 	if (IS_ERR(panel_bridge))
@@ -379,6 +494,13 @@ static int tc358762_parse_dt(struct tc358762 *ctx)
 	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio))
 		return PTR_ERR(ctx->reset_gpio);
+
+	if (!device_property_read_u32(dev, "dsi-lanes", &lanes)) {
+		if (lanes > 2)
+			return -EINVAL;
+
+		to_mipi_dsi_device(ctx->dev)->lanes = lanes;
+	}
 
 	ctx->lpx_period = 3;
 	device_property_read_u32(dev, "toshiba,lptxtimecnt", &ctx->lpx_period);
@@ -476,12 +598,29 @@ static int tc358762_probe(struct mipi_dsi_device *dsi)
 	 */
 	dsi->lanes = 1;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
-			  MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_VIDEO_HSE;
-
 	ret = tc358762_parse_dt(ctx);
 	if (ret < 0)
 		return ret;
+
+	if (dsi->lanes == 2) {
+		dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+				  MIPI_DSI_CLOCK_NON_CONTINUOUS |
+				  MIPI_DSI_MODE_LPM;
+		/*
+		 * should be kept enabled as long as the PLL is enabled, procedure to
+		 * disable it is not known, in case of shared resets no guarantee
+		 * can be given that the chip gets reset, so keep it enabled for
+		 * simplicy.
+		 */
+		ctx->refclk = devm_clk_get_enabled(dev, NULL);
+		if (IS_ERR(ctx->refclk))
+			return dev_err_probe(dev, PTR_ERR(ctx->refclk), "failed to get clock\n");
+
+		dsi->hs_rate = 800000000;
+		dsi->lp_rate = 9200000;
+	} else
+		dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
+				  MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_VIDEO_HSE;
 
 	ret = tc358762_configure_regulators(ctx);
 	if (ret < 0)
