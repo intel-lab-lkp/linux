@@ -8603,6 +8603,18 @@ static int wake_wide(struct task_struct *p)
 }
 
 /*
+ * Requires rcu_read_lock(). nr_idle_scan is the SIS_UTIL scan limit updated
+ * at periodic load balance; half the span is 60% utilisation for 32+ CPUs.
+ */
+static bool llc_has_spare(int cpu)
+{
+	struct sched_domain *sd = rcu_dereference(per_cpu(sd_llc, cpu));
+
+	return sd && sd->shared &&
+	       READ_ONCE(sd->shared->nr_idle_scan) >= sd->span_weight / 2;
+}
+
+/*
  * The purpose of wake_affine() is to quickly determine on which CPU we can run
  * soonest. For the purpose of speed we only consider the waking and previous
  * CPU.
@@ -8639,7 +8651,7 @@ wake_affine_idle(int this_cpu, int prev_cpu, int sync)
 			return this_cpu;
 	}
 
-	if (available_idle_cpu(prev_cpu))
+	if (available_idle_cpu(prev_cpu) && !llc_has_spare(this_cpu))
 		return prev_cpu;
 
 	return nr_cpumask_bits;
