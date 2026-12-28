@@ -787,4 +787,8 @@ void iommu_pmu_unregister(struct intel_iommu *iommu)
 
 	iommu_pmu_unset_interrupt(iommu);
 	perf_pmu_unregister(&iommu_pmu->pmu);
+
+	/* Drop overflows latched after the IRQ was freed. */
+	writeq(readq(iommu_pmu->overflow), iommu_pmu->overflow);
+	writel(DMA_PERFINTRSTS_PIS, iommu->reg + DMAR_PERFINTRSTS_REG);
 }
