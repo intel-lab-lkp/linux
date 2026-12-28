@@ -729,6 +729,9 @@ struct ath11k {
 	/* pdev_idx starts from 0 whereas pdev->pdev_id starts with 1 */
 	u8 pdev_idx;
 	u8 lmac_id;
+	/* the table user space has set, protected by conf_mutex */
+	u8 bios_sar_tbl[BIOS_SAR_TABLE_LEN];
+	bool has_bios_sar;
 
 	struct completion peer_assoc_done;
 	struct completion peer_delete_done;

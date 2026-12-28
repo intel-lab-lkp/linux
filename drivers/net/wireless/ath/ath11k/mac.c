@@ -6665,6 +6665,25 @@ static void ath11k_mac_wait_reconfigure(struct ath11k_base *ab)
 				    ATH11K_RECONFIGURE_TIMEOUT_HZ);
 }
 
+static int ath11k_mac_send_bios_sar(struct ath11k *ar, const u8 *sar_tbl)
+{
+	int ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	ret = ath11k_wmi_pdev_set_bios_geo_table_param(ar);
+	if (ret) {
+		ath11k_warn(ar->ab, "failed to set geo table: %d\n", ret);
+		return ret;
+	}
+
+	ret = ath11k_wmi_pdev_set_bios_sar_table_param(ar, sar_tbl);
+	if (ret)
+		ath11k_warn(ar->ab, "failed to set sar power: %d\n", ret);
+
+	return ret;
+}
+
 static int ath11k_mac_op_start(struct ieee80211_hw *hw)
 {
 	struct ath11k *ar = hw->priv;
@@ -6748,6 +6767,13 @@ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
 	if (ret) {
 		ath11k_err(ar->ab, "failed to enable MESH MCAST ENABLE: (%d\n", ret);
 		goto err;
+	}
+
+	/* the firmware may have been restarted and must not exceed the limits */
+	if (ar->has_bios_sar) {
+		ret = ath11k_mac_send_bios_sar(ar, ar->bios_sar_tbl);
+		if (ret)
+			goto err;
 	}
 
 	__ath11k_set_antenna(ar, ar->cfg_tx_chainmask, ar->cfg_rx_chainmask);
@@ -9690,8 +9716,8 @@ static int ath11k_mac_op_set_bios_sar_specs(struct ieee80211_hw *hw,
 {
 	struct ath11k *ar = hw->priv;
 	const struct cfg80211_sar_sub_specs *sspec;
+	u8 sar_tbl[BIOS_SAR_TABLE_LEN] = {};
 	int ret, index;
-	u8 *sar_tbl;
 	u32 i;
 
 	if (!sar || sar->type != NL80211_SAR_TYPE_POWER ||
@@ -9703,18 +9729,6 @@ static int ath11k_mac_op_set_bios_sar_specs(struct ieee80211_hw *hw,
 	if (!test_bit(WMI_TLV_SERVICE_BIOS_SAR_SUPPORT, ar->ab->wmi_ab.svc_map) ||
 	    !ar->ab->hw_params.bios_sar_capa) {
 		ret = -EOPNOTSUPP;
-		goto exit;
-	}
-
-	ret = ath11k_wmi_pdev_set_bios_geo_table_param(ar);
-	if (ret) {
-		ath11k_warn(ar->ab, "failed to set geo table: %d\n", ret);
-		goto exit;
-	}
-
-	sar_tbl = kzalloc(BIOS_SAR_TABLE_LEN, GFP_KERNEL);
-	if (!sar_tbl) {
-		ret = -ENOMEM;
 		goto exit;
 	}
 
@@ -9735,11 +9749,12 @@ static int ath11k_mac_op_set_bios_sar_specs(struct ieee80211_hw *hw,
 		sspec++;
 	}
 
-	ret = ath11k_wmi_pdev_set_bios_sar_table_param(ar, sar_tbl);
+	ret = ath11k_mac_send_bios_sar(ar, sar_tbl);
 	if (ret)
-		ath11k_warn(ar->ab, "failed to set sar power: %d", ret);
+		goto exit;
 
-	kfree(sar_tbl);
+	memcpy(ar->bios_sar_tbl, sar_tbl, sizeof(sar_tbl));
+	ar->has_bios_sar = true;
 exit:
 	mutex_unlock(&ar->conf_mutex);
 
