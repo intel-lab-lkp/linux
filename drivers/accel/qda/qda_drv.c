@@ -209,6 +209,13 @@ static void qda_postclose(struct drm_device *dev, struct drm_file *file)
 	struct qda_session *session = file->driver_priv;
 
 	/*
+	 * The mappings are not taken down one by one first: releasing the
+	 * process makes the DSP drop every mapping it held for it, while an
+	 * unmap issued against a process that is going away is refused, and
+	 * freeing the buffer after such a refusal would leave the DSP using
+	 * memory that has been freed. What the session still holds is released
+	 * with it, by qda_session_mappings_destroy().
+	 *
 	 * Only a session that created a process has one to release. The
 	 * release is attempted whether or not the device is still plugged:
 	 * the init memory is the process heap, which the DSP uses for as long
@@ -232,6 +239,7 @@ static const struct drm_ioctl_desc qda_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(QDA_REMOTE_INVOKE, qda_ioctl_invoke, 0),
 	DRM_IOCTL_DEF_DRV(QDA_REMOTE_SESSION_CREATE, qda_ioctl_init_create, 0),
 	DRM_IOCTL_DEF_DRV(QDA_REMOTE_MMAP, qda_ioctl_mmap, 0),
+	DRM_IOCTL_DEF_DRV(QDA_REMOTE_MUNMAP, qda_ioctl_munmap, 0),
 };
 
 static const struct drm_driver qda_drm_driver = {

@@ -97,7 +97,13 @@ static void qda_session_set_init_mem(struct qda_session *session, struct qda_gem
 		drm_gem_object_put(&old->base);
 }
 
-static int qda_fastrpc_invoke(u32 type, void *data, struct qda_session *session)
+/*
+ * @map_obj, when given, returns the buffer a mapping request resolved, with a
+ * reference the caller owns. The context drops its own when it goes, so a
+ * caller that needs the buffer afterwards has to take one of its own.
+ */
+static int qda_fastrpc_invoke_obj(u32 type, void *data, struct qda_session *session,
+				  struct drm_gem_object **map_obj)
 {
 	struct qda_dev *qdev = session->qda_dev;
 	struct qda_fastrpc_invoke_ctx *ctx;
@@ -131,10 +137,20 @@ static int qda_fastrpc_invoke(u32 type, void *data, struct qda_session *session)
 			WRITE_ONCE(session->pd, QDA_USER_PD);
 	}
 
+	if (!err && map_obj && ctx->map_obj) {
+		drm_gem_object_get(ctx->map_obj);
+		*map_obj = ctx->map_obj;
+	}
+
 out_put:
 	kref_put(&ctx->refcount, qda_fastrpc_context_free);
 
 	return err;
+}
+
+static int qda_fastrpc_invoke(u32 type, void *data, struct qda_session *session)
+{
+	return qda_fastrpc_invoke_obj(type, data, session, NULL);
 }
 
 /**
@@ -207,7 +223,11 @@ int qda_release_dsp_process(struct qda_session *session)
  */
 int qda_ioctl_mmap(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
+	struct qda_session *session = file_priv->driver_priv;
 	struct drm_qda_mem_map *map_req = data;
+	struct drm_gem_object *map_obj = NULL;
+	u32 type;
+	int err;
 
 	/* Output only; the unmap ioctl takes the handle this returns */
 	if (map_req->map_handle)
@@ -223,11 +243,111 @@ int qda_ioctl_mmap(struct drm_device *dev, void *data, struct drm_file *file_pri
 		if (map_req->attrs || map_req->offset || map_req->dsp_handle)
 			return -EINVAL;
 
-		return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_MMAP, data, file_priv->driver_priv);
+		type = QDA_FASTRPC_RMID_INIT_MMAP;
+		break;
 	case QDA_REQUEST_MEM_MAP:
-		return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_MEM_MAP, data,
-					  file_priv->driver_priv);
+		type = QDA_FASTRPC_RMID_INIT_MEM_MAP;
+		break;
 	default:
 		return -EINVAL;
 	}
+
+	err = qda_fastrpc_invoke_obj(type, data, session, &map_obj);
+	if (err)
+		return err;
+
+	if (!map_obj)
+		return -EINVAL;
+
+	/*
+	 * Record the mapping now that the DSP has made it, so that the unmap
+	 * can name it by handle and the buffer it maps stays referenced for as
+	 * long as the DSP has it. qda_fastrpc_invoke() resolved the buffer and
+	 * left it in @map_obj for exactly this.
+	 */
+	err = qda_session_mapping_add(session, map_obj, map_req->request, map_req->dsp_handle,
+				      map_req->vaddrout, map_req->size, &map_req->map_handle);
+	if (err) {
+		/*
+		 * The mapping cannot be named, so it would be unreachable:
+		 * take it down again rather than leave the DSP holding a
+		 * mapping nothing can remove.
+		 */
+		struct qda_mapping orphan = {
+			.request = map_req->request,
+			.dsp_handle = map_req->dsp_handle,
+			.vaddr = map_req->vaddrout,
+			.size = map_req->size,
+		};
+
+		qda_session_unmap(session, &orphan);
+	}
+
+	drm_gem_object_put(map_obj);
+
+	return err;
+}
+
+/**
+ * qda_session_unmap() - Ask the DSP to drop a mapping
+ * @session: Session the mapping belongs to
+ * @mapping: Mapping to remove, as recorded when it was made
+ *
+ * Everything the DSP is told comes from @mapping, so a caller only has to
+ * name the mapping rather than describe it.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+int qda_session_unmap(struct qda_session *session, struct qda_mapping *mapping)
+{
+	u32 type = mapping->request == QDA_REQUEST_MEM_MAP ?
+		   QDA_FASTRPC_RMID_INIT_MEM_UNMAP : QDA_FASTRPC_RMID_INIT_MUNMAP;
+
+	return qda_fastrpc_invoke(type, mapping, session);
+}
+
+/**
+ * qda_ioctl_munmap() - Remove a buffer's mapping from the DSP's address space
+ * @dev: DRM device structure
+ * @data: User-space data (struct drm_qda_mem_unmap)
+ * @file_priv: DRM file private data
+ *
+ * The caller only names the mapping; the address, length and request type
+ * come from what the driver recorded when it made it. The mapping leaves the
+ * session's table before the DSP is asked, so a second unmap of the same
+ * handle finds nothing rather than racing the first, and the buffer is
+ * released only once the DSP has confirmed it is done with the mapping.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+int qda_ioctl_munmap(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+	struct qda_session *session = file_priv->driver_priv;
+	struct drm_qda_mem_unmap *unmap_req = data;
+	struct qda_mapping *mapping;
+	int err;
+
+	if (unmap_req->pad)
+		return -EINVAL;
+
+	mapping = qda_session_mapping_take(session, unmap_req->map_handle);
+	if (!mapping)
+		return -ENOENT;
+
+	err = qda_session_unmap(session, mapping);
+	if (err) {
+		/*
+		 * The DSP still has the mapping, so put it back for the unmap
+		 * to be retried, rather than dropping the buffer it holds.
+		 */
+		if (xa_err(xa_store(&session->mappings, unmap_req->map_handle,
+				    mapping, GFP_KERNEL)))
+			qda_session_mapping_free(mapping);
+
+		return err;
+	}
+
+	qda_session_mapping_free(mapping);
+
+	return 0;
 }

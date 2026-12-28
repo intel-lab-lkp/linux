@@ -18,6 +18,7 @@ extern "C" {
 #define DRM_QDA_REMOTE_INVOKE		0x03
 #define DRM_QDA_REMOTE_SESSION_CREATE	0x04
 #define DRM_QDA_REMOTE_MMAP		0x05
+#define DRM_QDA_REMOTE_MUNMAP		0x06
 
 #define DRM_IOCTL_QDA_QUERY		DRM_IOWR(DRM_COMMAND_BASE + DRM_QDA_QUERY, \
 					 struct drm_qda_query)
@@ -32,6 +33,8 @@ extern "C" {
 		 struct drm_qda_init_create)
 #define DRM_IOCTL_QDA_REMOTE_MMAP	DRM_IOWR(DRM_COMMAND_BASE + DRM_QDA_REMOTE_MMAP, \
 					 struct drm_qda_mem_map)
+#define DRM_IOCTL_QDA_REMOTE_MUNMAP	DRM_IOWR(DRM_COMMAND_BASE + DRM_QDA_REMOTE_MUNMAP, \
+					 struct drm_qda_mem_unmap)
 
 /* Request types for drm_qda_mem_map.request */
 #define QDA_REQUEST_MMAP	1	/* Map a whole buffer */
@@ -218,6 +221,27 @@ struct drm_qda_mem_map {
 	__u64 vaddrin;
 	__u64 size;
 	__u64 vaddrout;
+};
+
+/**
+ * struct drm_qda_mem_unmap - Parameters for removing a DSP mapping
+ * @map_handle: Handle DRM_IOCTL_QDA_REMOTE_MMAP returned for the mapping
+ * @pad: Must be zero
+ *
+ * Removes a mapping made with DRM_IOCTL_QDA_REMOTE_MMAP. The mapping is named
+ * by the handle that call returned, not by the address and length it was made
+ * with: the driver recorded those itself, so it does not have to trust a
+ * caller to describe a mapping it already knows about, and the request type
+ * does not have to be repeated either.
+ *
+ * The buffer the mapping holds is released once the DSP has dropped the
+ * mapping, so closing the GEM handle first is allowed. Mappings still present
+ * when the file is closed are dropped by the DSP when it releases the
+ * session's process, and their buffers are released after that.
+ */
+struct drm_qda_mem_unmap {
+	__u32 map_handle;
+	__u32 pad;
 };
 
 #if defined(__cplusplus)

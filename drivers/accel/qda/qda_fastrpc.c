@@ -1269,6 +1269,78 @@ out_put:
 }
 
 /*
+ * INIT_MUNMAP packed layout:
+ *   [0] req	sizeof(qda_fastrpc_munmap_req_msg)	IN
+ */
+static int qda_fastrpc_prepare_args_munmap(struct qda_fastrpc_invoke_ctx *ctx, void *argp)
+{
+	struct qda_mapping *mapping = argp;
+	struct qda_fastrpc_munmap_req_msg *req;
+	struct qda_gem_obj *kernel_gem;
+	int err;
+
+	ctx->sc = QDA_FASTRPC_SCALARS(QDA_FASTRPC_RMID_INIT_MUNMAP, 1, 0);
+	ctx->handle = QDA_FASTRPC_INIT_HANDLE;
+
+	err = alloc_kernel_args(ctx, 1);
+	if (err)
+		return err;
+
+	kernel_gem = alloc_kernel_gem(ctx, sizeof(*req));
+	if (IS_ERR(kernel_gem))
+		return PTR_ERR(kernel_gem);
+
+	/*
+	 * The address and length come from the mapping the driver recorded
+	 * when it made it, not from the caller, which only named the mapping.
+	 */
+	req = kernel_gem->virt;
+	req->remote_session_id = ctx->session->remote_session_id;
+	req->vaddr = mapping->vaddr;
+	req->size = mapping->size;
+
+	assign_kernel_gem_arg(ctx, 0, kernel_gem, req, sizeof(*req));
+	drm_gem_object_put(&kernel_gem->base);
+
+	return 0;
+}
+
+/*
+ * INIT_MEM_UNMAP packed layout:
+ *   [0] req	sizeof(qda_fastrpc_mem_unmap_req_msg)	IN
+ */
+static int qda_fastrpc_prepare_args_mem_unmap(struct qda_fastrpc_invoke_ctx *ctx, void *argp)
+{
+	struct qda_mapping *mapping = argp;
+	struct qda_fastrpc_mem_unmap_req_msg *req;
+	struct qda_gem_obj *kernel_gem;
+	int err;
+
+	ctx->sc = QDA_FASTRPC_SCALARS(QDA_FASTRPC_RMID_INIT_MEM_UNMAP, 1, 0);
+	ctx->handle = QDA_FASTRPC_INIT_HANDLE;
+
+	err = alloc_kernel_args(ctx, 1);
+	if (err)
+		return err;
+
+	kernel_gem = alloc_kernel_gem(ctx, sizeof(*req));
+	if (IS_ERR(kernel_gem))
+		return PTR_ERR(kernel_gem);
+
+	/* As for MUNMAP, everything the DSP is told comes from the mapping */
+	req = kernel_gem->virt;
+	req->remote_session_id = ctx->session->remote_session_id;
+	req->handle = mapping->dsp_handle;
+	req->vaddrin = mapping->vaddr;
+	req->len = mapping->size;
+
+	assign_kernel_gem_arg(ctx, 0, kernel_gem, req, sizeof(*req));
+	drm_gem_object_put(&kernel_gem->base);
+
+	return 0;
+}
+
+/*
  * INVOKE_DYNAMIC: the argument descriptors are supplied by user space, which
  * is also responsible for having imported every buffer to a GEM handle.
  */
@@ -1332,10 +1404,10 @@ int qda_fastrpc_prepare_args(struct qda_fastrpc_invoke_ctx *ctx,
 	ctx->pd = READ_ONCE(session->pd);
 
 	/*
-	 * RELEASE tells the DSP to stop using memory that is released as soon
-	 * as the request returns, and it issues from the close of the file, so
-	 * its wait does not give up when a signal arrives; see
-	 * qda_rpmsg_wait_for_rsp().
+	 * RELEASE, MUNMAP and MEM_UNMAP tell the DSP to stop using memory that
+	 * is released as soon as the request returns, and RELEASE issues from
+	 * the close of the file, so their wait does not give up when a signal
+	 * arrives; see qda_rpmsg_wait_for_rsp().
 	 */
 	switch (ctx->type) {
 	case QDA_FASTRPC_RMID_INIT_RELEASE:
@@ -1352,6 +1424,14 @@ int qda_fastrpc_prepare_args(struct qda_fastrpc_invoke_ctx *ctx,
 		break;
 	case QDA_FASTRPC_RMID_INIT_MEM_MAP:
 		err = qda_fastrpc_prepare_args_mem_map(ctx, argp);
+		break;
+	case QDA_FASTRPC_RMID_INIT_MUNMAP:
+		ctx->is_teardown = true;
+		err = qda_fastrpc_prepare_args_munmap(ctx, argp);
+		break;
+	case QDA_FASTRPC_RMID_INIT_MEM_UNMAP:
+		ctx->is_teardown = true;
+		err = qda_fastrpc_prepare_args_mem_unmap(ctx, argp);
 		break;
 	case QDA_FASTRPC_RMID_INVOKE_DYNAMIC:
 		err = qda_fastrpc_prepare_args_invoke(ctx, argp);
