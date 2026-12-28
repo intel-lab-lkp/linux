@@ -7011,6 +7011,9 @@ mpt3sas_wait_for_ioc(struct MPT3SAS_ADAPTER *ioc, int timeout)
 	u32 ioc_state;
 
 	do {
+		if (ioc->pci_device_absent)
+			return -EFAULT;
+
 		ioc_state = mpt3sas_base_get_iocstate(ioc, 1);
 		if (ioc_state == MPI2_IOC_STATE_OPERATIONAL)
 			break;
@@ -8127,6 +8130,9 @@ mpt3sas_base_make_ioc_ready(struct MPT3SAS_ADAPTER *ioc, enum reset_type type)
 		return 0;
 
 	ioc_state = mpt3sas_base_get_iocstate(ioc, 0);
+	if (ioc->pci_device_absent &&
+	    (ioc_state & MPI2_IOC_STATE_MASK) == MPI2_IOC_STATE_MASK)
+		return -EFAULT;
 	dhsprintk(ioc,
 		  ioc_info(ioc, "%s: ioc_state(0x%08x)\n",
 			   __func__, ioc_state));

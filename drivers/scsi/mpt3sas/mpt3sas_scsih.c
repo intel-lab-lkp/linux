@@ -4641,6 +4641,8 @@ inline bool _scsih_allow_scmd_to_device(struct MPT3SAS_ADAPTER *ioc,
 	}
 
 	if (ioc->remove_host) {
+		if (ioc->pci_device_absent)
+			return false;
 
 		switch (scmd->cmnd[0]) {
 		case SYNCHRONIZE_CACHE:
@@ -12561,6 +12563,7 @@ static void scsih_remove(struct pci_dev *pdev)
 	ioc->remove_host = 1;
 
 	if (!pci_device_is_present(pdev)) {
+		ioc->pci_device_absent = 1;
 		mpt3sas_base_pause_mq_polling(ioc);
 		_scsih_flush_running_cmds(ioc);
 	}
@@ -12577,11 +12580,13 @@ static void scsih_remove(struct pci_dev *pdev)
 	 * Copy back the unmodified ioc page1. so that on next driver load,
 	 * current modified changes on ioc page1 won't take effect.
 	 */
-	if (ioc->is_aero_ioc)
-		mpt3sas_config_set_ioc_pg1(ioc, &mpi_reply,
-				&ioc->ioc_pg1_copy);
-	/* release all the volumes */
-	_scsih_ir_shutdown(ioc);
+	if (!ioc->pci_device_absent) {
+		if (ioc->is_aero_ioc)
+			mpt3sas_config_set_ioc_pg1(ioc, &mpi_reply,
+						   &ioc->ioc_pg1_copy);
+		/* release all the volumes */
+		_scsih_ir_shutdown(ioc);
+	}
 	mpt3sas_destroy_debugfs(ioc);
 	mpt3sas_hwmon_unregister(ioc);
 	sas_remove_host(shost);
@@ -12661,6 +12666,7 @@ scsih_shutdown(struct pci_dev *pdev)
 	ioc->remove_host = 1;
 
 	if (!pci_device_is_present(pdev)) {
+		ioc->pci_device_absent = 1;
 		mpt3sas_base_pause_mq_polling(ioc);
 		_scsih_flush_running_cmds(ioc);
 	}
@@ -12677,12 +12683,14 @@ scsih_shutdown(struct pci_dev *pdev)
 	 * Copy back the unmodified ioc page1 so that on next driver load,
 	 * current modified changes on ioc page1 won't take effect.
 	 */
-	if (ioc->is_aero_ioc)
-		mpt3sas_config_set_ioc_pg1(ioc, &mpi_reply,
-				&ioc->ioc_pg1_copy);
+	if (!ioc->pci_device_absent) {
+		if (ioc->is_aero_ioc)
+			mpt3sas_config_set_ioc_pg1(ioc, &mpi_reply,
+						   &ioc->ioc_pg1_copy);
 
-	_scsih_ir_shutdown(ioc);
-	_scsih_nvme_shutdown(ioc);
+		_scsih_ir_shutdown(ioc);
+		_scsih_nvme_shutdown(ioc);
+	}
 	mpt3sas_base_mask_interrupts(ioc);
 	mpt3sas_base_stop_watchdog(ioc);
 	ioc->shost_recovery = 1;

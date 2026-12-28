@@ -1178,6 +1178,7 @@ typedef void (*MPT3SAS_FLUSH_RUNNING_CMDS)(struct MPT3SAS_ADAPTER *ioc);
  * @ignore_loginfos: ignore loginfos during task management
  * @remove_host: flag for when driver unloads, to avoid sending dev resets
  * @pci_error_recovery: flag to prevent ioc access until slot reset completes
+ * @pci_device_absent: flag set when PCI device is absent during remove/shutdown
  * @wait_for_discovery_to_complete: flag set at driver load time when
  *                                               waiting on reporting devices
  * @is_driver_loading: flag set at driver load time
@@ -1373,6 +1374,7 @@ struct MPT3SAS_ADAPTER {
 	u8		ignore_loginfos;
 	u8		remove_host;
 	u8		pci_error_recovery;
+	u8		pci_device_absent;
 	u8		wait_for_discovery_to_complete;
 	u8		is_driver_loading;
 	u8		port_enable_failed;
