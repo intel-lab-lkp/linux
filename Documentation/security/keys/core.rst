@@ -179,8 +179,8 @@ The key service provides a number of features besides keys:
      files.  The root user may also alter the quota limits through sysctl files
      (see the section "New procfs files").
 
-     Process-specific and thread-specific keyrings are not counted towards a
-     user's quota.
+     Process-specific and thread-specific keyrings count towards both
+     quotas.  The kernel does not enforce either limit when allocating them.
 
      If a system call that modifies a key or keyring in some way would put the
      user over quota, the operation is refused and error EDQUOT is returned.
