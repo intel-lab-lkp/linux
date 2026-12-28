@@ -4076,8 +4076,16 @@ static void alc2xx_fixup_headset_mic(struct hda_codec *codec,
 		break;
 	case HDA_FIXUP_ACT_INIT:
 		alc_update_coef_idx(codec, 0x45, 0xf<<12 | 1<<10, 5<<12);
-		alc_combo_jack_hp_jd_restart(codec);
-		alc_wait_headset_mic_detect(codec, 0x19);
+		/*
+		 * HP JD restart makes the headset mic look unplugged for a
+		 * while; do it only at boot or S3 and S4 resume time, not at
+		 * each runtime resume
+		 */
+		if (!codec->core.registered ||
+		    is_s3_resume(codec) || is_s4_resume(codec)) {
+			alc_combo_jack_hp_jd_restart(codec);
+			alc_wait_headset_mic_detect(codec, 0x19);
+		}
 		break;
 	}
 }
