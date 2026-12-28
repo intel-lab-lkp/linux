@@ -62,19 +62,6 @@ int btrfs_should_fragment_free_space(const struct btrfs_block_group *block_group
 }
 #endif
 
-static inline bool has_unwritten_metadata(struct btrfs_block_group *block_group)
-{
-	/* The meta_write_pointer is available only on the zoned setup. */
-	if (!btrfs_is_zoned(block_group->fs_info))
-		return false;
-
-	if (block_group->flags & BTRFS_BLOCK_GROUP_DATA)
-		return false;
-
-	return block_group->start + block_group->alloc_offset >
-		block_group->meta_write_pointer;
-}
-
 /*
  * Return target flags in extended format or 0 if restripe for this chunk_type
  * is not in progress

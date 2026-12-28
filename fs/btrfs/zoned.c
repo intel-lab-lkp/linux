@@ -3332,6 +3332,14 @@ int btrfs_reset_unused_block_groups(struct btrfs_space_info *space_info, u64 num
 				spin_unlock(&bg->lock);
 				continue;
 			}
+			/*
+			 * Freed blocks of a log tree may not be written yet. They
+			 * must not end up in the zones after the reset.
+			 */
+			if (has_unwritten_metadata(bg)) {
+				spin_unlock(&bg->lock);
+				continue;
+			}
 			spin_unlock(&bg->lock);
 			found = true;
 			break;
