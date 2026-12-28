@@ -17,7 +17,6 @@
 #include <linux/mutex.h>
 #include <linux/parser.h>
 #include <linux/seq_file.h>
-#include <linux/xattr.h>
 #include <linux/delay.h>
 
 /*
@@ -136,6 +135,7 @@ struct zloop_zone {
 	enum blk_zone_cond	cond;
 	sector_t		start;
 	sector_t		wp;
+	loff_t			flushed_size;
 	unsigned int		wr_se_id;
 	unsigned int		rd_se_id;
 
@@ -327,10 +327,12 @@ static void zloop_set_zone_cond(struct zloop_device *zlo,
 
 	zloop_lru_remove_open_zone(zlo, zone);
 	zone->cond = cond;
-	if (cond == BLK_ZONE_COND_EMPTY)
+	if (cond == BLK_ZONE_COND_EMPTY) {
 		zone->wp = zone->start;
-	else
+		zone->flushed_size = 0;
+	} else {
 		zone->wp = ULLONG_MAX;
+	}
 }
 
 static inline void zloop_set_zone_full(struct zloop_device *zlo,
@@ -847,44 +849,12 @@ out:
 	zloop_put_cmd(cmd);
 }
 
-static inline bool zloop_zone_is_active(struct zloop_zone *zone)
+static void zloop_record_flushed_size(struct zloop_zone *zone)
 {
-	switch (zone->cond) {
-	case BLK_ZONE_COND_EXP_OPEN:
-	case BLK_ZONE_COND_IMP_OPEN:
-	case BLK_ZONE_COND_CLOSED:
-		return true;
-	default:
-		return false;
-	}
-}
-
-static int zloop_record_safe_wps(struct zloop_device *zlo)
-{
-	unsigned int i;
-	int ret;
-
-	for (i = 0; i < zlo->nr_zones; i++) {
-		struct zloop_zone *zone = &zlo->zones[i];
-		struct file *file = zone->file;
-
-		if (!zloop_zone_is_active(zone))
-			continue;
-		ret = mnt_want_write_file(file);
-		if (!ret) {
-			ret = vfs_setxattr(file_mnt_idmap(file),
-					file_dentry(file), "user.zloop.wp",
-					&zone->wp, sizeof(zone->wp), 0);
-			mnt_drop_write_file(file);
-		}
-		if (ret) {
-			pr_err("%pg: failed to record write pointer (%d)\n",
-				zlo->disk->part0, ret);
-			return ret;
-		}
-	}
-
-	return 0;
+	/* Do not use the write pointer: it is too high after a failed write. */
+	spin_lock(&zone->wp_lock);
+	zone->flushed_size = i_size_read(file_inode(zone->file));
+	spin_unlock(&zone->wp_lock);
 }
 
 /*
@@ -893,12 +863,12 @@ static int zloop_record_safe_wps(struct zloop_device *zlo)
 static int zloop_flush(struct zloop_device *zlo)
 {
 	struct super_block *sb = file_inode(zlo->data_dir)->i_sb;
+	unsigned int i;
 	int ret;
 
 	if (zlo->discard_write_cache) {
-		ret = zloop_record_safe_wps(zlo);
-		if (ret)
-			return ret;
+		for (i = zlo->nr_conv_zones; i < zlo->nr_zones; i++)
+			zloop_record_flushed_size(&zlo->zones[i]);
 	}
 
 	down_read(&sb->s_umount);
@@ -1730,6 +1700,9 @@ static int zloop_init_zone(struct zloop_device *zlo, struct zloop_options *opts,
 		mutex_unlock(&zone->lock);
 		if (ret)
 			goto out_fput;
+
+		/* Data that is already in the file is not in the write cache. */
+		zloop_record_flushed_size(zone);
 	}
 
 	return 0;
@@ -2093,35 +2066,17 @@ static void zloop_forget_cache(struct zloop_device *zlo)
 
 	pr_info("%pg: discarding volatile write cache\n", zlo->disk->part0);
 
-	for (i = 0; i < zlo->nr_zones; i++) {
+	for (i = zlo->nr_conv_zones; i < zlo->nr_zones; i++) {
 		struct zloop_zone *zone = &zlo->zones[i];
 		struct file *file = zone->file;
-		sector_t old_wp;
 
-		if (!zloop_zone_is_active(zone))
+		if (i_size_read(file_inode(file)) <= zone->flushed_size)
 			continue;
 
-		ret = vfs_getxattr(file_mnt_idmap(file), file_dentry(file),
-				"user.zloop.wp", &old_wp, sizeof(old_wp));
-		if (ret == -ENODATA) {
-			old_wp = 0;
-		} else if (ret != sizeof(old_wp)) {
-			pr_err("%pg: failed to retrieve write pointer (%d)\n",
-				zlo->disk->part0, ret);
-			continue;
-		}
-
-		if (old_wp > zone->wp)
-			continue;
-		/*
-		 * This should not happen, if we recored a full zone, it can't
-		 * be active.
-		 */
-		if (WARN_ON_ONCE(old_wp == ULLONG_MAX))
-			continue;
-
-		vfs_truncate(&file->f_path,
-			(old_wp - zone->start) << SECTOR_SHIFT);
+		ret = vfs_truncate(&file->f_path, zone->flushed_size);
+		if (ret)
+			pr_err("%pg: failed to truncate zone %u file (%d)\n",
+			       zlo->disk->part0, i, ret);
 	}
 }
 
