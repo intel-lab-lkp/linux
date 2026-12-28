@@ -258,6 +258,7 @@
 
 	bluetooth {
 		compatible = "realtek,rtl8723bs-bt";
+		enable-gpios = <&pio 1 4 GPIO_ACTIVE_HIGH>; /* PB4 */
 		device-wake-gpios = <&axp_gpio 3 GPIO_ACTIVE_HIGH>;
 		host-wake-gpios = <&pio 1 3 GPIO_ACTIVE_HIGH>; /* PB3 */
 	};
