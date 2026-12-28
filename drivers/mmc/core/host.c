@@ -14,6 +14,7 @@
 #include <linux/idr.h>
 #include <linux/of.h>
 #include <linux/pagemap.h>
+#include <linux/reboot.h>
 #include <linux/export.h>
 #include <linux/leds.h>
 #include <linux/slab.h>
@@ -98,13 +99,48 @@ static const struct class mmc_host_class = {
 	.pm		= pm_ptr(&mmc_host_class_dev_pm_ops),
 };
 
+static int mmc_host_stop_detect(struct device *dev, void *data)
+{
+	__mmc_stop_host(cls_dev_to_mmc_host(dev));
+	return 0;
+}
+
+/*
+ * mmc_rescan() may need device locks that device_shutdown() holds, so stop card
+ * detection before device_shutdown() runs. This waits for a running scan, which
+ * may be probing a card driver that loads firmware. Hence use a low priority, to
+ * let the notifier of the firmware loader cancel such a request first.
+ */
+static int mmc_host_reboot_notify(struct notifier_block *nb,
+				  unsigned long action, void *data)
+{
+	mmc_block_host_start();
+	class_for_each_device(&mmc_host_class, NULL, NULL, mmc_host_stop_detect);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block mmc_host_reboot_nb = {
+	.notifier_call = mmc_host_reboot_notify,
+	.priority = -1,
+};
+
 int mmc_register_host_class(void)
 {
-	return class_register(&mmc_host_class);
+	int err;
+
+	err = class_register(&mmc_host_class);
+	if (err)
+		return err;
+
+	err = register_reboot_notifier(&mmc_host_reboot_nb);
+	if (err)
+		class_unregister(&mmc_host_class);
+	return err;
 }
 
 void mmc_unregister_host_class(void)
 {
+	unregister_reboot_notifier(&mmc_host_reboot_nb);
 	class_unregister(&mmc_host_class);
 }
 

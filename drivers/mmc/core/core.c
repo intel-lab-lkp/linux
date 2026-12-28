@@ -2268,13 +2268,24 @@ int mmc_card_alternative_gpt_sector(struct mmc_card *card, sector_t *gpt_sector)
 }
 EXPORT_SYMBOL(mmc_card_alternative_gpt_sector);
 
+/*
+ * Serializes starting and stopping card detection, for all hosts. Protects
+ * mmc_shutting_down and host->rescan_disable.
+ */
+static DEFINE_MUTEX(mmc_detect_lock);
+static bool mmc_shutting_down;
+
 void mmc_rescan(struct work_struct *work)
 {
 	struct mmc_host *host =
 		container_of(work, struct mmc_host, detect.work);
+	bool disabled;
 	int i;
 
-	if (host->rescan_disable)
+	mutex_lock(&mmc_detect_lock);
+	disabled = host->rescan_disable;
+	mutex_unlock(&mmc_detect_lock);
+	if (disabled)
 		return;
 
 	/* If there is a non-removable card registered, only scan once */
@@ -2355,13 +2366,27 @@ void mmc_rescan(struct work_struct *work)
 		mmc_schedule_delayed_work(&host->detect, HZ);
 }
 
+void mmc_block_host_start(void)
+{
+	mutex_lock(&mmc_detect_lock);
+	mmc_shutting_down = true;
+	mutex_unlock(&mmc_detect_lock);
+}
+
 void mmc_start_host(struct mmc_host *host)
 {
 	bool power_up = !(host->caps2 &
 			 (MMC_CAP2_NO_PRESCAN_POWERUP | MMC_CAP2_SD_UHS2));
+	bool shutting_down;
 
 	host->f_init = max(min(freqs[0], host->f_max), host->f_min);
-	host->rescan_disable = 0;
+
+	/* Don't power up a slot that would not be used anymore */
+	mutex_lock(&mmc_detect_lock);
+	shutting_down = mmc_shutting_down;
+	mutex_unlock(&mmc_detect_lock);
+	if (shutting_down)
+		return;
 
 	if (power_up) {
 		mmc_claim_host(host);
@@ -2369,12 +2394,29 @@ void mmc_start_host(struct mmc_host *host)
 		mmc_release_host(host);
 	}
 
+	/*
+	 * The reboot notifier may run at any time. Hence enable card detection
+	 * in one step, for __mmc_stop_host() to undo, or leave it disabled.
+	 */
+	mutex_lock(&mmc_detect_lock);
+	if (mmc_shutting_down) {
+		mutex_unlock(&mmc_detect_lock);
+		if (power_up) {
+			mmc_claim_host(host);
+			mmc_power_off(host);
+			mmc_release_host(host);
+		}
+		return;
+	}
+	host->rescan_disable = 0;
 	mmc_gpiod_request_cd_irq(host);
 	_mmc_detect_change(host, 0, false);
+	mutex_unlock(&mmc_detect_lock);
 }
 
 void __mmc_stop_host(struct mmc_host *host)
 {
+	mutex_lock(&mmc_detect_lock);
 	if (!host->rescan_disable) {
 		if (host->slot.cd_irq >= 0) {
 			mmc_gpio_set_cd_wake(host, false);
@@ -2382,6 +2424,7 @@ void __mmc_stop_host(struct mmc_host *host)
 		}
 		host->rescan_disable = 1;
 	}
+	mutex_unlock(&mmc_detect_lock);
 
 	/* The caller may use the card, so wait even if already disabled */
 	cancel_delayed_work_sync(&host->detect);
