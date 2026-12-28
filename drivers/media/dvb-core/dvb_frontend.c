@@ -1595,7 +1595,7 @@ static int dtv_property_process_get(struct dvb_frontend *fe,
 	dev_dbg(fe->dvb->device,
 		"%s: GET cmd 0x%08x (%s) len %d: %*ph\n",
 		__func__, tvp->cmd, dtv_cmd_name(tvp->cmd),
-		tvp->u.buffer.len, tvp->u.buffer.len, tvp->u.buffer.data);
+		len, len, tvp->u.buffer.data);
 
 	return 0;
 }
