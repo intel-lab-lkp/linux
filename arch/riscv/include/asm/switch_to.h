@@ -22,6 +22,8 @@ extern void __fstate_restore(struct task_struct *restore_from);
 /* These two helpers expect FS to be enabled by the caller. */
 void __fstate_save_fs_on(struct task_struct *save_to);
 void __fstate_restore_fs_on(struct task_struct *restore_from);
+void __fstate_save_restore(struct task_struct *prev,
+			   struct task_struct *next);
 
 static inline void __fstate_clean(struct pt_regs *regs)
 {
@@ -73,11 +75,19 @@ static inline void fstate_restore(struct task_struct *task,
 static inline void __switch_to_fpu(struct task_struct *prev,
 				   struct task_struct *next)
 {
-	struct pt_regs *regs;
+	struct pt_regs *prev_regs = task_pt_regs(prev);
+	struct pt_regs *next_regs = task_pt_regs(next);
 
-	regs = task_pt_regs(prev);
-	fstate_save_preempt_off(prev, regs);
-	fstate_restore_preempt_off(next, task_pt_regs(next));
+	if ((prev_regs->status & SR_FS) == SR_FS_DIRTY &&
+	    (next_regs->status & SR_FS) != SR_FS_OFF) {
+		__fstate_save_restore(prev, next);
+		__fstate_clean(prev_regs);
+		__fstate_clean(next_regs);
+		return;
+	}
+
+	fstate_save_preempt_off(prev, prev_regs);
+	fstate_restore_preempt_off(next, next_regs);
 }
 
 static __always_inline bool has_fpu(void)

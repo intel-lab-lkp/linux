@@ -132,6 +132,19 @@ SYM_FUNC_START(__fstate_restore_fs_on)
 	ret
 SYM_FUNC_END(__fstate_restore_fs_on)
 
+SYM_FUNC_START(__fstate_save_restore)
+	li  a2,  TASK_THREAD_F0
+	add a0, a0, a2
+	li t1, SR_FS
+	csrs CSR_STATUS, t1
+	fstate_save_regs
+	add a0, a1, a2
+	lw t0, TASK_THREAD_FCSR_F0(a0)
+	fstate_restore_regs
+	csrc CSR_STATUS, t1
+	ret
+SYM_FUNC_END(__fstate_save_restore)
+
 #define get_f32(which) fmv.x.s a0, which; j 2f
 #define put_f32(which) fmv.s.x which, a1; j 2f
 #if __riscv_xlen == 64
