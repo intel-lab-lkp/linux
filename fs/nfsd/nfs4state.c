@@ -4456,6 +4456,7 @@ nfsd4_exchange_id(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 			1 << (OP_CREATE_SESSION - 32) |
 			1 << (OP_DESTROY_SESSION - 32) |
 			1 << (OP_DESTROY_CLIENTID - 32));
+		exid->spo_must_enforce[2] = 0;
 
 		exid->spo_must_allow[0] &= (1 << (OP_CLOSE) |
 					1 << (OP_OPEN_DOWNGRADE) |
@@ -4465,6 +4466,7 @@ nfsd4_exchange_id(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		exid->spo_must_allow[1] &= (
 					1 << (OP_TEST_STATEID - 32) |
 					1 << (OP_FREE_STATEID - 32));
+		exid->spo_must_allow[2] = 0;
 		if (!svc_rqst_integrity_protected(rqstp)) {
 			status = nfserr_inval;
 			goto out_nolock;
