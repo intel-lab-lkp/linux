@@ -40,11 +40,16 @@ struct chacha_state {
 
 void chacha_block_generic(struct chacha_state *state,
 			  u8 out[at_least CHACHA_BLOCK_SIZE], int nrounds);
+
+#ifdef CONFIG_CRYPTO_LIB_RISCV_ZBB
+void chacha20_block(struct chacha_state *state, u8 out[at_least CHACHA_BLOCK_SIZE]);
+#else
 static inline void chacha20_block(struct chacha_state *state,
 				  u8 out[at_least CHACHA_BLOCK_SIZE])
 {
 	chacha_block_generic(state, out, 20);
 }
+#endif
 
 void hchacha_block_generic(const struct chacha_state *state,
 			   u32 out[at_least HCHACHA_OUT_WORDS], int nrounds);

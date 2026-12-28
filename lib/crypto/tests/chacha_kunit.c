@@ -252,7 +252,26 @@ static void benchmark_chacha(struct kunit *test)
 	}
 }
 
+static void test_chacha20_block(struct kunit *test)
+{
+	struct chacha_state state, ref;
+	u8 out[CHACHA_BLOCK_SIZE + 1] __aligned(4);
+	u8 expected[CHACHA_BLOCK_SIZE];
+
+	for (int i = 0; i < 64; i++) {
+		rand_state(&state);
+		if (i == 0)
+			state.x[12] = U32_MAX;
+		ref = state;
+		chacha_block_generic(&ref, expected, 20);
+		chacha20_block(&state, out + 1);
+		KUNIT_ASSERT_MEMEQ(test, expected, out + 1, sizeof(expected));
+		KUNIT_ASSERT_MEMEQ(test, &ref, &state, sizeof(ref));
+	}
+}
+
 static struct kunit_case chacha_test_cases[] = {
+	KUNIT_CASE(test_chacha20_block),
 	KUNIT_CASE(test_chacha_rfc7539),
 	KUNIT_CASE(test_chacha_all_lengths),
 	KUNIT_CASE(test_chacha_random),

@@ -12,6 +12,9 @@
 #include <linux/kernel.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
+#ifdef CONFIG_CRYPTO_LIB_RISCV_ZBB
+#include "riscv/zbb.h"
+#endif
 
 static void chacha_permute(struct chacha_state *state, int nrounds)
 {
@@ -64,18 +67,8 @@ static void chacha_permute(struct chacha_state *state, int nrounds)
 	}
 }
 
-/**
- * chacha_block_generic - generate one keystream block and increment block counter
- * @state: input state matrix
- * @out: output keystream block
- * @nrounds: number of rounds (20 or 12; 20 is recommended)
- *
- * This is the ChaCha core, a function from 64-byte strings to 64-byte strings.
- * The caller has already converted the endianness of the input.  This function
- * also handles incrementing the block counter in the input matrix.
- */
-void chacha_block_generic(struct chacha_state *state,
-			  u8 out[CHACHA_BLOCK_SIZE], int nrounds)
+static void chacha_block_core(struct chacha_state *state,
+			      u8 out[CHACHA_BLOCK_SIZE], int nrounds)
 {
 	struct chacha_state permuted_state = *state;
 	int i;
@@ -90,7 +83,40 @@ void chacha_block_generic(struct chacha_state *state,
 
 	chacha_zeroize_state(&permuted_state);
 }
+
+#ifdef RISCV_ZBB_VARIANT
+void chacha20_block_zbb(struct chacha_state *state, u8 *out)
+{
+	chacha_block_core(state, out, 20);
+}
+#else
+/**
+ * chacha_block_generic - generate one keystream block and increment block counter
+ * @state: input state matrix
+ * @out: output keystream block
+ * @nrounds: number of rounds (20 or 12; 20 is recommended)
+ *
+ * This is the ChaCha core, a function from 64-byte strings to 64-byte strings.
+ * The caller has already converted the endianness of the input.  This function
+ * also handles incrementing the block counter in the input matrix.
+ */
+void chacha_block_generic(struct chacha_state *state,
+			  u8 out[CHACHA_BLOCK_SIZE], int nrounds)
+{
+	chacha_block_core(state, out, nrounds);
+}
 EXPORT_SYMBOL(chacha_block_generic);
+
+#ifdef CONFIG_CRYPTO_LIB_RISCV_ZBB
+void chacha20_block(struct chacha_state *state, u8 out[CHACHA_BLOCK_SIZE])
+{
+	if (riscv_use_zbb())
+		chacha20_block_zbb(state, out);
+	else
+		chacha_block_generic(state, out, 20);
+}
+EXPORT_SYMBOL(chacha20_block);
+#endif
 
 /**
  * hchacha_block_generic - abbreviated ChaCha core, for XChaCha
@@ -116,3 +142,4 @@ void hchacha_block_generic(const struct chacha_state *state,
 	chacha_zeroize_state(&permuted_state);
 }
 EXPORT_SYMBOL(hchacha_block_generic);
+#endif /* !RISCV_ZBB_VARIANT */

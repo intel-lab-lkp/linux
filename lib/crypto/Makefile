@@ -141,6 +141,11 @@ endif
 
 # chacha20_block() is used by the /dev/random driver which is always builtin
 obj-y += chacha-block-generic.o
+obj-$(CONFIG_CRYPTO_LIB_RISCV_ZBB) += riscv/chacha20-zbb.o
+CFLAGS_riscv/chacha20-zbb.o += $(KBUILD_BASE_ISA)_zbb -DRISCV_ZBB_VARIANT
+CFLAGS_REMOVE_riscv/chacha20-zbb.o += $(CC_FLAGS_LTO)
+$(obj)/riscv/chacha20-zbb.o: $(src)/chacha-block-generic.c FORCE
+	$(call if_changed_rule,cc_o_c)
 
 obj-$(CONFIG_CRYPTO_LIB_CHACHA) += libchacha.o
 libchacha-y := chacha.o
