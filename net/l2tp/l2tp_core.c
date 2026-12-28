@@ -1214,19 +1214,92 @@ static int l2tp_build_l2tpv3_header(struct l2tp_session *session, void *buf,
 	return bufp - optr;
 }
 
-/* Queue the packet to IP for output: tunnel socket lock must be held */
-static int l2tp_xmit_queue(struct l2tp_tunnel *tunnel, struct sk_buff *skb, struct flowi *fl)
+#if IS_ENABLED(CONFIG_IPV6)
+static int l2tp_route_v6(struct sock *sk, struct sk_buff *skb, struct flowi6 *fl6)
+{
+	struct ipv6_pinfo *np = inet6_sk(sk);
+	struct inet_sock *inet = inet_sk(sk);
+	struct in6_addr *final_p, final;
+	struct dst_entry *dst;
+
+	memset(fl6, 0, sizeof(*fl6));
+	fl6->flowi6_proto = sk->sk_protocol;
+	fl6->daddr = sk->sk_v6_daddr;
+	fl6->saddr = np->saddr;
+	fl6->flowlabel = np->flow_label;
+	fl6->flowi6_oif = sk->sk_bound_dev_if;
+	fl6->flowi6_mark = READ_ONCE(sk->sk_mark);
+	fl6->fl6_sport = inet->inet_sport;
+	fl6->fl6_dport = inet->inet_dport;
+	fl6->flowi6_uid = sk_uid(sk);
+	security_sk_classify_flow(sk, flowi6_to_flowi_common(fl6));
+
+	dst = __sk_dst_check(sk, np->dst_cookie);
+	if (!dst) {
+		final_p = fl6_update_dst(fl6, rcu_dereference(np->opt), &final);
+		dst = ip6_dst_lookup_flow(sock_net(sk), sk, fl6, final_p);
+		if (IS_ERR(dst))
+			return PTR_ERR(dst);
+		ip6_dst_store(sk, dst, false, false);
+		/* Restore final destination back after routing done */
+		fl6->daddr = sk->sk_v6_daddr;
+	}
+	skb_dst_set_noref(skb, dst);
+
+	return 0;
+}
+#endif
+
+static int l2tp_route_v4(struct sock *sk, struct sk_buff *skb, struct flowi4 *fl4)
+{
+	struct rtable *rt;
+
+	inet_sk_init_flowi4(inet_sk(sk), fl4);
+
+	rt = dst_rtable(__sk_dst_check(sk, 0));
+	if (!rt) {
+		rt = ip_route_output_flow(sock_net(sk), fl4, sk);
+		if (IS_ERR(rt))
+			return PTR_ERR(rt);
+		sk_setup_caps(sk, &rt->dst);
+	}
+	skb_dst_set_noref(skb, &rt->dst);
+
+	return 0;
+}
+
+/* Route the packet to the tunnel peer. The tunnel socket lock must be held, it
+ * protects the cached route. The caller must stay in the same RCU read-side
+ * critical section until the packet is sent.
+ */
+static int l2tp_route(struct sock *sk, struct sk_buff *skb, struct flowi *fl)
+{
+	skb_dst_drop(skb);
+#if IS_ENABLED(CONFIG_IPV6)
+	if (l2tp_sk_is_v6(sk))
+		return l2tp_route_v6(sk, skb, &fl->u.ip6);
+#endif
+	return l2tp_route_v4(sk, skb, &fl->u.ip4);
+}
+
+/* Pass a routed packet to IP for output. The tunnel socket lock must not be
+ * held: the route can lead to another l2tp device, even one of the same tunnel.
+ */
+static int l2tp_xmit_queue(struct sock *sk, struct sk_buff *skb, struct flowi *fl)
 {
 	int err;
 
 	skb->ignore_df = 1;
-	skb_dst_drop(skb);
+	dev_xmit_recursion_inc();
 #if IS_ENABLED(CONFIG_IPV6)
-	if (l2tp_sk_is_v6(tunnel->sock))
-		err = inet6_csk_xmit(tunnel->sock, skb, NULL);
+	if (l2tp_sk_is_v6(sk))
+		err = ip6_xmit(sk, skb, &fl->u.ip6, READ_ONCE(sk->sk_mark),
+			       rcu_dereference(inet6_sk(sk)->opt),
+			       inet6_sk(sk)->tclass, READ_ONCE(sk->sk_priority));
 	else
 #endif
-		err = ip_queue_xmit(tunnel->sock, skb, fl);
+		err = ip_queue_xmit(sk, skb, fl);
+	dev_xmit_recursion_dec();
 
 	return err >= 0 ? NET_XMIT_SUCCESS : NET_XMIT_DROP;
 }
@@ -1239,9 +1312,18 @@ static int l2tp_xmit_core(struct l2tp_session *session, struct sk_buff *skb, uns
 	struct sock *sk = tunnel->sock;
 	u16 hdr_len = session->hdr_len;
 	int headroom, uhlen, udp_len;
-	int ret = NET_XMIT_SUCCESS;
 	struct inet_sock *inet;
 	struct udphdr *uh;
+	struct flowi fl;
+	int ret;
+
+	/* Each nested tunnel uses more of the kernel stack */
+	if (unlikely(dev_recursion_level() > IP_TUNNEL_RECURSION_LIMIT)) {
+		net_crit_ratelimited("%s: dead loop on tunnel, fix it urgently!\n",
+				     tunnel->name);
+		kfree_skb_reason(skb, SKB_DROP_REASON_RECURSION_LIMIT);
+		return NET_XMIT_DROP;
+	}
 
 	if (tunnel->version == L2TP_HDR_VER_2 && !send_seq)
 		hdr_len -= 4;
@@ -1268,6 +1350,8 @@ static int l2tp_xmit_core(struct l2tp_session *session, struct sk_buff *skb, uns
 
 	nf_reset_ct(skb);
 
+	rcu_read_lock();
+
 	/* L2TP uses its own lockdep subclass to avoid lockdep splats caused by
 	 * nested socket calls on the same lockdep socket class. This can
 	 * happen when data from a user socket is routed over l2tp, which uses
@@ -1275,20 +1359,14 @@ static int l2tp_xmit_core(struct l2tp_session *session, struct sk_buff *skb, uns
 	 */
 	spin_lock_nested(&sk->sk_lock.slock, L2TP_DEPTH_NESTING);
 
-	if (sock_owned_by_user(sk)) {
-		kfree_skb(skb);
-		ret = NET_XMIT_DROP;
-		goto out_unlock;
-	}
+	if (sock_owned_by_user(sk))
+		goto drop_unlock;
 
 	/* The user-space may change the connection status for the user-space
 	 * provided socket at run time: we must check it under the socket lock
 	 */
-	if (tunnel->fd >= 0 && sk->sk_state != TCP_ESTABLISHED) {
-		kfree_skb(skb);
-		ret = NET_XMIT_DROP;
-		goto out_unlock;
-	}
+	if (tunnel->fd >= 0 && sk->sk_state != TCP_ESTABLISHED)
+		goto drop_unlock;
 
 	/* Report transmitted length before we add encap header, which keeps
 	 * statistics consistent for both UDP and IP encap tx/rx paths.
@@ -1305,11 +1383,8 @@ static int l2tp_xmit_core(struct l2tp_session *session, struct sk_buff *skb, uns
 		uh->source = inet->inet_sport;
 		uh->dest = inet->inet_dport;
 		udp_len = uhlen + hdr_len + data_len;
-		if (udp_len > U16_MAX) {
-			kfree_skb(skb);
-			ret = NET_XMIT_DROP;
-			goto out_unlock;
-		}
+		if (udp_len > U16_MAX)
+			goto drop_unlock;
 		udp_set_len_short(uh, udp_len);
 
 		/* Calculate UDP checksum if configured to do so */
@@ -1328,12 +1403,22 @@ static int l2tp_xmit_core(struct l2tp_session *session, struct sk_buff *skb, uns
 		break;
 	}
 
-	ret = l2tp_xmit_queue(tunnel, skb, &inet->cork.fl);
+	if (l2tp_route(sk, skb, &fl))
+		goto drop_unlock;
 
-out_unlock:
 	spin_unlock(&sk->sk_lock.slock);
 
+	ret = l2tp_xmit_queue(sk, skb, &fl);
+	rcu_read_unlock();
+
 	return ret;
+
+drop_unlock:
+	spin_unlock(&sk->sk_lock.slock);
+	rcu_read_unlock();
+	kfree_skb(skb);
+
+	return NET_XMIT_DROP;
 }
 
 /* If caller requires the skb to have a ppp header, the header must be
