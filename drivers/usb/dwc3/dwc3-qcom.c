@@ -1137,7 +1137,6 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		qcom->current_role = USB_ROLE_HOST;
 	} else if (qcom->mode == USB_DR_MODE_PERIPHERAL) {
 		qcom->current_role = USB_ROLE_DEVICE;
-		dwc3_qcom_vbus_override_enable(qcom, true);
 	} else {
 		if ((device_property_read_bool(dev, "usb-role-switch")) &&
 		    (usb_get_role_switch_default_mode(dev) == USB_DR_MODE_HOST))
@@ -1145,6 +1144,15 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		else
 			qcom->current_role = USB_ROLE_DEVICE;
 	}
+
+	/*
+	 * Force the VBUS valid indication to the PHYs in device mode. With
+	 * extcon, the initial state is applied inside dwc3_core_probe()
+	 * without notifying this driver, so in OTG mode the override is not
+	 * set up here unless a role switch owns the role.
+	 */
+	if (dwc3_qcom_vbus_override_wanted(qcom))
+		dwc3_qcom_vbus_override_enable(qcom, true);
 
 	qcom->dwc.glue_ops = &dwc3_qcom_glue_ops;
 
