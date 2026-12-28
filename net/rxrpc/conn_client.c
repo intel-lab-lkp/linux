@@ -347,6 +347,7 @@ static bool rxrpc_add_conn_to_bundle(struct rxrpc_bundle *bundle,
 		bundle->conns[slot] = NULL;
 		bundle->conn_ids[slot] = 0;
 		trace_rxrpc_client(old, -1, rxrpc_client_replace);
+		rxrpc_deactivate_bundle(bundle);
 		rxrpc_put_connection(old, rxrpc_conn_put_noreuse);
 	}
 
