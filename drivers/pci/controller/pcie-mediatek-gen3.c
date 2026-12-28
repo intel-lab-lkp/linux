@@ -613,13 +613,26 @@ err_power_down_device:
 				 MSI_FLAG_PCI_MSIX		| \
 				 MSI_FLAG_MULTI_PCI_MSI)
 
+static bool mtk_pcie_init_dev_msi_info(struct device *dev,
+				       struct irq_domain *domain,
+				       struct irq_domain *real_parent,
+				       struct msi_domain_info *info)
+{
+	if (!msi_lib_init_dev_msi_info(dev, domain, real_parent, info))
+		return false;
+
+	info->chip->flags |= IRQCHIP_SKIP_SET_WAKE;
+
+	return true;
+}
+
 static const struct msi_parent_ops mtk_msi_parent_ops = {
 	.required_flags		= MTK_MSI_FLAGS_REQUIRED,
 	.supported_flags	= MTK_MSI_FLAGS_SUPPORTED,
 	.bus_select_token	= DOMAIN_BUS_PCI_MSI,
 	.chip_flags		= MSI_CHIP_FLAG_SET_ACK,
 	.prefix			= "MTK3-",
-	.init_dev_msi_info	= msi_lib_init_dev_msi_info,
+	.init_dev_msi_info	= mtk_pcie_init_dev_msi_info,
 };
 
 static void mtk_compose_msi_msg(struct irq_data *data, struct msi_msg *msg)
@@ -785,6 +798,7 @@ static struct irq_chip mtk_intx_irq_chip = {
 	.irq_unmask		= mtk_intx_unmask,
 	.irq_eoi		= mtk_intx_eoi,
 	.name			= "INTx",
+	.flags			= IRQCHIP_SKIP_SET_WAKE,
 };
 
 static int mtk_pcie_intx_map(struct irq_domain *domain, unsigned int irq,
