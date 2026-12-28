@@ -13291,6 +13291,14 @@ static int dev_cpu_dead(unsigned int oldcpu)
 		oldsd->output_queue = NULL;
 		oldsd->output_queue_tailp = &oldsd->output_queue;
 	}
+#ifdef CONFIG_XFRM_OFFLOAD
+	/* Append xfrm backlog from offline CPU, xfrm_dev_backlog() will
+	 * retry these from the NET_TX softirq raised below.
+	 */
+	spin_lock(&sd->xfrm_backlog.lock);
+	skb_queue_splice_tail_init(&oldsd->xfrm_backlog, &sd->xfrm_backlog);
+	spin_unlock(&sd->xfrm_backlog.lock);
+#endif
 	/* Append NAPI poll list from offline CPU, with one exception :
 	 * process_backlog() must be called by cpu owning percpu backlog.
 	 * We properly handle process_queue & input_pkt_queue later.
