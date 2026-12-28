@@ -155,6 +155,11 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
 	if (S_ISDIR(inode->i_mode))
 		return -EPERM;
 
+	if (!is_ni_base(ni)) {
+		/* No link for ADS. */
+		return -EOPNOTSUPP;
+	}
+
 	if (inode->i_nlink >= NTFS_LINK_MAX)
 		return -EMLINK;
 
