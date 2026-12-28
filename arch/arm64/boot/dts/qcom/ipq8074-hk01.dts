@@ -28,6 +28,12 @@
 	vreg_dummy: regulator-dummy { };
 };
 
+&apc_cpr {
+	vdd-supply = <&s3>;
+
+	status = "okay";
+};
+
 &blsp1_i2c2 {
 	status = "okay";
 };
