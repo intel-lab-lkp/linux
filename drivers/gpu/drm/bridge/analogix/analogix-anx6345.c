@@ -684,14 +684,18 @@ static void anx6345_bridge_disable(struct drm_bridge *bridge,
 {
 	struct anx6345 *anx6345 = bridge_to_anx6345(bridge);
 
-	/* Power off all modules except configuration registers access */
-	anx6345_set_bits(anx6345->map[I2C_IDX_TXCOM], SP_POWERDOWN_CTRL_REG,
-			 SP_HDCP_PD | SP_AUDIO_PD | SP_VIDEO_PD | SP_LINK_PD);
+	/* Nothing to do if anx6345_start() failed, the panel isn't enabled */
+	if (!anx6345->powered)
+		return;
+
 	if (anx6345->panel)
 		drm_panel_disable(anx6345->panel);
 
-	if (anx6345->powered)
-		anx6345_poweroff(anx6345);
+	/* Power off all modules except configuration registers access */
+	anx6345_set_bits(anx6345->map[I2C_IDX_TXCOM], SP_POWERDOWN_CTRL_REG,
+			 SP_HDCP_PD | SP_AUDIO_PD | SP_VIDEO_PD | SP_LINK_PD);
+
+	anx6345_poweroff(anx6345);
 }
 
 static void anx6345_bridge_enable(struct drm_bridge *bridge,
@@ -699,9 +703,6 @@ static void anx6345_bridge_enable(struct drm_bridge *bridge,
 {
 	struct anx6345 *anx6345 = bridge_to_anx6345(bridge);
 	int err;
-
-	if (anx6345->panel)
-		drm_panel_enable(anx6345->panel);
 
 	err = anx6345_start(anx6345);
 	if (err) {
@@ -712,6 +713,10 @@ static void anx6345_bridge_enable(struct drm_bridge *bridge,
 	err = anx6345_config_dp_output(anx6345);
 	if (err)
 		DRM_ERROR("Failed to enable DP output: %d\n", err);
+
+	/* Turn on the backlight only when there is something to show */
+	if (anx6345->panel)
+		drm_panel_enable(anx6345->panel);
 }
 
 static const struct drm_bridge_funcs anx6345_bridge_funcs = {
