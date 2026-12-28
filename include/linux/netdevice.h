@@ -2796,8 +2796,16 @@ static inline unsigned netdev_get_fwd_headroom(struct net_device *dev)
 	return dev->priv_flags & IFF_PHONY_HEADROOM ? 0 : dev->needed_headroom;
 }
 
+/* The rx headroom is only a hint that saves reallocations. veth and netkit use
+ * it as needed_headroom of their peer, and devices on top of the peer add to it.
+ * Limit it, so that it does not grow every time it is passed on, until the 16
+ * bit header offsets in struct sk_buff overflow.
+ */
+#define NETDEV_MAX_RX_HEADROOM	512
+
 static inline void netdev_set_rx_headroom(struct net_device *dev, int new_hr)
 {
+	new_hr = min(new_hr, NETDEV_MAX_RX_HEADROOM);
 	if (dev->netdev_ops->ndo_set_rx_headroom)
 		dev->netdev_ops->ndo_set_rx_headroom(dev, new_hr);
 }
