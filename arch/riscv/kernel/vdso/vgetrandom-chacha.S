@@ -9,6 +9,12 @@
 #include <linux/linkage.h>
 #include <asm/assembler.h>
 
+#if defined(CONFIG_RISCV_ISA_ZBB) && defined(CONFIG_TOOLCHAIN_HAS_ZBB)
+#include <asm/alternative-macros.h>
+#include <asm/hwcap.h>
+#define VGETRANDOM_ZBB
+#endif
+
 .text
 
 .macro	ROTRI	rd rs imm
@@ -75,6 +81,7 @@ SYM_FUNC_START(__arch_chacha20_blocks_nostack)
 #define _20		20, 20, 20, 20
 #define _24		24, 24, 24, 24
 #define _25		25, 25, 25, 25
+
 	vdso_lpad
 	/*
 	 * The ABI requires s0-s9 saved.
@@ -127,44 +134,62 @@ SYM_FUNC_START(__arch_chacha20_blocks_nostack)
 	mv		state14, zero
 	mv		state15, zero
 
-	li		i, 10
-.Lpermute:
+.macro	PERMUTE	rotate
+.Lpermute\@:
 	/* odd round */
 	OP_4REG	addw	line0, line1
 	OP_4REG	xor	line3, line0
-	OP_4REG	ROTRI	line3, _16
+	OP_4REG	\rotate	line3, _16
 
 	OP_4REG	addw	line2, line3
 	OP_4REG	xor	line1, line2
-	OP_4REG	ROTRI	line1, _20
+	OP_4REG	\rotate	line1, _20
 
 	OP_4REG	addw	line0, line1
 	OP_4REG	xor	line3, line0
-	OP_4REG	ROTRI	line3, _24
+	OP_4REG	\rotate	line3, _24
 
 	OP_4REG	addw	line2, line3
 	OP_4REG	xor	line1, line2
-	OP_4REG	ROTRI	line1, _25
+	OP_4REG	\rotate	line1, _25
 
 	/* even round */
 	OP_4REG	addw	line0, line1_perm
 	OP_4REG	xor	line3_perm, line0
-	OP_4REG	ROTRI	line3_perm, _16
+	OP_4REG	\rotate	line3_perm, _16
 
 	OP_4REG	addw	line2_perm, line3_perm
 	OP_4REG	xor	line1_perm, line2_perm
-	OP_4REG	ROTRI	line1_perm, _20
+	OP_4REG	\rotate	line1_perm, _20
 
 	OP_4REG	addw	line0, line1_perm
 	OP_4REG	xor	line3_perm, line0
-	OP_4REG	ROTRI	line3_perm, _24
+	OP_4REG	\rotate	line3_perm, _24
 
 	OP_4REG	addw	line2_perm, line3_perm
 	OP_4REG	xor	line1_perm, line2_perm
-	OP_4REG	ROTRI	line1_perm, _25
+	OP_4REG	\rotate	line1_perm, _25
 
 	addi		i, i, -1
-	bnez		i, .Lpermute
+	bnez		i, .Lpermute\@
+.endm
+
+	li		i, 10
+#ifdef VGETRANDOM_ZBB
+	/* Both alternatives must be applied to reach the Zbb loop. */
+	ALTERNATIVE("j .Lgeneric", "nop", 0, RISCV_ISA_EXT_ZBB, CONFIG_RISCV_ISA_ZBB)
+	ALTERNATIVE("j .Lgeneric", "nop", 0, RISCV_ISA_EXT_ZKT, CONFIG_RISCV_ISA_ZBB)
+	.option	push
+	.option	arch, +zbb
+	PERMUTE	roriw
+	.option	pop
+	j	.Ladd
+.Lgeneric:
+#endif
+	PERMUTE	ROTRI
+#ifdef VGETRANDOM_ZBB
+.Ladd:
+#endif
 
 	/* output[0,1,2,3] = copy[0,1,2,3] + state[0,1,2,3] */
 	OP_4REG	addw	line0, copy
