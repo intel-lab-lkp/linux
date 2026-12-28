@@ -3716,10 +3716,25 @@ DECLARE_PER_CPU(struct page_pool_bh, system_page_pool);
 #define XMIT_RECURSION_LIMIT	8
 #endif
 
+/* dev_recursion_level() also counts the devices with a qdisc that the packet is
+ * nested in. They use the same stack, but are not subject to
+ * XMIT_RECURSION_LIMIT: MAX_NEST_DEV limits how many of them can be stacked.
+ */
 #ifndef CONFIG_PREEMPT_RT
 static inline int dev_recursion_level(void)
 {
-	return this_cpu_read(softnet_data.xmit.recursion);
+	return this_cpu_read(softnet_data.xmit.recursion) +
+	       this_cpu_read(softnet_data.xmit.qdisc_nest);
+}
+
+static inline void dev_xmit_qdisc_nest_inc(void)
+{
+	__this_cpu_inc(softnet_data.xmit.qdisc_nest);
+}
+
+static inline void dev_xmit_qdisc_nest_dec(void)
+{
+	__this_cpu_dec(softnet_data.xmit.qdisc_nest);
 }
 
 static inline bool dev_xmit_recursion(void)
@@ -3740,7 +3755,17 @@ static inline void dev_xmit_recursion_dec(void)
 #else
 static inline int dev_recursion_level(void)
 {
-	return current->net_xmit.recursion;
+	return current->net_xmit.recursion + current->net_xmit.qdisc_nest;
+}
+
+static inline void dev_xmit_qdisc_nest_inc(void)
+{
+	current->net_xmit.qdisc_nest++;
+}
+
+static inline void dev_xmit_qdisc_nest_dec(void)
+{
+	current->net_xmit.qdisc_nest--;
 }
 
 static inline bool dev_xmit_recursion(void)

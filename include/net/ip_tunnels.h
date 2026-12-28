@@ -28,11 +28,16 @@
 #endif
 
 /* Recursion limit for tunnel xmit to detect routing loops.
- * Unlike XMIT_RECURSION_LIMIT (8) used in the no-qdisc path, tunnel
- * recursion involves route lookups and full IP output, consuming much
- * more stack per level, so a lower limit is needed.
+ * It is compared with the number of devices and tunnels the packet is already
+ * nested in. Up to MAX_NEST_DEV more devices can follow the last tunnel, and
+ * tunnel recursion involves route lookups and full IP output, so leave enough
+ * stack for that.
  */
+#ifdef CONFIG_KASAN
 #define IP_TUNNEL_RECURSION_LIMIT	5
+#else
+#define IP_TUNNEL_RECURSION_LIMIT	8
+#endif
 
 /* Keep error state on tunnel for 30 sec */
 #define IPTUNNEL_ERR_TIMEO	(30*HZ)
