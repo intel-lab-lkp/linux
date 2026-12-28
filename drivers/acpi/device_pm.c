@@ -15,6 +15,7 @@
 #include <linux/acpi.h>
 #include <linux/export.h>
 #include <linux/mutex.h>
+#include <linux/pci.h>
 #include <linux/pm_qos.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
@@ -1526,15 +1527,23 @@ EXPORT_SYMBOL_GPL(acpi_dev_pm_attach);
  * Although the property has storage in the name it actually is
  * applied to the PCIe slot and plugging in a non-storage device the
  * same platform restrictions will likely apply.
+ *
+ * For a PCI device, the property is read from the ACPI companion of
+ * pci_real_dma_dev(), which is the device itself unless its DMA is handled
+ * by another PCI device (e.g. an Intel VMD controller, on which firmware
+ * describes the policy for all devices below it).
  */
 bool acpi_storage_d3(struct device *dev)
 {
-	struct acpi_device *adev = ACPI_COMPANION(dev);
+	struct acpi_device *adev;
 	u8 val;
 
 	if (force_storage_d3())
 		return true;
 
+	if (dev_is_pci(dev))
+		dev = &pci_real_dma_dev(to_pci_dev(dev))->dev;
+	adev = ACPI_COMPANION(dev);
 	if (!adev)
 		return false;
 	if (fwnode_property_read_u8(acpi_fwnode_handle(adev), "StorageD3Enable",
