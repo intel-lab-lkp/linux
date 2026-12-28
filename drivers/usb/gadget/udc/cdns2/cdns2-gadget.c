@@ -2336,7 +2336,7 @@ static int cdns2_gadget_start(struct cdns2_device *pdev)
 	pdev->zlp_buf = kzalloc(CDNS2_EP_ZLP_BUF_SIZE, GFP_KERNEL);
 	if (!pdev->zlp_buf) {
 		ret = -ENOMEM;
-		goto destroy_dma_pool;
+		goto free_eps;
 	}
 
 	/* Allocate memory for setup packet buffer. */
@@ -2363,6 +2363,8 @@ free_ep0_buf:
 			  pdev->ep0_preq.request.dma);
 free_zlp_buf:
 	kfree(pdev->zlp_buf);
+free_eps:
+	cdns2_free_all_eps(pdev);
 destroy_dma_pool:
 	dma_pool_destroy(pdev->eps_dma_pool);
 put_gadget:
@@ -2418,6 +2420,8 @@ void cdns2_gadget_remove(struct cdns2_device *pdev)
 	pm_runtime_put_autosuspend(pdev->dev);
 
 	usb_del_gadget(&pdev->gadget);
+	dma_free_coherent(pdev->dev, 8, pdev->ep0_preq.request.buf,
+			  pdev->ep0_preq.request.dma);
 	cdns2_free_all_eps(pdev);
 
 	dma_pool_destroy(pdev->eps_dma_pool);
