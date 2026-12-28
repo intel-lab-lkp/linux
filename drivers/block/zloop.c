@@ -412,12 +412,14 @@ static int zloop_update_seq_zone(struct zloop_device *zlo, unsigned int zone_no)
 	if (file_sectors > zlo->zone_capacity) {
 		pr_err("zloop%u: Zone %u file too large (%llu sectors > %llu)\n",
 		       zlo->id, zone_no, file_sectors, zlo->zone_capacity);
+		set_bit(ZLOOP_ZONE_SEQ_ERROR, &zone->flags);
 		return -EINVAL;
 	}
 
 	if (!IS_ALIGNED(stat.size, zlo->block_size)) {
 		pr_err("zloop%u: Zone %u file size (%llu) not aligned to block size %u\n",
 		       zlo->id, zone_no, stat.size, zlo->block_size);
+		set_bit(ZLOOP_ZONE_SEQ_ERROR, &zone->flags);
 		return -EINVAL;
 	}
 
