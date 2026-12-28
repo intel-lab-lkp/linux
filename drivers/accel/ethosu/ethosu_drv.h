@@ -58,6 +58,7 @@ void ethosu_perfmon_stop(struct ethosu_device *ethosu,
 			 struct ethosu_perfmon *perfmon, bool capture);
 void ethosu_perfmon_stop_locked(struct ethosu_device *ethosu, struct ethosu_perfmon *perfmon,
 				bool capture);
+void ethosu_perfmon_fini(struct ethosu_device *ethosu);
 struct ethosu_perfmon *ethosu_perfmon_find(struct ethosu_file_priv *ethosu_priv,
 					   int id);
 void ethosu_perfmon_open_file(struct ethosu_file_priv *ethosu_priv);
