@@ -1246,6 +1246,7 @@ static int write_folio_nounlock(struct folio *folio,
 		doutc(cl, "%llx.%llx setting mapping error %d %p\n",
 		      ceph_vinop(inode), err, folio);
 		mapping_set_error(&inode->i_data, err);
+		ceph_fscache_invalidate(inode, false);
 		wbc->pages_skipped++;
 	} else {
 		doutc(cl, "%llx.%llx cleaned page %p\n",
@@ -1297,6 +1298,7 @@ static void writepages_finish(struct ceph_osd_request *req)
 	if (rc < 0) {
 		mapping_set_error(mapping, rc);
 		ceph_set_error_write(ci);
+		ceph_fscache_invalidate(inode, false);
 		if (rc == -EBLOCKLISTED)
 			fsc->blocklisted = true;
 	} else {
