@@ -838,6 +838,12 @@ static void stm32f7_i2c_smbus_reload(struct stm32f7_i2c_dev *i2c_dev)
 	 */
 	val = f7_msg->buf - sizeof(u8);
 	f7_msg->count = *val;
+	if (f7_msg->count > I2C_SMBUS_BLOCK_MAX) {
+		dev_err(i2c_dev->dev, "Invalid block length %u\n", f7_msg->count);
+		f7_msg->count = 0;
+		return;
+	}
+
 	cr2 = readl_relaxed(i2c_dev->base + STM32F7_I2C_CR2);
 	cr2 &= ~(STM32F7_I2C_CR2_NBYTES_MASK | STM32F7_I2C_CR2_RELOAD);
 	cr2 |= STM32F7_I2C_CR2_NBYTES(f7_msg->count);
