@@ -37,6 +37,10 @@
 #define VETH_RING_SIZE		256
 #define VETH_XDP_HEADROOM	(XDP_PACKET_HEADROOM + NET_IP_ALIGN)
 
+/* Off while the peer runs XDP: xdp_frames have no GSO or checksum state */
+#define VETH_FEATURES_NO_XDP	(NETIF_F_GSO_SOFTWARE | NETIF_F_HW_CSUM | \
+				 NETIF_F_SCTP_CRC)
+
 #define VETH_XDP_TX_BULK_SIZE	16
 #define VETH_XDP_BATCH		16
 
@@ -1545,7 +1549,7 @@ static netdev_features_t veth_fix_features(struct net_device *dev,
 		struct veth_priv *peer_priv = netdev_priv(peer);
 
 		if (peer_priv->_xdp_prog)
-			features &= ~NETIF_F_GSO_SOFTWARE;
+			features &= ~VETH_FEATURES_NO_XDP;
 	}
 
 	return features;
@@ -1650,7 +1654,7 @@ static int veth_xdp_set(struct net_device *dev, struct bpf_prog *prog,
 		}
 
 		if (!old_prog)
-			peer->hw_features &= ~NETIF_F_GSO_SOFTWARE;
+			peer->hw_features &= ~VETH_FEATURES_NO_XDP;
 		peer->max_mtu = max_mtu;
 
 		xdp_features_set_redirect_target(peer, true);
@@ -1665,7 +1669,7 @@ static int veth_xdp_set(struct net_device *dev, struct bpf_prog *prog,
 				veth_disable_xdp(dev);
 
 			if (peer) {
-				peer->hw_features |= NETIF_F_GSO_SOFTWARE;
+				peer->hw_features |= VETH_FEATURES_NO_XDP;
 				peer->max_mtu = ETH_MAX_MTU;
 			}
 		}
