@@ -1116,6 +1116,10 @@ void mt76_update_survey(struct mt76_phy *phy)
 	struct mt76_dev *dev = phy->dev;
 	ktime_t cur_time;
 
+	/* a stopped band does not listen to its channel */
+	if (!test_bit(MT76_STATE_RUNNING, &phy->state))
+		return;
+
 	if (dev->drv->update_survey)
 		dev->drv->update_survey(phy);
 
