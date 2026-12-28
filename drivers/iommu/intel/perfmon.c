@@ -664,9 +664,14 @@ int alloc_iommu_pmu(struct intel_iommu *iommu)
 		 */
 		if ((iommu_cntrcap_cw(cap) != iommu_pmu->cntr_width) ||
 		    !iommu_cntrcap_ios(cap)) {
+			for (j = i; j < iommu_pmu->num_cntr; j++) {
+				kfree(iommu_pmu->cntr_evcap[j]);
+				iommu_pmu->cntr_evcap[j] = NULL;
+			}
 			iommu_pmu->num_cntr = i;
 			pr_warn("PMU counter capability inconsistent, counter number reduced to %d\n",
 				iommu_pmu->num_cntr);
+			break;
 		}
 
 		/* Clear the pre-defined events group */
