@@ -1147,8 +1147,6 @@ EXPORT_SYMBOL(key_update);
  */
 void key_revoke(struct key *key)
 {
-	time64_t time;
-
 	key_check(key);
 
 	/* make sure no one's trying to change or use the key when we mark it
@@ -1157,6 +1155,17 @@ void key_revoke(struct key *key)
 	 *   instantiated
 	 */
 	down_write_nested(&key->sem, 1);
+	key_revoke_locked(key);
+	up_write(&key->sem);
+}
+EXPORT_SYMBOL(key_revoke);
+
+void key_revoke_locked(struct key *key)
+{
+	time64_t time;
+
+	lockdep_assert_held_write(&key->sem);
+
 	if (!test_and_set_bit(KEY_FLAG_REVOKED, &key->flags)) {
 		notify_key(key, NOTIFY_KEY_REVOKED, 0);
 		if (key->type->revoke)
@@ -1169,10 +1178,7 @@ void key_revoke(struct key *key)
 			key_schedule_gc(key->revoked_at + key_gc_delay);
 		}
 	}
-
-	up_write(&key->sem);
 }
-EXPORT_SYMBOL(key_revoke);
 
 /**
  * key_invalidate - Invalidate a key.

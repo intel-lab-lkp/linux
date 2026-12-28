@@ -1352,11 +1352,11 @@ Kernel parameters
 			Documentation/admin-guide/hw-vuln/reg-file-data-sampling.rst
 
 	dm_verity.keyring_unsealed=
-			[KNL] When set to 1, leave the dm-verity keyring
-			unsealed after initialization so userspace can
-			provision keys. Once the keyring is restricted
-			it becomes active and is searched during signature
-			verification.
+			[KNL] When set to 1, leave a newly created dm-verity
+			keyring unsealed so userspace can provision keys. Once
+			restricted, it is searched during signature verification.
+			Unloading the dm_verity module drops an unrestricted
+			keyring, but a restricted keyring survives module reloads.
 
 	driver_async_probe=  [KNL]
 			List of driver names to be probed asynchronously. *
