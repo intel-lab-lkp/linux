@@ -232,13 +232,17 @@ static int pseries_add_processor(struct device_node *np)
 	if (!alloc_cpumask_var(&cpu_mask, GFP_KERNEL))
 		return -ENOMEM;
 
+	node = find_hwid_nid(be32_to_cpu(intserv[0]));
+
 	/*
 	 * Fetch from the DT nodes read by dlpar_configure_connector() the NUMA
 	 * node id the added CPU belongs to.
 	 */
-	node = of_node_to_nid(np);
-	if (node < 0 || !node_possible(node))
-		node = first_online_node;
+	if (node < 0 || !node_possible(node)) {
+		node = of_node_to_nid(np);
+		if (node < 0 || !node_possible(node))
+			node = first_online_node;
+	}
 
 	BUG_ON(node == NUMA_NO_NODE);
 	assigned_node = node;
@@ -262,8 +266,10 @@ static int pseries_add_processor(struct device_node *np)
 
 	for_each_cpu(cpu, cpu_mask) {
 		BUG_ON(cpu_present(cpu));
-		set_cpu_present(cpu, true);
 		set_hard_smp_processor_id(cpu, be32_to_cpu(*intserv++));
+		update_numa_cpu_lookup_table(cpu, assigned_node);
+		set_cpu_numa_node(cpu, assigned_node);
+		set_cpu_present(cpu, true);
 	}
 
 	/* Record the newly used CPU ids for the associate node. */
@@ -401,7 +407,7 @@ out:
 static int dlpar_online_cpu(struct device_node *dn)
 {
 	int rc = 0;
-	unsigned int cpu, nid;
+	unsigned int cpu;
 	int len, nthreads, i;
 	const __be32 *intserv;
 	u32 thread;
@@ -419,8 +425,6 @@ static int dlpar_online_cpu(struct device_node *dn)
 	if (!nthreads)
 		return -EINVAL;
 
-	nid = find_hwid_nid(be32_to_cpu(intserv[0]));
-
 	cpu_maps_update_begin();
 	for (i = 0; i < nthreads; i++) {
 		thread = be32_to_cpu(intserv[i]);
@@ -436,8 +440,6 @@ static int dlpar_online_cpu(struct device_node *dn)
 			}
 
 			cpu_maps_update_done();
-			update_numa_cpu_lookup_table(cpu, nid);
-			set_cpu_numa_node(cpu, nid);
 			rc = device_online(get_cpu_device(cpu));
 			if (rc) {
 				dlpar_offline_cpu(dn);
