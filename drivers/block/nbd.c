@@ -89,6 +89,7 @@ struct link_dead_args {
 
 #define NBD_DESTROY_ON_DISCONNECT	0
 #define NBD_DISCONNECT_REQUESTED	1
+#define NBD_SETUP_PENDING		2
 
 struct nbd_config {
 	u32 flags;
@@ -1768,6 +1769,10 @@ static int nbd_open(struct gendisk *disk, blk_mode_t mode)
 
 	mutex_lock(&nbd_index_mutex);
 	nbd = disk->private_data;
+	if (test_bit(NBD_SETUP_PENDING, &nbd->flags)) {
+		ret = -EBUSY;
+		goto out;
+	}
 	if (!refcount_inc_not_zero(&nbd->refs)) {
 		ret = -ENXIO;
 		goto out;
@@ -1959,7 +1964,7 @@ static const struct blk_mq_ops nbd_mq_ops = {
 };
 
 static struct nbd_device *nbd_dev_add(int index, unsigned int refs,
-				       int nr_hw_queues)
+				       int nr_hw_queues, bool setup_pending)
 {
 	struct queue_limits lim = {
 		.max_hw_sectors		= 65536,
@@ -2002,6 +2007,8 @@ static struct nbd_device *nbd_dev_add(int index, unsigned int refs,
 			index = err;
 	}
 	nbd->index = index;
+	if (setup_pending)
+		set_bit(NBD_SETUP_PENDING, &nbd->flags);
 	mutex_unlock(&nbd_index_mutex);
 	if (err < 0)
 		goto out_free_tags;
@@ -2074,11 +2081,20 @@ static struct nbd_device *nbd_find_get_unused(void)
 		if (refcount_read(&nbd->config_refs) ||
 		    test_bit(NBD_DESTROY_ON_DISCONNECT, &nbd->flags))
 			continue;
-		if (refcount_inc_not_zero(&nbd->refs))
-			return nbd;
+		if (!refcount_inc_not_zero(&nbd->refs))
+			continue;
+		set_bit(NBD_SETUP_PENDING, &nbd->flags);
+		return nbd;
 	}
 
 	return NULL;
+}
+
+static void nbd_setup_done(struct nbd_device *nbd)
+{
+	mutex_lock(&nbd_index_mutex);
+	clear_bit(NBD_SETUP_PENDING, &nbd->flags);
+	mutex_unlock(&nbd_index_mutex);
 }
 
 /* Netlink interface. */
@@ -2216,6 +2232,11 @@ again:
 	} else {
 		nbd = idr_find(&nbd_index_idr, index);
 		if (nbd) {
+			if (refcount_read(&nbd->config_refs)) {
+				mutex_unlock(&nbd_index_mutex);
+				pr_err("nbd%d already in use\n", index);
+				return -EBUSY;
+			}
 			if ((test_bit(NBD_DESTROY_ON_DISCONNECT, &nbd->flags) &&
 			     test_bit(NBD_DISCONNECT_REQUESTED, &nbd->flags)) ||
 			    !refcount_inc_not_zero(&nbd->refs)) {
@@ -2224,6 +2245,7 @@ again:
 					index);
 				return -EINVAL;
 			}
+			set_bit(NBD_SETUP_PENDING, &nbd->flags);
 		}
 	}
 	mutex_unlock(&nbd_index_mutex);
@@ -2233,7 +2255,7 @@ again:
 		if (ret < 0)
 			return ret;
 
-		nbd = nbd_dev_add(index, 2, ret > 0 ? ret : 1);
+		nbd = nbd_dev_add(index, 2, ret > 0 ? ret : 1, true);
 		if (IS_ERR(nbd)) {
 			pr_err("failed to add new device\n");
 			return PTR_ERR(nbd);
@@ -2241,18 +2263,17 @@ again:
 	}
 
 	mutex_lock(&nbd->config_lock);
-	if (refcount_read(&nbd->config_refs)) {
+	if (index == -1 && refcount_read(&nbd->config_refs)) {
 		mutex_unlock(&nbd->config_lock);
+		nbd_setup_done(nbd);
 		nbd_put(nbd);
-		if (index == -1)
-			goto again;
-		pr_err("nbd%d already in use\n", index);
-		return -EBUSY;
+		goto again;
 	}
 
 	ret = nbd_alloc_and_init_config(nbd);
 	if (ret) {
 		mutex_unlock(&nbd->config_lock);
+		nbd_setup_done(nbd);
 		nbd_put(nbd);
 		pr_err("couldn't allocate config\n");
 		return ret;
@@ -2325,13 +2346,17 @@ out:
 	if (!ret) {
 		set_bit(NBD_RT_HAS_CONFIG_REF, &config->runtime_flags);
 		refcount_inc(&nbd->config_refs);
-		nbd_connect_reply(info, nbd->index);
 	}
 	mutex_unlock(&nbd->config_lock);
 
+	refcount_inc(&nbd->refs);
 	nbd_config_put(nbd);
+	nbd_setup_done(nbd);
+	if (!ret)
+		nbd_connect_reply(info, nbd->index);
 	if (put_dev)
 		nbd_put(nbd);
+	nbd_put(nbd);
 	return ret;
 }
 
@@ -2753,7 +2778,7 @@ static int __init nbd_init(void)
 	 * the queue-freezing blk_mq_update_nr_hw_queues() call.
 	 */
 	for (i = 0; i < nbds_max; i++)
-		nbd_dev_add(i, 1, pre_defined_connections);
+		nbd_dev_add(i, 1, pre_defined_connections, false);
 	return 0;
 }
 
