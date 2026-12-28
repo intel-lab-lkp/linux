@@ -20,9 +20,10 @@ struct qda_soc_data;
 /**
  * struct qda_iommu_device - A context bank available for memory allocation
  *
- * Wraps one compute context bank device. Each one is exclusively owned by at
- * most one session at a time, which is what keeps the buffers of one session
- * out of the address space of another.
+ * Wraps one compute context bank device. A context bank serves at most
+ * @max_sessions sessions at a time, which is one for all but the shared ADSP
+ * bank; that is what keeps the buffers of one session out of the address
+ * space of another.
  *
  * The object outlives its registration: a session keeps a reference through
  * @ref, so the context bank can be unregistered while a session still holds
@@ -46,18 +47,23 @@ struct qda_iommu_device {
 	 * have to reach the device through @qdev.
 	 */
 	const struct qda_soc_data *soc_data;
-	/** @assigned_session: Session owning this device, or NULL if free */
-	struct qda_session *assigned_session;
+	/** @session_count: Sessions currently holding this context bank */
+	unsigned int session_count;
+	/**
+	 * @max_sessions: Sessions this context bank may serve at once. One,
+	 * unless qda_memory_manager_set_max_sessions() has raised it.
+	 */
+	unsigned int max_sessions;
 	/**
 	 * @buffer_count: Buffers still allocated or imported from this
-	 * context bank. The bank only returns to the free pool once this
+	 * context bank. The bank only takes a first session again once this
 	 * drops to zero, so a buffer that outlives its session cannot be
 	 * placed in the address space of the next owner.
 	 */
 	unsigned int buffer_count;
 	/** @ref: Reference count controlling when the object is freed */
 	struct kref ref;
-	/** @lock: Protects @assigned_session and @buffer_count */
+	/** @lock: Protects @session_count, @max_sessions and @buffer_count */
 	spinlock_t lock;
 };
 
@@ -65,7 +71,7 @@ struct qda_iommu_device {
  * struct qda_memory_manager - Registry of the device's context banks
  *
  * Holds every context bank of one QDA device and hands them out to sessions,
- * one each.
+ * one each unless a bank has been allowed to serve several.
  */
 struct qda_memory_manager {
 	/** @devices: Array of registered context banks, sized to @max_devices */
@@ -83,6 +89,8 @@ int qda_memory_manager_register_device(struct qda_memory_manager *mem_mgr,
 				       struct qda_iommu_device *iommu_dev);
 void qda_memory_manager_unregister_device(struct qda_memory_manager *mem_mgr,
 					  struct qda_iommu_device *iommu_dev);
+void qda_memory_manager_set_max_sessions(struct qda_iommu_device *iommu_dev,
+					 unsigned int max_sessions);
 
 int qda_memory_manager_assign_device(struct qda_memory_manager *mem_mgr,
 				     struct qda_session *session);

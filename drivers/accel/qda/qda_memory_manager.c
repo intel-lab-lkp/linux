@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 
+#include <linux/minmax.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <drm/drm_print.h>
@@ -53,34 +54,63 @@ void qda_iommu_device_put_buffer(struct qda_iommu_device *iommu_dev)
 	kref_put(&iommu_dev->ref, iommu_device_free);
 }
 
-static struct qda_iommu_device *assign_available_device(struct qda_memory_manager *mem_mgr,
-							struct qda_session *session)
+/*
+ * A bank that no session holds but whose buffers have not gone is not
+ * reusable: its address space still describes those buffers, so handing it to
+ * another session would place them in that session's address space. A bank
+ * that may serve several sessions is handed out again while it is already
+ * held, which is the whole point of the extra sessions, but it too is only
+ * taken from scratch once it is empty.
+ */
+static bool iommu_device_take(struct qda_iommu_device *iommu_dev)
 {
-	struct qda_iommu_device *selected_dev = NULL;
+	guard(spinlock_irqsave)(&iommu_dev->lock);
+
+	if (iommu_dev->session_count >= iommu_dev->max_sessions)
+		return false;
+
+	if (!iommu_dev->session_count && iommu_dev->buffer_count)
+		return false;
+
+	iommu_dev->session_count++;
+
+	return true;
+}
+
+/* Take the first bank that is shareable or not, as @shared asks for */
+static struct qda_iommu_device *take_device(struct qda_memory_manager *mem_mgr, bool shared)
+{
 	int i;
 
 	for (i = 0; i < mem_mgr->max_devices; i++) {
 		struct qda_iommu_device *iommu_dev = mem_mgr->devices[i];
 
-		if (!iommu_dev)
+		if (!iommu_dev || (iommu_dev->max_sessions > 1) != shared)
 			continue;
 
-		guard(spinlock_irqsave)(&iommu_dev->lock);
-		/*
-		 * A bank whose session has gone but whose buffers have not is
-		 * not reusable: its address space still describes those
-		 * buffers, so handing it to another session would place them
-		 * in that session's address space.
-		 */
-		if (!iommu_dev->assigned_session && !iommu_dev->buffer_count) {
-			iommu_dev->assigned_session = session;
-			selected_dev = iommu_dev;
-			kref_get(&selected_dev->ref);
-			break;
+		if (iommu_device_take(iommu_dev)) {
+			kref_get(&iommu_dev->ref);
+			return iommu_dev;
 		}
 	}
 
-	return selected_dev;
+	return NULL;
+}
+
+static struct qda_iommu_device *assign_available_device(struct qda_memory_manager *mem_mgr)
+{
+	struct qda_iommu_device *selected_dev;
+
+	/*
+	 * Exclusive banks first: a bank that may be shared is only handed out
+	 * once every other one is held, so sessions are kept apart for as long
+	 * as there is a bank to keep them apart in.
+	 */
+	selected_dev = take_device(mem_mgr, false);
+	if (selected_dev)
+		return selected_dev;
+
+	return take_device(mem_mgr, true);
 }
 
 /**
@@ -88,9 +118,10 @@ static struct qda_iommu_device *assign_available_device(struct qda_memory_manage
  * @mem_mgr: Memory manager of the device
  * @session: Session to assign a context bank to
  *
- * Assigns a free context bank to @session, which then owns it exclusively
- * until the session is released. Does nothing if the session already has
- * one.
+ * Assigns a context bank to @session, which holds it until the session is
+ * released. A bank is exclusive to one session unless it has been allowed to
+ * serve several, and such a bank is only handed out once every exclusive one
+ * is held. Does nothing if the session already has a bank.
  *
  * On success the session owns a reference on the context bank and must
  * release it with qda_memory_manager_release_device().
@@ -107,7 +138,7 @@ int qda_memory_manager_assign_device(struct qda_memory_manager *mem_mgr,
 	if (session->assigned_iommu_dev)
 		return 0;
 
-	selected_dev = assign_available_device(mem_mgr, session);
+	selected_dev = assign_available_device(mem_mgr);
 	if (!selected_dev) {
 		drm_dbg_driver(&session->qda_dev->drm_dev, "No context bank available\n");
 		return -EBUSY;
@@ -122,13 +153,13 @@ int qda_memory_manager_assign_device(struct qda_memory_manager *mem_mgr,
  * qda_memory_manager_release_device() - Release a session's context bank
  * @iommu_dev: Device previously obtained from qda_memory_manager_assign_device()
  *
- * Drops the session's reference and frees the context bank up for the next
- * session.
+ * Drops the session's reference and frees a place on the context bank up for
+ * the next session.
  */
 void qda_memory_manager_release_device(struct qda_iommu_device *iommu_dev)
 {
 	scoped_guard(spinlock_irqsave, &iommu_dev->lock)
-		iommu_dev->assigned_session = NULL;
+		iommu_dev->session_count--;
 
 	kref_put(&iommu_dev->ref, iommu_device_free);
 }
@@ -182,7 +213,8 @@ int qda_memory_manager_register_device(struct qda_memory_manager *mem_mgr,
 
 	spin_lock_init(&iommu_dev->lock);
 	kref_init(&iommu_dev->ref);
-	iommu_dev->assigned_session = NULL;
+	iommu_dev->session_count = 0;
+	iommu_dev->max_sessions = 1;
 
 	guard(mutex)(&mem_mgr->assignment_lock);
 	for (i = 0; i < mem_mgr->max_devices; i++) {
@@ -218,6 +250,25 @@ void qda_memory_manager_unregister_device(struct qda_memory_manager *mem_mgr,
 	}
 
 	kref_put(&iommu_dev->ref, iommu_device_free);
+}
+
+/**
+ * qda_memory_manager_set_max_sessions() - Let a context bank serve several sessions
+ * @iommu_dev: Context bank to raise the limit of
+ * @max_sessions: Sessions the bank may serve at once
+ *
+ * Sessions sharing a context bank share its SMMU address space, so this gives
+ * up the isolation between them; see Documentation/accel/qda/qda.rst. It
+ * exists for DSPs with too few context banks to give every process one, where
+ * the alternative is to refuse the session outright. Call before the accel
+ * device is registered, while no session can hold the bank.
+ */
+void qda_memory_manager_set_max_sessions(struct qda_iommu_device *iommu_dev,
+					 unsigned int max_sessions)
+{
+	guard(spinlock_irqsave)(&iommu_dev->lock);
+
+	iommu_dev->max_sessions = max(max_sessions, 1U);
 }
 
 /**

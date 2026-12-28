@@ -11,6 +11,14 @@
 #include "qda_memory_manager.h"
 #include "qda_soc.h"
 
+/*
+ * Sessions the shared ADSP context bank may serve at once. This is the value
+ * the "qcom,nsessions" devicetree property carried for the legacy driver,
+ * which is now deprecated because the count is a property of the DSP rather
+ * than of the board.
+ */
+#define QDA_ADSP_SHARED_CB_SESSIONS	5
+
 static int qda_cb_setup_device(struct qda_dev *qdev, struct device *cb_dev, u32 sid)
 {
 	struct qda_iommu_device *iommu_dev;
@@ -129,6 +137,30 @@ err_destroy:
 	return ret;
 }
 
+/*
+ * The ADSP has too few context banks to give every process one, and the
+ * FastRPC daemons hold a session each, so an application that starts
+ * afterwards would find none left. Let its last bank serve several sessions
+ * instead of refusing them; every other bank, and every other DSP, stays
+ * exclusive to one session. Runs before the accel device is registered, so
+ * no session can be holding the bank yet.
+ */
+static void qda_cb_share_adsp_sessions(struct qda_dev *qdev)
+{
+	struct qda_iommu_device *iommu_dev;
+	struct qda_cb_dev *entry;
+
+	if (qdev->domain != QDA_DOMAIN_ADSP || list_empty(&qdev->cb_devs))
+		return;
+
+	entry = list_last_entry(&qdev->cb_devs, struct qda_cb_dev, node);
+	iommu_dev = dev_get_drvdata(&entry->pdev->dev);
+	if (!iommu_dev)
+		return;
+
+	qda_memory_manager_set_max_sessions(iommu_dev, QDA_ADSP_SHARED_CB_SESSIONS);
+}
+
 int qda_cb_populate(struct qda_dev *qdev, struct device_node *parent_node)
 {
 	struct device_node *child;
@@ -155,6 +187,8 @@ int qda_cb_populate(struct qda_dev *qdev, struct device_node *parent_node)
 			drm_warn(&qdev->drm_dev, "Skipping context bank %pOFn: %d\n",
 				 child, ret);
 	}
+
+	qda_cb_share_adsp_sessions(qdev);
 
 	return 0;
 }
