@@ -1524,6 +1524,7 @@ config SCSI_BFA_FC
 	tristate "Brocade BFA Fibre Channel Support"
 	depends on PCI && SCSI
 	depends on SCSI_FC_ATTRS
+	depends on BROKEN
 	help
 	  This bfa driver supports all Brocade PCIe FC/FCOE host adapters.
 
