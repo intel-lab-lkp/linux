@@ -71,6 +71,10 @@ enum {
  * struct zoned_disk_info - Specific properties of a ZBC SCSI device.
  * @nr_zones: number of zones.
  * @zone_blocks: number of logical blocks per zone.
+ * @depop_report_supported: true if device supports storage element report.
+ * @depop_modify_zones_supported: true if device supports remove storage element
+ *				  and modify zones command.
+ * @depop_restore_supported: true if device supports storage element restoration.
  *
  * This data structure holds the ZBC SCSI device properties that are retrieved
  * twice: a first time before the gendisk capacity is known and a second time
@@ -79,6 +83,9 @@ enum {
 struct zoned_disk_info {
 	u32		nr_zones;
 	u32		zone_blocks;
+	bool		depop_report_supported;
+	bool		depop_modify_zones_supported;
+	bool		depop_restore_supported;
 };
 
 struct scsi_disk {
@@ -156,9 +163,6 @@ struct scsi_disk {
 	unsigned	ignore_medium_access_errors : 1;
 	unsigned	rscs : 1; /* reduced stream control support */
 	unsigned	use_atomic_write_boundary : 1;
-	unsigned	depop_report_supported : 1;
-	unsigned	depop_modify_zones_supported : 1;
-	unsigned	depop_restore_supported : 1;
 };
 #define to_scsi_disk(obj) container_of(obj, struct scsi_disk, disk_dev)
 
