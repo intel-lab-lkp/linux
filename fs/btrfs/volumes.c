@@ -3729,6 +3729,13 @@ static int btrfs_relocate_chunk_finish(struct btrfs_fs_info *fs_info,
 	u64 length;
 	int ret;
 
+	ret = btrfs_zoned_drop_freed_metadata(bg);
+	if (unlikely(ret)) {
+		btrfs_dec_block_group_ro(bg);
+		btrfs_put_block_group(bg);
+		return ret;
+	}
+
 	btrfs_discard_cancel_work(&fs_info->discard_ctl, bg);
 	length = bg->length;
 	btrfs_zone_finish_relocated(bg);

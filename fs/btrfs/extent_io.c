@@ -4279,6 +4279,88 @@ void btrfs_zoned_release_dirty_metadata(struct btrfs_fs_info *fs_info)
 	btrfs_zoned_meta_io_unlock(fs_info);
 }
 
+/*
+ * Drop the freed tree blocks of a zoned block group that is going to be removed.
+ *
+ * A freed tree block stays dirty (EXTENT_BUFFER_ZONED_ZEROOUT) until it is written
+ * out as zeros. A transaction commit does not do that for the blocks of log trees.
+ * If they outlive the block group, they are written over the next one at the same
+ * logical address, and move its write pointer past blocks that were not written.
+ *
+ * The block group has to be read-only and empty, and every transaction that
+ * allocated tree blocks in it has to be committed. So a block that is dirty but was
+ * not freed can not exist. If there is one, return an error and leave all blocks
+ * alone, because the block group must not be removed then.
+ */
+int btrfs_zoned_drop_freed_metadata(struct btrfs_block_group *bg)
+{
+	struct btrfs_fs_info *fs_info = bg->fs_info;
+	u64 start, end;
+	int ret = 0;
+
+	if (!btrfs_is_zoned(fs_info) || (bg->flags & BTRFS_BLOCK_GROUP_DATA))
+		return 0;
+
+	/* This keeps btree_writepages() from starting to write one of them. */
+	btrfs_zoned_meta_io_lock(fs_info);
+
+	/* Tree blocks are written in order, so these are the unwritten ones. */
+	spin_lock(&bg->lock);
+	start = bg->meta_write_pointer;
+	end = bg->start + bg->alloc_offset;
+	spin_unlock(&bg->lock);
+
+	/*
+	 * Look at all of them before the first one is dropped, so that nothing
+	 * has changed if there is an error. The result stays valid: nobody else
+	 * writes them while the lock is held, and nobody allocates, changes or
+	 * frees a block in this block group any more.
+	 */
+	for (u64 cur = start; cur < end; cur += fs_info->nodesize) {
+		struct extent_buffer *eb = find_extent_buffer(fs_info, cur);
+
+		if (!eb)
+			continue;
+		if (unlikely(test_bit(EXTENT_BUFFER_DIRTY, &eb->bflags) &&
+			     !test_bit(EXTENT_BUFFER_ZONED_ZEROOUT, &eb->bflags)))
+			ret = -EUCLEAN;
+		free_extent_buffer(eb);
+		if (unlikely(ret)) {
+			btrfs_err(fs_info,
+		"zoned: tree block %llu in empty block group %llu is dirty but not freed",
+				  cur, bg->start);
+			goto unlock;
+		}
+		cond_resched();
+	}
+
+	for (u64 cur = start; cur < end; cur += fs_info->nodesize) {
+		struct extent_buffer *eb = find_extent_buffer(fs_info, cur);
+
+		if (!eb)
+			continue;
+		btrfs_tree_lock(eb);
+		if (test_and_clear_bit(EXTENT_BUFFER_ZONED_ZEROOUT, &eb->bflags))
+			clear_extent_buffer_dirty(eb);
+		btrfs_tree_unlock(eb);
+		free_extent_buffer(eb);
+		cond_resched();
+	}
+
+	/* Nothing is left to write. The write pointer never moves back. */
+	spin_lock(&bg->lock);
+	bg->meta_write_pointer = max(bg->meta_write_pointer, end);
+	spin_unlock(&bg->lock);
+unlock:
+	btrfs_zoned_meta_io_unlock(fs_info);
+	if (unlikely(ret))
+		return ret;
+
+	/* Wait for the writes that were started before. */
+	btrfs_btree_wait_writeback_range(fs_info, bg->start, btrfs_block_group_end(bg) - 1);
+	return 0;
+}
+
 void set_extent_buffer_dirty(struct extent_buffer *eb)
 {
 	bool was_dirty;
