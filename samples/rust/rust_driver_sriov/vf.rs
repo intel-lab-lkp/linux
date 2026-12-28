@@ -12,6 +12,10 @@ use super::pf::PfApi;
 
 pub(crate) struct SampleVfDriver;
 
+pub(crate) struct VfDriverData<'bound> {
+    _enable: pci::DeviceEnableGuard<'bound>,
+}
+
 kernel::pci_device_table!(
     VF_TABLE,
     <SampleVfDriver as pci::Driver>::IdInfo,
@@ -25,14 +29,14 @@ kernel::pci_device_table!(
 #[vtable]
 impl pci::Driver for SampleVfDriver {
     type IdInfo = ();
-    type Data<'bound> = Self;
+    type Data<'bound> = VfDriverData<'bound>;
 
     const ID_TABLE: pci::IdTable<Self::IdInfo> = &VF_TABLE;
 
     fn probe<'bound>(
         pdev: &'bound pci::Device<Core<'_>>,
         _info: Option<&'bound Self::IdInfo>,
-    ) -> impl PinInit<Self, Error> + 'bound {
+    ) -> impl PinInit<Self::Data<'bound>, Error> + 'bound {
         dev_info!(
             pdev,
             "Probe Rust SR-IOV VF sample (PCI ID: {}, 0x{:x}).\n",
@@ -43,9 +47,9 @@ impl pci::Driver for SampleVfDriver {
         let request = PfApi::submit(pdev)?;
         dev_info!(pdev, "Submitted request {} through PF data.\n", request);
 
-        pdev.enable_device_mem()?;
+        let enable = pdev.enable_device()?;
         pdev.set_master();
 
-        Ok(Self)
+        Ok(VfDriverData { _enable: enable })
     }
 }

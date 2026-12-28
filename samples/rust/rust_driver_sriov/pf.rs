@@ -48,6 +48,8 @@ pub(crate) struct PfDriverData<'bound> {
     #[pin]
     _registration: pci::VfRegistration<'bound, PfApiForLt>,
     pdev: &'bound pci::Device<Bound>,
+    // Declared last so the device stays enabled until SR-IOV is disabled.
+    _enable: pci::DeviceEnableGuard<'bound>,
 }
 
 kernel::pci_device_table!(
@@ -90,9 +92,10 @@ impl pci::Driver for SamplePfDriver {
                     }),
                 )
             },
-            _: {
-                pdev.enable_device_mem()?;
+            _enable: {
+                let enable = pdev.enable_device()?;
                 pdev.set_master();
+                enable
             },
             pdev,
         })
