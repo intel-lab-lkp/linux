@@ -352,6 +352,7 @@ struct cma_multicast {
 	void			*context;
 	struct sockaddr_storage	addr;
 	u8			join_state;
+	bool			igmp_joined;
 };
 
 struct cma_work {
@@ -2005,8 +2006,6 @@ static void cma_release_port(struct rdma_id_private *id_priv)
 static void destroy_mc(struct rdma_id_private *id_priv,
 		       struct cma_multicast *mc)
 {
-	bool send_only = mc->join_state == BIT(SENDONLY_FULLMEMBER_JOIN);
-
 	if (rdma_cap_ib_mcast(id_priv->id.device, id_priv->id.port_num))
 		ib_sa_free_multicast(mc->sa_mc);
 
@@ -2019,7 +2018,7 @@ static void destroy_mc(struct rdma_id_private *id_priv,
 		if (dev_addr->bound_dev_if)
 			ndev = dev_get_by_index(dev_addr->net,
 						dev_addr->bound_dev_if);
-		if (ndev && !send_only) {
+		if (ndev && mc->igmp_joined) {
 			enum ib_gid_type gid_type;
 			union ib_gid mgid;
 
@@ -5057,9 +5056,10 @@ static int cma_iboe_join_multicast(struct rdma_id_private *id_priv,
 	if (addr->sa_family == AF_INET) {
 		if (gid_type == IB_GID_TYPE_ROCE_UDP_ENCAP) {
 			ib.rec.hop_limit = IPV6_DEFAULT_HOPLIMIT;
-			if (!send_only) {
+			if (!send_only && ib.rec.mtu) {
 				err = cma_igmp_send(ndev, &ib.rec.mgid,
 						    true);
+				mc->igmp_joined = !err;
 			}
 		}
 	} else {
