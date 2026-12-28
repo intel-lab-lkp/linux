@@ -58,6 +58,7 @@
 #include <linux/mailbox_controller.h>
 #include <linux/mailbox_client.h>
 #include <linux/io-64-nonatomic-lo-hi.h>
+#include <linux/spinlock.h>
 #include <acpi/pcc.h>
 
 #define MBOX_IRQ_NAME		"pcc-mbox"
@@ -115,6 +116,7 @@ struct pcc_chan_info {
 static struct pcc_chan_info *chan_info;
 static int pcc_chan_count;
 static DEFINE_MUTEX(pcc_chan_mutex);
+static DEFINE_SPINLOCK(pcc_chan_reg_lock);
 
 /*
  * PCC can be used with perf critical drivers such as CPPC
@@ -195,16 +197,23 @@ static int pcc_chan_reg_write(struct pcc_chan_reg *reg, u64 val)
 static int pcc_chan_reg_read_modify_write(struct pcc_chan_reg *reg)
 {
 	int ret = 0;
+	unsigned long flags;
 	u64 val;
+
+	spin_lock_irqsave(&pcc_chan_reg_lock, flags);
 
 	ret = pcc_chan_reg_read(reg, &val);
 	if (ret)
-		return ret;
+		goto out_unlock;
 
 	val &= reg->preserve_mask;
 	val |= reg->set_mask;
 
-	return pcc_chan_reg_write(reg, val);
+	ret = pcc_chan_reg_write(reg, val);
+
+out_unlock:
+	spin_unlock_irqrestore(&pcc_chan_reg_lock, flags);
+	return ret;
 }
 
 /**
@@ -268,20 +277,26 @@ static bool pcc_mbox_cmd_complete_check(struct pcc_chan_info *pchan)
 
 static int pcc_mbox_error_check_and_clear(struct pcc_chan_info *pchan)
 {
+	unsigned long flags;
 	u64 val;
 	int ret;
 
+	spin_lock_irqsave(&pcc_chan_reg_lock, flags);
+
 	ret = pcc_chan_reg_read(&pchan->error, &val);
 	if (ret)
-		return ret;
+		goto out_unlock;
 
 	if (val & pchan->error.status_mask) {
 		val &= pchan->error.preserve_mask;
-		pcc_chan_reg_write(&pchan->error, val);
-		return -EIO;
+		ret = pcc_chan_reg_write(&pchan->error, val);
+		if (!ret)
+			ret = -EIO;
 	}
 
-	return 0;
+out_unlock:
+	spin_unlock_irqrestore(&pcc_chan_reg_lock, flags);
+	return ret;
 }
 
 static void pcc_chan_acknowledge(struct pcc_chan_info *pchan)
@@ -318,9 +333,6 @@ static irqreturn_t pcc_mbox_irq(int irq, void *p)
 
 	pchan = chan->con_priv;
 
-	if (pcc_chan_reg_read_modify_write(&pchan->plat_irq_ack))
-		return IRQ_NONE;
-
 	/*
 	 * Initiator subspaces use this flag to filter shared interrupts. Use
 	 * READ_ONCE() to sample the lockless flag written by pcc_send_data()
@@ -331,6 +343,9 @@ static irqreturn_t pcc_mbox_irq(int irq, void *p)
 		return IRQ_NONE;
 
 	if (!pcc_mbox_cmd_complete_check(pchan))
+		return IRQ_NONE;
+
+	if (pcc_chan_reg_read_modify_write(&pchan->plat_irq_ack))
 		return IRQ_NONE;
 
 	if (pcc_mbox_error_check_and_clear(pchan))
@@ -349,6 +364,28 @@ static irqreturn_t pcc_mbox_irq(int irq, void *p)
 	pcc_chan_acknowledge(pchan);
 
 	return IRQ_HANDLED;
+}
+
+static irqreturn_t pcc_mbox_irq_thread(int irq, void *p)
+{
+	return pcc_mbox_irq(irq, p);
+}
+
+static irqreturn_t pcc_mbox_irq_handler(int irq, void *p)
+{
+	struct pcc_chan_info *pchan;
+	struct mbox_chan *chan = p;
+
+	pchan = chan->con_priv;
+
+	if (pchan->type == ACPI_PCCT_TYPE_EXT_PCC_MASTER_SUBSPACE &&
+	    !READ_ONCE(pchan->chan_in_use))
+		return IRQ_NONE;
+
+	if (!pcc_mbox_cmd_complete_check(pchan))
+		return IRQ_NONE;
+
+	return IRQ_WAKE_THREAD;
 }
 
 static int pcc_mbox_validate_signature(struct pcc_mbox_chan *pcc_mchan,
@@ -526,10 +563,18 @@ static int pcc_startup(struct mbox_chan *chan)
 	pcc_chan_acknowledge(pchan);
 
 	if (pchan->plat_irq > 0) {
-		irqflags = pcc_chan_plat_irq_can_be_shared(pchan) ?
-						IRQF_SHARED : 0;
-		rc = devm_request_irq(chan->mbox->dev, pchan->plat_irq, pcc_mbox_irq,
-				      irqflags, MBOX_IRQ_NAME, chan);
+		if (pcc_chan_plat_irq_can_be_shared(pchan)) {
+			irqflags = IRQF_SHARED | IRQF_ONESHOT;
+			rc = devm_request_threaded_irq(chan->mbox->dev,
+						       pchan->plat_irq,
+						       pcc_mbox_irq_handler,
+						       pcc_mbox_irq_thread,
+						       irqflags,
+						       MBOX_IRQ_NAME, chan);
+		} else {
+			rc = devm_request_irq(chan->mbox->dev, pchan->plat_irq,
+					      pcc_mbox_irq, 0, MBOX_IRQ_NAME, chan);
+		}
 		if (unlikely(rc)) {
 			dev_err(chan->mbox->dev, "failed to register PCC interrupt %d\n",
 				pchan->plat_irq);
