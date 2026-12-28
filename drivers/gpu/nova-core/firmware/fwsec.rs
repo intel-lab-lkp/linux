@@ -313,7 +313,7 @@ impl FwsecFirmware {
         bios: &Vbios,
         cmd: FwsecCommand,
     ) -> Result<Self> {
-        let ucode_dma = FirmwareObject::<Self, _>::new_fwsec(bios, cmd)?;
+        let ucode = FirmwareObject::<Self, _>::new_fwsec(bios, cmd)?;
 
         // Patch signature if needed.
         let desc = bios.fwsec_image().header()?;
@@ -362,9 +362,9 @@ impl FwsecFirmware {
                 .sigs(&desc)
                 .and_then(|sigs| sigs.get(signature_idx).ok_or(EINVAL))?;
 
-            ucode_dma.patch_signature(signature, sig_base_img)?
+            ucode.patch_signature(signature, sig_base_img)?
         } else {
-            ucode_dma.no_patch_signature()
+            ucode.no_patch_signature()
         };
 
         Ok(FwsecFirmware {
