@@ -741,23 +741,63 @@ int nf_flow_table_init(struct nf_flowtable *flowtable)
 }
 EXPORT_SYMBOL_GPL(nf_flow_table_init);
 
-static void nf_flow_table_do_cleanup(struct nf_flowtable *flow_table,
-				     struct flow_offload *flow, void *data)
-{
-	struct net_device *dev = data;
+#define NF_FLOW_FLUSH_BATCH	64
 
-	if (!dev ||
-	    flow->tuplehash[0].tuple.iifidx == dev->ifindex ||
-	    flow->tuplehash[1].tuple.iifidx == dev->ifindex)
-		flow_offload_teardown(flow);
-}
-
-void nf_flow_table_gc_cleanup(struct nf_flowtable *flowtable,
+void nf_flow_table_gc_cleanup(struct nf_flowtable *flow_table,
 			      struct net_device *dev)
 {
-	nf_flow_table_iterate(flowtable, nf_flow_table_do_cleanup, dev);
-	flush_delayed_work(&flowtable->gc_work);
-	nf_flow_table_offload_flush(flowtable);
+	struct flow_offload *flows[NF_FLOW_FLUSH_BATCH];
+	struct flow_offload_tuple_rhash *tuplehash;
+	unsigned int num_flows = 0, i;
+	struct rhashtable_iter hti;
+	struct flow_offload *flow;
+
+	lockdep_assert_held(&flow_table->flow_block_lock);
+
+	cancel_delayed_work_sync(&flow_table->gc_work);
+
+	rhashtable_walk_enter(&flow_table->rhashtable, &hti);
+	rhashtable_walk_start(&hti);
+
+	while ((tuplehash = rhashtable_walk_next(&hti))) {
+		if (IS_ERR(tuplehash)) {
+			if (PTR_ERR(tuplehash) != -EAGAIN) {
+				DEBUG_NET_WARN_ON_ONCE(1);
+				break;
+			}
+			continue;
+		}
+		if (tuplehash->tuple.dir)
+			continue;
+
+		flow = container_of(tuplehash, struct flow_offload, tuplehash[0]);
+
+		flow_offload_teardown(flow);
+
+		if (dev && tuplehash->tuple.iifidx != dev->ifindex)
+			continue;
+
+		if (!test_bit(NF_FLOW_HW, &flow->flags) ||
+		    test_bit(NF_FLOW_HW_DEAD, &flow->flags))
+			continue;
+
+		if (num_flows >= NF_FLOW_FLUSH_BATCH) {
+			rhashtable_walk_stop(&hti);
+			for (i = 0; i < num_flows; i++)
+				nf_flow_table_offload_purge(flow_table, flow);
+
+			rhashtable_walk_start(&hti);
+			num_flows = 0;
+		}
+		flows[num_flows++] = flow;
+	}
+	rhashtable_walk_stop(&hti);
+	rhashtable_walk_exit(&hti);
+
+	for (i = 0; i < num_flows; i++)
+		nf_flow_table_offload_purge(flow_table, flow);
+
+	queue_delayed_work(system_power_efficient_wq, &flow_table->gc_work, HZ);
 }
 
 void nf_flow_table_cleanup(struct net_device *dev)
