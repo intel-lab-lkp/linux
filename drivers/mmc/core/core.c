@@ -2375,21 +2375,25 @@ void mmc_start_host(struct mmc_host *host)
 
 void __mmc_stop_host(struct mmc_host *host)
 {
-	if (host->rescan_disable)
-		return;
-
-	if (host->slot.cd_irq >= 0) {
-		mmc_gpio_set_cd_wake(host, false);
-		disable_irq(host->slot.cd_irq);
+	if (!host->rescan_disable) {
+		if (host->slot.cd_irq >= 0) {
+			mmc_gpio_set_cd_wake(host, false);
+			disable_irq(host->slot.cd_irq);
+		}
+		host->rescan_disable = 1;
 	}
 
-	host->rescan_disable = 1;
+	/* The caller may use the card, so wait even if already disabled */
 	cancel_delayed_work_sync(&host->detect);
 }
 
 void mmc_stop_host(struct mmc_host *host)
 {
 	__mmc_stop_host(host);
+
+	/* Finish undervoltage handling before the card is torn down */
+	mmc_regulator_unregister_undervoltage_notifier(host);
+	cancel_work_sync(&host->supply.uv_work);
 
 	/* clear pm flags now and let card drivers set them as needed */
 	host->pm_flags = 0;

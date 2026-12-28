@@ -329,6 +329,9 @@ void mmc_regulator_register_undervoltage_notifier(struct mmc_host *host)
  * mmc_regulator_unregister_undervoltage_notifier - Unregister undervoltage
  *						    notifier
  * @host: MMC host
+ *
+ * This does not wait for the undervoltage work, which itself waits for card
+ * detection, as card detection may be what is removing the card.
  */
 void mmc_regulator_unregister_undervoltage_notifier(struct mmc_host *host)
 {
@@ -336,7 +339,6 @@ void mmc_regulator_unregister_undervoltage_notifier(struct mmc_host *host)
 		return;
 
 	regulator_unregister_notifier(host->supply.vmmc, &host->supply.vmmc_nb);
-	cancel_work_sync(&host->supply.uv_work);
 }
 
 /**
