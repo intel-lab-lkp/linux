@@ -3891,35 +3891,26 @@ skip:
 	return ret;
 }
 
-static vm_fault_t filemap_map_order0_folio(struct vm_fault *vmf,
-		struct folio *folio, unsigned long addr,
-		unsigned long *rss)
+/*
+ * The caller holds the existing PTE lock and has finished processing
+ * the current folio. Never skip the faulting entry, or the last entry
+ * in the window: a large folio there might map pages beyond the window.
+ * Keep all the ordinary folio and PTE checks at the next candidate.
+ */
+static noinline void filemap_skip_mapped(struct vm_fault *vmf,
+					 struct xa_state *xas, pgoff_t last, pgoff_t limit)
 {
-	vm_fault_t ret = 0;
-	struct page *page = &folio->page;
+	pgoff_t index = xas->xa_index;
+	pgoff_t pos;
 
-	if (PageHWPoison(page))
-		goto out;
+	if (vmf->pgoff > last)
+		limit = min(limit, vmf->pgoff);
 
-	/*
-	 * NOTE: If there're PTE markers, we'll leave them to be
-	 * handled in the specific fault path, and it'll prohibit
-	 * the fault-around logic.
-	 */
-	if (!pte_none(ptep_get(vmf->pte)))
-		goto out;
-
-	if (vmf->address == addr)
-		ret = VM_FAULT_NOPAGE;
-
-	set_pte_range(vmf, folio, page, 1, addr);
-	(*rss)++;
-	return ret;
-
-out:
-	/* Locked folios cannot get truncated. */
-	folio_ref_dec(folio);
-	return ret;
+	pos = last + 1;
+	while (pos < limit && pte_present(ptep_get(vmf->pte + (pos - index))))
+		pos++;
+	if (pos != last + 1)
+		xas_set(xas, pos);
 }
 
 vm_fault_t filemap_map_pages(struct vm_fault *vmf,
@@ -3990,14 +3981,32 @@ vm_fault_t filemap_map_pages(struct vm_fault *vmf,
 		nr_pages = min(end, end_pgoff) - xas.xa_index + 1;
 
 		if (!folio_test_large(folio)) {
-			map_ret = filemap_map_order0_folio(vmf, folio, addr,
-							   &rss);
+			/*
+			 * Leave poisoned pages and nonempty PTEs for the fault
+			 * path. We can skip subsequent present PTEs under the
+			 * existing page-table lock.
+			 */
+			if (PageHWPoison(&folio->page) ||
+			    !pte_none(ptep_get(vmf->pte))) {
+				/* Locked folios cannot get truncated. */
+				folio_ref_dec(folio);
+				goto skip_mapped;
+			}
+
+			map_ret = 0;
+			if (vmf->address == addr)
+				map_ret = VM_FAULT_NOPAGE;
+			set_pte_range(vmf, folio, &folio->page, 1, addr);
+			rss++;
 		} else {
 			unsigned long start = xas.xa_index - folio->index;
+			unsigned long old_rss = rss;
 
 			map_ret = filemap_map_folio_range(vmf, folio, start,
 							  addr, nr_pages, &rss,
 							  file_end);
+			if (rss == old_rss)
+				goto skip_mapped;
 		}
 		ret |= map_ret;
 
@@ -4025,6 +4034,12 @@ vm_fault_t filemap_map_pages(struct vm_fault *vmf,
 		}
 
 		folio_unlock(folio);
+		continue;
+
+skip_mapped:
+		folio_unlock(folio);
+		if (end < end_pgoff)
+			filemap_skip_mapped(vmf, &xas, end, end_pgoff);
 	} while ((folio = next_uptodate_folio(&xas, mapping, end_pgoff)) != NULL);
 	add_mm_counter(vma->vm_mm, folio_type, rss);
 	pte_unmap_unlock(vmf->pte, vmf->ptl);
