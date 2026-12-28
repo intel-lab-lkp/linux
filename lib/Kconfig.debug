@@ -2860,6 +2860,20 @@ config SYSCTL_KUNIT_TEST
 
 	  If unsure, say N.
 
+config WATCHDOG_KUNIT_TEST
+	tristate "KUnit test for hardlockup watchdog debuggability extensions" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	depends on WATCHDOG_CORE || !WATCHDOG_CORE
+	default KUNIT_ALL_TESTS
+	help
+	  This builds the per-patch KUnit unit and white-box test suite
+	  covering hardlockup touch budget limits (S8), arm64 PV_TIME_ST
+	  guest pause detection (S2), WDOG_STOP_ON_PANIC (S7), cpuhp AP
+	  stall diagnostics (S6), arm_pmuv3 cycle counter reservation (S5),
+	  and cross-CPU illegal-WFI / nohz_full heartbeat monitoring (S0/S4).
+
+	  If unsure, say N.
+
 config ERRSEQ_KUNIT_TEST
 	tristate "KUnit test for errseq" if !KUNIT_ALL_TESTS
 	depends on KUNIT
