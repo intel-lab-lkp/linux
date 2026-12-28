@@ -174,6 +174,7 @@ struct sa_rx_data;
  * @request_lock: protects request admission against teardown
  * @dma_lock: serializes DMA setup against cancellation
  * @stopping: reject hardware requests during teardown
+ * @aes_cm: True if the hardware is SA3UL_CM
  */
 struct sa_crypto_data {
 	const struct sa_match_data *match_data;
@@ -193,6 +194,8 @@ struct sa_crypto_data {
 	spinlock_t		request_lock; /* request admission */
 	struct mutex		dma_lock; /* DMA setup and cancellation */
 	bool			stopping;
+	/* true if HW is SA3UL_CM (SA_REVISION major=3 minor=1) */
+	bool aes_cm;
 };
 
 /**
