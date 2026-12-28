@@ -5,6 +5,7 @@
 # Currently implemented:
 # - ICMP error source address verification (IETF RFC 4301 section 6)
 # - ICMP MTU exceeded handling over IPsec tunnels.
+# - TCP GSO packets forwarded into an SA (software ESP GSO).
 #
 # Addresses and topology:
 # IPv4 prefix 10.1.c.d IPv6 prefix fc00:c::d/64 where c is the segment number
@@ -37,6 +38,10 @@ tests="
 	unreachable_ipv6		IPv6 unreachable from router r3
 	unreachable_gw_ipv4		IPv4 unreachable from IPsec gateway s2
 	unreachable_gw_ipv6		IPv6 unreachable from IPsec gateway s2
+	beet_gso_ipv4			IPv4 TCP GSO forwarded into a BEET SA on s1
+	beet_gso_ipv6			IPv6 TCP GSO forwarded into a BEET SA on s1
+	vxlan_gso_ipv4			IPv4 TCP GSO from a VXLAN tunnel into a tunnel SA
+	vxlan_gso_ipv6			IPv6 TCP GSO from a VXLAN tunnel into a tunnel SA
 	mtu_ipv4_s2			IPv4 MTU exceeded from IPsec gateway s2
 	mtu_ipv6_s2			IPv6 MTU exceeded from IPsec gateway s2
 	mtu_ipv4_r2			IPv4 MTU exceeded from ESP router r2
@@ -95,6 +100,10 @@ run_test() {
 		unreachable_ipv6)    test_unreachable_ipv6 ;;
 		unreachable_gw_ipv4) test_unreachable_gw_ipv4 ;;
 		unreachable_gw_ipv6) test_unreachable_gw_ipv6 ;;
+		beet_gso_ipv4)       test_beet_gso_ipv4 ;;
+		beet_gso_ipv6)       test_beet_gso_ipv6 ;;
+		vxlan_gso_ipv4)      test_vxlan_gso_ipv4 ;;
+		vxlan_gso_ipv6)      test_vxlan_gso_ipv6 ;;
 		mtu_ipv4_s2)         test_mtu_ipv4_s2 ;;
 		mtu_ipv6_s2)         test_mtu_ipv6_s2 ;;
 		mtu_ipv4_r2)         test_mtu_ipv4_r2 ;;
@@ -390,6 +399,40 @@ setup_xfrm_mode() {
 		sel src "${s1_src_net}" dst "${s1_dst_net}" dir in
 }
 
+setup_xfrm_beet() {
+	local hlen=32
+
+	# BEET carries no inner addresses: the receiving gateway takes them
+	# from the selector, so the selector names hosts a and b.
+	[ "${s}" = ":" ] && hlen=128
+	s1_src_net="${prefix}${s}1${S}1/${hlen}"
+	s1_dst_net="${prefix}${s}$((imax - 1))${S}2/${hlen}"
+
+	setup_xfrm_mode beet
+}
+
+vxlan_add() {
+	local ns=$1
+	local laddr=$2
+	local raddr=$3
+	local addr=$4
+
+	run_cmd ip -n "${ns}" link add vxlan0 type vxlan id 1 dstport 4789 \
+		local "${laddr}" remote "${raddr}"
+	addr_add "${ns}" "${addr}/${prefix_len}" vxlan0
+}
+
+# a reaches b through a VXLAN tunnel to s1, b answers past it.
+setup_vxlan() {
+	local a="${prefix}${s}1${S}1"
+	local s1="${prefix}${s}2${S}2"
+	local net="${prefix}${s}10${S}"
+
+	vxlan_add "${NS_A}" "${a}" "${s1}" "${net}1"
+	vxlan_add "${NS_S1}" "${s1}" "${a}" "${net}2"
+	run_cmd "${ns_a[@]}" ip route replace "${dst_net}" via "${net}2" src "${a}"
+}
+
 setup_xfrm() {
 	setup_xfrm_mode tunnel
 }
@@ -406,6 +449,8 @@ setup() {
 		namespaces)    setup_namespaces ;;
 		network)       setup_network ;;
 		xfrm)          setup_xfrm ;;
+		xfrm_beet)     setup_xfrm_beet ;;
+		vxlan)         setup_vxlan ;;
 		icmp_filter)   setup_icmp_filter ;;
 		icmpv6_filter) setup_icmpv6_filter ;;
 		*) echo "  ${arg} not supported"; return 1 ;;
@@ -438,6 +483,7 @@ cleanup() {
 	# shellcheck disable=SC2031 # fail is set in subshell, read via trap
 	[[ "$PAUSE" = "always" || ( "$PAUSE" = "fail" && "$fail" = "yes" ) ]] && pause
 	cleanup_all_ns
+	[ -n "${gso_tmp}" ] && rm -f "${gso_tmp}"
 	# shellcheck disable=SC2031 # fail is set in subshell, read via trap
 	[ "${EXIT_ON_TEST_FAIL}" = "yes" ] && [ "${fail}" = "yes" ] && exit 1
 }
@@ -476,6 +522,86 @@ test_unreachable_gw_ipv4() {
 	rc=0
 	echo -e "$out" | grep -q -E 'From 10.1.4.2 icmp_seq.* Destination' || rc=1
 	return "${rc}"
+}
+
+# An SA takes the ESP offload type of its family when it is added, without
+# loading the module, so the type must be registered before the SAs are.
+esp_gso_check() {
+	local mod=$1
+
+	if ! command -v socat > /dev/null; then
+		echo "  socat not found"
+		return "$ksft_skip"
+	fi
+	if ! modprobe -q "${mod}"; then
+		echo "  ${mod} not available"
+		return "$ksft_skip"
+	fi
+}
+
+# a sends TCP as GSO packets and veth passes them on whole, so s1 forwards
+# GSO packets into the SA. With the ESP offload type registered, they take
+# the ESP GSO path in software, without an offload device. All data must
+# reach b through the SA, s1 must not drop packets on its egress, and the SA
+# must count GSO packets, which are larger than the MTU of 1500 on average.
+esp_gso() {
+	local listen=$1
+	local connect=$2
+	local len=4000000
+	local dropped
+	local pkts
+	local recv
+	local pid
+	local sa
+
+	gso_tmp=$(mktemp)
+	ip netns exec "${NS_B}" timeout 60 socat -u "${listen}:8000,reuseaddr" \
+		"OPEN:${gso_tmp},creat,trunc" &
+	pid=$!
+	wait_local_port_listen "${NS_B}" 8000 tcp
+
+	run_cmd_err "${ns_a[@]}" timeout 30 socat -u \
+		"OPEN:/dev/zero,readbytes=${len}" "${connect}:8000"
+	[ "${rc}" -ne 0 ] && kill "${pid}" 2> /dev/null
+	wait "${pid}"
+	recv=$(stat -c %s "${gso_tmp}")
+	rm -f "${gso_tmp}"
+	read -r sa pkts <<< "$(ip netns exec "${NS_S1}" \
+		ip -s xfrm state list spi 1 | \
+		sed -n 's/^[[:space:]]*\([0-9]*\)(bytes), \([0-9]*\)(packets).*/\1 \2/p')"
+	dropped=$(ip netns exec "${NS_S1}" \
+		cat /sys/class/net/eth0/statistics/tx_dropped)
+
+	out="${out:+${out}; }socat exit ${rc}, b got ${recv} of ${len} bytes,"
+	out="${out} SA on s1 ${sa:-0} bytes in ${pkts:-0} packets,"
+	out="${out} s1 eth0 tx_dropped ${dropped}"
+	[ "${rc}" -eq 0 ] && [ "${recv}" -eq "${len}" ] && \
+		[ "${dropped}" -eq 0 ] && \
+		[ "${sa:-0}" -gt $((${pkts:-0} * 1500)) ]
+}
+
+test_beet_gso_ipv4() {
+	esp_gso_check esp4_offload || return "$ksft_skip"
+	setup ns_set_v4 namespaces network xfrm_beet || return "$ksft_skip"
+	esp_gso TCP4-LISTEN TCP4:10.1.6.2
+}
+
+test_beet_gso_ipv6() {
+	esp_gso_check esp6_offload || return "$ksft_skip"
+	setup ns_set_v6 namespaces network xfrm_beet || return "$ksft_skip"
+	esp_gso TCP6-LISTEN "TCP6:[fc00:6::2]"
+}
+
+test_vxlan_gso_ipv4() {
+	esp_gso_check esp4_offload || return "$ksft_skip"
+	setup ns_set_v4 namespaces network xfrm vxlan || return "$ksft_skip"
+	esp_gso TCP4-LISTEN TCP4:10.1.6.2
+}
+
+test_vxlan_gso_ipv6() {
+	esp_gso_check esp6_offload || return "$ksft_skip"
+	setup ns_set_v6 namespaces network xfrm vxlan || return "$ksft_skip"
+	esp_gso TCP6-LISTEN "TCP6:[fc00:6::2]"
 }
 
 test_mtu_ipv4_r2() {
@@ -568,6 +694,7 @@ exitcode=0
 all_skipped=true
 out=
 cmd=
+gso_tmp=
 
 while getopts :epPv o; do
 	case $o in
