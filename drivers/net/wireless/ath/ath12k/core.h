@@ -367,6 +367,13 @@ struct ath12k_link_vif {
 };
 
 struct ath12k_vif {
+	/*
+	 * Set by user space and not repeated by mac80211 after a restart, must
+	 * be first.
+	 */
+	struct cfg80211_bitrate_mask user_bitrate_mask;
+	bool has_user_bitrate_mask;
+
 	struct ath12k_dp_vif dp_vif;
 
 	enum wmi_vdev_type vdev_type;

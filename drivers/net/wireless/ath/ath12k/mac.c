@@ -11098,7 +11098,10 @@ int ath12k_mac_op_add_interface(struct ieee80211_hw *hw,
 
 	lockdep_assert_wiphy(hw->wiphy);
 
-	memset(ahvif, 0, sizeof(*ahvif));
+	if (ah->state == ATH12K_HW_STATE_RESTARTED)
+		memset_after(ahvif, 0, has_user_bitrate_mask);
+	else
+		memset(ahvif, 0, sizeof(*ahvif));
 
 	ahvif->ah = ah;
 	ahvif->vif = vif;
@@ -13767,6 +13770,9 @@ ath12k_mac_op_set_bitrate_mask(struct ieee80211_hw *hw,
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to set rate params on vdev %i: %d\n",
 			    arvif->vdev_id, ret);
+	} else {
+		ahvif->user_bitrate_mask = *mask;
+		ahvif->has_user_bitrate_mask = true;
 	}
 
 out:
@@ -13833,6 +13839,11 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 
 		list_for_each_entry(arvif, &ar->arvifs, list) {
 			ahvif = arvif->ahvif;
+
+			if (arvif == &ahvif->deflink && ahvif->has_user_bitrate_mask)
+				ath12k_mac_op_set_bitrate_mask(hw, ahvif->vif,
+							       &ahvif->user_bitrate_mask);
+
 			ath12k_dbg(ab, ATH12K_DBG_BOOT,
 				   "reconfig cipher %d up %d vdev type %d\n",
 				   ahvif->dp_vif.key_cipher,
