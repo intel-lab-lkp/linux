@@ -100,6 +100,7 @@
 #define PMIC_MPP_SELECTOR_NORMAL		0
 #define PMIC_MPP_SELECTOR_PAIRED		1
 #define PMIC_MPP_SELECTOR_DTEST_FIRST		4
+#define PMIC_MPP_DTEST_MAX			4
 
 #define PMIC_MPP_PHYSICAL_OFFSET		1
 
@@ -466,6 +467,8 @@ static int pmic_mpp_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 			pad->out_value = arg;
 			break;
 		case PMIC_MPP_CONF_DTEST_SELECTOR:
+			if (arg > PMIC_MPP_DTEST_MAX)
+				return -EINVAL;
 			pad->dtest = arg;
 			break;
 		case PIN_CONFIG_DRIVE_STRENGTH:
@@ -763,7 +766,7 @@ static int pmic_mpp_populate(struct pmic_mpp_state *state,
 	sel &= PMIC_MPP_REG_MODE_FUNCTION_MASK;
 
 	if (sel >= PMIC_MPP_SELECTOR_DTEST_FIRST)
-		pad->dtest = sel + 1;
+		pad->dtest = sel - PMIC_MPP_SELECTOR_DTEST_FIRST + 1;
 	else if (sel == PMIC_MPP_SELECTOR_PAIRED)
 		pad->paired = true;
 
