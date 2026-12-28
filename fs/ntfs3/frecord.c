@@ -210,6 +210,10 @@ struct ATTRIB *ni_find_attr(struct ntfs_inode *ni, struct ATTRIB *attr,
 	struct ATTR_LIST_ENTRY *le;
 	struct mft_inode *m;
 
+	/* A new stream may have the name of the removed one. */
+	if (type == ATTR_DATA && ni->ads_removed)
+		return NULL;
+
 	ni = ni->base;
 	if (!ni->attr_list.size ||
 	    (!name_len && (type == ATTR_LIST || type == ATTR_STD))) {

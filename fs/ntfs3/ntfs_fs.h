@@ -404,6 +404,9 @@ struct ntfs_inode {
 	/* Keep track of FS_NODUMP_FL. */
 	u8 nodump;
 
+	/* ADS: the stream was removed, but the inode may still be open. */
+	u8 ads_removed;
+
 	/* true when delalloc should be disabled. */
 	u8 disable_delalloc;
 

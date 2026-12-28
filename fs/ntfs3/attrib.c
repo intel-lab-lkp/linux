@@ -422,6 +422,8 @@ again:
 			      &mi_b);
 	if (!attr_b) {
 		err = -ENOENT;
+		if (ni->ads_removed)
+			return err; /* The volume is not corrupted. */
 		goto bad_inode;
 	}
 
@@ -2846,7 +2848,8 @@ int attr_force_nonresident(struct ntfs_inode *ni)
 	attr = ni_find_attr(ni, NULL, &le, ATTR_DATA, ni->file.ads.name,
 			    ni->file.ads.len, NULL, &mi);
 	if (!attr) {
-		_ntfs_bad_inode(&ni->vfs_inode);
+		if (!ni->ads_removed)
+			_ntfs_bad_inode(&ni->vfs_inode);
 		return -ENOENT;
 	}
 

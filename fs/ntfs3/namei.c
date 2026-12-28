@@ -195,6 +195,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
 	struct ntfs_inode *ni = ntfs_i(dir);
 	struct cpu_str *uni = kmalloc(PATH_MAX, GFP_KERNEL);
 	struct inode *inode;
+	struct dentry *alias;
 	bool ads;
 	int err;
 
@@ -236,7 +237,17 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
 	if (!inode && ads)
 		return NULL;
 
-	return d_splice_alias(inode, dentry);
+	alias = d_splice_alias(inode, dentry);
+
+	/*
+	 * The stream can have been removed through another link of the file
+	 * after dir_search_flags(). See ntfs_forget_names().
+	 */
+	if (!IS_ERR_OR_NULL(inode) && ads && !IS_ERR(alias) &&
+	    READ_ONCE(ntfs_i(inode)->ads_removed))
+		d_drop(alias ?: dentry);
+
+	return alias;
 }
 
 /*
@@ -334,8 +345,13 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
 	} else {
 		ni_lock(ni);
 		/* Remove ADS. */
-		err = ni_remove_attr(ni, ATTR_DATA, ni->file.ads.name,
-				     ni->file.ads.len, false, NULL);
+		if (ni->ads_removed)
+			err = -ENOENT; /* By another name. */
+		else
+			err = ni_remove_attr(ni, ATTR_DATA, ni->file.ads.name,
+					     ni->file.ads.len, false, NULL);
+		if (!err)
+			WRITE_ONCE(ni->ads_removed, 1);
 		ni_unlock(ni);
 
 		if (!err) {

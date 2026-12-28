@@ -665,7 +665,8 @@ static int ntfs_test_inode(struct inode *inode, void *data)
 			/* default file (not ads) match. */
 			return 1;
 		}
-	} else if (ni->file.ads.len == name->ads_len &&
+	} else if (!READ_ONCE(ni->ads_removed) &&
+		   ni->file.ads.len == name->ads_len &&
 		   !memcmp(ni->file.ads.name, &name->name[name->len + 1],
 			   name->ads_len * sizeof(u16))) {
 		/* ads name match. */
