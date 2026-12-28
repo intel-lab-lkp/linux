@@ -231,6 +231,7 @@ bool core_scsi3_ua_for_check_condition(struct se_cmd *cmd, u8 *key, u16 *code)
 		 */
 		if (!dev_ua_intlck_clear) {
 			*code = scsi_sense_code(ua->ua_asc, ua->ua_ascq);
+			head = 0;
 			break;
 		}
 		/*
