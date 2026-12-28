@@ -132,6 +132,13 @@ next_attr:
 		goto end_enum;
 
 	if (le && le->vcn) {
+		/*
+		 * A resident attribute has one segment, at vcn 0.  The checks
+		 * below are skipped for the others, so do not let one through.
+		 */
+		if (!attr->non_res)
+			goto out;
+
 		/* This is non primary attribute segment. Ignore if not MFT. */
 		if (ino != MFT_REC_MFT)
 			goto next_attr;
