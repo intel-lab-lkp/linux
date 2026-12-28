@@ -416,7 +416,14 @@ static int pcie_port_device_resume_noirq(struct device *dev)
 static int pcie_port_device_resume(struct device *dev)
 {
 	size_t off = offsetof(struct pcie_port_service_driver, resume);
-	return device_for_each_child(dev, &off, pcie_port_device_iter);
+	struct pci_dev *pdev = to_pci_dev(dev);
+	int ret;
+
+	ret = device_for_each_child(dev, &off, pcie_port_device_iter);
+	if (!ret && pdev->current_state == PCI_D0)
+		pci_save_state(pdev);
+
+	return ret;
 }
 
 /**
@@ -436,7 +443,14 @@ static int pcie_port_device_runtime_suspend(struct device *dev)
 static int pcie_port_device_runtime_resume(struct device *dev)
 {
 	size_t off = offsetof(struct pcie_port_service_driver, runtime_resume);
-	return device_for_each_child(dev, &off, pcie_port_device_iter);
+	struct pci_dev *pdev = to_pci_dev(dev);
+	int ret;
+
+	ret = device_for_each_child(dev, &off, pcie_port_device_iter);
+	if (!ret && pdev->current_state == PCI_D0)
+		pci_save_state(pdev);
+
+	return ret;
 }
 #endif /* PM */
 
