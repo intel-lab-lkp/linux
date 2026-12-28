@@ -6432,8 +6432,16 @@ int btrfs_chunk_alloc_add_chunk_item(struct btrfs_trans_handle *trans,
 
 	if (map->type & BTRFS_BLOCK_GROUP_SYSTEM) {
 		ret = btrfs_add_system_chunk(fs_info, &key, chunk, item_size);
-		if (ret)
+		if (unlikely(ret)) {
+			/*
+			 * The chunk item is in the chunk tree already, and the
+			 * caller in reserve_chunk_space() ignores errors. Tree
+			 * blocks in a chunk that is missing in the array of the
+			 * super block can not be found at mount time.
+			 */
+			btrfs_abort_transaction(trans, ret);
 			goto out;
+		}
 	}
 
 out:
