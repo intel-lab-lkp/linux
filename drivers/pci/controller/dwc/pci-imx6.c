@@ -154,7 +154,7 @@ struct imx_pcie_drvdata {
 	const struct pci_epc_features *epc_features;
 	int (*select_ref_clk_src)(struct imx_pcie *pcie);
 	int (*init_phy)(struct imx_pcie *pcie);
-	int (*enable_ref_clk)(struct imx_pcie *pcie, bool enable);
+	void (*enable_ref_clk)(struct imx_pcie *pcie, bool enable);
 	int (*core_reset)(struct imx_pcie *pcie, bool assert);
 	int (*wait_pll_lock)(struct imx_pcie *pcie);
 	void (*clr_clkreq_override)(struct imx_pcie *pcie);
@@ -761,12 +761,10 @@ static int imx_pcie_attach_pd(struct device *dev)
 	return 0;
 }
 
-static int imx6q_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
+static void imx6q_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
 {
 	regmap_assign_bits(imx_pcie->iomuxc_gpr, IOMUXC_GPR1,
 			   IMX6Q_GPR1_PCIE_REF_CLK_EN, enable);
-
-	return 0;
 }
 
 static void imx8mm_pcie_clkreq_override(struct imx_pcie *imx_pcie, bool enable)
@@ -781,18 +779,16 @@ static void imx8mm_pcie_clkreq_override(struct imx_pcie *imx_pcie, bool enable)
 			   enable ? IMX8MQ_GPR_PCIE_CLK_REQ_OVERRIDE_EN : 0);
 }
 
-static int imx8mm_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
+static void imx8mm_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
 {
 	imx8mm_pcie_clkreq_override(imx_pcie, enable);
-	return 0;
 }
 
-static int imx7d_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
+static void imx7d_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
 {
 	regmap_update_bits(imx_pcie->iomuxc_gpr, IOMUXC_GPR12,
 			   IMX7D_GPR12_PCIE_PHY_REFCLK_SEL,
 			   enable ? 0 : IMX7D_GPR12_PCIE_PHY_REFCLK_SEL);
-	return 0;
 }
 
 static void imx95_pcie_clkreq_override(struct imx_pcie *imx_pcie, bool enable)
@@ -805,7 +801,7 @@ static void imx95_pcie_clkreq_override(struct imx_pcie *imx_pcie, bool enable)
 			   enable ? IMX95_PCIE_CLKREQ_OVERRIDE_VAL : 0);
 }
 
-static int imx95_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
+static void imx95_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
 {
 	bool ext = imx_pcie->enable_ext_refclk;
 
@@ -829,8 +825,6 @@ static int imx95_pcie_enable_ref_clk(struct imx_pcie *imx_pcie, bool enable)
 	regmap_update_bits(imx_pcie->iomuxc_gpr, IMX95_PCIE_SS_RW_REG_0,
 			   IMX95_PCIE_REF_CLKEN,
 			   ext || !enable ? 0 : IMX95_PCIE_REF_CLKEN);
-
-	return 0;
 }
 
 static void imx8mm_pcie_clr_clkreq_override(struct imx_pcie *imx_pcie)
@@ -853,22 +847,12 @@ static int imx_pcie_clk_enable(struct imx_pcie *imx_pcie)
 	if (ret)
 		return ret;
 
-	if (imx_pcie->drvdata->enable_ref_clk) {
-		ret = imx_pcie->drvdata->enable_ref_clk(imx_pcie, true);
-		if (ret) {
-			dev_err(dev, "Failed to enable PCIe REFCLK\n");
-			goto err_ref_clk;
-		}
-	}
+	if (imx_pcie->drvdata->enable_ref_clk)
+		imx_pcie->drvdata->enable_ref_clk(imx_pcie, true);
 
 	/* allow the clocks to stabilize */
 	usleep_range(200, 500);
 	return 0;
-
-err_ref_clk:
-	clk_bulk_disable_unprepare(imx_pcie->num_clks, imx_pcie->clks);
-
-	return ret;
 }
 
 static void imx_pcie_clk_disable(struct imx_pcie *imx_pcie)
@@ -1823,9 +1807,7 @@ static int imx_pcie_resume_noirq(struct device *dev)
 		return 0;
 
 	if (imx_check_flag(imx_pcie, IMX_PCIE_FLAG_BROKEN_SUSPEND)) {
-		ret = imx_pcie->drvdata->enable_ref_clk(imx_pcie, true);
-		if (ret)
-			return ret;
+		imx_pcie->drvdata->enable_ref_clk(imx_pcie, true);
 		imx_pcie_deassert_core_reset(imx_pcie);
 		imx_pcie_assert_perst(imx_pcie, false);
 
