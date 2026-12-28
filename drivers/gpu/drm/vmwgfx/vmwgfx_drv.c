@@ -995,6 +995,15 @@ static int vmw_driver_load(struct vmw_private *dev_priv, u32 pci_id)
 		goto out_err0;
 	}
 
+	/*
+	 * After a kexec the device can still use the previous kernel's object
+	 * tables, which are in memory that now belongs to this kernel. Clear
+	 * CONFIG_DONE before changing display visibility so the device drops
+	 * them.
+	 */
+	if (vmw_read(dev_priv, SVGA_REG_CONFIG_DONE))
+		vmw_write(dev_priv, SVGA_REG_CONFIG_DONE, 0);
+
 	dev_priv->tdev = ttm_object_device_init(&vmw_prime_dmabuf_ops);
 
 	if (unlikely(dev_priv->tdev == NULL)) {
