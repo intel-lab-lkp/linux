@@ -350,6 +350,7 @@ struct mft_inode {
 
 /* Nested class for ntfs_inode::ni_lock. */
 enum ntfs_inode_mutex_lock_class {
+	NTFS_INODE_MUTEX_TARGET = 0, /* of a rename, taken last */
 	NTFS_INODE_MUTEX_DIRTY = 1,
 	NTFS_INODE_MUTEX_SECURITY,
 	NTFS_INODE_MUTEX_OBJID,
@@ -1276,6 +1277,12 @@ static inline void ni_lock_dir(struct ntfs_inode *ni)
 static inline void ni_lock_dir2(struct ntfs_inode *ni)
 {
 	mutex_lock_nested(&ni->base->ni_lock, NTFS_INODE_MUTEX_PARENT2);
+}
+
+/* Lock the target of a rename, after the directories and the source. */
+static inline void ni_lock_target(struct ntfs_inode *ni)
+{
+	mutex_lock_nested(&ni->base->ni_lock, NTFS_INODE_MUTEX_TARGET);
 }
 
 static inline void ni_unlock(struct ntfs_inode *ni)

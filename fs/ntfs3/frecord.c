@@ -2689,7 +2689,8 @@ int ni_remove_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 	if (!fname)
 		return -ENOENT;
 
-	memcpy(&de_name->dup, &fname->dup, sizeof(struct NTFS_DUP_INFO));
+	/* Keep all of the name, its type too, for ni_remove_name_undo(). */
+	memcpy(de_name, fname, de_key_size);
 	name_type = paired_name(fname->type);
 
 	/* Mark ntfs as dirty. It will be cleared at umount. */
@@ -2739,6 +2740,8 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 {
 	struct ntfs_sb_info *sbi = ni->mi.sbi;
 	struct ATTRIB *attr;
+	struct ATTR_LIST_ENTRY *le;
+	struct mft_inode *mi;
 	u16 de_key_size;
 
 	ni = ni->base;
@@ -2746,7 +2749,7 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 	case 4:
 		de_key_size = le16_to_cpu(de2->key_size);
 		if (ni_insert_resident(ni, de_key_size, ATTR_NAME, NULL, 0,
-				       &attr, NULL, NULL))
+				       &attr, &mi, &le))
 			return false;
 		memcpy(Add2Ptr(attr, SIZEOF_RESIDENT), de2 + 1, de_key_size);
 
@@ -2756,22 +2759,27 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 		de2->flags = 0;
 		de2->res = 0;
 
-		if (indx_insert_entry(&dir_ni->dir, dir_ni, de2, sbi, NULL, 1))
+		if (indx_insert_entry(&dir_ni->dir, dir_ni, de2, sbi, NULL,
+				      1)) {
+			ni_remove_attr_le(ni, attr, mi, le);
 			return false;
+		}
 		fallthrough;
 
 	case 2:
 		de_key_size = le16_to_cpu(de->key_size);
 
 		if (ni_insert_resident(ni, de_key_size, ATTR_NAME, NULL, 0,
-				       &attr, NULL, NULL))
+				       &attr, &mi, &le))
 			return false;
 
 		memcpy(Add2Ptr(attr, SIZEOF_RESIDENT), de + 1, de_key_size);
 		mi_get_ref(&ni->mi, &de->ref);
 
-		if (indx_insert_entry(&dir_ni->dir, dir_ni, de, sbi, NULL, 1))
+		if (indx_insert_entry(&dir_ni->dir, dir_ni, de, sbi, NULL, 1)) {
+			ni_remove_attr_le(ni, attr, mi, le);
 			return false;
+		}
 	}
 
 	return true;

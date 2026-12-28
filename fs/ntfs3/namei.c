@@ -276,6 +276,38 @@ static int ntfs_rmdir(struct inode *dir, struct dentry *dentry)
 }
 
 /*
+ * ntfs_remove_target - Take the name of the target of a rename away.
+ *
+ * @de is a buffer of PATH_MAX bytes. ni_remove_name_undo() needs it, @de2 and
+ * @undo_step to put the name back. The caller changes i_nlink once the rename
+ * has succeeded.
+ */
+static int ntfs_remove_target(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
+			      const struct qstr *name, struct NTFS_DE *de,
+			      struct NTFS_DE **de2, int *undo_step)
+{
+	struct ntfs_sb_info *sbi = ni->mi.sbi;
+	struct inode *inode = &ni->vfs_inode;
+	int err;
+
+	if (ntfs_is_meta_file(sbi, ni->mi.rno))
+		return -EINVAL;
+
+	if (S_ISDIR(inode->i_mode) && !dir_is_empty(inode))
+		return -ENOTEMPTY;
+
+	err = fill_name_de(sbi, de, name, NULL);
+	if (err < 0)
+		return err;
+
+	err = ni_remove_name(dir_ni, ni, de, de2, undo_step);
+	if (err && !ni_remove_name_undo(dir_ni, ni, de, *de2, *undo_step))
+		_ntfs_bad_inode(inode);
+
+	return err;
+}
+
+/*
  * ntfs_rename - inode_operations::rename
  */
 static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
@@ -290,7 +322,10 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 	struct inode *inode = d_inode(dentry);
 	struct ntfs_inode *ni = ntfs_i(inode);
 	struct inode *new_inode = d_inode(new_dentry);
+	struct ntfs_inode *new_ni = new_inode ? ntfs_i(new_inode) : NULL;
 	struct NTFS_DE *de, *new_de;
+	struct NTFS_DE *target_de = NULL, *target_de2 = NULL;
+	int undo_step = 0;
 	bool is_same;
 	/*
 	 * de		- memory of PATH_MAX bytes:
@@ -309,7 +344,7 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 	}
 
 	/* Avoid any operation if inode is bad. */
-	if (unlikely(is_bad_ni(ni)))
+	if (unlikely(is_bad_ni(ni) || (new_ni && is_bad_ni(new_ni))))
 		return -EINVAL;
 
 	if (unlikely(ntfs3_forced_shutdown(sb)))
@@ -354,15 +389,22 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 			goto out;
 	}
 
-	if (new_inode) {
-		/* Target name exists. Unlink it. */
-		dget(new_dentry);
-		ni_lock_dir(new_dir_ni);
-		err = ntfs_unlink_inode(new_dir, new_dentry);
-		ni_unlock(new_dir_ni);
-		dput(new_dentry);
-		if (err)
+	if (new_ni) {
+		/*
+		 * A stream is not a target. While "f:s" is open, its name
+		 * outlives a remount without "ads", and the stream shares
+		 * the ni_lock of its file, which may be @ni.
+		 */
+		if (!is_ni_base(new_ni)) {
+			err = -EINVAL;
 			goto out;
+		}
+
+		target_de = kzalloc(PATH_MAX, GFP_KERNEL);
+		if (!target_de) {
+			err = -ENOMEM;
+			goto out;
+		}
 	}
 
 	ni_lock_dir(dir_ni);
@@ -370,9 +412,27 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 	if (dir_ni != new_dir_ni)
 		ni_lock_dir2(new_dir_ni);
 
+	if (new_ni) {
+		/*
+		 * Target name exists. Remove it, and keep the target locked
+		 * until the new name is in place or the old one is back.
+		 */
+		ni_lock_target(new_ni);
+		err = ntfs_remove_target(new_dir_ni, new_ni,
+					 &new_dentry->d_name, target_de,
+					 &target_de2, &undo_step);
+		if (err)
+			goto out_unlock;
+	}
+
 	err = ni_rename(dir_ni, new_dir_ni, ni, de, new_de);
 	if (!err) {
 		simple_rename_timestamp(dir, dentry, new_dir, new_dentry);
+		if (new_inode) {
+			drop_nlink(new_inode);
+			if (new_inode->i_nlink)
+				mark_inode_dirty(new_inode);
+		}
 		mark_inode_dirty(inode);
 		mark_inode_dirty(dir);
 		if (dir != new_dir)
@@ -383,13 +443,26 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 
 		if (IS_DIRSYNC(new_dir))
 			ntfs_sync_inode(new_dir);
+	} else if (new_ni && !ni_remove_name_undo(new_dir_ni, new_ni, target_de,
+						  target_de2, undo_step)) {
+		/* The target must survive a rename that failed. */
+		_ntfs_bad_inode(new_inode);
 	}
 
+out_unlock:
+	if (new_ni) {
+		if (err && ni_is_dirty(new_inode))
+			mark_inode_dirty(new_inode);
+		if (err && ni_is_dirty(new_dir))
+			mark_inode_dirty(new_dir);
+		ni_unlock(new_ni);
+	}
 	if (dir_ni != new_dir_ni)
 		ni_unlock(new_dir_ni);
 	ni_unlock(ni);
 	ni_unlock(dir_ni);
 out:
+	kfree(target_de);
 	kfree(de);
 	return err;
 }
