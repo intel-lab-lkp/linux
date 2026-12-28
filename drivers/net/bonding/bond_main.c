@@ -1648,7 +1648,8 @@ static rx_handler_result_t bond_handle_frame(struct sk_buff **pskb)
 
 	if (BOND_MODE(bond) == BOND_MODE_ALB &&
 	    netif_is_bridge_port(bond->dev) &&
-	    skb->pkt_type == PACKET_HOST) {
+	    skb->pkt_type == PACKET_HOST &&
+	    skb->data - skb_mac_header(skb) >= ETH_HLEN) {
 
 		if (unlikely(skb_cow_head(skb,
 					  skb->data - skb_mac_header(skb)))) {
