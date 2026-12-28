@@ -4083,6 +4083,25 @@ static int ath12k_mac_set_sta_txpwr(struct ath12k *ar, struct ath12k_link_vif *a
 	return ret;
 }
 
+static void ath12k_mac_update_twt(struct ath12k *ar)
+{
+	struct ieee80211_bss_conf *info;
+	struct ath12k_link_vif *arvif;
+
+	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		info = ath12k_mac_get_link_bss_conf(arvif);
+
+		if (info && (info->twt_requester || info->twt_responder)) {
+			ath12k_wmi_send_twt_enable_cmd(ar, ar->pdev->pdev_id);
+			return;
+		}
+	}
+
+	ath12k_wmi_send_twt_disable_cmd(ar, ar->pdev->pdev_id);
+}
+
 static void ath12k_bss_assoc(struct ath12k *ar,
 			     struct ath12k_link_vif *arvif,
 			     struct ieee80211_bss_conf *bss_conf)
@@ -5276,12 +5295,8 @@ skip_vdev_up:
 	    !ath12k_mac_vif_link_chan(vif, arvif->link_id, &def))
 		ath12k_recalculate_mgmt_rate(ar, arvif, &def);
 
-	if (changed & BSS_CHANGED_TWT) {
-		if (info->twt_requester || info->twt_responder)
-			ath12k_wmi_send_twt_enable_cmd(ar, ar->pdev->pdev_id);
-		else
-			ath12k_wmi_send_twt_disable_cmd(ar, ar->pdev->pdev_id);
-	}
+	if (changed & BSS_CHANGED_TWT)
+		ath12k_mac_update_twt(ar);
 
 	if (changed & BSS_CHANGED_HE_OBSS_PD) {
 		if (vif->type == NL80211_IFTYPE_AP)
