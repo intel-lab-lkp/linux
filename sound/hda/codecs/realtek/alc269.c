@@ -4035,6 +4035,29 @@ static void alc287_fixup_bind_dacs(struct hda_codec *codec,
 	}
 }
 
+/*
+ * The headset mic pin reads as unplugged for a while (ca. 700ms on ALC245)
+ * after HP JD restart.  The unsol event notifying the end of the detection is
+ * dropped when it comes before the codec registration, so wait for the result
+ * at probe.  Later on, the unsol event takes care of it.
+ */
+static void alc_wait_headset_mic_detect(struct hda_codec *codec, hda_nid_t nid)
+{
+	hda_nid_t hp_pin = alc_get_hp_pin(codec->spec);
+	int i;
+
+	if (codec->core.registered || !hp_pin ||
+	    !snd_hda_jack_detect(codec, hp_pin))
+		return;
+
+	for (i = 0; i < 50; i++) {
+		if (snd_hda_codec_read(codec, nid, 0, AC_VERB_GET_PIN_SENSE, 0) &
+		    AC_PINSENSE_PRESENCE)
+			return;
+		msleep(20);
+	}
+}
+
 /* Fix none verb table of Headset Mic pin */
 static void alc2xx_fixup_headset_mic(struct hda_codec *codec,
 				     const struct hda_fixup *fix, int action)
@@ -4054,6 +4077,7 @@ static void alc2xx_fixup_headset_mic(struct hda_codec *codec,
 	case HDA_FIXUP_ACT_INIT:
 		alc_update_coef_idx(codec, 0x45, 0xf<<12 | 1<<10, 5<<12);
 		alc_combo_jack_hp_jd_restart(codec);
+		alc_wait_headset_mic_detect(codec, 0x19);
 		break;
 	}
 }
