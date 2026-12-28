@@ -4851,6 +4851,11 @@ SYSCALL_DEFINE3(fsmount, int, fs_fd, unsigned int, flags,
 	if (!fc->root)
 		return ret;
 
+	if ((flags & FSMOUNT_NAMESPACE) &&
+	    (fc->root->d_sb->s_type->fs_flags & FS_USERNS_MOUNT_RESTRICTED) &&
+	    !may_mount())
+		return -EPERM;
+
 	ret = -EPERM;
 	if (mount_too_revealing(fc->root->d_sb, &mnt_flags)) {
 		errorfcp(fc, "VFS", "Mount too revealing");
