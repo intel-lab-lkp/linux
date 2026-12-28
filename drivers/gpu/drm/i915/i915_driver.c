@@ -1023,11 +1023,11 @@ void i915_driver_shutdown(struct drm_i915_private *i915)
 
 	intel_display_driver_shutdown(display);
 
+	i915_gem_suspend(i915);
+
 	intel_irq_suspend(i915);
 
 	intel_dmc_suspend(display);
-
-	i915_gem_suspend(i915);
 
 	/*
 	 * TODO:
