@@ -418,7 +418,6 @@ static void gadget_config_attr_release(struct config_item *item)
 	struct config_usb_cfg *cfg = to_config_usb_cfg(item);
 
 	WARN_ON(!list_empty(&cfg->c.functions));
-	list_del(&cfg->c.list);
 	kfree(cfg->c.label);
 	kfree(cfg);
 }
@@ -748,7 +747,14 @@ static struct config_group *config_desc_make(
 			&gadget_config_name_strings_type);
 	configfs_add_default_group(&cfg->strings_group, &cfg->group);
 
+	mutex_lock(&gi->lock);
+	if (gi->composite.gadget_driver.udc_name) {
+		ret = -EBUSY;
+		mutex_unlock(&gi->lock);
+		goto err;
+	}
 	ret = usb_add_config_only(&gi->cdev, &cfg->c);
+	mutex_unlock(&gi->lock);
 	if (ret)
 		goto err;
 
@@ -763,6 +769,15 @@ static void config_desc_drop(
 		struct config_group *group,
 		struct config_item *item)
 {
+	struct config_usb_cfg *cfg = to_config_usb_cfg(item);
+	struct gadget_info *gi = container_of(group, struct gadget_info,
+					      configs_group);
+
+	mutex_lock(&gi->lock);
+	if (gi->composite.gadget_driver.udc_name)
+		unregister_gadget(gi);
+	list_del(&cfg->c.list);
+	mutex_unlock(&gi->lock);
 	config_item_put(item);
 }
 
