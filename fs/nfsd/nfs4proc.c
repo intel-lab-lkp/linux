@@ -1623,9 +1623,7 @@ nfsd4_verify_copy(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		return nfserr_nofilehandle;
 
 	/* A cached open stateid does not authorize the saved source export. */
-	status = check_nfsd_access(cstate->save_fh.fh_export, rqstp,
-				   cstate->save_fh.fh_spo_allowed ?
-				   NFSD_MAY_BYPASS_FLAVOR : 0);
+	status = check_nfsd_access(cstate->save_fh.fh_export, rqstp, 0);
 	if (status)
 		return status == nfserr_wrongsec ? nfserr_acces : status;
 	crossed = cstate->save_fh.fh_export != cstate->current_fh.fh_export;
@@ -3688,10 +3686,6 @@ nfsd4_proc_compound(struct svc_rqst *rqstp)
 		 */
 		if (op_handles_wrongsec(op))
 			current_fh->fh_spo_allowed = false;
-
-		/* A new subseries ends the saved filehandle's exemption. */
-		if (op->opdesc->op_flags & OP_IS_PUTFH_LIKE)
-			cstate->save_fh.fh_spo_allowed = false;
 
 		if (op->opdesc->op_get_currentstateid)
 			op->opdesc->op_get_currentstateid(cstate, &op->u);
