@@ -524,24 +524,85 @@ scx_exit_task_args_priv(const struct scx_exit_task_args *args)
 
 struct sched_ext_entity___bpf_priv {
 	u64 bpf_priv;
+	u32 bpf_priv_seq;
+	u32 bpf_priv_sched_id;
 } __attribute__((preserve_access_index));
 
-/* p->scx.bpf_priv, or 0 on kernels without it */
+u64 scx_bpf_sched_id___new(void) __ksym __weak;
+
+/*
+ * Orders the loads before it against those after it. x86 and s390 don't
+ * reorder loads. Elsewhere a fetching atomic, which BPF JITs emit fully
+ * ordered, does.
+ * load_acquire can't be used, as the verifier rejects it on a task pointer
+ * that is trusted on one path and RCU on another.
+ */
+static __always_inline void __scx_smp_rmb(void)
+{
+#if defined(__TARGET_ARCH_x86) || defined(__TARGET_ARCH_s390)
+	barrier();
+#else
+	volatile u64 v = 0;
+	u64 r;
+
+	/* Use the result, or clang may emit the unordered non-fetching add */
+	r = __sync_fetch_and_add(&v, 0);
+	asm volatile("" :: "r"(r));
+#endif
+}
+
+/*
+ * p->scx.bpf_priv if it belongs to the calling scheduler, 0 otherwise or on
+ * kernels without it. The kernel updates the value, the low 32 bits of its
+ * owner's id and a sequence count together. Read them all with the count even
+ * and unchanged.
+ *
+ * The caller's id is cached in a static shared by all programs in the BPF
+ * object, so the object must not attach more than one scheduler at a time.
+ * Like scx_bpf_sched_id(), only programs that can call scx kfuncs may use it.
+ */
 static __always_inline u64 scx_bpf_task_priv(const struct task_struct *p)
 {
 	struct sched_ext_entity___bpf_priv *scx = (void *)&p->scx;
+	static u64 own_id;
+	u32 seq, id;
+	u64 priv;
 
-	if (bpf_core_field_exists(scx->bpf_priv))
-		return READ_ONCE(scx->bpf_priv);
-	return 0;
+	if (!bpf_core_field_exists(scx->bpf_priv_seq) ||
+	    !bpf_ksym_exists(scx_bpf_sched_id___new))
+		return 0;
+
+	seq = READ_ONCE(scx->bpf_priv_seq);
+	if (seq & 1)
+		return 0;
+	__scx_smp_rmb();
+	id = READ_ONCE(scx->bpf_priv_sched_id);
+	if (unlikely(id != (u32)own_id)) {
+		u64 cur;
+
+		if (!id)
+			return 0;
+		/*
+		 * Unset on first use, stale if this object is detached and
+		 * attached again
+		 */
+		cur = scx_bpf_sched_id___new();
+		if (cur != own_id)
+			own_id = cur;
+		if (id != (u32)cur)
+			return 0;
+	}
+	priv = READ_ONCE(scx->bpf_priv);
+	__scx_smp_rmb();
+	if (READ_ONCE(scx->bpf_priv_seq) != seq)
+		return 0;
+	return priv;
 }
 
 /*
  * v7.5: Add scx_bpf_sched_id(). Ids start at 1, increase monotonically and are
  * never reused. 0 means no scheduler, including on kernels without the kfunc.
  */
-u64 scx_bpf_sched_id___new(void) __ksym __weak;
-
 static inline u64 scx_bpf_sched_id(void)
 {
 	if (bpf_ksym_exists(scx_bpf_sched_id___new))

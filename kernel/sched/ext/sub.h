@@ -13,6 +13,27 @@
 #include "internal.h"
 
 /*
+ * Follows the seqcount write protocol. Writers hold @p's rq lock, or @p isn't
+ * visible yet. See sched_ext_entity's @bpf_priv for the read side.
+ */
+static inline void scx_set_task_bpf_priv(struct task_struct *p, u64 priv,
+					 u64 sched_id)
+{
+#ifdef CONFIG_64BIT
+	u32 seq = p->scx.bpf_priv_seq;
+
+	WRITE_ONCE(p->scx.bpf_priv_seq, seq + 1);
+	/* Also orders what ops.init_task() stored to what @priv points to */
+	smp_wmb();
+	WRITE_ONCE(p->scx.bpf_priv, priv);
+	WRITE_ONCE(p->scx.bpf_priv_sched_id, (u32)sched_id);
+	/* Readers that see the even count see the new value and id */
+	smp_wmb();
+	WRITE_ONCE(p->scx.bpf_priv_seq, seq + 2);
+#endif
+}
+
+/*
  * Also without sub-scheds, as BPF's scx_task_sched_id() reads it. @p's value
  * for its old sched never reaches @sch, which gets what its ops.init_task()
  * set.
@@ -21,11 +42,10 @@ static inline void scx_set_task_sched(struct task_struct *p, struct scx_sched *s
 {
 #ifdef CONFIG_64BIT	/* only set from ops.init_task(), see there */
 	if (sch) {
-		/* Lockless readers may dereference the value */
-		smp_store_release(&p->scx.bpf_priv, p->scx.bpf_priv_oob);
+		scx_set_task_bpf_priv(p, p->scx.bpf_priv_oob, sch->id);
 		p->scx.bpf_priv_oob = 0;
 	} else {
-		WRITE_ONCE(p->scx.bpf_priv, 0);
+		scx_set_task_bpf_priv(p, 0, 0);
 	}
 #endif
 	rcu_assign_pointer(p->scx.sched, sch);
