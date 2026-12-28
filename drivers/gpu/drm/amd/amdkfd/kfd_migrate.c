@@ -253,7 +253,11 @@ svm_migrate_get_sys_page(struct vm_area_struct *vma, unsigned long addr)
 {
 	struct page *page;
 
-	page = alloc_page_vma(GFP_HIGHUSER, vma, addr);
+	/*
+	 * Zero the destination page so that a failed SDMA copy cannot
+	 * expose its previous contents.
+	 */
+	page = alloc_page_vma(GFP_HIGHUSER | __GFP_ZERO, vma, addr);
 	if (page)
 		lock_page(page);
 
