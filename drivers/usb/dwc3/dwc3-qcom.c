@@ -9,10 +9,13 @@
 #include <linux/clk.h>
 #include <linux/irq.h>
 #include <linux/of_clk.h>
+#include <linux/cleanup.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/kernel.h>
 #include <linux/interconnect.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/phy/phy.h>
 #include <linux/usb/of.h>
 #include <linux/reset.h>
@@ -72,6 +75,7 @@ struct dwc3_qcom_port {
 
 struct dwc3_qcom_priv_data {
 	bool power_lost_in_suspend;
+	bool fw_managed;
 };
 
 struct dwc3_qcom {
@@ -97,6 +101,30 @@ struct dwc3_qcom {
 	bool			power_lost_in_suspend;
 	/* Power was lost in system suspend and the reset is still pending */
 	bool			state_lost;
+
+	bool			fw_managed;
+	struct dev_pm_domain_list *pd_list;
+	/* Serializes suspend/resume and the power vote below */
+	struct mutex		pm_lock;
+	bool			power_voted;
+	bool			bus_voted;
+};
+
+/* Firmware-managed power domains, indexed in pd_list->pd_devs[] */
+enum dwc3_qcom_pd {
+	DWC3_QCOM_PD_POWER,
+	DWC3_QCOM_PD_BUS,
+	DWC3_QCOM_NUM_PD,
+};
+
+static const char * const dwc3_qcom_pd_names[] = {
+	[DWC3_QCOM_PD_POWER]	= "power",
+	[DWC3_QCOM_PD_BUS]	= "bus",
+};
+
+static const struct dwc3_qcom_priv_data sa8255p_dwc3_qcom_priv_data = {
+	.power_lost_in_suspend	= true,
+	.fw_managed		= true,
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -190,6 +218,182 @@ static int dwc3_qcom_interconnect_disable(struct dwc3_qcom *qcom)
 	return ret;
 }
 
+/*
+ * Firmware-managed resources
+ *
+ * Firmware owns the clocks, interconnects and GDSC and exposes them as two
+ * power domains:
+ * - DWC3_QCOM_PD_POWER ("power"): the GDSC supplying the controller
+ * - DWC3_QCOM_PD_BUS ("bus"): clocks and interconnects, which also need
+ *   "power" to be on for register accesses to succeed
+ *
+ * The domains are voted directly from the PM callbacks. Runtime suspend keeps
+ * the "power" vote, so the driver records which votes it holds (power_voted,
+ * bus_voted). This keeps the votes balanced if a system resume fails after
+ * they were dropped. pm_lock serializes the callbacks that change them.
+ */
+
+/**
+ * dwc3_qcom_domain_attach() - Attach power domains
+ * @qcom: Pointer to the dwc3_qcom structure
+ *
+ * Attaches power domains for firmware managed resource handling. The
+ * domains are detached automatically when the driver is unbound.
+ * Returns 0 on success, negative error code on failure.
+ */
+static int dwc3_qcom_domain_attach(struct dwc3_qcom *qcom)
+{
+	struct dev_pm_domain_attach_data pd_data = {
+		/* Runtime and system suspend need different supplier states */
+		.pd_flags	= PD_FLAG_NO_DEV_LINK,
+		.pd_names	= dwc3_qcom_pd_names,
+		.num_pd_names	= DWC3_QCOM_NUM_PD,
+	};
+	struct device *dev = qcom->dev;
+	int ret;
+
+	ret = devm_pm_domain_attach_list(dev, &pd_data, &qcom->pd_list);
+	if (ret != pd_data.num_pd_names)
+		return dev_err_probe(dev, ret < 0 ? ret : -ENODEV,
+				     "domain attach failed (%d)\n", ret);
+
+	return 0;
+}
+
+/**
+ * dwc3_qcom_power_domain_put() - Vote the power domain off if it is held
+ * @qcom: Pointer to the dwc3_qcom structure
+ *
+ * pm_runtime_put_sync() drops the usage count even on error, so only warn.
+ * Failing the caller would make it think the vote is still held and
+ * unbalance the next get/put pair.
+ */
+static void dwc3_qcom_power_domain_put(struct dwc3_qcom *qcom)
+{
+	int ret;
+
+	if (!qcom->power_voted)
+		return;
+
+	qcom->power_voted = false;
+
+	ret = pm_runtime_put_sync(qcom->pd_list->pd_devs[DWC3_QCOM_PD_POWER]);
+	if (ret < 0)
+		dev_warn(qcom->dev, "failed to disable power domain: %d\n", ret);
+}
+
+/**
+ * dwc3_qcom_domains_get() - Vote the firmware-managed domains on
+ * @qcom: Pointer to the dwc3_qcom structure
+ *
+ * Votes the power domain, then the bus domain, skipping any that is already
+ * held.
+ * Pair with dwc3_qcom_domains_put(). Runtime PM usage counting keeps a domain
+ * on for as long as it is needed, regardless of the state firmware left it in.
+ * Returns 0 on success, negative error code on failure.
+ */
+static int dwc3_qcom_domains_get(struct dwc3_qcom *qcom)
+{
+	struct device *power_dev = qcom->pd_list->pd_devs[DWC3_QCOM_PD_POWER];
+	struct device *bus_dev = qcom->pd_list->pd_devs[DWC3_QCOM_PD_BUS];
+	bool power_taken = false;
+	int ret;
+
+	if (!qcom->power_voted) {
+		ret = pm_runtime_resume_and_get(power_dev);
+		if (ret) {
+			dev_err(qcom->dev, "failed to enable power domain: %d\n", ret);
+			return ret;
+		}
+		qcom->power_voted = true;
+		power_taken = true;
+	}
+
+	if (qcom->bus_voted)
+		return 0;
+
+	ret = pm_runtime_resume_and_get(bus_dev);
+	if (ret) {
+		dev_err(qcom->dev, "failed to enable bus domain: %d\n", ret);
+		if (power_taken)
+			dwc3_qcom_power_domain_put(qcom);
+		return ret;
+	}
+	qcom->bus_voted = true;
+
+	return 0;
+}
+
+/**
+ * dwc3_qcom_domains_put() - Vote the firmware-managed domains off
+ * @qcom: Pointer to the dwc3_qcom structure
+ * @bus_only: If true, leave the power domain untouched and only vote bus
+ *
+ * Outside system sleep, bus is released before power, as bus accesses need
+ * power to be on. During system sleep the PM core holds a reference on the
+ * domain devices, so the order is set by genpd's attach order instead.
+ */
+static void dwc3_qcom_domains_put(struct dwc3_qcom *qcom, bool bus_only)
+{
+	int ret;
+
+	if (qcom->bus_voted) {
+		qcom->bus_voted = false;
+
+		ret = pm_runtime_put_sync(qcom->pd_list->pd_devs[DWC3_QCOM_PD_BUS]);
+		if (ret < 0)
+			dev_warn(qcom->dev, "failed to disable bus domain: %d\n", ret);
+	}
+
+	if (!bus_only)
+		dwc3_qcom_power_domain_put(qcom);
+}
+
+/**
+ * dwc3_qcom_resources_enable() - Enable clocks and interconnect, or vote domains on
+ * @qcom: Pointer to the dwc3_qcom structure
+ *
+ * Returns 0 on success, negative error code on failure.
+ */
+static int dwc3_qcom_resources_enable(struct dwc3_qcom *qcom)
+{
+	int ret;
+
+	if (qcom->fw_managed)
+		return dwc3_qcom_domains_get(qcom);
+
+	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks);
+	if (ret < 0)
+		return ret;
+
+	ret = dwc3_qcom_interconnect_enable(qcom);
+	if (ret)
+		dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);
+
+	return 0;
+}
+
+/**
+ * dwc3_qcom_resources_disable() - Undo dwc3_qcom_resources_enable()
+ * @qcom: Pointer to the dwc3_qcom structure
+ * @bus_only: Firmware-managed only: leave the power domain untouched
+ */
+static void dwc3_qcom_resources_disable(struct dwc3_qcom *qcom, bool bus_only)
+{
+	int ret;
+
+	if (qcom->fw_managed) {
+		dwc3_qcom_domains_put(qcom, bus_only);
+		return;
+	}
+
+	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
+
+	ret = dwc3_qcom_interconnect_disable(qcom);
+	if (ret)
+		dev_warn(qcom->dev, "failed to disable interconnect: %d\n", ret);
+}
+
 /**
  * dwc3_qcom_interconnect_init() - Get interconnect path handles
  * and set bandwidth.
@@ -202,10 +406,16 @@ static int dwc3_qcom_interconnect_init(struct dwc3_qcom *qcom)
 	struct device *dev = qcom->dev;
 	int ret;
 
+	/* Interconnects are managed by firmware */
+	if (qcom->fw_managed)
+		return 0;
+
 	qcom->icc_path_ddr = of_icc_get(dev, "usb-ddr");
 	if (IS_ERR(qcom->icc_path_ddr)) {
-		return dev_err_probe(dev, PTR_ERR(qcom->icc_path_ddr),
-				     "failed to get usb-ddr path\n");
+		ret = dev_err_probe(dev, PTR_ERR(qcom->icc_path_ddr),
+				    "failed to get usb-ddr path\n");
+		qcom->icc_path_ddr = NULL;
+		return ret;
 	}
 
 	qcom->icc_path_apps = of_icc_get(dev, "apps-usb");
@@ -240,6 +450,9 @@ put_path_apps:
 	icc_put(qcom->icc_path_apps);
 put_path_ddr:
 	icc_put(qcom->icc_path_ddr);
+	/* Leave no stale handles for the error unwind to disable */
+	qcom->icc_path_ddr = NULL;
+	qcom->icc_path_apps = NULL;
 	return ret;
 }
 
@@ -411,7 +624,9 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, pm_message_t msg)
 	/* System suspend powers the controller down, runtime suspend does not */
 	bool power_lost = qcom->power_lost_in_suspend && !PMSG_IS_AUTO(msg);
 	u32 val;
-	int i, ret;
+	int i;
+
+	guard(mutex)(&qcom->pm_lock);
 
 	if (power_lost)
 		qcom->state_lost = true;
@@ -424,6 +639,15 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, pm_message_t msg)
 		 */
 		if (dwc3_qcom_is_host(qcom) && !wakeup)
 			dwc3_qcom_disable_interrupts(qcom);
+
+		/*
+		 * Only the bus domain is dropped while runtime suspended. Drop
+		 * the power domain too if it is still held, so that system
+		 * resume, which votes both domains back on, stays balanced.
+		 */
+		if (qcom->fw_managed && !PMSG_IS_AUTO(msg))
+			dwc3_qcom_power_domain_put(qcom);
+
 		return 0;
 	}
 
@@ -442,11 +666,8 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, pm_message_t msg)
 					i + 1);
 		}
 	}
-	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
 
-	ret = dwc3_qcom_interconnect_disable(qcom);
-	if (ret)
-		dev_warn(qcom->dev, "failed to disable interconnect: %d\n", ret);
+	dwc3_qcom_resources_disable(qcom, PMSG_IS_AUTO(msg));
 
 	/*
 	 * The role is stable during suspend as role switching is done from a
@@ -464,11 +685,32 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, pm_message_t msg)
 	return 0;
 }
 
+static int dwc3_qcom_reset(struct dwc3_qcom *qcom)
+{
+	int ret;
+
+	ret = reset_control_assert(qcom->resets);
+	if (ret) {
+		dev_err(qcom->dev, "failed to assert resets, err=%d\n", ret);
+		return ret;
+	}
+
+	usleep_range(10, 1000);
+
+	ret = reset_control_deassert(qcom->resets);
+	if (ret)
+		dev_err(qcom->dev, "failed to deassert resets, err=%d\n", ret);
+
+	return ret;
+}
+
 static int dwc3_qcom_resume(struct dwc3_qcom *qcom, pm_message_t msg)
 {
 	bool wakeup = dwc3_qcom_wakeup_enabled(qcom, msg);
 	int ret;
 	int i;
+
+	guard(mutex)(&qcom->pm_lock);
 
 	if (!qcom->is_suspended)
 		return 0;
@@ -482,34 +724,36 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, pm_message_t msg)
 		dwc3_qcom_disable_interrupts(qcom);
 
 	/*
+	 * With firmware-managed resources the controller can only be reset
+	 * while its power domain is voted on.
+	 */
+	if (qcom->fw_managed) {
+		ret = dwc3_qcom_resources_enable(qcom);
+		if (ret)
+			return ret;
+	}
+
+	/*
 	 * Only system suspend loses power; runtime suspend keeps it, so there
 	 * is no state to recover on runtime resume. Go by the recorded loss
 	 * rather than the message, so a failed system resume is recovered by
 	 * the next resume, whichever kind it is.
 	 */
 	if (qcom->state_lost) {
-		ret = reset_control_assert(qcom->resets);
+		ret = dwc3_qcom_reset(qcom);
 		if (ret) {
-			dev_err(qcom->dev, "failed to assert resets, err=%d\n", ret);
-			return ret;
-		}
-
-		usleep_range(10, 1000);
-
-		ret = reset_control_deassert(qcom->resets);
-		if (ret) {
-			dev_err(qcom->dev, "failed to deassert resets, err=%d\n", ret);
+			if (qcom->fw_managed)
+				dwc3_qcom_resources_disable(qcom, false);
 			return ret;
 		}
 	}
 
-	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks);
-	if (ret < 0)
-		return ret;
-
-	ret = dwc3_qcom_interconnect_enable(qcom);
-	if (ret)
-		dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);
+	/* Firmware-managed domains were voted before the reset above */
+	if (!qcom->fw_managed) {
+		ret = dwc3_qcom_resources_enable(qcom);
+		if (ret)
+			return ret;
+	}
 
 	/* Clear existing events from PHY related to L2 in/out */
 	for (i = 0; i < qcom->num_ports; i++) {
@@ -537,7 +781,7 @@ static irqreturn_t qcom_dwc3_resume_irq(int irq, void *data)
 	struct dwc3 *dwc = &qcom->dwc;
 
 	/* If pm_suspended then let pm_resume take care of resuming h/w */
-	if (qcom->pm_suspended)
+	if (READ_ONCE(qcom->pm_suspended))
 		return IRQ_HANDLED;
 
 	/*
@@ -799,8 +1043,14 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	qcom->dev = &pdev->dev;
 
 	priv_data = of_device_get_match_data(dev);
-	if (priv_data)
+	if (priv_data) {
 		qcom->power_lost_in_suspend = priv_data->power_lost_in_suspend;
+		qcom->fw_managed = priv_data->fw_managed;
+	}
+
+	ret = devm_mutex_init(dev, &qcom->pm_lock);
+	if (ret)
+		return ret;
 
 	qcom->resets = devm_reset_control_array_get_optional_exclusive(dev);
 	if (IS_ERR(qcom->resets)) {
@@ -808,28 +1058,37 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 				     "failed to get resets\n");
 	}
 
-	ret = devm_clk_bulk_get_all(&pdev->dev, &qcom->clks);
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "failed to get clocks\n");
-	qcom->num_clocks = ret;
-
-	ret = reset_control_assert(qcom->resets);
-	if (ret) {
-		dev_err(&pdev->dev, "failed to assert resets, err=%d\n", ret);
-		return ret;
+	if (!qcom->fw_managed) {
+		ret = devm_clk_bulk_get_all(&pdev->dev, &qcom->clks);
+		if (ret < 0)
+			return dev_err_probe(dev, ret, "failed to get clocks\n");
+		qcom->num_clocks = ret;
+	} else {
+		ret = dwc3_qcom_domain_attach(qcom);
+		if (ret)
+			return ret;
 	}
 
-	usleep_range(10, 1000);
-
-	ret = reset_control_deassert(qcom->resets);
-	if (ret) {
-		dev_err(&pdev->dev, "failed to deassert resets, err=%d\n", ret);
-		return ret;
+	/*
+	 * With firmware-managed resources the controller can only be reset
+	 * while its power domain is voted on. This takes the votes whatever
+	 * state firmware or the bootloader left.
+	 */
+	if (qcom->fw_managed) {
+		ret = dwc3_qcom_resources_enable(qcom);
+		if (ret)
+			return ret;
 	}
 
-	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks);
-	if (ret < 0)
-		return ret;
+	ret = dwc3_qcom_reset(qcom);
+	if (ret)
+		goto reset_fail;
+
+	if (!qcom->fw_managed) {
+		ret = dwc3_qcom_resources_enable(qcom);
+		if (ret)
+			return ret;
+	}
 
 	r = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!r) {
@@ -914,7 +1173,14 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 remove_core:
 	dwc3_core_remove(&qcom->dwc);
 clk_disable:
-	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
+	dwc3_qcom_resources_disable(qcom, false);
+
+	return ret;
+
+reset_fail:
+	/* Only the firmware-managed votes were taken before the reset */
+	if (qcom->fw_managed)
+		dwc3_qcom_resources_disable(qcom, false);
 
 	return ret;
 }
@@ -923,15 +1189,43 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 {
 	struct dwc3 *dwc = platform_get_drvdata(pdev);
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+	bool held;
+	int ret;
 
-	if (pm_runtime_resume_and_get(qcom->dev) < 0)
-		return;
+	held = pm_runtime_resume_and_get(qcom->dev) >= 0;
+	if (!held) {
+		if (!qcom->fw_managed)
+			return;
+
+		/*
+		 * Bring the domains back up by hand and tear down anyway,
+		 * rather than leave the children registered with the
+		 * controller powered off.
+		 */
+		scoped_guard(mutex, &qcom->pm_lock) {
+			ret = dwc3_qcom_domains_get(qcom);
+			if (!ret && qcom->state_lost) {
+				/* Finish the reset a failed system resume left undone */
+				ret = dwc3_qcom_reset(qcom);
+				if (!ret) {
+					qcom->state_lost = false;
+					qcom->is_suspended = false;
+				}
+			}
+			if (ret) {
+				dwc3_qcom_resources_disable(qcom, false);
+				return;
+			}
+		}
+	}
 
 	dwc3_core_remove(&qcom->dwc);
-	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
+	scoped_guard(mutex, &qcom->pm_lock)
+		dwc3_qcom_resources_disable(qcom, false);
 	dwc3_qcom_interconnect_exit(qcom);
 
-	pm_runtime_put_noidle(qcom->dev);
+	if (held)
+		pm_runtime_put_noidle(qcom->dev);
 }
 
 static int dwc3_qcom_pm_suspend(struct device *dev)
@@ -944,13 +1238,13 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 	if (ret)
 		return ret;
 
-	ret = dwc3_qcom_suspend(qcom, PMSG_SUSPEND);
-	if (ret)
-		return ret;
+	/*
+	 * Tell the wakeup IRQ handler to leave the runtime resume to system
+	 * resume before the domains are voted off.
+	 */
+	WRITE_ONCE(qcom->pm_suspended, true);
 
-	qcom->pm_suspended = true;
-
-	return 0;
+	return dwc3_qcom_suspend(qcom, PMSG_SUSPEND);
 }
 
 static int dwc3_qcom_pm_resume(struct device *dev)
@@ -963,13 +1257,9 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 	if (ret)
 		return ret;
 
-	qcom->pm_suspended = false;
+	WRITE_ONCE(qcom->pm_suspended, false);
 
-	ret = dwc3_pm_resume(&qcom->dwc);
-	if (ret)
-		return ret;
-
-	return 0;
+	return dwc3_pm_resume(&qcom->dwc);
 }
 
 static void dwc3_qcom_complete(struct device *dev)
@@ -1044,6 +1334,10 @@ static const struct dev_pm_ops dwc3_qcom_dev_pm_ops = {
 };
 
 static const struct of_device_id dwc3_qcom_of_match[] = {
+	{
+		.compatible	= "qcom,sa8255p-dwc3",
+		.data		= &sa8255p_dwc3_qcom_priv_data,
+	},
 	{ .compatible = "qcom,snps-dwc3" },
 	{ }
 };
