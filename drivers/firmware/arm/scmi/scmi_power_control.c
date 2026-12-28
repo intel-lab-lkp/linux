@@ -140,7 +140,7 @@ static int scmi_reboot_notifier(struct notifier_block *nb,
 
 	if (sc->state == SCMI_SYSPOWER_REBOOTING) {
 		dev_dbg(sc->dev, "Reboot in progress...cancel delayed work.\n");
-		cancel_delayed_work_sync(&sc->forceful_work);
+		cancel_delayed_work(&sc->forceful_work);
 	}
 	mutex_unlock(&sc->state_mtx);
 
@@ -182,19 +182,23 @@ static void scmi_forceful_work_func(struct work_struct *work)
 	struct scmi_syspower_conf *sc;
 	struct delayed_work *dwork;
 
-	if (system_state > SYSTEM_RUNNING)
-		return;
-
 	dwork = to_delayed_work(work);
 	sc = dwork_to_sconf(dwork);
 
-	dev_dbg(sc->dev, "Graceful request timed out...forcing !\n");
-	mutex_lock(&sc->state_mtx);
-	/* avoid deadlock by unregistering reboot notifier first */
+	/* Let any in-flight reboot notification update the state first. */
 	unregister_reboot_notifier(&sc->reboot_nb);
-	if (sc->state == SCMI_SYSPOWER_IN_PROGRESS)
-		scmi_request_forceful_transition(sc);
+
+	mutex_lock(&sc->state_mtx);
+	if (system_state > SYSTEM_RUNNING ||
+	    sc->state != SCMI_SYSPOWER_IN_PROGRESS) {
+		mutex_unlock(&sc->state_mtx);
+		return;
+	}
+	sc->state = SCMI_SYSPOWER_REBOOTING;
 	mutex_unlock(&sc->state_mtx);
+
+	dev_dbg(sc->dev, "Graceful request timed out...forcing !\n");
+	scmi_request_forceful_transition(sc);
 }
 
 /**
@@ -224,8 +228,6 @@ static void scmi_request_graceful_transition(struct scmi_syspower_conf *sc,
 		if (!ret) {
 			/* Wait only up to 75% of the advertised timeout */
 			adj_timeout_ms = mult_frac(timeout_ms, 3, 4);
-			INIT_DELAYED_WORK(&sc->forceful_work,
-					  scmi_forceful_work_func);
 			schedule_delayed_work(&sc->forceful_work,
 					      msecs_to_jiffies(adj_timeout_ms));
 		} else {
@@ -352,6 +354,7 @@ static int scmi_syspower_probe(struct scmi_device *sdev)
 	sc->dev = &sdev->dev;
 	dev_set_drvdata(&sdev->dev, sc);
 
+	INIT_DELAYED_WORK(&sc->forceful_work, scmi_forceful_work_func);
 	INIT_WORK(&sc->suspend_work, scmi_suspend_work_func);
 
 	return handle->notify_ops->devm_event_notifier_register(sdev,
