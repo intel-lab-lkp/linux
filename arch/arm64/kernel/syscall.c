@@ -4,7 +4,6 @@
 #include <linux/context_tracking.h>
 #include <linux/entry-common.h>
 #include <linux/errno.h>
-#include <linux/nospec.h>
 #include <linux/ptrace.h>
 #include <linux/randomize_kstack.h>
 #include <linux/syscalls.h>
@@ -81,7 +80,6 @@ static void invoke_syscall(struct pt_regs *regs, unsigned int scno,
 	add_random_kstack_offset();
 
 	if (likely(scno < sc_nr)) {
-		scno = array_index_nospec(scno, sc_nr);
 		ret = syscall_call(regs, scno);
 	} else {
 		ret = do_ni_syscall(regs, scno);
