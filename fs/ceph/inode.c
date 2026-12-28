@@ -694,6 +694,8 @@ struct inode *ceph_alloc_inode(struct super_block *sb)
 
 	ci->i_truncate_seq = 0;
 	ci->i_truncate_size = 0;
+	ci->i_truncate_done_seq = 0;
+	ci->i_truncate_done_size = 0;
 	ci->i_truncate_pending = false;
 	ci->i_truncate_shrank = false;
 #ifdef CONFIG_FS_ENCRYPTION
@@ -953,6 +955,11 @@ int ceph_fill_file_size(struct inode *inode, int issued,
 			ci->i_truncate_pagecache_size = truncate_size;
 		}
 #endif
+	}
+
+	if (!ci->i_truncate_pending) {
+		WRITE_ONCE(ci->i_truncate_done_seq, ci->i_truncate_seq);
+		ci->i_truncate_done_size = ci->i_truncate_size;
 	}
 	return queue_trunc;
 }
@@ -2421,7 +2428,8 @@ void __ceph_do_pending_vmtruncate(struct inode *inode)
 {
 	struct ceph_client *cl = ceph_inode_to_client(inode);
 	struct ceph_inode_info *ci = ceph_inode(inode);
-	u64 to;
+	u64 to, size;
+	u32 seq;
 	bool shrank;
 	int wrbuffer_refs, finish = 0;
 
@@ -2452,6 +2460,8 @@ retry:
 	/* there should be no reader or writer */
 	WARN_ON_ONCE(ci->i_rd_ref || ci->i_wr_ref);
 
+	seq = ci->i_truncate_seq;
+	size = ci->i_truncate_size;
 	shrank = ci->i_truncate_shrank;
 	to = ceph_get_truncate_pagecache_size(ci);
 	wrbuffer_refs = ci->i_wrbuffer_ref;
@@ -2463,7 +2473,11 @@ retry:
 	truncate_pagecache(inode, to);
 
 	spin_lock(&ci->i_ceph_lock);
-	if (to == ceph_get_truncate_pagecache_size(ci)) {
+	if (to == ceph_get_truncate_pagecache_size(ci) &&
+	    seq == ci->i_truncate_seq &&
+	    size == ci->i_truncate_size) {
+		WRITE_ONCE(ci->i_truncate_done_seq, seq);
+		ci->i_truncate_done_size = size;
 		ci->i_truncate_shrank = false;
 		ci->i_truncate_pending = false;
 		finish = 1;

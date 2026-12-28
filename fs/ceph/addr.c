@@ -951,6 +951,7 @@ struct ceph_writeback_ctl
 	bool size_stable;
 
 	bool head_snapc;
+	bool stale;
 	struct ceph_snap_context *snapc;
 	struct ceph_snap_context *last_snapc;
 
@@ -1033,8 +1034,8 @@ get_oldest_context(struct inode *inode, struct ceph_writeback_ctl *ctl,
 		      ci->i_wrbuffer_ref_head);
 		if (ctl) {
 			ctl->i_size = i_size_read(inode);
-			ctl->truncate_size = ci->i_truncate_size;
-			ctl->truncate_seq = ci->i_truncate_seq;
+			ctl->truncate_size = ci->i_truncate_done_size;
+			ctl->truncate_seq = ci->i_truncate_done_seq;
 			ctl->size_stable = false;
 			ctl->head_snapc = true;
 		}
@@ -1455,6 +1456,7 @@ void ceph_init_writeback_ctl(struct address_space *mapping,
 	ceph_wbc->locked_pages = 0;
 
 	ceph_wbc->done = false;
+	ceph_wbc->stale = false;
 	ceph_wbc->should_loop = false;
 	ceph_wbc->range_whole = false;
 
@@ -1479,11 +1481,16 @@ void ceph_init_writeback_ctl(struct address_space *mapping,
 static inline
 int ceph_define_writeback_range(struct address_space *mapping,
 				struct writeback_control *wbc,
-				struct ceph_writeback_ctl *ceph_wbc)
+				struct ceph_writeback_ctl *ceph_wbc,
+				bool *retag)
 {
 	struct inode *inode = mapping->host;
 	struct ceph_fs_client *fsc = ceph_inode_to_fs_client(inode);
 	struct ceph_client *cl = fsc->client;
+	bool was_stale = ceph_wbc->stale;
+
+	ceph_wbc->stale = false;
+	*retag = true;
 
 	/* find oldest snap context with dirty data */
 	ceph_wbc->snapc = get_oldest_context(inode, ceph_wbc, NULL);
@@ -1516,13 +1523,32 @@ int ceph_define_writeback_range(struct address_space *mapping,
 			doutc(cl, " not cyclic, %lu to %lu\n",
 				ceph_wbc->index, ceph_wbc->end);
 		}
-	} else if (!ceph_wbc->head_snapc) {
+	} else if (ceph_wbc->head_snapc) {
+		if (wbc->range_cyclic && ceph_wbc->start_index > 0)
+			ceph_wbc->should_loop = true;
+		if (was_stale)
+			*retag = false;
+	} else {
 		/* Do not respect wbc->range_{start,end}. Dirty pages
 		 * in that range can be associated with newer snapc.
 		 * They are not writeable until we write all dirty pages
 		 * associated with 'snapc' get written */
-		if (ceph_wbc->index > 0)
+		if (was_stale) {
+			ceph_wbc->end = -1;
+			if (!wbc->range_cyclic) {
+				ceph_wbc->start_index = 0;
+				ceph_wbc->index = 0;
+			} else if (ceph_wbc->index > 0) {
+				ceph_wbc->start_index = ceph_wbc->index;
+				ceph_wbc->should_loop = true;
+			}
+		} else if (ceph_wbc->snapc != ceph_wbc->last_snapc) {
+			ceph_wbc->end = -1;
+			if (ceph_wbc->index > 0)
+				ceph_wbc->should_loop = true;
+		} else if (ceph_wbc->index > 0) {
 			ceph_wbc->should_loop = true;
+		}
 		doutc(cl, " non-head snapc, range whole\n");
 	}
 
@@ -1553,6 +1579,7 @@ int ceph_check_folio_before_write(struct address_space *mapping,
 				  struct folio *folio)
 {
 	struct inode *inode = mapping->host;
+	struct ceph_inode_info *ci = ceph_inode(inode);
 	struct ceph_fs_client *fsc = ceph_inode_to_fs_client(inode);
 	struct ceph_client *cl = fsc->client;
 	struct ceph_snap_context *pgsnapc;
@@ -1575,6 +1602,31 @@ int ceph_check_folio_before_write(struct address_space *mapping,
 			ceph_wbc->should_loop = true;
 
 		return -ENODATA;
+	}
+
+	/*
+	 * Re-pick the writeback context if a truncate completed or a snapshot
+	 * took over i_head_snapc since this pass started.  Pending truncates
+	 * keep i_truncate_done_seq at the prior epoch so pre-truncate dirty
+	 * folios are still written with the old truncate_seq.
+	 */
+	if (ceph_wbc->head_snapc &&
+	    unlikely(READ_ONCE(ci->i_truncate_done_seq) != ceph_wbc->truncate_seq ||
+		     /* Re-checked under i_ceph_lock below */
+		     data_race(READ_ONCE(ci->i_head_snapc)) != ceph_wbc->snapc)) {
+		bool stale;
+
+		spin_lock(&ci->i_ceph_lock);
+		stale = ceph_wbc->snapc != ci->i_head_snapc ||
+			ceph_wbc->truncate_seq != ci->i_truncate_done_seq;
+		spin_unlock(&ci->i_ceph_lock);
+		if (stale) {
+			if (!ceph_wbc->locked_pages) {
+				ceph_wbc->index = folio->index;
+				ceph_wbc->stale = true;
+			}
+			return -EAGAIN;
+		}
 	}
 
 	if (folio_pos(folio) >= ceph_wbc->i_size) {
@@ -1784,7 +1836,7 @@ void ceph_process_folio_batch(struct address_space *mapping,
 			folio_put(folio);
 			ceph_wbc->fbatch.folios[i] = NULL;
 			continue;
-		} else if (rc == -E2BIG) {
+		} else if (rc == -E2BIG || rc == -EAGAIN) {
 			folio_unlock(folio);
 			break;
 		}
@@ -2141,6 +2193,7 @@ static int ceph_writepages_start(struct address_space *mapping,
 	struct ceph_fs_client *fsc = ceph_inode_to_fs_client(inode);
 	struct ceph_client *cl = fsc->client;
 	struct ceph_writeback_ctl ceph_wbc;
+	bool retag;
 	int rc = 0;
 
 	if (wbc->sync_mode == WB_SYNC_NONE && fsc->write_congested)
@@ -2176,7 +2229,7 @@ static int ceph_writepages_start(struct address_space *mapping,
 	}
 
 retry:
-	rc = ceph_define_writeback_range(mapping, wbc, &ceph_wbc);
+	rc = ceph_define_writeback_range(mapping, wbc, &ceph_wbc, &retag);
 	if (rc == -ENODATA) {
 		/* hmm, why does writepages get called when there
 		   is no dirty data? */
@@ -2184,7 +2237,7 @@ retry:
 		goto dec_osd_stopping_blocker;
 	}
 
-	if (wbc->sync_mode == WB_SYNC_ALL || wbc->tagged_writepages)
+	if (retag && (wbc->sync_mode == WB_SYNC_ALL || wbc->tagged_writepages))
 		tag_pages_for_writeback(mapping, ceph_wbc.index, ceph_wbc.end);
 
 	while (!has_writeback_done(&ceph_wbc)) {
@@ -2210,6 +2263,12 @@ get_more_pages:
 process_folio_batch:
 		ceph_process_folio_batch(mapping, wbc, &ceph_wbc);
 		ceph_shift_unused_folios_left(&ceph_wbc.fbatch);
+
+		if (ceph_wbc.stale) {
+			/* pick the context again, as a new pass would */
+			folio_batch_release(&ceph_wbc.fbatch);
+			goto retry;
+		}
 
 		/* did we get anything? */
 		if (!ceph_wbc.locked_pages)
