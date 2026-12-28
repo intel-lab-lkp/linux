@@ -1768,10 +1768,6 @@ static int nbd_open(struct gendisk *disk, blk_mode_t mode)
 
 	mutex_lock(&nbd_index_mutex);
 	nbd = disk->private_data;
-	if (!nbd) {
-		ret = -ENXIO;
-		goto out;
-	}
 	if (!refcount_inc_not_zero(&nbd->refs)) {
 		ret = -ENXIO;
 		goto out;
