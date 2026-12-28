@@ -444,7 +444,7 @@ static int __add_disk(struct device *parent, struct gendisk *disk,
 	if (WARN_ON_ONCE(bdev_nr_sectors(disk->part0) > BLK_DEV_MAX_SECTORS))
 		return -EINVAL;
 
-	ret = disk_init_storage_element_mgmt(disk);
+	ret = disk_check_storage_element_mgmt(disk);
 	if (ret)
 		return ret;
 

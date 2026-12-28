@@ -2617,6 +2617,10 @@ static int disk_revalidate_zones(struct gendisk *disk, bool drop_all_zwplugs)
 	int retries = 2;
 	int ret;
 
+	ret = disk_check_storage_element_mgmt(disk);
+	if (ret)
+		return ret;
+
 	if (drop_all_zwplugs)
 		disk_for_all_zone_wplugs(disk, disk_drop_zone_wplug, NULL);
 
@@ -2811,22 +2815,23 @@ int bdev_report_storage_elements(struct block_device *bdev,
 				 unsigned int *nr_elements)
 {
 	struct gendisk *disk = bdev->bd_disk;
+	unsigned int nr_storage_elements = READ_ONCE(disk->nr_storage_elements);
 
 	if (test_bit(GD_DEAD, &disk->state))
 		return -ENODEV;
 
-	if (!blk_queue_is_zoned(disk->queue) || !disk->nr_storage_elements)
+	if (!blk_queue_is_zoned(disk->queue) || !nr_storage_elements)
 		return -EOPNOTSUPP;
 
 	if (!nr_elements)
 		return -EINVAL;
 
 	if (!elements) {
-		*nr_elements = disk->nr_storage_elements;
+		*nr_elements = nr_storage_elements;
 		return 0;
 	}
 
-	*nr_elements = min(*nr_elements, disk->nr_storage_elements);
+	*nr_elements = min(*nr_elements, nr_storage_elements);
 	if (!*nr_elements)
 		return -EINVAL;
 
@@ -2839,8 +2844,13 @@ static int blkdev_ioctl_report_storage_elements(struct block_device *bdev,
 						void __user *argp)
 {
 	struct gendisk *disk = bdev->bd_disk;
+	unsigned int nr_storage_elements;
 	struct blk_se_report *rep;
 	int ret = 0;
+
+	nr_storage_elements = READ_ONCE(disk->nr_storage_elements);
+	if (!nr_storage_elements)
+		return -ENOTTY;
 
 	/*
 	 * Allocate the report header with an array of elements, assuming that
@@ -2848,7 +2858,7 @@ static int blkdev_ioctl_report_storage_elements(struct block_device *bdev,
 	 * need less than that, but this potentially unnecessary preallocation
 	 * simplifies the code.
 	 */
-	rep = kzalloc_flex(*rep, elements, disk->nr_storage_elements);
+	rep = kzalloc_flex(*rep, elements, nr_storage_elements);
 	if (!rep)
 		return -ENOMEM;
 
@@ -2862,9 +2872,8 @@ static int blkdev_ioctl_report_storage_elements(struct block_device *bdev,
 		goto free_rep;
 	}
 
-	rep->nr_reported_elements =
-		min(rep->nr_elements, disk->nr_storage_elements);
-	rep->nr_elements = disk->nr_storage_elements;
+	rep->nr_reported_elements = min(rep->nr_elements, nr_storage_elements);
+	rep->nr_elements = nr_storage_elements;
 
 	if (rep->nr_reported_elements) {
 		ret = bdev_report_storage_elements(bdev, rep->elements,
@@ -2906,7 +2915,7 @@ int bdev_remove_storage_element(struct block_device *bdev,
 	if (test_bit(GD_DEAD, &disk->state))
 		return -ENODEV;
 
-	if (!blk_queue_is_zoned(disk->queue) || !disk->nr_storage_elements)
+	if (!blk_queue_is_zoned(disk->queue))
 		return -EOPNOTSUPP;
 
 	/* Zero is not a valid storage element ID. */
@@ -2919,6 +2928,11 @@ int bdev_remove_storage_element(struct block_device *bdev,
 	 * condition changes.
 	 */
 	mutex_lock(&disk->zone_revalidate_mutex);
+
+	if (!READ_ONCE(disk->nr_storage_elements)) {
+		ret = -EOPNOTSUPP;
+		goto unlock;
+	}
 
 	/*
 	 * Freeze and unfreeze the queue to flush any outstanding command.
@@ -2939,6 +2953,7 @@ int bdev_remove_storage_element(struct block_device *bdev,
 	if (err && !ret)
 		ret = err;
 
+unlock:
 	mutex_unlock(&disk->zone_revalidate_mutex);
 
 	return ret;
@@ -3024,7 +3039,7 @@ int bdev_restore_storage_elements(struct block_device *bdev)
 	if (test_bit(GD_DEAD, &disk->state))
 		return -ENODEV;
 
-	if (!blk_queue_is_zoned(disk->queue) || !disk->nr_storage_elements)
+	if (!blk_queue_is_zoned(disk->queue))
 		return -EOPNOTSUPP;
 
 	/*
@@ -3033,6 +3048,11 @@ int bdev_restore_storage_elements(struct block_device *bdev)
 	 * condition changes.
 	 */
 	mutex_lock(&disk->zone_revalidate_mutex);
+
+	if (!READ_ONCE(disk->nr_storage_elements)) {
+		ret = -EOPNOTSUPP;
+		goto unlock;
+	}
 
 	/*
 	 * Freeze and unfreeze the queue to flush any outstanding commands.
@@ -3060,6 +3080,7 @@ int bdev_restore_storage_elements(struct block_device *bdev)
 	if (err && !ret)
 		ret = err;
 
+unlock:
 	mutex_unlock(&disk->zone_revalidate_mutex);
 
 	return ret;
@@ -3102,8 +3123,10 @@ static int blkdev_ioctl_restore_storage_elements(struct block_device *bdev,
 	return ret;
 }
 
-int disk_init_storage_element_mgmt(struct gendisk *disk)
+int disk_check_storage_element_mgmt(struct gendisk *disk)
 {
+	unsigned int nr_storage_elements = 0;
+	unsigned int old_nr_elements;
 	int ret;
 
 	/*
@@ -3124,13 +3147,26 @@ int disk_init_storage_element_mgmt(struct gendisk *disk)
 
 	/*
 	 * Get the number of storage elements of the disk. If this fails,
-	 * do not report an error as the failure may be because the zoned disk
-	 * does not support storage element management.
+	 * do not report an error so that we do not fail adding or revalidating
+	 * the disk.
 	 */
 	ret = disk->fops->se_ops->report_elements(disk, NULL,
-						  &disk->nr_storage_elements);
-	if (ret)
-		disk->nr_storage_elements = 0;
+						  &nr_storage_elements);
+	if (ret) {
+		if (ret == -EOPNOTSUPP)
+			WRITE_ONCE(disk->nr_storage_elements, 0);
+		else
+			pr_err("%s: report storage elements failed %d\n",
+			       disk->disk_name, ret);
+		return 0;
+	}
+
+	old_nr_elements = READ_ONCE(disk->nr_storage_elements);
+	if (old_nr_elements && old_nr_elements != nr_storage_elements)
+		pr_warn("%s: number of storage elements changed (%u -> %u)\n",
+			disk->disk_name,
+			old_nr_elements, nr_storage_elements);
+	WRITE_ONCE(disk->nr_storage_elements, nr_storage_elements);
 
 	return 0;
 }
@@ -3141,7 +3177,8 @@ int blk_ioctl_zone_storage_elements(struct block_device *bdev,
 {
 	struct gendisk *disk = bdev->bd_disk;
 
-	if (!disk->nr_storage_elements)
+	if (!blk_queue_is_zoned(disk->queue) || !disk->fops->se_ops ||
+	    !READ_ONCE(disk->nr_storage_elements))
 		return -ENOTTY;
 
 	switch (cmd) {

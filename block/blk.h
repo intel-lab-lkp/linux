@@ -522,7 +522,7 @@ static inline void ioc_clear_queue(struct request_queue *q)
 #endif /* CONFIG_BLK_ICQ */
 
 #ifdef CONFIG_BLK_DEV_ZONED
-int disk_init_storage_element_mgmt(struct gendisk *disk);
+int disk_check_storage_element_mgmt(struct gendisk *disk);
 void disk_init_zone_resources(struct gendisk *disk);
 void disk_release_zone_resources(struct gendisk *disk);
 static inline bool bio_zone_write_plugging(struct bio *bio)
@@ -579,7 +579,7 @@ int blk_ioctl_zone_storage_elements(struct block_device *bdev,
 				    blk_mode_t mode, unsigned int cmd,
 				    void __user *argp);
 #else /* CONFIG_BLK_DEV_ZONED */
-static inline int disk_init_storage_element_mgmt(struct gendisk *disk)
+static inline int disk_check_storage_element_mgmt(struct gendisk *disk)
 {
 	return 0;
 }
