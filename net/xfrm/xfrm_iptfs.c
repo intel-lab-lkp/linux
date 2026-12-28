@@ -2085,6 +2085,31 @@ static int iptfs_copy_create_frags(struct sk_buff **skbp, struct xfrm_iptfs_data
 }
 
 /**
+ * iptfs_skb_unshare() - take ownership of the skb parts that aggregation edits
+ * @skb: the packet
+ *
+ * Aggregation adds to the shared info of the first packet, and splices frag
+ * lists together through skb->next. No other skb may depend on either of them.
+ * Even if @skb is not cloned, the members of its frag list can be shared.
+ *
+ * Return: 0 on success or a negative error code on failure
+ */
+static int iptfs_skb_unshare(struct sk_buff *skb)
+{
+	struct sk_buff *iter;
+
+	if (skb_unclone(skb, GFP_ATOMIC))
+		return -ENOMEM;
+
+	skb_walk_frags(skb, iter) {
+		if (skb_shared(iter) || skb_has_frag_list(iter))
+			return __skb_linearize(skb);
+	}
+
+	return 0;
+}
+
+/**
  * iptfs_first_skb() - handle the first dequeued inner packet for output
  * @skbp: the source packet skb (IN), skb holding the last fragment in
  *        the fragment stream (OUT).
@@ -2132,6 +2157,12 @@ static int iptfs_first_skb(struct sk_buff **skbp, struct xfrm_iptfs_data *xtfs, 
 	 * including the basic IPTFS header.
 	 */
 	if (skb->len <= mtu) {
+		err = iptfs_skb_unshare(skb);
+		if (err) {
+			XFRM_INC_STATS(xs_net(xtfs->x), LINUX_MIB_XFRMOUTERROR);
+			kfree_skb(skb);
+			return err;
+		}
 		iptfs_output_prepare_skb(skb, 0);
 		return 0;
 	}
@@ -2259,7 +2290,7 @@ static void iptfs_output_queued(struct xfrm_state *x, struct sk_buff_head *list)
 				nextp = &(*nextp)->next;
 		}
 
-		if (shi->frag_list || skb_cloned(skb) || skb_shared(skb))
+		if (shi->frag_list || skb_shared(skb))
 			share_ok = false;
 
 		/* See if we have enough space to simply append.
@@ -2289,16 +2320,23 @@ static void iptfs_output_queued(struct xfrm_state *x, struct sk_buff_head *list)
 				}
 			}
 
+			if (skb_has_frag_list(skb2) && iptfs_skb_unshare(skb2)) {
+				XFRM_INC_STATS(xs_net(x), LINUX_MIB_XFRMOUTERROR);
+				kfree_skb(skb2);
+				continue;
+			}
+
 			/* skb->pp_recycle is passed to __skb_flag_unref for all
 			 * frag pages so we can only share pages with skb's who
-			 * match ourselves.
+			 * match ourselves. The frags of a cloned skb also belong
+			 * to its clones, so we can't take them away.
 			 */
 			shi2 = skb_shinfo(skb2);
 			if (share_ok &&
 			    (shi2->frag_list ||
 			     (!skb2->head_frag && skb_headlen(skb)) ||
 			     skb->pp_recycle != skb2->pp_recycle ||
-			     skb_zcopy(skb2) ||
+			     skb_zcopy(skb2) || skb_cloned(skb2) ||
 			     (shi->nr_frags + shi2->nr_frags + 1 > MAX_SKB_FRAGS)))
 				share_ok = false;
 
