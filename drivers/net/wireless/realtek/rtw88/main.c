@@ -341,7 +341,8 @@ static void rtw_sta_rc_work(struct work_struct *work)
 	struct rtw_dev *rtwdev = si->rtwdev;
 
 	mutex_lock(&rtwdev->mutex);
-	rtw_update_sta_info(rtwdev, si, true);
+	if (si->vif)
+		rtw_update_sta_info(rtwdev, si, true);
 	mutex_unlock(&rtwdev->mutex);
 }
 
@@ -387,7 +388,7 @@ void rtw_sta_remove(struct rtw_dev *rtwdev, struct ieee80211_sta *sta,
 	struct ieee80211_vif *vif = si->vif;
 	int i;
 
-	cancel_work_sync(&si->rc_work);
+	cancel_work(&si->rc_work);
 
 	if (!vif)
 		return;
