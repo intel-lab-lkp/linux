@@ -1053,6 +1053,11 @@ struct inode *__ext4_new_inode(const struct mnt_idmap *idmap,
 		i_uid_write(inode, owner[0]);
 		i_gid_write(inode, owner[1]);
 	} else if (test_opt(sb, GRPID)) {
+		if ((mode & (02000 | 0010)) == (02000 | 0010) &&
+		    !in_group_or_capable(idmap, dir,
+					 i_gid_into_vfsgid(idmap, dir)))
+			mode &= ~S_ISGID;
+
 		inode->i_mode = mode;
 		inode_fsuid_set(inode, idmap);
 		inode->i_gid = dir->i_gid;
