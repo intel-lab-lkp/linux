@@ -2172,6 +2172,7 @@ static void intel_th_msc_remove(struct intel_th_device *thdev)
 	int ret;
 
 	intel_th_msc_deactivate(thdev);
+	cancel_work_sync(&msc->work);
 
 	/*
 	 * Buffers should not be used at this point except if the
