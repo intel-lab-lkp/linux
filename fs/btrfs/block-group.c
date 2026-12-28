@@ -1649,8 +1649,9 @@ void btrfs_delete_unused_bgs(struct btrfs_fs_info *fs_info)
 		    (block_group->ro && !(block_group->flags & BTRFS_BLOCK_GROUP_REMAPPED)) ||
 		    list_is_singular(&block_group->list) ||
 		    ((block_group->flags & BTRFS_BLOCK_GROUP_SYSTEM) &&
+		     block_group->zone_unusable < block_group->length &&
 		     space_info->total_bytes - block_group->length <
-		     system_space_target(space_info)) ||
+		     system_space_target(space_info) - block_group->zone_unusable) ||
 		    test_bit(BLOCK_GROUP_FLAG_FULLY_REMAPPED, &block_group->runtime_flags)) {
 			/*
 			 * We want to bail if we made new allocations or have
@@ -1667,7 +1668,10 @@ void btrfs_delete_unused_bgs(struct btrfs_fs_info *fs_info)
 			 *
 			 * Also bail out if this is a system block group that
 			 * system_space_target() relies on to ensure head room for
-			 * mass deletion.
+			 * mass deletion. One that is all zone_unusable gives no
+			 * head room. For the others, their own zone_unusable
+			 * bytes go away with them, so they are not counted in
+			 * the target.
 			 */
 			trace_btrfs_skip_unused_block_group(block_group);
 			spin_unlock(&block_group->lock);
