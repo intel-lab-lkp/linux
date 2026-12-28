@@ -488,7 +488,11 @@ int target_tpg_enable(struct se_portal_group *se_tpg)
 
 	ret = se_tpg->se_tpg_tfo->fabric_enable_tpg(se_tpg, true);
 	if (ret) {
-		target_tpg_deregister_rtpi(se_tpg);
+		/*
+		 * se_tpg->enabled is still false here, so the guard in
+		 * target_tpg_deregister_rtpi() would skip the erase.
+		 */
+		xa_erase(&tpg_xa, se_tpg->tpg_rtpi);
 		return ret;
 	}
 
