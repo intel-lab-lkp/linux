@@ -895,6 +895,8 @@ nfsd4_savefh(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	     union nfsd4_op_u *u)
 {
 	fh_dup2(&cstate->save_fh, &cstate->current_fh);
+	/* The SP4_MACH_CRED exemption covers only the current filehandle. */
+	cstate->save_fh.fh_spo_allowed = false;
 	if (HAS_CSTATE_FLAG(cstate, CURRENT_STATE_ID_FLAG)) {
 		memcpy(&cstate->save_stateid, &cstate->current_stateid, sizeof(stateid_t));
 		SET_CSTATE_FLAG(cstate, SAVED_STATE_ID_FLAG);
@@ -4557,18 +4559,49 @@ static const struct nfsd4_operation nfsd4_ops[] = {
 	},
 };
 
+/*
+ * The Linux NFS client sends these operations between PUTFH and a CLOSE,
+ * OPEN_DOWNGRADE, or DELEGRETURN that carries the machine credential.
+ */
+static bool nfsd4_spo_companion_op(const struct nfsd4_op *op)
+{
+	switch (op->opnum) {
+	case OP_LAYOUTRETURN:
+		return true;
+	case OP_GETATTR:
+		/*
+		 * NFS clients differ in the attributes requested ahead of a
+		 * CLOSE, so list the attributes refused, not those permitted.
+		 */
+		return !(op->u.getattr.ga_bmval[0] & FATTR4_WORD0_ACL) &&
+		       !(op->u.getattr.ga_bmval[2] &
+			 (FATTR4_WORD2_SECURITY_LABEL |
+			  FATTR4_WORD2_POSIX_DEFAULT_ACL |
+			  FATTR4_WORD2_POSIX_ACCESS_ACL));
+	case OP_SETATTR:
+		/* Delegated timestamps, sent ahead of DELEGRETURN */
+		return !op->u.setattr.sa_bmval[0] &&
+		       !op->u.setattr.sa_bmval[1] &&
+		       (op->u.setattr.sa_bmval[2] & NFSD4_DELEG_TIME_BITS) &&
+		       !(op->u.setattr.sa_bmval[2] & ~NFSD4_DELEG_TIME_BITS);
+	default:
+		return false;
+	}
+}
+
 /**
- * nfsd4_spo_must_allow - Determine if the current subseries contains an
- * operation that is allowed to be sent with machine credentials
+ * nfsd4_spo_must_allow - Determine if the current subseries is allowed to
+ * be sent with machine credentials
  *
  * @rqstp: an NFSv4 COMPOUND request that nfsd4_proc_compound() is processing
  *
- * Checks whether the operations after the current one, up to the next operation
- * that replaces the current filehandle, include a spo_must_allow op that uses
- * the current filehandle.
+ * Checks the operations after the current one, up to the next operation
+ * that replaces the current filehandle. At least one of the operations that
+ * use the current filehandle has to be a spo_must_allow op, and each of the
+ * others has to be SAVEFH or one that nfsd4_spo_companion_op() accepts.
  *
- * Return: %true if such an operation is present and @rqstp carries the client's
- * machine credential, otherwise %false.
+ * Return: %true if the subseries passes that check and @rqstp carries the
+ * client's machine credential, otherwise %false.
  */
 
 static bool nfsd4_spo_must_allow(struct svc_rqst *rqstp)
@@ -4578,6 +4611,7 @@ static bool nfsd4_spo_must_allow(struct svc_rqst *rqstp)
 	struct nfsd4_op *this;
 	struct nfsd4_compound_state *cstate = &resp->cstate;
 	struct nfs4_op_map *allow;
+	bool found = false;
 	u32 opiter;
 
 	if (cstate->minorversion == 0)
@@ -4587,22 +4621,29 @@ static bool nfsd4_spo_must_allow(struct svc_rqst *rqstp)
 	opiter = resp->opcnt;
 	while (opiter < argp->opcnt) {
 		this = &argp->ops[opiter++];
+		/* An operation that failed to decode is not executed. */
+		if (this->status)
+			break;
 		/* Later operations use the filehandle this one sets. */
-		if (this->opdesc &&
-		    ((this->opdesc->op_flags & OP_IS_PUTFH_LIKE) ||
-		     op_handles_wrongsec(this)))
+		if ((this->opdesc->op_flags & OP_IS_PUTFH_LIKE) ||
+		    op_handles_wrongsec(this))
 			break;
 		/* Only an operation that uses the filehandle can exempt it. */
-		if (this->opdesc &&
-		    (this->opdesc->op_flags & ALLOWED_WITHOUT_FH))
+		if (this->opdesc->op_flags & ALLOWED_WITHOUT_FH)
 			continue;
-		if (this->opnum <= LAST_NFS4_OP &&
-		    test_bit(this->opnum, allow->u.longs) &&
-		    cstate->clp->cl_mach_cred &&
-		    nfsd4_mach_creds_match(cstate->clp, rqstp))
-			return true;
+		/* need_wrongsec_check() does not count SAVEFH either. */
+		if (this->opnum == OP_SAVEFH)
+			continue;
+		if (test_bit(this->opnum, allow->u.longs)) {
+			found = true;
+			continue;
+		}
+		/* The exemption would cover this operation too. */
+		if (!nfsd4_spo_companion_op(this))
+			return false;
 	}
-	return false;
+	return found && cstate->clp->cl_mach_cred &&
+	       nfsd4_mach_creds_match(cstate->clp, rqstp);
 }
 
 int nfsd4_max_reply(struct svc_rqst *rqstp, struct nfsd4_op *op)
