@@ -3580,6 +3580,28 @@ static u64 ath11k_mac_bss_lost_on_restart(struct ieee80211_vif *vif,
 	return changed;
 }
 
+static void ath11k_mac_update_twt(struct ath11k *ar)
+{
+	struct wmi_twt_enable_params twt_params = {};
+	struct ieee80211_bss_conf *info;
+	struct ath11k_vif *arvif;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		info = &arvif->vif->bss_conf;
+
+		if (info->twt_requester || info->twt_responder) {
+			ath11k_wmi_fill_default_twt_params(&twt_params);
+			ath11k_wmi_send_twt_enable_cmd(ar, ar->pdev->pdev_id,
+						       &twt_params);
+			return;
+		}
+	}
+
+	ath11k_wmi_send_twt_disable_cmd(ar, ar->pdev->pdev_id);
+}
+
 static void ath11k_mac_op_bss_info_changed(struct ieee80211_hw *hw,
 					   struct ieee80211_vif *vif,
 					   struct ieee80211_bss_conf *info,
@@ -3844,17 +3866,8 @@ static void ath11k_mac_op_bss_info_changed(struct ieee80211_hw *hw,
 	    !ath11k_mac_vif_chan(arvif->vif, &def))
 		ath11k_recalculate_mgmt_rate(ar, vif, &def);
 
-	if (changed & BSS_CHANGED_TWT) {
-		struct wmi_twt_enable_params twt_params = {};
-
-		if (info->twt_requester || info->twt_responder) {
-			ath11k_wmi_fill_default_twt_params(&twt_params);
-			ath11k_wmi_send_twt_enable_cmd(ar, ar->pdev->pdev_id,
-						       &twt_params);
-		} else {
-			ath11k_wmi_send_twt_disable_cmd(ar, ar->pdev->pdev_id);
-		}
-	}
+	if (changed & BSS_CHANGED_TWT)
+		ath11k_mac_update_twt(ar);
 
 	if (changed & BSS_CHANGED_HE_OBSS_PD)
 		ath11k_mac_config_obss_pd(ar, &info->he_obss_pd);
