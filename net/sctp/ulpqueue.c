@@ -335,7 +335,7 @@ struct sctp_ulpevent *sctp_make_reassembled_event(struct net *net,
 	 */
 	if (last)
 		last->next = pos;
-	else {
+	else if (pos) {
 		if (skb_cloned(f_frag)) {
 			/* This is a cloned skb, we can't just modify
 			 * the frag_list.  We need a new skb to do that.

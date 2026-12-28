@@ -679,8 +679,10 @@ struct sctp_ulpevent *sctp_ulpevent_make_rcvmsg(struct sctp_association *asoc,
 	struct sctp_ulpevent *event = NULL;
 	struct sk_buff *skb = chunk->skb;
 	struct sock *sk = asoc->base.sk;
+	struct sctp_stream_in *sin;
 	size_t padding, datalen;
 	int rx_count;
+	__u8 frag;
 
 	/*
 	 * check to see if we need to make space for this
@@ -697,8 +699,18 @@ struct sctp_ulpevent *sctp_ulpevent_make_rcvmsg(struct sctp_association *asoc,
 	if (rx_count >= sk->sk_rcvbuf || !sk_rmem_schedule(sk, skb, datalen))
 		goto fail;
 
-	/* Clone the original skb, sharing the data.  */
-	skb = skb_clone(chunk->skb, gfp);
+	/* Clone the original skb, sharing the data.  Reassembly links others to
+	 * a first fragment, and in partial delivery to a middle one: such a
+	 * fragment needs a copy of its own.
+	 */
+	sin = SCTP_SI(&asoc->stream, ntohs(chunk->subh.data_hdr->stream));
+	frag = chunk->chunk_hdr->flags & SCTP_DATA_FRAG_MASK;
+	if (frag == SCTP_DATA_FIRST_FRAG ||
+	    (frag == SCTP_DATA_MIDDLE_FRAG &&
+	     (asoc->ulpq.pd_mode || sin->pd_mode || sin->pd_mode_uo)))
+		skb = skb_copy(chunk->skb, gfp);
+	else
+		skb = skb_clone(chunk->skb, gfp);
 	if (!skb)
 		goto fail;
 
@@ -724,15 +736,15 @@ struct sctp_ulpevent *sctp_ulpevent_make_rcvmsg(struct sctp_association *asoc,
 	 */
 	padding = SCTP_PAD4(datalen) - datalen;
 
-	/* Fixup cloned skb with just this chunks data.  */
-	skb_trim(skb, chunk->chunk_end - padding - skb->data);
+	/* Fixup the new skb with just this chunks data.  */
+	skb_trim(skb, chunk->chunk_end - padding - chunk->skb->data);
 
-	/* Embed the event fields inside the cloned skb.  */
+	/* Embed the event fields inside the new skb.  */
 	event = sctp_skb2event(skb);
 
 	/* Initialize event with flags 0  and correct length
-	 * Since this is a clone of the original skb, only account for
-	 * the data of this chunk as other chunks will be accounted separately.
+	 * Only account for the data of this chunk, as other chunks will be
+	 * accounted separately.
 	 */
 	sctp_ulpevent_init(event, 0, skb->len + sizeof(struct sk_buff));
 
