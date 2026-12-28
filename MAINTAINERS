@@ -2124,6 +2124,7 @@ AOSONG ACD10 CARBON DIOXIDE SENSOR DRIVER
 M:	Akhilesh Patil <akhilesh.patil@linux.dev>
 S:	Maintained
 F:	Documentation/devicetree/bindings/iio/chemical/aosong,acd10.yaml
+F:	drivers/iio/chemical/acd10.c
 
 APEX EMBEDDED SYSTEMS STX104 IIO DRIVER
 M:	William Breathitt Gray <wbg@kernel.org>
