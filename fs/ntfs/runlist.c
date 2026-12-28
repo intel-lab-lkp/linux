@@ -23,9 +23,23 @@
 /*
  * The caller must hold the write lock of @runlist, except at the sites
  * that initialize or clear the inode.  Every replacement of a runlist
- * array goes through here.
+ * array goes through here so that @runlist->seq cannot be left behind,
+ * which is what lets a cached vcn to lcn mapping be checked for
+ * staleness.
  */
 void ntfs_runlist_install(struct runlist *runlist, struct runlist_element *rl)
+{
+	runlist->rl = rl;
+	ntfs_runlist_touch(runlist);
+}
+
+/*
+ * Installs an array in which more of the on-disk mapping is decoded.  The
+ * fragments that were mapped before keep their clusters, so the change counter
+ * stays as it is and cached mappings of them remain usable.
+ */
+void ntfs_runlist_install_mapped(struct runlist *runlist,
+				 struct runlist_element *rl)
 {
 	runlist->rl = rl;
 }
@@ -1721,6 +1735,7 @@ int ntfs_rl_truncate_nolock(const struct ntfs_volume *vol, struct runlist *const
 		/* Runlist already has same size as requested. */
 		rl->lcn = LCN_ENOENT;
 	}
+	ntfs_runlist_touch(runlist);
 	ntfs_debug("Done.");
 	return 0;
 }
@@ -1864,6 +1879,7 @@ int ntfs_rl_insert_hole(struct runlist *runlist, s64 vcn, s64 len)
 	/* Shift the following runs, including the terminator. */
 	for (i = pos + 1; i < runlist->count; i++)
 		rl[i].vcn += len;
+	ntfs_runlist_touch(runlist);
 	runlist->rl_hint = -1;
 	return 0;
 }

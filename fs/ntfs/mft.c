@@ -1427,6 +1427,7 @@ static int ntfs_mft_bitmap_extend_allocation_nolock(struct ntfs_volume *vol)
 		/* Update the mft bitmap runlist. */
 		rl->length++;
 		rl[1].vcn++;
+		ntfs_runlist_touch(&mftbmp_ni->runlist);
 		status.added_cluster = 1;
 		ntfs_debug("Appending one cluster to mft bitmap.");
 	} else {
@@ -1599,12 +1600,14 @@ undo_alloc:
 		/* Truncate the last run in the runlist by one cluster. */
 		rl->length--;
 		rl[1].vcn--;
+		ntfs_runlist_touch(&mftbmp_ni->runlist);
 	} else if (status.added_run) {
 		lcn = rl->lcn;
 		/* Remove the last run from the runlist. */
 		rl->lcn = rl[1].lcn;
 		rl->length = 0;
 		mftbmp_ni->runlist.count--;
+		ntfs_runlist_touch(&mftbmp_ni->runlist);
 	}
 	/* Deallocate the cluster. */
 	down_write(&vol->lcnbmp_lock);
