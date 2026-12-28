@@ -2,6 +2,7 @@
 
 #include <linux/bits.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/i2c-mux.h>
 #include <linux/mfd/syscon.h>
@@ -68,6 +69,7 @@ struct rtl9300_i2c_drv_data {
 	int (*config_chan)(struct rtl9300_i2c *i2c, struct rtl9300_i2c_chan *chan);
 	void (*config_clock)(u32 clock_freq, struct rtl9300_i2c_chan *chan);
 	int (*misc_init)(struct rtl9300_i2c *i2c);
+	int (*wait_xfer)(struct rtl9300_i2c *i2c);
 	u32 rd_reg;
 	u32 wd_reg;
 	u8 max_nchan;
@@ -134,6 +136,8 @@ struct rtl9300_i2c_xfer {
 #define RTL9607_I2C_IND_WD				0x0
 #define RTL9607_I2C_IND_ADR				0x8
 #define RTL9607_I2C_IND_CMD				0x10
+#define RTL9607_I2C_IND_CMD_BUSY			BIT(2)
+#define RTL9607_I2C_IND_CMD_NACK			BIT(3)
 #define RTL9607_I2C_IND_RD				0x18
 #define RTL9607_REG_ADDR_8BIT_LEN			0
 
@@ -325,16 +329,47 @@ static int rtl9300_i2c_prepare_xfer(struct rtl9300_i2c *i2c, struct rtl9300_i2c_
 	return ret;
 }
 
+/*
+ * Any read of IND_CMD clears SLV_NACK, so check it on every read while
+ * waiting for BUSY to clear.
+ */
+static int rtl9607_i2c_wait_xfer(struct rtl9300_i2c *i2c)
+{
+	u32 val, nack = 0;
+	int i, ret;
+
+	for (i = 0; i < 1000; i++) {
+		ret = regmap_read(i2c->regmap, i2c->reg_base + RTL9607_I2C_IND_CMD, &val);
+		if (ret)
+			return ret;
+
+		nack |= val & RTL9607_I2C_IND_CMD_NACK;
+		if (!(val & RTL9607_I2C_IND_CMD_BUSY))
+			return nack ? -ENXIO : 0;
+
+		usleep_range(100, 200);
+	}
+
+	return -ETIMEDOUT;
+}
+
 static int rtl9300_i2c_do_xfer(struct rtl9300_i2c *i2c, struct rtl9300_i2c_xfer *xfer)
 {
+	const struct rtl9300_i2c_drv_data *drv_data;
 	u32 val;
 	int ret;
+
+	drv_data = device_get_match_data(i2c->dev);
 
 	ret = regmap_field_write(i2c->fields[F_I2C_TRIG], 1);
 	if (ret)
 		return ret;
 
-	ret = regmap_field_read_poll_timeout(i2c->fields[F_BUSY], val, !val, 100, 100000);
+	if (drv_data->wait_xfer)
+		ret = drv_data->wait_xfer(i2c);
+	else
+		ret = regmap_field_read_poll_timeout(i2c->fields[F_BUSY], val, !val,
+						     100, 100000);
 	if (ret)
 		return ret;
 
@@ -640,6 +675,7 @@ static const struct rtl9300_i2c_drv_data rtl9607_i2c_drv_data = {
 	.config_chan = rtl9607_i2c_config_chan,
 	.config_clock = rtl9607_i2c_config_clock,
 	.misc_init = rtl9607_i2c_init,
+	.wait_xfer = rtl9607_i2c_wait_xfer,
 	.rd_reg = RTL9607_I2C_IND_RD,
 	.wd_reg = RTL9607_I2C_IND_WD,
 	.max_nchan = RTL9607_I2C_MUX_NCHAN,
