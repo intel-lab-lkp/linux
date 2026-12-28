@@ -650,6 +650,7 @@ struct fsnotify_mark {
 	/* General fsnotify mark flags */
 #define FSNOTIFY_MARK_FLAG_ALIVE		0x0001
 #define FSNOTIFY_MARK_FLAG_ATTACHED		0x0002
+#define FSNOTIFY_MARK_FLAG_CURSOR		0x0004
 	/* inotify mark flags */
 #define FSNOTIFY_MARK_FLAG_EXCL_UNLINK		0x0010
 #define FSNOTIFY_MARK_FLAG_IN_ONESHOT		0x0020

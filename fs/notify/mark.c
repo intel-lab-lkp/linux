@@ -156,7 +156,15 @@ static void fsnotify_get_inode_ref(struct inode *inode)
 	fsnotify_get_sb_watched_objects(inode->i_sb);
 }
 
-static void fsnotify_put_inode_ref(struct inode *inode)
+struct inode *fsnotify_grab_inode_ref(struct inode *inode)
+{
+	inode = igrab(inode);
+	if (inode)
+		fsnotify_get_sb_watched_objects(inode->i_sb);
+	return inode;
+}
+
+void fsnotify_put_inode_ref(struct inode *inode)
 {
 	/* read ->i_sb before the inode can go away */
 	struct super_block *sb = inode->i_sb;
@@ -1129,6 +1137,8 @@ void fsnotify_clear_marks_by_group(struct fsnotify_group *group,
 	 */
 	fsnotify_group_lock(group);
 	list_for_each_entry_safe(mark, lmark, &group->marks_list, g_list) {
+		if (fsnotify_mark_is_cursor(mark))
+			continue;
 		if (mark->connector->type == obj_type)
 			list_move(&mark->g_list, &to_free);
 	}
@@ -1137,11 +1147,17 @@ void fsnotify_clear_marks_by_group(struct fsnotify_group *group,
 clear:
 	while (1) {
 		fsnotify_group_lock(group);
-		if (list_empty(head)) {
+		mark = NULL;
+		list_for_each_entry(lmark, head, g_list) {
+			if (!fsnotify_mark_is_cursor(lmark)) {
+				mark = lmark;
+				break;
+			}
+		}
+		if (!mark) {
 			fsnotify_group_unlock(group);
 			break;
 		}
-		mark = list_first_entry(head, struct fsnotify_mark, g_list);
 		fsnotify_get_mark(mark);
 		fsnotify_detach_mark(mark);
 		fsnotify_group_unlock(group);

@@ -23,22 +23,6 @@
 
 #if defined(CONFIG_INOTIFY_USER) || defined(CONFIG_FANOTIFY)
 
-static void show_fdinfo(struct seq_file *m, struct file *f,
-			void (*show)(struct seq_file *m,
-				     struct fsnotify_mark *mark))
-{
-	struct fsnotify_group *group = f->private_data;
-	struct fsnotify_mark *mark;
-
-	fsnotify_group_lock(group);
-	list_for_each_entry(mark, &group->marks_list, g_list) {
-		show(m, mark);
-		if (seq_has_overflowed(m))
-			break;
-	}
-	fsnotify_group_unlock(group);
-}
-
 #if defined(CONFIG_EXPORTFS)
 static void show_mark_fhandle(struct seq_file *m, struct inode *inode)
 {
@@ -71,26 +55,72 @@ static void show_mark_fhandle(struct seq_file *m, struct inode *inode)
 }
 #endif
 
+/*
+ * Drop group->mark_mutex around show_mark_fhandle() and
+ * fsnotify_put_inode_ref(): encoding a file handle (e.g. ovl_encode_fh(),
+ * ceph_encode_snapfh()) may call dput() on a last unlinked alias, and iput() on
+ * an evictable mark's inode may evict the inode; both paths tear down fsnotify
+ * marks and take group->mark_mutex.
+ *
+ * Pin the inode together with fsnotify_sb_watched_objects(sb) via
+ * fsnotify_grab_inode_ref() so a concurrent unmount waits in
+ * fsnotify_sb_delete() until fsnotify_put_inode_ref() finishes iput().
+ */
+static void show_fdinfo(struct seq_file *m, struct file *f,
+			struct inode *(*show)(struct seq_file *m,
+					      struct fsnotify_mark *mark))
+{
+	struct fsnotify_group *group = f->private_data;
+	struct fsnotify_mark cursor = {
+		.flags = FSNOTIFY_MARK_FLAG_CURSOR,
+	};
+
+	fsnotify_group_lock(group);
+	list_add(&cursor.g_list, &group->marks_list);
+	while (!list_is_last(&cursor.g_list, &group->marks_list)) {
+		struct fsnotify_mark *mark = list_next_entry(&cursor, g_list);
+		struct inode *inode;
+
+		list_move(&cursor.g_list, &mark->g_list);
+		if (fsnotify_mark_is_cursor(mark))
+			continue;
+
+		inode = show(m, mark);
+		if (inode) {
+			fsnotify_group_unlock(group);
+			if (!seq_has_overflowed(m)) {
+				show_mark_fhandle(m, inode);
+				seq_putc(m, '\n');
+			}
+			fsnotify_put_inode_ref(inode);
+			fsnotify_group_lock(group);
+		}
+		if (seq_has_overflowed(m))
+			break;
+	}
+	list_del(&cursor.g_list);
+	fsnotify_group_unlock(group);
+}
+
 #ifdef CONFIG_INOTIFY_USER
 
-static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
+static struct inode *inotify_fdinfo(struct seq_file *m,
+				    struct fsnotify_mark *mark)
 {
 	struct inotify_inode_mark *inode_mark;
 	struct inode *inode;
 
 	if (mark->connector->type != FSNOTIFY_OBJ_TYPE_INODE)
-		return;
+		return NULL;
 
 	inode_mark = container_of(mark, struct inotify_inode_mark, fsn_mark);
-	inode = igrab(fsnotify_conn_inode(mark->connector));
+	inode = fsnotify_grab_inode_ref(fsnotify_conn_inode(mark->connector));
 	if (inode) {
 		seq_printf(m, "inotify wd:%x ino:%llx sdev:%x mask:%x ignored_mask:0 ",
 			   inode_mark->wd, inode->i_ino, inode->i_sb->s_dev,
 			   inotify_mark_user_mask(mark));
-		show_mark_fhandle(m, inode);
-		seq_putc(m, '\n');
-		iput(inode);
 	}
+	return inode;
 }
 
 void inotify_show_fdinfo(struct seq_file *m, struct file *f)
@@ -102,21 +132,20 @@ void inotify_show_fdinfo(struct seq_file *m, struct file *f)
 
 #ifdef CONFIG_FANOTIFY
 
-static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
+static struct inode *fanotify_fdinfo(struct seq_file *m,
+				     struct fsnotify_mark *mark)
 {
 	unsigned int mflags = fanotify_mark_user_flags(mark);
 	struct inode *inode;
 
 	if (mark->connector->type == FSNOTIFY_OBJ_TYPE_INODE) {
-		inode = igrab(fsnotify_conn_inode(mark->connector));
+		inode = fsnotify_grab_inode_ref(fsnotify_conn_inode(mark->connector));
 		if (!inode)
-			return;
+			return NULL;
 		seq_printf(m, "fanotify ino:%llx sdev:%x mflags:%x mask:%x ignored_mask:%x ",
 			   inode->i_ino, inode->i_sb->s_dev,
 			   mflags, mark->mask, mark->ignore_mask);
-		show_mark_fhandle(m, inode);
-		seq_putc(m, '\n');
-		iput(inode);
+		return inode;
 	} else if (mark->connector->type == FSNOTIFY_OBJ_TYPE_VFSMOUNT) {
 		struct mount *mnt = fsnotify_conn_mount(mark->connector);
 
@@ -133,6 +162,7 @@ static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
 		seq_printf(m, "fanotify mnt_ns:%u mflags:%x mask:%x ignored_mask:%x\n",
 			   mnt_ns->ns.inum, mflags, mark->mask, mark->ignore_mask);
 	}
+	return NULL;
 }
 
 void fanotify_show_fdinfo(struct seq_file *m, struct file *f)

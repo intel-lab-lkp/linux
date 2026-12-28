@@ -1365,6 +1365,8 @@ static int fanotify_set_mark_fsid(struct fsnotify_group *group,
 
 	/* Find sb of an existing mark */
 	list_for_each_entry(old, &group->marks_list, g_list) {
+		if (fsnotify_mark_is_cursor(old))
+			continue;
 		conn = READ_ONCE(old->connector);
 		if (!conn)
 			continue;

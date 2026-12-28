@@ -15,6 +15,11 @@
  */
 typedef struct fsnotify_mark_connector __rcu *fsnotify_connp_t;
 
+static inline bool fsnotify_mark_is_cursor(const struct fsnotify_mark *mark)
+{
+	return mark->flags & FSNOTIFY_MARK_FLAG_CURSOR;
+}
+
 static inline struct inode *fsnotify_conn_inode(
 				struct fsnotify_mark_connector *conn)
 {
@@ -79,6 +84,8 @@ extern int fsnotify_compare_groups(struct fsnotify_group *a,
 
 /* Destroy all inode marks for given superblock */
 void fsnotify_unmount_inodes(struct fsnotify_sb_info *sbinfo);
+struct inode *fsnotify_grab_inode_ref(struct inode *inode);
+void fsnotify_put_inode_ref(struct inode *inode);
 
 /* Destroy all marks attached to an object via connector */
 extern void fsnotify_destroy_marks(fsnotify_connp_t *connp);
