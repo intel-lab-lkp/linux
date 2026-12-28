@@ -330,7 +330,6 @@
 	usb-supply = <&ldousb>;
 };
 
-
 &i2c2 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c2_pins>;
@@ -349,6 +348,39 @@
 	 * camera chip at 0x3c, available if <&gpio_head 1> high
 	 * and <&gpio_head 5> low
 	 */
+
+	eeprom@50 {
+		/*
+		 * According to vendor sources, it seems to be a br24t08,
+		 * but according to address usage there is something more
+		 * or bigger, so there is some incertainity here, just
+		 * stick to the nearest defined compatible.
+		 */
+		compatible = "atmel,24c08";
+		reg = <0x50>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		read-only;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			panel_left_config: config@0 {
+				reg = <0x0 0x100>;
+			};
+
+			panel_right_config: config@100 {
+				reg = <0x100 0x100>;
+			};
+
+			serial-number@204 {
+				reg = <0x203 0xb>;
+			};
+		};
+
+	};
 
 	/* at head/glasses */
 	mpu9150h: imu@68 {
