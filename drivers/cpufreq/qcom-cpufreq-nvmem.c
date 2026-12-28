@@ -16,12 +16,14 @@
  */
 
 #include <linux/cpu.h>
+#include <linux/device/driver.h>
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_domain.h>
@@ -55,6 +57,7 @@ struct qcom_cpufreq_match_data {
 			   struct qcom_cpufreq_drv *drv);
 	const char **pd_names;
 	unsigned int num_pd_names;
+	bool link_cpr;
 };
 
 struct qcom_cpufreq_drv_cpu {
@@ -471,6 +474,7 @@ static const struct qcom_cpufreq_match_data match_data_ipq8064 = {
 
 static const struct qcom_cpufreq_match_data match_data_ipq8074 = {
 	.get_version = qcom_cpufreq_ipq8074_name_version,
+	.link_cpr = true,
 	.pd_names = (const char *[]) { "cpr" },
 	.num_pd_names = 1,
 };
@@ -485,6 +489,51 @@ static void qcom_cpufreq_suspend_pd_devs(struct qcom_cpufreq_drv *drv, unsigned 
 
 	for (i = 0; i < pd_list->num_pds; i++)
 		device_set_awake_path(pd_list->pd_devs[i]);
+}
+
+/*
+ * The domain attachments belong to the CPUs, but this driver tears them
+ * down. Order its removal before the shared IPQ CPR provider disappears.
+ */
+static int qcom_cpufreq_link_cpr(struct device *dev, struct device_node *cpu)
+{
+	struct of_phandle_args args;
+	int index, ret;
+
+	/* The CPU OPPs require voltage votes from the CPRv4 driver. */
+	if (!IS_ENABLED(CONFIG_QCOM_CPR4))
+		return -EOPNOTSUPP;
+
+	index = of_property_match_string(cpu, "power-domain-names", "cpr");
+	if (index < 0)
+		return index;
+
+	ret = of_parse_phandle_with_args(cpu, "power-domains", "#power-domain-cells",
+					 index, &args);
+	if (ret)
+		return ret;
+
+	struct device_node *np __free(device_node) = args.np;
+	if (!of_device_is_available(np))
+		return -ENODEV;
+
+	struct platform_device *cpr __free(platform_device_put) = of_find_device_by_node(np);
+	if (!cpr)
+		return driver_deferred_probe_check_state(dev);
+
+	/*
+	 * Hold the CPR device lock until the link protects the provider.
+	 * device_is_bound() stays true while the core drops the lock to
+	 * unbind consumers, so check for an unbind already in progress.
+	 */
+	guard(device)(&cpr->dev);
+	if (cpr->dev.links.status != DL_DEV_DRIVER_BOUND)
+		return driver_deferred_probe_check_state(dev);
+
+	if (!device_link_add(dev, &cpr->dev, DL_FLAG_AUTOPROBE_CONSUMER))
+		return -EINVAL;
+
+	return 0;
 }
 
 static int qcom_cpufreq_probe(struct platform_device *pdev)
@@ -571,6 +620,15 @@ static int qcom_cpufreq_probe(struct platform_device *pdev)
 				.pd_flags = PD_FLAG_DEV_LINK_ON |
 					    PD_FLAG_REQUIRED_OPP,
 			};
+
+			if (drv->data->link_cpr && cpu == 0) {
+				ret = qcom_cpufreq_link_cpr(&pdev->dev, cpu_dev->of_node);
+				if (ret) {
+					dev_err_probe(&pdev->dev, ret,
+						      "failed to link CPR provider\n");
+					goto free_opp;
+				}
+			}
 
 			ret = dev_pm_domain_attach_list(cpu_dev, &attach_data,
 							&drv->cpus[cpu].pd_list);
