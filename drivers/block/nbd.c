@@ -27,6 +27,7 @@
 #include <linux/file.h>
 #include <linux/ioctl.h>
 #include <linux/mutex.h>
+#include <linux/rcupdate.h>
 #include <linux/compiler.h>
 #include <linux/completion.h>
 #include <linux/err.h>
@@ -63,6 +64,16 @@ struct nbd_sock {
 	int fallback_index;
 	int cookie;
 	struct work_struct work;
+	spinlock_t cmd_lock;
+	struct list_head cmd_list __guarded_by(&cmd_lock);
+	struct list_head write_list __guarded_by(&cmd_lock);
+	/*
+	 * Number of cmd_list requests sent while a write was waiting. Only used
+	 * by nbd_tx_work().
+	 */
+	unsigned int cmd_batch;
+	struct work_struct tx_work;
+	int index;
 };
 
 struct recv_thread_args {
@@ -124,6 +135,7 @@ struct nbd_device {
 	struct mutex config_lock;
 	struct gendisk *disk;
 	struct workqueue_struct *recv_workq;
+	struct workqueue_struct *send_workq;
 	struct work_struct remove_work;
 
 	struct list_head list;
@@ -137,7 +149,7 @@ struct nbd_device {
 
 #define NBD_CMD_REQUEUED	1
 /*
- * This flag will be set if nbd_queue_rq() succeed, and will be checked and
+ * This flag will be set if nbd_send_cmd() succeeded, and will be checked and
  * cleared in completion. Both setting and clearing of the flag are protected
  * by cmd->lock.
  */
@@ -149,6 +161,7 @@ struct nbd_device {
 struct nbd_cmd {
 	struct nbd_device *nbd;
 	struct mutex lock;
+	struct list_head list_entry;
 	int index;
 	int cookie;
 	int retries;
@@ -164,6 +177,11 @@ static struct dentry *nbd_dbg_dir;
 #define nbd_name(nbd) ((nbd)->disk->disk_name)
 
 #define NBD_DEF_BLKSIZE_BITS 10
+
+/* Maximum number of cmd_list requests to send while a write is waiting. */
+#define NBD_TX_CMD_BATCH 16
+/* Time after which nbd_tx_work() requeues itself. */
+#define NBD_TX_BUDGET_NS (5 * NSEC_PER_MSEC)
 
 static unsigned int nbds_max = 16;
 static int max_part = 16;
@@ -268,6 +286,7 @@ static void nbd_dev_remove(struct nbd_device *nbd)
 	struct gendisk *disk = nbd->disk;
 
 	del_gendisk(disk);
+	destroy_workqueue(nbd->send_workq);
 	blk_mq_free_tag_set(&nbd->tag_set);
 
 	/*
@@ -1081,7 +1100,16 @@ static bool nbd_clear_req(struct request *req, void *data)
 
 static void nbd_clear_que(struct nbd_device *nbd)
 {
-	blk_mq_quiesce_queue(nbd->disk->queue);
+	/*
+	 * Without BLK_MQ_F_BLOCKING, blk_mq_quiesce_queue() waits for a normal
+	 * RCU grace period, which slows down repeated NBD_CLEAR_SOCK calls.
+	 * Dispatch runs under rcu_read_lock(), so an expedited RCU grace period
+	 * suffices.
+	 */
+	blk_mq_quiesce_queue_nowait(nbd->disk->queue);
+	synchronize_rcu_expedited();
+	/* nbd_tx_work() may requeue itself, so flushing is not sufficient. */
+	drain_workqueue(nbd->send_workq);
 	blk_mq_tagset_busy_iter(&nbd->tag_set, nbd_clear_req, NULL);
 	blk_mq_unquiesce_queue(nbd->disk->queue);
 	dev_dbg(disk_to_dev(nbd->disk), "queue cleared\n");
@@ -1167,6 +1195,7 @@ again:
 			 * and instead just error out.
 			 */
 			sock_shutdown(nbd);
+			blk_mq_start_request(req);
 			return BLK_STS_IOERR;
 		}
 		goto again;
@@ -1189,20 +1218,96 @@ out:
 	return ret;
 }
 
+static void nbd_tx_work(struct work_struct *work)
+{
+	struct nbd_sock *nsock = container_of(work, struct nbd_sock, tx_work);
+	const u64 deadline = ktime_get_ns() + NBD_TX_BUDGET_NS;
+	struct nbd_cmd *cmd;
+	unsigned int memflags;
+
+	/* See nbd_queue_rq() for why nsock and nbd->config remain valid. */
+	memflags = memalloc_noio_save();
+
+	spin_lock(&nsock->cmd_lock);
+	for (;;) {
+		struct list_head *list;
+		struct nbd_device *nbd;
+		struct request *req;
+		blk_status_t ret;
+		bool stop;
+
+		/*
+		 * Prefer cmd_list such that reads do not wait behind queued
+		 * writes, but do not starve writes.
+		 */
+		if (list_empty(&nsock->write_list))
+			nsock->cmd_batch = 0;
+		if (!list_empty(&nsock->cmd_list) &&
+		    nsock->cmd_batch < NBD_TX_CMD_BATCH) {
+			nsock->cmd_batch++;
+			list = &nsock->cmd_list;
+		} else if (!list_empty(&nsock->write_list)) {
+			nsock->cmd_batch = 0;
+			list = &nsock->write_list;
+		} else {
+			break;
+		}
+
+		cmd = list_first_entry(list, struct nbd_cmd, list_entry);
+		list_del_init(&cmd->list_entry);
+		spin_unlock(&nsock->cmd_lock);
+
+		nbd = cmd->nbd;
+		req = blk_mq_rq_from_pdu(cmd);
+		/*
+		 * Since we look at the bio's to send the request over the
+		 * network we need to make sure the completion work doesn't
+		 * mark this request done before we are done doing our send.
+		 * This keeps us from dereferencing freed data if we have
+		 * particularly fast completions (ie we get the completion
+		 * before we exit sock_xmit on the last bvec) or in the case
+		 * that the server is misbehaving (or there was an error)
+		 * before we're done sending everything over the wire.
+		 */
+		mutex_lock(&cmd->lock);
+		clear_bit(NBD_CMD_REQUEUED, &cmd->flags);
+		ret = nbd_handle_cmd(cmd, nsock->index);
+		if (ret != BLK_STS_OK)
+			cmd->status = ret;
+		mutex_unlock(&cmd->lock);
+
+		if (ret != BLK_STS_OK)
+			blk_mq_complete_request(req);
+
+		stop = need_resched() || ktime_get_ns() >= deadline;
+		spin_lock(&nsock->cmd_lock);
+		if (stop) {
+			/* Let other tasks and work items run on this CPU. */
+			queue_work(nbd->send_workq, &nsock->tx_work);
+			break;
+		}
+	}
+	spin_unlock(&nsock->cmd_lock);
+
+	memalloc_noio_restore(memflags);
+}
+
 static blk_status_t nbd_queue_rq(struct blk_mq_hw_ctx *hctx,
 			const struct blk_mq_queue_data *bd)
 {
-	struct nbd_cmd *cmd = blk_mq_rq_to_pdu(bd->rq);
+	struct request *req = bd->rq;
+	struct nbd_cmd *cmd = blk_mq_rq_to_pdu(req);
 	struct nbd_device *nbd = cmd->nbd;
 	struct nbd_config *config;
+	struct nbd_sock *nsock;
 	unsigned int index = hctx->queue_num;
-	blk_status_t ret;
 
 	/*
-	 * No config_refs reference is held here. nbd_config_put() does not
-	 * free nbd->config and config->socks while this function is running
-	 * because it calls nbd_clear_que(), which quiesces the request queue,
-	 * before freeing them.
+	 * No config_refs reference is held here or in nbd_tx_work().
+	 * nbd_config_put() does not free nbd->config and config->socks while
+	 * these functions are running because it calls nbd_clear_que(), which
+	 * quiesces the request queue and drains nbd->send_workq, before
+	 * freeing them.
 	 */
 	if (!refcount_read(&nbd->config_refs)) {
 		dev_err_ratelimited(disk_to_dev(nbd->disk),
@@ -1219,27 +1324,15 @@ static blk_status_t nbd_queue_rq(struct blk_mq_hw_ctx *hctx,
 		return BLK_STS_IOERR;
 	}
 
-	/*
-	 * Since we look at the bio's to send the request over the network we
-	 * need to make sure the completion work doesn't mark this request done
-	 * before we are done doing our send.  This keeps us from dereferencing
-	 * freed data if we have particularly fast completions (ie we get the
-	 * completion before we exit sock_xmit on the last bvec) or in the case
-	 * that the server is misbehaving (or there was an error) before we're
-	 * done sending everything over the wire.
-	 */
-	mutex_lock(&cmd->lock);
-	clear_bit(NBD_CMD_REQUEUED, &cmd->flags);
+	nsock = config->socks[index];
+	spin_lock(&nsock->cmd_lock);
+	list_add_tail(&cmd->list_entry,
+		      req_op(req) == REQ_OP_WRITE ? &nsock->write_list :
+						    &nsock->cmd_list);
+	queue_work(nbd->send_workq, &nsock->tx_work);
+	spin_unlock(&nsock->cmd_lock);
 
-	/* We can be called directly from the user space process, which means we
-	 * could possibly have signals pending so our sendmsg will fail.  In
-	 * this case we need to return that we are busy, otherwise error out as
-	 * appropriate.
-	 */
-	ret = nbd_handle_cmd(cmd, index);
-	mutex_unlock(&cmd->lock);
-
-	return ret;
+	return BLK_STS_OK;
 }
 
 static struct socket *nbd_get_socket(struct nbd_device *nbd, unsigned long fd,
@@ -1366,6 +1459,12 @@ static int nbd_add_socket(struct nbd_device *nbd, unsigned long arg,
 	nsock->pending = NULL;
 	nsock->sent = 0;
 	nsock->cookie = 0;
+	nsock->index = config->num_connections;
+	spin_lock_init(&nsock->cmd_lock);
+	/* nsock is not yet published. */
+	context_unsafe(INIT_LIST_HEAD(&nsock->cmd_list);
+		       INIT_LIST_HEAD(&nsock->write_list));
+	INIT_WORK(&nsock->tx_work, nbd_tx_work);
 	INIT_WORK(&nsock->work, nbd_pending_cmd_work);
 	socks[config->num_connections++] = nsock;
 	atomic_inc(&config->live_connections);
@@ -1989,6 +2088,7 @@ static int nbd_init_request(struct blk_mq_tag_set *set, struct request *rq,
 	struct nbd_cmd *cmd = blk_mq_rq_to_pdu(rq);
 	cmd->nbd = set->driver_data;
 	cmd->flags = 0;
+	INIT_LIST_HEAD(&cmd->list_entry);
 	mutex_init(&cmd->lock);
 	return 0;
 }
@@ -2022,7 +2122,6 @@ static struct nbd_device *nbd_dev_add(int index, unsigned int refs,
 	nbd->tag_set.queue_depth = 128;
 	nbd->tag_set.numa_node = NUMA_NO_NODE;
 	nbd->tag_set.cmd_size = sizeof(struct nbd_cmd);
-	nbd->tag_set.flags = BLK_MQ_F_BLOCKING;
 	nbd->tag_set.driver_data = nbd;
 	INIT_WORK(&nbd->remove_work, nbd_dev_remove_work);
 	nbd->backend = NULL;
@@ -2064,6 +2163,15 @@ static struct nbd_device *nbd_dev_add(int index, unsigned int refs,
 		goto out_err_disk;
 	}
 
+	nbd->send_workq = alloc_workqueue("nbd%d-send",
+					  WQ_MEM_RECLAIM | WQ_HIGHPRI |
+					  WQ_PERCPU, 0, nbd->index);
+	if (!nbd->send_workq) {
+		dev_err(disk_to_dev(nbd->disk), "Could not allocate knbd send work queue.\n");
+		err = -ENOMEM;
+		goto out_free_recv_work;
+	}
+
 	mutex_init(&nbd->config_lock);
 	refcount_set(&nbd->config_refs, 0);
 	/*
@@ -2090,6 +2198,8 @@ static struct nbd_device *nbd_dev_add(int index, unsigned int refs,
 	return nbd;
 
 out_free_work:
+	destroy_workqueue(nbd->send_workq);
+out_free_recv_work:
 	destroy_workqueue(nbd->recv_workq);
 out_err_disk:
 	put_disk(disk);
