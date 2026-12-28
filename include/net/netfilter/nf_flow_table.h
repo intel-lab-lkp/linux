@@ -3,6 +3,7 @@
 
 #include <linux/in.h>
 #include <linux/in6.h>
+#include <linux/if_vlan.h>
 #include <linux/netdevice.h>
 #include <linux/rhashtable-types.h>
 #include <linux/rcupdate.h>
@@ -153,8 +154,7 @@ struct flow_offload_tuple {
 					xmit_type:3,
 					encap_num:2,
 					needs_gso_segment:1,
-					tun_num:2,
-					in_vlan_ingress:2;
+					tun_num:2;
 	u16				mtu;
 	u32				dst_cookie;
 	struct dst_entry		*dst_cache;
@@ -223,8 +223,7 @@ struct nf_flow_route {
 			} encap[NF_FLOW_TABLE_ENCAP_MAX];
 			struct flow_offload_tunnel tun;
 			u8			num_encaps:2,
-						num_tuns:2,
-						ingress_vlans:2;
+						num_tuns:2;
 		} in;
 		struct {
 			u32			ifindex;
@@ -411,6 +410,16 @@ static inline bool nf_flow_pppoe_proto(struct sk_buff *skb, __be16 *inner_proto)
 	*inner_proto = __nf_flow_pppoe_proto(skb);
 
 	return true;
+}
+
+/* A vlan device on a bridge port takes its frames before the bridge does. */
+static inline bool nf_flow_vlan_dev_on_port(struct net_device *port,
+					    __be16 proto, u16 vid)
+{
+	struct net_device *vdev = __vlan_find_dev_deep_rcu(port, proto, vid);
+
+	/* __vlan_find_dev_deep_rcu() also looks at the bridge */
+	return vdev && dev_get_iflink(vdev) == port->ifindex;
 }
 
 #define NF_FLOW_TABLE_STAT_INC(net, count) __this_cpu_inc((net)->ft.stat->count)

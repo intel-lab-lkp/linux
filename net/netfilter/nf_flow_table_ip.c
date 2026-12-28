@@ -8,6 +8,7 @@
 #include <linux/ipv6.h>
 #include <linux/netdevice.h>
 #include <linux/if_ether.h>
+#include <linux/if_bridge.h>
 #include <linux/if_vlan.h>
 #include <net/gre.h>
 #include <net/gso.h>
@@ -156,7 +157,21 @@ struct nf_flowtable_ctx {
 		/* IP tunnel protocol */
 		u8 inner_proto;
 	} tun;
+	bool			br_pvid;
 };
+
+/* The flow does not carry the untagged pvid of a bridge port, but a switch may
+ * add it to the frames it hands to the cpu.
+ */
+static bool nf_flow_br_pvid_untagged(const struct sk_buff *skb)
+{
+	u16 vid = skb_vlan_tag_get_id(skb);
+
+	return netif_is_bridge_port(skb->dev) &&
+	       skb->protocol != htons(ETH_P_8021Q) &&
+	       br_vlan_is_untagged_pvid_rcu(skb->dev, skb->vlan_proto, vid) &&
+	       !nf_flow_vlan_dev_on_port(skb->dev, skb->vlan_proto, vid);
+}
 
 static void nf_flow_tuple_encap(struct nf_flowtable_ctx *ctx,
 				struct sk_buff *skb,
@@ -170,9 +185,13 @@ static void nf_flow_tuple_encap(struct nf_flowtable_ctx *ctx,
 	int i = 0;
 
 	if (skb_vlan_tag_present(skb)) {
-		tuple->encap[i].id = skb_vlan_tag_get_id(skb);
-		tuple->encap[i].proto = skb->vlan_proto;
-		i++;
+		if (nf_flow_br_pvid_untagged(skb)) {
+			ctx->br_pvid = true;
+		} else {
+			tuple->encap[i].id = skb_vlan_tag_get_id(skb);
+			tuple->encap[i].proto = skb->vlan_proto;
+			i++;
+		}
 	}
 	switch (skb->protocol) {
 	case htons(ETH_P_8021Q):
@@ -434,6 +453,9 @@ static void nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
 {
 	struct vlan_hdr *vlan_hdr;
 	int i;
+
+	if (ctx->br_pvid)
+		__vlan_hwaccel_clear_tag(skb);
 
 	for (i = 0; i < tuplehash->tuple.encap_num; i++) {
 		if (skb_vlan_tag_present(skb)) {

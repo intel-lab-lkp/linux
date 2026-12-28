@@ -148,6 +148,8 @@ int br_vlan_get_info(const struct net_device *dev, u16 vid,
 		     struct bridge_vlan_info *p_vinfo);
 int br_vlan_get_info_rcu(const struct net_device *dev, u16 vid,
 			 struct bridge_vlan_info *p_vinfo);
+bool br_vlan_is_untagged_pvid_rcu(const struct net_device *dev, __be16 proto,
+				  u16 vid);
 bool br_mst_enabled(const struct net_device *dev);
 int br_mst_get_info(const struct net_device *dev, u16 msti, unsigned long *vids);
 int br_mst_get_state(const struct net_device *dev, u16 msti, u8 *state);
@@ -182,6 +184,12 @@ static inline int br_vlan_get_info_rcu(const struct net_device *dev, u16 vid,
 				       struct bridge_vlan_info *p_vinfo)
 {
 	return -EINVAL;
+}
+
+static inline bool br_vlan_is_untagged_pvid_rcu(const struct net_device *dev,
+						__be16 proto, u16 vid)
+{
+	return false;
 }
 
 static inline bool br_mst_enabled(const struct net_device *dev)

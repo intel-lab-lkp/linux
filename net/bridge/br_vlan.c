@@ -60,18 +60,21 @@ static bool __vlan_flags_update(struct net_bridge_vlan *v, u16 flags,
 	if (!commit)
 		goto out;
 
-	if (flags & BRIDGE_VLAN_INFO_PVID) {
-		if (pvid != v)
-			RCU_INIT_POINTER(vg->pvid, v);
-	} else if (pvid == v) {
+	if (pvid == v && !(flags & BRIDGE_VLAN_INFO_PVID))
 		RCU_INIT_POINTER(vg->pvid, NULL);
-	}
 
 	if (flags & BRIDGE_VLAN_INFO_UNTAGGED)
 		vlan_flags |= BRIDGE_VLAN_INFO_UNTAGGED;
 	else
 		vlan_flags &= ~BRIDGE_VLAN_INFO_UNTAGGED;
-	WRITE_ONCE(v->flags, vlan_flags);
+
+	/* v leaves the pvid before its flags change and becomes the pvid after
+	 * that, for br_vlan_is_untagged_pvid_rcu().
+	 */
+	smp_store_release(&v->flags, vlan_flags);
+
+	if (pvid != v && (flags & BRIDGE_VLAN_INFO_PVID))
+		rcu_assign_pointer(vg->pvid, v);
 
 out:
 	return change;
@@ -1592,6 +1595,40 @@ int br_vlan_get_info_rcu(const struct net_device *dev, u16 vid,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(br_vlan_get_info_rcu);
+
+/**
+ * br_vlan_is_untagged_pvid_rcu - check for the untagged pvid of a bridge port
+ * @dev: bridge port
+ * @proto: vlan protocol
+ * @vid: vlan id
+ *
+ * Return: true if @dev is a port of a vlan filtering bridge with vlan protocol
+ * @proto, @vid is the pvid of the port and the port sends it untagged.
+ */
+bool br_vlan_is_untagged_pvid_rcu(const struct net_device *dev, __be16 proto,
+				  u16 vid)
+{
+	const struct net_bridge_vlan_group *vg;
+	const struct net_bridge_vlan *v;
+	const struct net_bridge_port *p;
+
+	p = br_port_get_check_rcu(dev);
+	if (!p || !br_opt_get(p->br, BROPT_VLAN_ENABLED) ||
+	    p->br->vlan_proto != proto)
+		return false;
+
+	vg = nbp_vlan_group_rcu(p);
+	v = vg ? rcu_dereference(vg->pvid) : NULL;
+	if (!v || v->vid != vid)
+		return false;
+
+	/* pairs with __vlan_flags_update() */
+	if (!(smp_load_acquire(&v->flags) & BRIDGE_VLAN_INFO_UNTAGGED))
+		return false;
+
+	return v == rcu_access_pointer(vg->pvid);
+}
+EXPORT_SYMBOL_GPL(br_vlan_is_untagged_pvid_rcu);
 
 static int br_vlan_is_bind_vlan_dev(const struct net_device *dev)
 {

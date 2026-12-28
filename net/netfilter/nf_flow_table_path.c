@@ -3,6 +3,8 @@
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/etherdevice.h>
+#include <linux/if_bridge.h>
+#include <linux/if_vlan.h>
 #include <linux/netlink.h>
 #include <linux/netfilter.h>
 #include <linux/spinlock.h>
@@ -92,7 +94,6 @@ struct nft_forward_info {
 	struct flow_offload_tunnel tun;
 	struct dst_entry *tun_dst;
 	u8 num_tuns;
-	u8 ingress_vlans;
 	u8 h_source[ETH_ALEN];
 	u8 h_dest[ETH_ALEN];
 	bool needs_gso_segment;
@@ -101,6 +102,28 @@ struct nft_forward_info {
 
 static bool nft_flowtable_find_dev(const struct net_device *dev,
 				   struct nft_flowtable *ft);
+
+/* The flow does not carry this vlan: the bridge has to put a frame that comes
+ * from the port without it, or with only the inner tag, into the same vlan.
+ */
+static bool nft_dev_br_pvid_untagged(const struct net_device_path_stack *stack,
+				     const struct nft_forward_info *info, int i)
+{
+	struct net_device *port = (struct net_device *)stack->path[i + 1].dev;
+	const struct net_device_path *path = &stack->path[i];
+	const struct id *inner;
+
+	if (info->num_encaps > 0) {
+		inner = &info->encap[info->num_encaps - 1];
+		if (inner->proto == path->bridge.vlan_proto ||
+		    (eth_type_vlan(inner->proto) &&
+		     nf_flow_vlan_dev_on_port(port, inner->proto, inner->id)))
+			return false;
+	}
+
+	return br_vlan_is_untagged_pvid_rcu(port, path->bridge.vlan_proto,
+					    path->bridge.vlan_id);
+}
 
 static int nft_dev_path_info(struct net_device_path_stack *stack,
 			     struct nft_forward_info *info,
@@ -166,12 +189,6 @@ static int nft_dev_path_info(struct net_device_path_stack *stack,
 				memcpy(info->h_source, path->dev->dev_addr, ETH_ALEN);
 
 			switch (path->bridge.vlan_mode) {
-			case DEV_PATH_BR_VLAN_UNTAG_HW:
-				if (info->num_encaps == 0)
-					goto err_out;
-
-				info->ingress_vlans |= BIT(info->num_encaps - 1);
-				break;
 			case DEV_PATH_BR_VLAN_TAG:
 				if (info->num_encaps >= NF_FLOW_TABLE_ENCAP_MAX)
 					goto err_out;
@@ -180,13 +197,27 @@ static int nft_dev_path_info(struct net_device_path_stack *stack,
 				info->encap[info->num_encaps].proto = path->bridge.vlan_proto;
 				info->num_encaps++;
 				break;
+			case DEV_PATH_BR_VLAN_UNTAG_HW:
 			case DEV_PATH_BR_VLAN_UNTAG:
 				if (info->num_encaps == 0)
 					goto err_out;
 
 				info->num_encaps--;
+				if (!nft_dev_br_pvid_untagged(stack, info, i))
+					goto err_out;
 				break;
 			case DEV_PATH_BR_VLAN_KEEP:
+				/* No vlan filtering, or the port sends the vlan
+				 * tagged and the flow carries it.
+				 */
+				if (!path->bridge.vlan_proto ||
+				    (info->num_encaps > 0 &&
+				     info->encap[info->num_encaps - 1].proto ==
+				     path->bridge.vlan_proto))
+					break;
+
+				if (!nft_dev_br_pvid_untagged(stack, info, i))
+					goto err_out;
 				break;
 			}
 			info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
@@ -262,7 +293,6 @@ static int nft_dev_forward_path(const struct nft_pktinfo *pkt,
 	}
 
 	route->tuple[!dir].in.num_encaps = info.num_encaps;
-	route->tuple[!dir].in.ingress_vlans = info.ingress_vlans;
 
 	if (info.xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
 		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);
