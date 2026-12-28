@@ -3,8 +3,11 @@
  * Kunit test for drm_modes functions
  */
 
+#include <linux/backlight.h>
 #include <linux/i2c.h>
+#include <linux/workqueue.h>
 
+#include <drm/drm_atomic.h>
 #include <drm/drm_atomic_state_helper.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_drv.h>
@@ -12,6 +15,7 @@
 #include <drm/drm_file.h>
 #include <drm/drm_kunit_helpers.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_modeset_helper_vtables.h>
 
 #include <drm/display/drm_hdmi_helper.h>
 
@@ -81,6 +85,11 @@ static const struct drm_connector_hdmi_funcs dummy_hdmi_funcs_scrambler = {
 		.write_infoframe = accept_infoframe_write_infoframe,
 	},
 };
+
+#if IS_ENABLED(CONFIG_DRM_LUMINANCE_BACKLIGHT_COMPAT)
+static const struct drm_connector_helper_funcs dummy_helper_funcs = {
+};
+#endif
 
 static const struct drm_connector_funcs dummy_funcs = {
 	.atomic_create_state	= drm_atomic_helper_connector_create_state,
@@ -200,6 +209,102 @@ static void drm_test_connector_attach_luminance_property(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, connector->state->luminance, 50u);
 }
 
+static void drm_test_connector_luminance_backlight_sync(struct kunit *test)
+{
+#if IS_ENABLED(CONFIG_DRM_LUMINANCE_BACKLIGHT_COMPAT)
+	struct drm_connector_init_priv *priv = test->priv;
+	struct drm_connector *connector = &priv->connector;
+	struct drm_connector_state *conn_state;
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_atomic_commit *state;
+	struct backlight_device *bd;
+	int ret;
+
+	ret = drmm_connector_init(&priv->drm, connector, &dummy_funcs,
+				  DRM_MODE_CONNECTOR_eDP, NULL);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	drm_connector_helper_add(connector, &dummy_helper_funcs);
+
+	ret = drm_connector_attach_luminance_property(connector, 10, 100, 50);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	ret = drm_mode_config_create_initial_state(&priv->drm);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	ret = drm_dev_register(&priv->drm, 0);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	bd = connector->luminance_backlight.dev;
+	KUNIT_ASSERT_NOT_NULL(test, bd);
+	KUNIT_EXPECT_EQ(test, bd->props.type, BACKLIGHT_RAW);
+	KUNIT_EXPECT_EQ(test, bd->props.max_brightness, 90);
+	KUNIT_EXPECT_EQ(test, bd->props.brightness, 40);
+	KUNIT_EXPECT_EQ(test, bd->ops->get_brightness(bd), 40);
+
+	/* Writing sysfs brightness commits the mapped LUMINANCE value */
+	ret = backlight_device_set_brightness(bd, 70);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	flush_work(&connector->luminance_backlight.work);
+	KUNIT_EXPECT_EQ(test, connector->state->luminance, 80u);
+	KUNIT_EXPECT_EQ(test, bd->ops->get_brightness(bd), 70);
+
+	/* Committing LUMINANCE via atomic KMS updates the backlight device */
+	state = drm_atomic_commit_alloc(&priv->drm);
+	KUNIT_ASSERT_NOT_NULL(test, state);
+	drm_modeset_acquire_init(&ctx, 0);
+	state->acquire_ctx = &ctx;
+
+	conn_state = drm_atomic_get_connector_state(state, connector);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+	conn_state->luminance = 35;
+
+	ret = drm_atomic_commit(state);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	drm_atomic_commit_put(state);
+	drm_modeset_drop_locks(&ctx);
+	drm_modeset_acquire_fini(&ctx);
+
+	flush_work(&connector->luminance_backlight.notify_work);
+	KUNIT_EXPECT_EQ(test, bd->props.brightness, 25);
+	KUNIT_EXPECT_EQ(test, bd->ops->get_brightness(bd), 25);
+
+	drm_dev_unregister(&priv->drm);
+	KUNIT_EXPECT_NULL(test, connector->luminance_backlight.dev);
+#else
+	kunit_skip(test, "CONFIG_DRM_LUMINANCE_BACKLIGHT_COMPAT is disabled");
+#endif
+}
+
+static void drm_test_connector_luminance_backlight_suppressed(struct kunit *test)
+{
+#if IS_ENABLED(CONFIG_DRM_LUMINANCE_BACKLIGHT_COMPAT)
+	struct drm_connector_init_priv *priv = test->priv;
+	struct drm_connector *connector = &priv->connector;
+	int ret;
+
+	ret = drmm_connector_init(&priv->drm, connector, &dummy_funcs,
+				  DRM_MODE_CONNECTOR_eDP, NULL);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	drm_connector_helper_add(connector, &dummy_helper_funcs);
+
+	ret = drm_connector_attach_luminance_property(connector, 0, 100, 50);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	connector->luminance_backlight.suppress = true;
+
+	ret = drm_mode_config_create_initial_state(&priv->drm);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	ret = drm_dev_register(&priv->drm, 0);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	KUNIT_EXPECT_NULL(test, connector->luminance_backlight.dev);
+
+	drm_dev_unregister(&priv->drm);
+#else
+	kunit_skip(test, "CONFIG_DRM_LUMINANCE_BACKLIGHT_COMPAT is disabled");
+#endif
+}
+
 /*
  * Test that the registration of a connector succeeds for all possible
  * connector types.
@@ -254,6 +359,8 @@ static struct kunit_case drmm_connector_init_tests[] = {
 	KUNIT_CASE(drm_test_drmm_connector_init),
 	KUNIT_CASE(drm_test_drmm_connector_init_null_ddc),
 	KUNIT_CASE(drm_test_connector_attach_luminance_property),
+	KUNIT_CASE(drm_test_connector_luminance_backlight_sync),
+	KUNIT_CASE(drm_test_connector_luminance_backlight_suppressed),
 	KUNIT_CASE_PARAM(drm_test_drmm_connector_init_type_valid,
 			 drm_connector_init_type_valid_gen_params),
 	{ }

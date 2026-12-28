@@ -204,6 +204,37 @@ int drm_connector_property_set_ioctl(struct drm_device *dev,
 int drm_mode_getconnector(struct drm_device *dev,
 			  void *data, struct drm_file *file_priv);
 
+/* drm_luminance_backlight.c */
+#if IS_ENABLED(CONFIG_DRM_LUMINANCE_BACKLIGHT_COMPAT)
+void drm_connector_luminance_backlight_init(struct drm_connector *connector);
+void drm_connector_luminance_backlight_set_range(struct drm_connector *connector,
+						 unsigned int min,
+						 unsigned int max,
+						 unsigned int value);
+void drm_connector_luminance_backlight_register(struct drm_connector *connector);
+void drm_connector_luminance_backlight_unregister(struct drm_connector *connector);
+#else
+static inline void
+drm_connector_luminance_backlight_init(struct drm_connector *connector)
+{
+}
+static inline void
+drm_connector_luminance_backlight_set_range(struct drm_connector *connector,
+					    unsigned int min,
+					    unsigned int max,
+					    unsigned int value)
+{
+}
+static inline void
+drm_connector_luminance_backlight_register(struct drm_connector *connector)
+{
+}
+static inline void
+drm_connector_luminance_backlight_unregister(struct drm_connector *connector)
+{
+}
+#endif
+
 /* drm_framebuffer.c */
 struct drm_framebuffer *
 drm_internal_framebuffer_create(struct drm_device *dev,

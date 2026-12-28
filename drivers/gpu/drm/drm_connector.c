@@ -285,6 +285,7 @@ static int drm_connector_init_only(struct drm_device *dev,
 	mutex_init(&connector->edid_override_mutex);
 	mutex_init(&connector->hdmi.infoframes.lock);
 	mutex_init(&connector->hdmi_audio.lock);
+	drm_connector_luminance_backlight_init(connector);
 	connector->edid_blob_ptr = NULL;
 	connector->epoch_counter = 0;
 	connector->tile_blob_ptr = NULL;
@@ -724,6 +725,7 @@ int drm_connector_attach_luminance_property(struct drm_connector *connector,
 		return -ENOMEM;
 
 	connector->luminance_property = property;
+	drm_connector_luminance_backlight_set_range(connector, min, max, value);
 	drm_object_attach_property(&connector->base, property, value);
 	if (connector->state)
 		connector->state->luminance = value;
@@ -948,6 +950,8 @@ int drm_connector_register(struct drm_connector *connector)
 	if (ret)
 		goto err_late_register;
 
+	drm_connector_luminance_backlight_register(connector);
+
 	drm_mode_object_register(connector->dev, &connector->base);
 
 	connector->registration_state = DRM_CONNECTOR_REGISTERED;
@@ -1031,6 +1035,8 @@ void drm_connector_unregister(struct drm_connector *connector)
 		drm_privacy_screen_unregister_notifier(
 					connector->privacy_screen,
 					&connector->privacy_screen_notifier);
+
+	drm_connector_luminance_backlight_unregister(connector);
 
 	drm_sysfs_connector_remove_early(connector);
 

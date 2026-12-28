@@ -3421,6 +3421,10 @@ int drm_atomic_helper_swap_state(struct drm_atomic_commit *state,
 
 		state->connectors[i].state_to_destroy = old_conn_state;
 		connector->state = new_conn_state;
+		if (connector->luminance_property &&
+		    old_conn_state->luminance != new_conn_state->luminance)
+			drm_connector_luminance_backlight_notify(connector,
+								 new_conn_state->luminance);
 	}
 
 	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i) {

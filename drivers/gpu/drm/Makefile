@@ -86,6 +86,7 @@ drm-$(CONFIG_DEBUG_FS) += \
 	drm_debugfs.o \
 	drm_debugfs_crc.o
 drm-$(CONFIG_DRM_LOAD_EDID_FIRMWARE) += drm_edid_load.o
+drm-$(CONFIG_DRM_LUMINANCE_BACKLIGHT_COMPAT) += drm_luminance_backlight.o
 drm-$(CONFIG_DRM_PRIVACY_SCREEN) += \
 	drm_privacy_screen.o \
 	drm_privacy_screen_x86.o

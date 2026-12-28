@@ -35,6 +35,7 @@
 
 #include <uapi/drm/drm_mode.h>
 
+struct backlight_device;
 struct drm_connector_helper_funcs;
 struct drm_modeset_acquire_ctx;
 struct drm_device;
@@ -2315,6 +2316,38 @@ struct drm_writeback_connector {
 };
 
 /**
+ * struct drm_connector_luminance_backlight - backlight class compatibility state
+ *
+ * State for the generic /sys/class/backlight device automatically registered
+ * for connectors exposing the ``LUMINANCE`` property when
+ * ``CONFIG_DRM_LUMINANCE_BACKLIGHT_COMPAT`` is enabled.
+ */
+struct drm_connector_luminance_backlight {
+	/** @dev: Backlight class device registered for this connector */
+	struct backlight_device *dev;
+	/** @lock: Protects @dev and @pending_val */
+	spinlock_t lock;
+	/** @work: Worker committing sysfs brightness writes through atomic KMS */
+	struct work_struct work;
+	/** @notify_work: Worker syncing atomic luminance changes back to sysfs */
+	struct work_struct notify_work;
+	/** @min: Minimum LUMINANCE property value */
+	unsigned int min;
+	/** @max: Maximum LUMINANCE property value */
+	unsigned int max;
+	/** @current_val: Last committed LUMINANCE value */
+	unsigned int current_val;
+	/** @pending_val: Latest LUMINANCE value requested through sysfs */
+	unsigned int pending_val;
+	/**
+	 * @suppress: Suppress registration of the generic compatibility
+	 * backlight device when the luminance backend already exposes its own
+	 * backlight class device (such as &struct drm_panel).
+	 */
+	bool suppress;
+};
+
+/**
  * struct drm_connector - central DRM connector control structure
  *
  * Each connector may be connected to one or more CRTCs, or may be clonable by
@@ -2765,6 +2798,12 @@ struct drm_connector {
 	 * drm_connector_attach_luminance_property().
 	 */
 	struct drm_property *luminance_property;
+
+	/**
+	 * @luminance_backlight: Generic /sys/class/backlight compatibility
+	 * state backed by @luminance_property.
+	 */
+	struct drm_connector_luminance_backlight luminance_backlight;
 };
 
 #define obj_to_connector(x) container_of(x, struct drm_connector, base)
@@ -3026,6 +3065,16 @@ int drm_connector_attach_luminance_property(struct drm_connector *connector,
 					    unsigned int min,
 					    unsigned int max,
 					    unsigned int value);
+#if IS_ENABLED(CONFIG_DRM_LUMINANCE_BACKLIGHT_COMPAT)
+void drm_connector_luminance_backlight_notify(struct drm_connector *connector,
+					      unsigned int luminance);
+#else
+static inline void
+drm_connector_luminance_backlight_notify(struct drm_connector *connector,
+					 unsigned int luminance)
+{
+}
+#endif
 
 /**
  * drm_for_each_connector_iter - connector_list iterator macro

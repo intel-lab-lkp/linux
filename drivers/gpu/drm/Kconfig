@@ -41,11 +41,28 @@ config DRM_LUMINANCE
 	  Drivers provide connector helper callbacks to program their hardware;
 	  the DRM core does not depend on a particular backend.
 
-	  Drivers migrated to this interface will use it instead of registering
-	  a legacy backlight class device. Leave this disabled to preserve the
-	  de-facto userspace ABI in /sys/class/backlight.
+	  Drivers migrated to this interface use the LUMINANCE property instead
+	  of registering a driver-specific backlight class device. Enable
+	  DRM_LUMINANCE_BACKLIGHT_COMPAT to keep exposing /sys/class/backlight
+	  through a generic compatibility layer backed by LUMINANCE.
 
 	  If in doubt, say N.
+
+config DRM_LUMINANCE_BACKLIGHT_COMPAT
+	bool "Backlight class compatibility for DRM connector luminance"
+	depends on DRM_LUMINANCE
+	depends on BACKLIGHT_CLASS_DEVICE = y || (BACKLIGHT_CLASS_DEVICE = m && DRM = m)
+	default y
+	help
+	  Register a generic /sys/class/backlight device backed by the DRM
+	  connector LUMINANCE property for connectors that do not already have
+	  a standalone backlight class device.
+
+	  This preserves backwards compatibility with userspace tools and
+	  desktop environments that control brightness through
+	  /sys/class/backlight.
+
+	  If in doubt, say Y.
 
 config DRM_MIPI_DBI
 	tristate
