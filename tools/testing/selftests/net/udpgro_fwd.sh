@@ -3,7 +3,6 @@
 
 source lib.sh
 
-BPF_FILE="lib/xdp_dummy.bpf.o"
 readonly BASE="ns-$(mktemp -u XXXXXX)"
 readonly SRC=2
 readonly DST=1
@@ -53,7 +52,7 @@ create_ns() {
 		ip -n $BASE$ns addr add dev veth$ns $BM_NET_V4$ns/24
 		ip -n $BASE$ns addr add dev veth$ns $BM_NET_V6$ns/64 nodad
 	done
-	ip -n $NS_DST link set veth$DST xdp object ${BPF_FILE} section xdp 2>/dev/null
+	ip netns exec $NS_SRC ethtool -K veth$SRC tx-udp-segmentation off
 }
 
 create_vxlan_endpoint() {
@@ -270,6 +269,7 @@ for family in 4 6; do
 
 	create_ns
 	run_bench "UDP fwd perf" $BM_NET$DST
+	ip netns exec $NS_DST ethtool -K veth$DST generic-receive-offload on
 	ip netns exec $NS_DST ethtool -K veth$DST rx-udp-gro-forwarding on
 	run_bench "UDP GRO fwd perf" $BM_NET$DST
 	cleanup
