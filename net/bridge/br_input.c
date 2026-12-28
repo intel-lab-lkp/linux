@@ -361,6 +361,12 @@ static rx_handler_result_t br_handle_frame(struct sk_buff **pskb)
 	if (unlikely(skb->pkt_type == PACKET_LOOPBACK))
 		return RX_HANDLER_PASS;
 
+	/* act_mirred can redirect packets here from devices without an
+	 * Ethernet header.
+	 */
+	if (unlikely(skb->data - skb_mac_header(skb) < ETH_HLEN))
+		goto drop;
+
 	if (!is_valid_ether_addr(eth_hdr(skb)->h_source)) {
 		reason = SKB_DROP_REASON_MAC_INVALID_SOURCE;
 		goto drop;
