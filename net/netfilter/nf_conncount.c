@@ -36,6 +36,7 @@
 
 #define CONNCOUNT_GC_MAX_NODES		8
 #define CONNCOUNT_GC_MAX_COLLECT	64
+#define CONNCOUNT_GC_MAX_SCAN		(CONNCOUNT_GC_MAX_COLLECT * 2)
 #define MAX_KEYLEN			5
 
 /* we will save the tuples of all connections we care about */
@@ -92,10 +93,26 @@ static void conn_free(struct nf_conncount_list *list,
 {
 	lockdep_assert_held(&list->list_lock);
 
+	/* A duplicate lookup can remove the next entry between GC passes. */
+	if (list->gc_next == &conn->node)
+		list->gc_next = conn->node.next;
 	list->count--;
 	list_del(&conn->node);
 
 	kmem_cache_free(conncount_conn_cachep, conn);
+}
+
+/* Resume GC without changing the order of duplicate lookups. */
+static struct nf_conncount_tuple *gc_start(struct nf_conncount_list *list)
+{
+	struct list_head *next;
+
+	lockdep_assert_held(&list->list_lock);
+
+	next = list->gc_next;
+	if (next == &list->head)
+		next = list->head.next;
+	return list_entry(next, struct nf_conncount_tuple, node);
 }
 
 static const struct nf_conntrack_tuple_hash *
@@ -178,7 +195,9 @@ static int __nf_conncount_add(struct net *net,
 	struct nf_conn *ct = NULL;
 	struct nf_conn *found_ct;
 	unsigned int collect = 0;
+	unsigned int scanned = 0;
 	bool refcounted = false;
+	bool dedup = false;
 	int err = 0;
 
 	if (!get_ct_or_tuple_from_skb(net, skb, l3num, &ct, &tuple, &zone, &refcounted))
@@ -195,6 +214,11 @@ static int __nf_conncount_add(struct net *net,
 			goto out_put;
 		}
 
+		/* A duplicate may precede gc_next or lie beyond the GC
+		 * scan limit.
+		 */
+		dedup = true;
+		conn = list_first_entry(&list->head, typeof(*conn), node);
 		goto check_connections;
 	}
 
@@ -202,11 +226,13 @@ static int __nf_conncount_add(struct net *net,
 	    (list->count - list->last_gc_count) < CONNCOUNT_GC_MAX_COLLECT)
 		goto add_new_node;
 
+	conn = gc_start(list);
 check_connections:
-	/* check the saved connections */
-	list_for_each_entry_safe(conn, conn_n, &list->head, node) {
-		if (collect > CONNCOUNT_GC_MAX_COLLECT)
+	list_for_each_entry_safe_from(conn, conn_n, &list->head, node) {
+		if (collect > CONNCOUNT_GC_MAX_COLLECT ||
+		    (!dedup && scanned >= CONNCOUNT_GC_MAX_SCAN))
 			break;
+		scanned++;
 
 		found = find_or_evict(net, list, conn);
 		if (IS_ERR(found)) {
@@ -247,6 +273,8 @@ check_connections:
 
 		nf_ct_put(found_ct);
 	}
+	if (!dedup)
+		list->gc_next = &conn->node;
 	list->last_gc = (u32)jiffies;
 	list->last_gc_count = list->count;
 
@@ -296,6 +324,7 @@ void nf_conncount_list_init(struct nf_conncount_list *list)
 {
 	spin_lock_init(&list->list_lock);
 	INIT_LIST_HEAD(&list->head);
+	list->gc_next = &list->head;
 	list->count = 0;
 	list->last_gc_count = 0;
 	list->last_gc = (u32)jiffies;
@@ -310,13 +339,20 @@ static bool __nf_conncount_gc_list(struct net *net,
 	struct nf_conncount_tuple *conn, *conn_n;
 	struct nf_conn *found_ct;
 	unsigned int collected = 0;
+	unsigned int scanned = 0;
 	bool ret = false;
 
 	/* don't bother if we just did GC */
 	if ((u32)jiffies == READ_ONCE(list->last_gc))
 		return false;
 
-	list_for_each_entry_safe(conn, conn_n, &list->head, node) {
+	conn = gc_start(list);
+	list_for_each_entry_safe_from(conn, conn_n, &list->head, node) {
+		if (collected > CONNCOUNT_GC_MAX_COLLECT ||
+		    scanned >= CONNCOUNT_GC_MAX_SCAN)
+			break;
+		scanned++;
+
 		found = find_or_evict(net, list, conn);
 		if (IS_ERR(found)) {
 			if (PTR_ERR(found) == -ENOENT)
@@ -337,9 +373,8 @@ static bool __nf_conncount_gc_list(struct net *net,
 		}
 
 		nf_ct_put(found_ct);
-		if (collected > CONNCOUNT_GC_MAX_COLLECT)
-			break;
 	}
+	list->gc_next = &conn->node;
 
 	if (!list->count)
 		ret = true;
