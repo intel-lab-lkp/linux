@@ -286,6 +286,11 @@ static int hd44780_common_update_mode(struct charlcd *lcd)
 	return hd44780_common_init_display(lcd);
 }
 
+static inline int hd44780_common_height(unsigned int flags)
+{
+	return (flags & LCD_FLAG_N) ? 2 : 1;
+}
+
 int hd44780_common_fontsize(struct charlcd *lcd, enum charlcd_fontsize size)
 {
 	struct hd44780_common *hdc = lcd->drvdata;
@@ -294,6 +299,8 @@ int hd44780_common_fontsize(struct charlcd *lcd, enum charlcd_fontsize size)
 		hdc->hd44780_common_flags |= LCD_FLAG_F;
 	else
 		hdc->hd44780_common_flags &= ~LCD_FLAG_F;
+
+	lcd->height = hd44780_common_height(hdc->hd44780_common_flags);
 
 	return hd44780_common_update_mode(lcd);
 }
@@ -307,6 +314,8 @@ int hd44780_common_lines(struct charlcd *lcd, enum charlcd_lines lines)
 		hdc->hd44780_common_flags |= LCD_FLAG_N;
 	else
 		hdc->hd44780_common_flags &= ~LCD_FLAG_N;
+
+	lcd->height = hd44780_common_height(hdc->hd44780_common_flags);
 
 	return hd44780_common_update_mode(lcd);
 }
