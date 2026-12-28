@@ -395,6 +395,18 @@ static void storvsc_on_channel_callback(void *context);
 #define STORVSC_MAX_PKT_SIZE (sizeof(struct vmpacket_descriptor) +\
 			      sizeof(struct vstor_packet))
 
+/*
+ * Each I/O request is sent as a single VMBus packet that holds the PFN
+ * array and a vstor_packet. Bound the transfer size so that the length
+ * of that packet does not exceed VMBUS_MAX_PACKET_LEN, allowing one
+ * extra PFN for a buffer that does not start on a page boundary.
+ */
+#define STORVSC_MAX_PFN_COUNT ((VMBUS_MAX_PACKET_LEN -			\
+				sizeof(struct vmbus_packet_mpb_array) -	\
+				sizeof(struct vstor_packet)) / sizeof(u64))
+#define STORVSC_MAX_XFER_SIZE ((u32)((STORVSC_MAX_PFN_COUNT - 1) *	\
+				     HV_HYP_PAGE_SIZE))
+
 struct storvsc_cmd_request {
 	struct scsi_cmnd *cmd;
 
@@ -882,7 +894,8 @@ static int storvsc_execute_vstor_op(struct hv_device *device,
 	return ret;
 }
 
-static int storvsc_channel_init(struct hv_device *device, bool is_fc)
+static int storvsc_channel_init(struct hv_device *device, bool is_fc,
+				bool is_resume)
 {
 	struct storvsc_device *stor_device;
 	struct storvsc_cmd_request *request;
@@ -949,6 +962,15 @@ static int storvsc_channel_init(struct hv_device *device, bool is_fc)
 	if (ret != 0)
 		return ret;
 
+	stor_device->max_transfer_bytes =
+		vstor_packet->storage_channel_properties.max_transfer_bytes;
+	/* Only probe derives the SCSI queue limits from this value. */
+	if (!is_resume && stor_device->max_transfer_bytes < PAGE_SIZE) {
+		dev_err(&device->device, "Unsupported maximum transfer size: %u bytes\n",
+			stor_device->max_transfer_bytes);
+		return -EINVAL;
+	}
+
 	/*
 	 * Check to see if multi-channel support is there.
 	 * Hosts that implement protocol version of 5.1 and above
@@ -978,9 +1000,6 @@ static int storvsc_channel_init(struct hv_device *device, bool is_fc)
 	if (vstor_packet->storage_channel_properties.flags &
 	    STORAGE_CHANNEL_SUPPORTS_MULTI_CHANNEL)
 		process_sub_channels = true;
-
-	stor_device->max_transfer_bytes =
-		vstor_packet->storage_channel_properties.max_transfer_bytes;
 
 	if (!is_fc)
 		goto done;
@@ -1378,7 +1397,7 @@ static void storvsc_on_channel_callback(void *context)
 }
 
 static int storvsc_connect_to_vsp(struct hv_device *device, u32 ring_size,
-				  bool is_fc)
+				  bool is_fc, bool is_resume)
 {
 	struct vmstorage_channel_properties props;
 	int ret;
@@ -1398,7 +1417,7 @@ static int storvsc_connect_to_vsp(struct hv_device *device, u32 ring_size,
 	if (ret != 0)
 		return ret;
 
-	ret = storvsc_channel_init(device, is_fc);
+	ret = storvsc_channel_init(device, is_fc, is_resume);
 	if (ret)
 		vmbus_close(device->channel);
 
@@ -1879,11 +1898,19 @@ static enum scsi_qc_status storvsc_queuecommand(struct Scsi_Host *host,
 		goto err_free_payload;
 	}
 
-	return 0;
+	if (ret != -EINVAL)
+		return 0;
 
 err_free_payload:
 	if (payload_sz > sizeof(cmd_request->mpb))
 		kfree(payload);
+
+	if (ret == -EINVAL) {
+		set_host_byte(scmnd, DID_ABORT);
+		scsi_set_resid(scmnd, length);
+		scsi_done(scmnd);
+		return 0;
+	}
 
 	return ret;
 }
@@ -1996,7 +2023,8 @@ static int storvsc_probe(struct hv_device *device,
 	dma_set_min_align_mask(&device->device, HV_HYP_PAGE_SIZE - 1);
 
 	stor_device->port_number = host->host_no;
-	ret = storvsc_connect_to_vsp(device, aligned_ringbuffer_size, is_fc);
+	ret = storvsc_connect_to_vsp(device, aligned_ringbuffer_size, is_fc,
+				     false);
 	if (ret)
 		goto err_out1;
 
@@ -2027,12 +2055,8 @@ static int storvsc_probe(struct hv_device *device,
 	}
 	/* max cmd length */
 	host->max_cmd_len = STORVSC_MAX_CMD_LEN;
-	/*
-	 * Any reasonable Hyper-V configuration should provide
-	 * max_transfer_bytes value aligning to HV_HYP_PAGE_SIZE,
-	 * protecting it from any weird value.
-	 */
 	max_xfer_bytes = round_down(stor_device->max_transfer_bytes, HV_HYP_PAGE_SIZE);
+	max_xfer_bytes = min(max_xfer_bytes, STORVSC_MAX_XFER_SIZE);
 	if (is_fc)
 		max_xfer_bytes = min(max_xfer_bytes, STORVSC_FC_MAX_XFER_SIZE);
 
@@ -2188,7 +2212,7 @@ static int storvsc_resume(struct hv_device *hv_dev)
 	int ret;
 
 	ret = storvsc_connect_to_vsp(hv_dev, aligned_ringbuffer_size,
-				     hv_dev_is_fc(hv_dev));
+				     hv_dev_is_fc(hv_dev), true);
 	return ret;
 }
 
