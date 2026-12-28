@@ -618,12 +618,6 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
 	}
 
 ok:
-	/* Keep ADS name (little endian). */
-	ni->file.ads.name = kmemdup(ads_name, ads_len * sizeof(u16), GFP_NOFS);
-	if (!ni->file.ads.name)
-		return -ENOMEM;
-	ni->file.ads.len = ads_len;
-
 	set_nlink(inode, 1);
 
 	init_rwsem(&ni->file.run_lock);
@@ -684,8 +678,21 @@ static int ntfs_test_inode(struct inode *inode, void *data)
 static int ntfs_set_inode(struct inode *inode, void *data)
 {
 	const struct IGET5_PARAM *ig5 = data;
+	struct ntfs_inode *ni = ntfs_i(inode);
+	const struct cpu_str *name = ig5->name;
 
 	inode->i_ino = ino_get(ig5->ref);
+
+	if (name && name->ads_len) {
+		/* Keep ADS name (little endian). ntfs_test_inode() needs it. */
+		ni->file.ads.name = kmemdup(&name->name[name->len + 1],
+					    name->ads_len * sizeof(u16),
+					    GFP_ATOMIC);
+		if (!ni->file.ads.name)
+			return -ENOMEM;
+		ni->file.ads.len = name->ads_len;
+	}
+
 	return 0;
 }
 
