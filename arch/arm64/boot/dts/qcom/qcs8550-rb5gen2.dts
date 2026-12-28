@@ -1210,6 +1210,8 @@
 			device_type = "pci";
 			ranges;
 			bus-range = <0x4 0xff>;
+			/* The Wi-Fi link dies if it enters L1 */
+			aspm-no-l1;
 
 			wifi@0 {
 				compatible = "pci17cb,1107";
