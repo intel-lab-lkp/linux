@@ -919,6 +919,10 @@ static void sctp_cmd_delete_tcb(struct sctp_cmd_seq *cmds,
 {
 	struct sock *sk = asoc->base.sk;
 
+	sctp_ulpq_flush(&asoc->ulpq);
+	/* That frees the rest of a message in partial delivery.  End it. */
+	asoc->stream.si->abort_pd(&asoc->ulpq, GFP_ATOMIC);
+
 	/* If it is a non-temporary association belonging to a TCP-style
 	 * listening socket that is not closed, do not free it so that accept()
 	 * can pick it up later.
