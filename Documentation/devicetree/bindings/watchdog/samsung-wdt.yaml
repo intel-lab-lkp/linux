@@ -31,6 +31,7 @@ properties:
           - samsung,exynosautov920-wdt            # for Exynosautov920
       - items:
           - enum:
+              - axis,artpec8-wdt                  # for Axis ARTPEC-8
               - tesla,fsd-wdt
           - const: samsung,exynos7-wdt
 
