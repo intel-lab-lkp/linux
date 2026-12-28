@@ -726,6 +726,8 @@ static int register_trigger(char *glob,
 	if (ret < 0) {
 		list_del_rcu(&data->list);
 		update_cond_flag(file);
+		if (data->cmd_ops->free)
+			data->cmd_ops->free(data);
 	}
 	return ret;
 }
@@ -1899,6 +1901,8 @@ int event_enable_register_trigger(char *glob,
 	if (ret < 0) {
 		list_del_rcu(&data->list);
 		update_cond_flag(file);
+		if (data->cmd_ops->free)
+			data->cmd_ops->free(data);
 	}
 	return ret;
 }
