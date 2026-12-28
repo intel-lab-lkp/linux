@@ -27,6 +27,7 @@ static bool
 ipv6header_mt6(const struct sk_buff *skb, struct xt_action_param *par)
 {
 	const struct ip6t_ipv6header_info *info = par->matchinfo;
+	bool nonfirst = false;
 	unsigned int temp;
 	int len;
 	u8 nexthdr;
@@ -53,27 +54,13 @@ ipv6header_mt6(const struct sk_buff *skb, struct xt_action_param *par)
 			break;
 		}
 		/* Is there enough space for the next ext header? */
-		if (len < (int)sizeof(struct ipv6_opt_hdr))
+		if (!nonfirst && len < (int)sizeof(struct ipv6_opt_hdr))
 			return false;
 		/* ESP -> evaluate */
 		if (nexthdr == NEXTHDR_ESP) {
 			temp |= MASK_ESP;
 			break;
 		}
-
-		hp = skb_header_pointer(skb, ptr, sizeof(_hdr), &_hdr);
-		if (!hp) {
-			par->hotdrop = true;
-			return false;
-		}
-
-		/* Calculate the header length */
-		if (nexthdr == NEXTHDR_FRAGMENT)
-			hdrlen = 8;
-		else if (nexthdr == NEXTHDR_AUTH)
-			hdrlen = ipv6_authlen(hp);
-		else
-			hdrlen = ipv6_optlen(hp);
 
 		/* set the flag */
 		switch (nexthdr) {
@@ -94,6 +81,36 @@ ipv6header_mt6(const struct sk_buff *skb, struct xt_action_param *par)
 			break;
 		default:
 			return false;
+		}
+
+		/* A non-first fragment does not have the header which its
+		 * Fragment header names, only data from further into the
+		 * datagram: note the type, but read nothing of it.
+		 */
+		if (nonfirst)
+			break;
+
+		hp = skb_header_pointer(skb, ptr, sizeof(_hdr), &_hdr);
+		if (!hp) {
+			par->hotdrop = true;
+			return false;
+		}
+
+		/* Calculate the header length */
+		if (nexthdr == NEXTHDR_FRAGMENT) {
+			const __be16 *fp;
+			__be16 _frag_off;
+
+			fp = skb_header_pointer(skb,
+						ptr + offsetof(struct frag_hdr,
+							       frag_off),
+						sizeof(_frag_off), &_frag_off);
+			nonfirst = fp && (*fp & htons(IP6_OFFSET));
+			hdrlen = 8;
+		} else if (nexthdr == NEXTHDR_AUTH) {
+			hdrlen = ipv6_authlen(hp);
+		} else {
+			hdrlen = ipv6_optlen(hp);
 		}
 
 		nexthdr = hp->nexthdr;
