@@ -112,6 +112,7 @@ config SWIOTLB_DYNAMIC
 	bool "Dynamic allocation of DMA bounce buffers"
 	default n
 	depends on SWIOTLB
+	select XARRAY_MULTI
 	help
 	  This enables dynamic resizing of the software IO TLB. The kernel
 	  starts with one memory pool at boot and it will allocate additional

@@ -44,6 +44,7 @@
 #include <linux/string.h>
 #include <linux/swiotlb.h>
 #include <linux/types.h>
+#include <linux/xarray.h>
 #ifdef CONFIG_DMA_RESTRICTED_POOL
 #include <linux/of.h>
 #include <linux/of_fdt.h>
@@ -89,6 +90,7 @@ static void swiotlb_dyn_alloc(struct work_struct *work);
 static struct io_tlb_mem io_tlb_default_mem = {
 	.lock = __SPIN_LOCK_UNLOCKED(io_tlb_default_mem.lock),
 	.pools = LIST_HEAD_INIT(io_tlb_default_mem.pools),
+	.pools_xa = XARRAY_INIT(io_tlb_default_mem.pools_xa, 0),
 	.dyn_alloc = __WORK_INITIALIZER(io_tlb_default_mem.dyn_alloc,
 					swiotlb_dyn_alloc),
 };
@@ -414,6 +416,71 @@ static void swiotlb_init_io_tlb_pool(struct io_tlb_pool *mem, phys_addr_t start,
 	return;
 }
 
+#ifdef CONFIG_SWIOTLB_DYNAMIC
+
+/**
+ * swiotlb_pool_xa_insert() - index a memory pool for lookup
+ * @mem:	Software IO TLB allocator.
+ * @pool:	Memory pool to be indexed.
+ *
+ * Index the pool so lookups do not need to walk the pool lists. A failure
+ * to allocate XArray nodes is harmless: lookups fall back to the lists.
+ */
+static void swiotlb_pool_xa_insert(struct io_tlb_mem *mem,
+				   struct io_tlb_pool *pool)
+{
+	unsigned long first, last, flags;
+	void *err;
+
+	first = pool->start >> PAGE_SHIFT;
+	last = (pool->end - 1) >> PAGE_SHIFT;
+
+	/*
+	 * xa_store_range() takes the xa_lock with a plain spin_lock(),
+	 * regardless of the XArray lock flags, so disable interrupts
+	 * explicitly, which is equivalent to acquiring the xa_lock with
+	 * spin_lock_irqsave().  This is safe because these two helpers are
+	 * the only writers of mem->pools_xa and both hold the xa_lock with
+	 * interrupts disabled, while readers never take the lock (xa_load()
+	 * is RCU-based).
+	 */
+	local_irq_save(flags);
+	err = xa_store_range(&mem->pools_xa, first, last, pool, GFP_ATOMIC);
+	local_irq_restore(flags);
+	if (xa_is_err(err))
+		pr_warn_ratelimited("Failed to insert swiotlb pool at %pa\n",
+				    &pool->start);
+}
+
+/**
+ * swiotlb_pool_xa_remove() - remove a memory pool from lookup
+ * @mem:	Software IO TLB allocator.
+ * @pool:	Memory pool to be removed.
+ */
+static void swiotlb_pool_xa_remove(struct io_tlb_mem *mem,
+				   struct io_tlb_pool *pool)
+{
+	unsigned long first, last, flags;
+	void *err;
+
+	first = pool->start >> PAGE_SHIFT;
+	last = (pool->end - 1) >> PAGE_SHIFT;
+
+	/*
+	 * Storing a NULL entry with xa_store_range() erases the whole range
+	 * and cannot fail: erasing never allocates memory.  As in
+	 * swiotlb_pool_xa_insert(), disable interrupts around the call.
+	 */
+	local_irq_save(flags);
+	err = xa_store_range(&mem->pools_xa, first, last, NULL, GFP_ATOMIC);
+	local_irq_restore(flags);
+	if (xa_is_err(err))
+		pr_warn_ratelimited("Failed to remove swiotlb pool at %pa\n",
+				    &pool->start);
+}
+
+#endif /* CONFIG_SWIOTLB_DYNAMIC */
+
 /**
  * add_mem_pool() - add a memory pool to the allocator
  * @mem:	Software IO TLB allocator.
@@ -426,6 +493,7 @@ static void add_mem_pool(struct io_tlb_mem *mem, struct io_tlb_pool *pool)
 	list_add_rcu(&pool->node, &mem->pools);
 	mem->nslabs += pool->nslabs;
 	spin_unlock(&mem->lock);
+	swiotlb_pool_xa_insert(mem, pool);
 #else
 	mem->nslabs = pool->nslabs;
 #endif
@@ -668,6 +736,7 @@ void __init swiotlb_exit(void)
 #ifdef CONFIG_SWIOTLB_DYNAMIC
 	io_tlb_default_mem.can_grow = false;
 	cancel_work_sync(&io_tlb_default_mem.dyn_alloc);
+	swiotlb_pool_xa_remove(&io_tlb_default_mem, mem);
 	spin_lock(&io_tlb_default_mem.lock);
 	list_del_rcu(&mem->node);
 	io_tlb_default_mem.nslabs -= mem->nslabs;
@@ -947,6 +1016,14 @@ struct io_tlb_pool *__swiotlb_find_pool(struct device *dev, phys_addr_t paddr)
 	struct io_tlb_pool *pool;
 
 	rcu_read_lock();
+	pool = xa_load(&mem->pools_xa, paddr >> PAGE_SHIFT);
+	/* Transient pools are only visible to the device that owns them. */
+	if (pool && pool->owner && pool->owner != dev)
+		pool = NULL;
+	if (pool && paddr >= pool->start && paddr < pool->end)
+		goto out;
+
+	/* Fall back to the lists for pools not present in the XArray. */
 	list_for_each_entry_rcu(pool, &mem->pools, node) {
 		if (paddr >= pool->start && paddr < pool->end)
 			goto out;
@@ -971,6 +1048,7 @@ static void swiotlb_del_pool(struct device *dev, struct io_tlb_pool *pool)
 {
 	unsigned long flags;
 
+	swiotlb_pool_xa_remove(dev->dma_io_tlb_mem, pool);
 	spin_lock_irqsave(&dev->dma_io_tlb_lock, flags);
 	list_del_rcu(&pool->node);
 	spin_unlock_irqrestore(&dev->dma_io_tlb_lock, flags);
@@ -1387,10 +1465,12 @@ static int swiotlb_find_slots(struct device *dev, phys_addr_t orig_addr,
 	}
 
 	pool->transient = true;
+	pool->owner = dev;
 	spin_lock_irqsave(&dev->dma_io_tlb_lock, flags);
 	list_add_rcu(&pool->node, &dev->dma_io_tlb_pools);
 	spin_unlock_irqrestore(&dev->dma_io_tlb_lock, flags);
 	inc_transient_used(mem, pool->nslabs);
+	swiotlb_pool_xa_insert(mem, pool);
 
 found:
 	WRITE_ONCE(dev->dma_uses_io_tlb, true);
@@ -2082,6 +2162,7 @@ static int rmem_swiotlb_device_init(struct reserved_mem *rmem,
 #ifdef CONFIG_SWIOTLB_DYNAMIC
 		spin_lock_init(&mem->lock);
 		INIT_LIST_HEAD_RCU(&mem->pools);
+		xa_init(&mem->pools_xa);
 #endif
 		add_mem_pool(mem, pool);
 

@@ -9,6 +9,7 @@
 #include <linux/limits.h>
 #include <linux/spinlock.h>
 #include <linux/workqueue.h>
+#include <linux/xarray.h>
 
 struct device;
 struct page;
@@ -69,6 +70,9 @@ extern void __init swiotlb_update_mem_attributes(void);
  * @node:	Member of the IO TLB memory pool list.
  * @dyn_free:	RCU work item used to free the pool from process context.
  * @transient:  %true if transient memory pool.
+ * @owner:	Device that exclusively owns this pool. Only transient pools
+ *		have an owner; %NULL means the pool is shared by all devices
+ *		of the allocator.
  * @cc_shared:	%true if the pool memory is shared for confidential computing.
  */
 struct io_tlb_pool {
@@ -85,6 +89,7 @@ struct io_tlb_pool {
 	struct list_head node;
 	struct rcu_work dyn_free;
 	bool transient;
+	struct device *owner;
 	bool cc_shared;
 #endif
 };
@@ -102,6 +107,10 @@ struct io_tlb_pool {
  * @phys_limit:	Maximum allowed physical address.
  * @lock:	Lock to synchronize changes to the list.
  * @pools:	List of IO TLB memory pool descriptors (if dynamic).
+ * @pools_xa:	XArray of IO TLB pools, indexed by PFN. Modified only by
+ *		swiotlb_pool_xa_insert()/swiotlb_pool_xa_remove(), which
+ *		hold the xa_lock with interrupts disabled; readers use
+ *		xa_load() and never take the lock.
  * @dyn_alloc:	Dynamic IO TLB pool allocation work.
  * @total_used:	The total number of slots in the pool that are currently used
  *		across all areas. Used only for calculating used_hiwater via boot
@@ -123,6 +132,7 @@ struct io_tlb_mem {
 	u64 phys_limit;
 	spinlock_t lock;
 	struct list_head pools;
+	struct xarray pools_xa;
 	struct work_struct dyn_alloc;
 #endif
 #ifdef CONFIG_DEBUG_FS
@@ -161,7 +171,8 @@ static inline struct io_tlb_pool *swiotlb_find_pool(struct device *dev,
 	 * If a SWIOTLB address is checked on another CPU, then it was
 	 * presumably loaded by the device driver from an unspecified private
 	 * data structure. Make sure that this load is ordered before reading
-	 * dev->dma_uses_io_tlb here and mem->pools in __swiotlb_find_pool().
+	 * dev->dma_uses_io_tlb here and mem->pools or mem->pools_xa in
+	 * __swiotlb_find_pool().
 	 *
 	 * This barrier pairs with smp_mb() in swiotlb_find_slots().
 	 */
