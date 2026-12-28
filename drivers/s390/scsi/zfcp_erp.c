@@ -654,6 +654,23 @@ void zfcp_erp_port_forced_reopen_all(struct zfcp_adapter *adapter,
 	write_unlock_irqrestore(&adapter->erp_lock, flags);
 }
 
+void zfcp_erp_port_reopen_disconnected(struct zfcp_adapter *adapter,
+				       int clear, char *dbftag)
+{
+	unsigned long flags;
+	struct zfcp_port *port;
+
+	write_lock_irqsave(&adapter->erp_lock, flags);
+	read_lock(&adapter->port_list_lock);
+	list_for_each_entry(port, &adapter->port_list, list) {
+		if (port->d_id)
+			continue;
+		_zfcp_erp_port_reopen(port, clear, dbftag);
+	}
+	read_unlock(&adapter->port_list_lock);
+	write_unlock_irqrestore(&adapter->erp_lock, flags);
+}
+
 static void _zfcp_erp_port_reopen_all(struct zfcp_adapter *adapter,
 				      int clear, char *dbftag)
 {

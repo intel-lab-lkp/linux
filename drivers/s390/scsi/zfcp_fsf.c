@@ -107,16 +107,22 @@ static void zfcp_fsf_status_read_port_closed(struct zfcp_fsf_req *req)
 	unsigned long flags;
 	struct fsf_status_read_buffer *sr_buf = req->data;
 	struct zfcp_adapter *adapter = req->adapter;
-	struct zfcp_port *port;
+	struct zfcp_port *port, *found = NULL;
 	int d_id = ntoh24(sr_buf->d_id);
 
 	read_lock_irqsave(&adapter->port_list_lock, flags);
 	list_for_each_entry(port, &adapter->port_list, list)
 		if (port->d_id == d_id) {
-			zfcp_erp_port_reopen(port, 0, "fssrpc1");
+			if (get_device(&port->dev))
+				found = port;
 			break;
 		}
 	read_unlock_irqrestore(&adapter->port_list_lock, flags);
+
+	if (found) {
+		zfcp_erp_port_reopen(found, 0, "fssrpc1");
+		put_device(&found->dev);
+	}
 }
 
 void zfcp_fsf_fc_host_link_down(struct zfcp_adapter *adapter)
