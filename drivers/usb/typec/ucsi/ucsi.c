@@ -2476,6 +2476,7 @@ void ucsi_unregister(struct ucsi *ucsi)
 
 	/* Disable notifications */
 	ucsi->ops->async_control(ucsi, cmd);
+	ucsi->ntfy = 0;
 
 	if (!ucsi->connector)
 		return;
@@ -2487,6 +2488,7 @@ void ucsi_unregister(struct ucsi *ucsi)
 	}
 
 	kfree(ucsi->connector);
+	ucsi->connector = NULL;
 }
 EXPORT_SYMBOL_GPL(ucsi_unregister);
 
