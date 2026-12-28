@@ -85,6 +85,37 @@ static void test_polyval_allones_key_and_message(struct kunit *test)
 			   sizeof(hash));
 }
 
+/*
+ * Compare one-shot hashing against byte-at-a-time updates.  End each
+ * message at a guard page to check for overreads at every alignment.
+ */
+static void check_polyval_partial_stride(struct kunit *test, size_t min_len,
+					 size_t max_len)
+{
+	const u8 *end = alloc_guarded_rand_buf(test, max_len) + max_len;
+	u8 expected[POLYVAL_BLOCK_SIZE], actual[POLYVAL_BLOCK_SIZE];
+	struct polyval_ctx ctx;
+
+	for (size_t len = min_len; len <= max_len; len++) {
+		const u8 *data = end - len;
+
+		polyval_init(&ctx, &test_key);
+		for (size_t i = 0; i < len; i++)
+			polyval_update(&ctx, data + i, 1);
+		polyval_final(&ctx, expected);
+		polyval(&test_key, data, len, actual);
+		KUNIT_ASSERT_MEMEQ_MSG(test, actual, expected, sizeof(actual),
+				       "len=%zu", len);
+	}
+}
+
+static void test_polyval_partial_stride(struct kunit *test)
+{
+	/* Cover two 16-block strides and the x86 FPU chunk boundary. */
+	check_polyval_partial_stride(test, 0, 32 * POLYVAL_BLOCK_SIZE);
+	check_polyval_partial_stride(test, 32768, 32768 + POLYVAL_BLOCK_SIZE);
+}
+
 #define MAX_LEN_FOR_KEY_CHECK 1024
 
 /*
@@ -199,6 +230,7 @@ static struct kunit_case polyval_test_cases[] = {
 	HASH_KUNIT_CASES,
 	KUNIT_CASE(test_polyval_rfc8452_testvec),
 	KUNIT_CASE(test_polyval_allones_key_and_message),
+	KUNIT_CASE(test_polyval_partial_stride),
 	KUNIT_CASE(test_polyval_with_guarded_key),
 	KUNIT_CASE(test_polyval_with_minimally_aligned_key),
 	KUNIT_CASE(test_polyval_preparekey_in_irqs),

@@ -287,15 +287,8 @@ void polyval_final(struct polyval_ctx *ctx, u8 out[POLYVAL_BLOCK_SIZE]);
  *
  * Context: Any context.
  */
-static inline void ghash(const struct ghash_key *key, const u8 *data,
-			 size_t len, u8 out[GHASH_BLOCK_SIZE])
-{
-	struct ghash_ctx ctx;
-
-	ghash_init(&ctx, key);
-	ghash_update(&ctx, data, len);
-	ghash_final(&ctx, out);
-}
+void ghash(const struct ghash_key *key, const u8 *data,
+	   size_t len, u8 out[GHASH_BLOCK_SIZE]);
 
 /**
  * polyval() - Compute a POLYVAL value
@@ -306,15 +299,7 @@ static inline void ghash(const struct ghash_key *key, const u8 *data,
  *
  * Context: Any context.
  */
-static inline void polyval(const struct polyval_key *key,
-			   const u8 *data, size_t len,
-			   u8 out[POLYVAL_BLOCK_SIZE])
-{
-	struct polyval_ctx ctx;
-
-	polyval_init(&ctx, key);
-	polyval_update(&ctx, data, len);
-	polyval_final(&ctx, out);
-}
+void polyval(const struct polyval_key *key, const u8 *data,
+	     size_t len, u8 out[POLYVAL_BLOCK_SIZE]);
 
 #endif /* _CRYPTO_GF128HASH_H */

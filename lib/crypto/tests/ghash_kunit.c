@@ -58,6 +58,37 @@ static void test_ghash_allones_key_and_message(struct kunit *test)
 			   sizeof(hash));
 }
 
+/*
+ * Compare one-shot hashing against byte-at-a-time updates.  End each
+ * message at a guard page to check for overreads at every alignment.
+ */
+static void check_ghash_partial_stride(struct kunit *test, size_t min_len,
+				       size_t max_len)
+{
+	const u8 *end = alloc_guarded_rand_buf(test, max_len) + max_len;
+	u8 expected[GHASH_BLOCK_SIZE], actual[GHASH_BLOCK_SIZE];
+	struct ghash_ctx ctx;
+
+	for (size_t len = min_len; len <= max_len; len++) {
+		const u8 *data = end - len;
+
+		ghash_init(&ctx, &test_key);
+		for (size_t i = 0; i < len; i++)
+			ghash_update(&ctx, data + i, 1);
+		ghash_final(&ctx, expected);
+		ghash(&test_key, data, len, actual);
+		KUNIT_ASSERT_MEMEQ_MSG(test, actual, expected, sizeof(actual),
+				       "len=%zu", len);
+	}
+}
+
+static void test_ghash_partial_stride(struct kunit *test)
+{
+	/* Cover two 16-block strides and the x86 FPU chunk boundary. */
+	check_ghash_partial_stride(test, 0, 32 * GHASH_BLOCK_SIZE);
+	check_ghash_partial_stride(test, 32768, 32768 + GHASH_BLOCK_SIZE);
+}
+
 #define MAX_LEN_FOR_KEY_CHECK 1024
 
 /*
@@ -171,6 +202,7 @@ static int ghash_suite_init(struct kunit_suite *suite)
 static struct kunit_case ghash_test_cases[] = {
 	HASH_KUNIT_CASES,
 	KUNIT_CASE(test_ghash_allones_key_and_message),
+	KUNIT_CASE(test_ghash_partial_stride),
 	KUNIT_CASE(test_ghash_with_guarded_key),
 	KUNIT_CASE(test_ghash_with_minimally_aligned_key),
 	KUNIT_CASE(test_ghash_preparekey_in_irqs),

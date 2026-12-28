@@ -75,12 +75,12 @@
 //   h_powers16[0..15] holds H^16..H^1 and is followed by 3 zeroized padding
 //   blocks, and then h_times_xm64 (H^1 * x^-64 mod G(x)).  h_powers16[15] and
 //   h_times_xm64 are at the same offsets as in the 8-power layout.  The padding
-//   allows any remaining 1..15 blocks after the 16-block loop to be processed
+//   allows any remaining 1..255 bytes after the 16-block loop to be processed
 //   in one masked loop (with a single deferred reduction at the end): on the
 //   last vector (with 1 <= r <= 4 blocks), a zero-masked load avoids reading
 //   past the end of the data, and an unmasked load reads [H^r..H^1, 0, ...].
 //
-// - The nblocks == 1 fast path uses only xmm registers (avoiding the overhead
+// - The len == 16 fast path uses only xmm registers (avoiding the overhead
 //   of zmm registers and of vzeroupper) and uses key->h_times_xm64 so that only
 //   one reduction step is needed, matching gf128hash-pclmul.S.
 //
@@ -349,19 +349,18 @@
 .endm
 
 // void
-// {ghash,polyval}_blocks_vpclmul_avx512(struct polyval_elem *acc,
+// {ghash,polyval}_vpclmul_avx512(struct polyval_elem *acc,
 //					 const struct gf128hash_key_x86 *key,
-//					 const u8 *data, size_t nblocks);
+//					 const u8 *data, size_t len);
 //
-// Update the POLYVAL-format accumulator @acc with @nblocks >= 1 full 16-byte
-// blocks from @data.  If \bswap_data=1 (GHASH), each block is byte-reversed to
-// convert it to POLYVAL format.
-.macro	_gf128hash_blocks	bswap_data
+// Update the POLYVAL-format accumulator @acc with @len >= 16 bytes from
+// @data, zero-padding any final partial block.  If \bswap_data=1 (GHASH),
+// each block is byte-reversed to convert it to POLYVAL format.
+.macro	_gf128hash_bytes	bswap_data
 	.set	ACC_PTR,	%rdi
 	.set	KEY,		%rsi
 	.set	DATA,		%rdx
-	.set	NBLOCKS,	%rcx
-	.set	NBYTES,		%rcx	// Reused as byte count in the tail loop
+	.set	NBYTES,		%rcx
 	.set	POWERS_PTR,	%rax
 	.set	ALL_ONES,	%r8
 
@@ -393,10 +392,10 @@
 	// Load the accumulator into lane 0 of ACC.  This zeroes lanes 1..3.
 	vmovdqu		(ACC_PTR), ACC_XMM
 
-	// Handle nblocks == 1 specially, using only xmm registers.  This case
+	// Handle len == 16 specially, using only xmm registers.  This case
 	// is common (e.g. for 1-block associated data, the incremental AES-GCM
 	// lengths block, and the HCTR2 length and tweak blocks).
-	cmp		$1, NBLOCKS
+	cmp		$16, NBYTES
 	jne		.Lblocks_more_than_1block\@
 
 	vmovq		.Lgfpoly(%rip), GFPOLY_XMM
@@ -420,7 +419,7 @@
 	vpbroadcastq	.Lgfpoly(%rip), GFPOLY
 
 	// Process 16 blocks (256 bytes) at a time.
-	sub		$16, NBLOCKS
+	sub		$256, NBYTES
 	jb		.Lblocks_tail\@
 	vmovdqu8	OFFSETOF_H_POWERS+0*64(KEY), H_POW4	// [H^16..H^13]
 	vmovdqu8	OFFSETOF_H_POWERS+1*64(KEY), H_POW3	// [H^12..H^9]
@@ -429,26 +428,20 @@
 .Lblocks_loop_4x\@:
 	_gf128hash_4x	\bswap_data
 	add		$256, DATA
-	sub		$16, NBLOCKS
+	sub		$256, NBYTES
 	jae		.Lblocks_loop_4x\@
 
 .Lblocks_tail\@:
-	add		$16, NBLOCKS
+	add		$256, NBYTES
 	jz		.Lblocks_done\@
 
-	// 1 <= n = NBLOCKS <= 15 blocks remain.  Multiply them by H^n..H^1,
-	// starting at h_powers16[16-n], using schoolbook multiplication.  Sum
-	// the unreduced products across all remaining vectors, and reduce once
-	// at the end.  After converting NBLOCKS to NBYTES (16*n <= 240 <= 255,
-	// so it fits in bzhi's 8-bit index), on each iteration bzhi builds a
-	// byte mask of all 1s if >= 64 bytes remain, or one bit per remaining
-	// data byte otherwise.  When fewer than 4 blocks remain, the
-	// zero-masked load doesn't access masked-out bytes, and the unmasked
-	// key-power load extends into the zeroized padding blocks; unused lanes
-	// of DATA0 are zero (vpshufb keeps them zero) and contribute 0.
-	shl		$4, NBLOCKS			// NBYTES = 16*n
+	// 1..255 bytes remain.  Round up the number of key powers to include
+	// the final partial block.  Use the exact byte count for bzhi, so the
+	// masked loads zero-pad that block without reading past the input.
+	// An unmasked key load can extend into the zeroized padding blocks.
 	mov		NBYTES, POWERS_PTR
 	neg		POWERS_PTR
+	and		$-16, POWERS_PTR
 	lea		OFFSETOFEND_H_POWERS(KEY,POWERS_PTR), POWERS_PTR
 	mov		$-1, ALL_ONES
 
@@ -508,9 +501,9 @@ SYM_FUNC_END(ghash_preparekey_vpclmul_avx512)
 SYM_FUNC_START(polyval_preparekey_vpclmul_avx512)
 	_gf128hash_preparekey	0
 SYM_FUNC_END(polyval_preparekey_vpclmul_avx512)
-SYM_FUNC_START(ghash_blocks_vpclmul_avx512)
-	_gf128hash_blocks	1
-SYM_FUNC_END(ghash_blocks_vpclmul_avx512)
-SYM_FUNC_START(polyval_blocks_vpclmul_avx512)
-	_gf128hash_blocks	0
-SYM_FUNC_END(polyval_blocks_vpclmul_avx512)
+SYM_FUNC_START(ghash_vpclmul_avx512)
+	_gf128hash_bytes	1
+SYM_FUNC_END(ghash_vpclmul_avx512)
+SYM_FUNC_START(polyval_vpclmul_avx512)
+	_gf128hash_bytes	0
+SYM_FUNC_END(polyval_vpclmul_avx512)

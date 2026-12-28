@@ -74,18 +74,17 @@
 //   where (H^k)_x = (H^k)_L + (H^k)_H, qwords are written low-to-high, and '|'
 //   separates lanes 0 and 1.  vpclmulqdq then selects either the low qword of
 //   each lane (for H_POW4 = [H^8, H^7] and H_POW2 = [H^4, H^3]) or the high
-//   qword (for H_POW3 = [H^6, H^5] and H_POW1 = [H^2, H^1]).  The final 2..7
-//   blocks use schoolbook multiplication instead, since when the number of
-//   remaining blocks is odd they need key power pairs (e.g. [H^5, H^4]) that
-//   this layout doesn't support.
+//   qword (for H_POW3 = [H^6, H^5] and H_POW1 = [H^2, H^1]).
+//   The final 2..8 blocks, including any partial block, use schoolbook
+//   multiplication since odd block counts need key power pairs (e.g.
+//   [H^5, H^4]) that this layout doesn't support.
 //
-// - Single-block multiplications (both nblocks == 1 and a single remaining
-//   block after the 8-block loop) use the precomputed H^1 * x^-64 mod G(x) from
+// - Single-block multiplications (both len == 16 and 1..16 bytes
+//   left after the 8-block loop) use the precomputed H^1 * x^-64 mod G(x) from
 //   key->h_times_xm64 so that only one reduction step is needed, matching
-//   gf128hash-pclmul.S.  When nblocks == 1 at entry, a dedicated xmm-only fast
-//   path is used to avoid ymm setup and vzeroupper; when 1 block remains after
-//   the 8-block loop, ymm registers are already dirty so .Lblocks_1x falls
-//   through to vzeroupper.
+//   gf128hash-pclmul.S.  When len == 16 at entry, a dedicated xmm-only fast
+//   path avoids ymm setup and vzeroupper.  After the 8-block loop, ymm
+//   registers are already dirty so .Lblocks_1x falls through to vzeroupper.
 //
 // - preparekey stores H^1 * x^-64 mod G(x) in key->h_times_xm64, squares H^1 to
 //   get H^2, precomputes H^2 * x^-64 mod G(x), and then computes [H^4, H^3],
@@ -96,6 +95,12 @@
 
 .section .rodata
 .p2align 4
+
+	// An unaligned 16-byte window starting at offset 16-n selects the
+	// last n input bytes and pads them on the right with zeros.
+.Lpad_mask:
+	.octa	0x0f0e0d0c0b0a09080706050403020100
+	.fill	16, 1, 0x80
 
 	// vpshufb mask that reverses the order of the bytes in a 16-byte block
 .Lbswap_mask:
@@ -341,18 +346,19 @@
 	vpxor		TMP0_XMM, HI_XMM, ACC_XMM
 .endm
 
-// void {ghash,polyval}_blocks_vpclmul_avx2(struct polyval_elem *acc,
-//					    const struct gf128hash_key_x86 *key,
-//					    const u8 *data, size_t nblocks);
+// void {ghash,polyval}_vpclmul_avx2(struct polyval_elem *acc,
+//				     const struct gf128hash_key_x86 *key,
+//				     const u8 *data, size_t len);
 //
-// Update the POLYVAL-format accumulator @acc with @nblocks >= 1 full 16-byte
-// blocks from @data.  If \bswap_data=1 (GHASH), each block is byte-reversed to
-// convert it to POLYVAL format.
-.macro	_gf128hash_blocks	bswap_data
+// Update the POLYVAL-format accumulator @acc with @len >= 16 bytes from
+// @data, zero-padding any final partial block.  If \bswap_data=1 (GHASH),
+// each block is byte-reversed to convert it to POLYVAL format.
+.macro	_gf128hash_bytes	bswap_data
 	.set	ACC_PTR,	%rdi
 	.set	KEY,		%rsi
 	.set	DATA,		%rdx
-	.set	NBLOCKS,	%rcx
+	.set	NBYTES,		%rcx
+	.set	NBYTES_LO,	%cl
 	.set	POWERS_PTR,	%rax
 
 	.set	TMP0,		%ymm0
@@ -379,15 +385,13 @@
 	.set	BSWAP_MASK,	%ymm14
 	.set	BSWAP_MASK_XMM,	%xmm14
 
-	// Load the accumulator into lane 0 of ACC.  This zeroes lane 1.
-	vmovdqu		(ACC_PTR), ACC_XMM
-
-	// Handle nblocks == 1 specially, using only xmm registers.  This case
+	// Handle len == 16 specially, using only xmm registers.  This case
 	// is common (e.g. for 1-block associated data, the incremental AES-GCM
 	// lengths block, and the HCTR2 length and tweak blocks).
-	cmp		$1, NBLOCKS
+	cmp		$16, NBYTES
 	jne		.Lblocks_more_than_1block\@
 
+	vmovdqu		(ACC_PTR), ACC_XMM
 	vmovq		.Lgfpoly(%rip), GFPOLY_XMM
 	vmovdqu		(DATA), TMP0_XMM
 .if \bswap_data
@@ -403,13 +407,17 @@
 	RET
 
 .Lblocks_more_than_1block\@:
+	// Match the two 64-bit stores used to initialize the accumulator in
+	// C to allow store forwarding.  The VEX instructions clear lane 1.
+	vmovq		(ACC_PTR), ACC_XMM
+	vpinsrq		$1, 8(ACC_PTR), ACC_XMM, ACC_XMM
 .if \bswap_data
 	vbroadcasti128	.Lbswap_mask(%rip), BSWAP_MASK
 .endif
 	vpbroadcastq	.Lgfpoly(%rip), GFPOLY
 
 	// Process 8 blocks (128 bytes) at a time.
-	sub		$8, NBLOCKS
+	sub		$128, NBYTES
 	jb		.Lblocks_tail\@
 	// Load the XOR'd halves (in H^8,H^6|H^7,H^5 and H^4,H^2|H^3,H^1 order)
 	// and key powers.
@@ -422,42 +430,40 @@
 .Lblocks_loop_4x\@:
 	_gf128hash_4x	\bswap_data
 	sub		$-128, DATA	// DATA += 128 (compact imm8)
-	sub		$8, NBLOCKS
+	sub		$128, NBYTES
 	jae		.Lblocks_loop_4x\@
 
 .Lblocks_tail\@:
-	add		$8, NBLOCKS
+	add		$128, NBYTES
 	jz		.Lblocks_done\@
-	cmp		$1, NBLOCKS
+	cmp		$16, NBYTES
 	je		.Lblocks_1x\@
 
-	// 2 <= n = NBLOCKS <= 7 blocks remain.  Multiply them by H^n..H^1,
-	// starting at h_powers[8-n], using schoolbook multiplication.  Sum the
-	// unreduced products, and reduce the sum once at the end.
-	mov		NBLOCKS, POWERS_PTR
-	shl		$4, POWERS_PTR
+	// For n whole blocks, start at H^n and initialize the sum with the
+	// first pair.  Handle a partial block separately, outside the loop.
+	mov		NBYTES, POWERS_PTR
 	neg		POWERS_PTR
+	test		$15, NBYTES_LO
+	jnz		.Lblocks_partial\@
 	lea		OFFSETOFEND_H_POWERS(KEY,POWERS_PTR), POWERS_PTR
-
-	// Blocks 0 and 1.  Since lane 1 of ACC is zero, vpxor adds ACC to
-	// block 0 only.
 	vmovdqu		(DATA), TMP0
+	vmovdqu		(POWERS_PTR), TMP1
+	add		$32, DATA
+	add		$32, POWERS_PTR
+.Lblocks_first_pair\@:
+	// Lane 1 of ACC is zero, so vpxor adds ACC only to block 0.
 .if \bswap_data
 	vpshufb		BSWAP_MASK, TMP0, TMP0
 .endif
 	vpxor		ACC, TMP0, TMP0
-	vmovdqu		(POWERS_PTR), TMP1
 	vpclmulqdq	$0x00, TMP1, TMP0, LO
 	vpclmulqdq	$0x01, TMP1, TMP0, MI
 	vpclmulqdq	$0x10, TMP1, TMP0, TMP2
 	vpclmulqdq	$0x11, TMP1, TMP0, HI
 	vpxor		TMP2, MI, MI
-	add		$32, DATA
-	add		$32, POWERS_PTR
 
-	// Any further pairs of blocks (0, 1, or 2 iterations).  Subtract 4
-	// (2 for blocks 0..1 just processed, plus 2 for the next pair).
-	sub		$4, NBLOCKS
+	// Subtract 32 bytes for the first pair and 32 for the next pair.
+	sub		$64, NBYTES
 	jb		.Lblocks_tail_odd\@
 .Lblocks_tail_loop\@:
 	vmovdqu		(DATA), TMP0
@@ -475,14 +481,15 @@
 	vpxor		TMP2, HI, HI
 	add		$32, DATA
 	add		$32, POWERS_PTR
-	sub		$2, NBLOCKS
+	sub		$32, NBYTES
 	jae		.Lblocks_tail_loop\@
 .Lblocks_tail_odd\@:
-	add		$2, NBLOCKS
+	add		$32, NBYTES
 	jz		.Lblocks_tail_reduce\@
 
-	// Final block, if n is odd: multiply it by H^1 in lane 0.  The 128-bit
-	// vpclmulqdq zeroes lane 1 of TMP2, so lane 1 of LO, MI, and HI is
+	// Multiply the remaining full block by H^2 if the first pair
+	// included a partial block, or H^1 otherwise.  The 128-bit
+	// vpclmulqdq zeroes lane 1 of TMP2, leaving lane 1 of the sums
 	// unchanged.
 	vmovdqu		(DATA), TMP0_XMM
 .if \bswap_data
@@ -505,9 +512,35 @@
 	vpxor		TMP0_XMM, HI_XMM, ACC_XMM
 	jmp		.Lblocks_done\@
 
+.Lblocks_partial\@:
+	// Extract the partial block from the last 16 bytes of the input.
+	// The overlap is safe since the original length is at least 16.
+	mov		POWERS_PTR, %r8
+	and		$15, %r8d	// Bytes of padding
+	lea		.Lpad_mask(%rip), %r9
+	vmovdqu		-16(DATA,NBYTES), TMP0_XMM
+	vpshufb		(%r9,%r8), TMP0_XMM, TMP0_XMM
+	cmp		$16, NBYTES
+	jb		.Lblocks_1x_loaded\@
+
+	// With n blocks including the padded one, pair the first and last
+	// blocks with H^n and H^1.  The usual loop then handles the full
+	// blocks in between, starting at the second block and H^(n-1).
+	add		%r8, NBYTES
+	and		$-16, POWERS_PTR
+	lea		OFFSETOFEND_H_POWERS(KEY,POWERS_PTR), POWERS_PTR
+	vmovdqu		(DATA), TMP1_XMM
+	vinserti128	$1, TMP0_XMM, TMP1, TMP0
+	vmovdqu		(POWERS_PTR), TMP1_XMM
+	vinserti128	$1, OFFSETOFEND_H_POWERS-16(KEY), TMP1, TMP1
+	add		$16, DATA
+	add		$16, POWERS_PTR
+	jmp		.Lblocks_first_pair\@
+
 .Lblocks_1x\@:
 	// 1 block remains after 8-block stride(s): ACC = dot(ACC + M_0, H^1).
 	vmovdqu		(DATA), TMP0_XMM
+.Lblocks_1x_loaded\@:
 .if \bswap_data
 	vpshufb		BSWAP_MASK_XMM, TMP0_XMM, TMP0_XMM
 .endif
@@ -529,9 +562,9 @@ SYM_FUNC_END(ghash_preparekey_vpclmul_avx2)
 SYM_FUNC_START(polyval_preparekey_vpclmul_avx2)
 	_gf128hash_preparekey	0
 SYM_FUNC_END(polyval_preparekey_vpclmul_avx2)
-SYM_FUNC_START(ghash_blocks_vpclmul_avx2)
-	_gf128hash_blocks	1
-SYM_FUNC_END(ghash_blocks_vpclmul_avx2)
-SYM_FUNC_START(polyval_blocks_vpclmul_avx2)
-	_gf128hash_blocks	0
-SYM_FUNC_END(polyval_blocks_vpclmul_avx2)
+SYM_FUNC_START(ghash_vpclmul_avx2)
+	_gf128hash_bytes	1
+SYM_FUNC_END(ghash_vpclmul_avx2)
+SYM_FUNC_START(polyval_vpclmul_avx2)
+	_gf128hash_bytes	0
+SYM_FUNC_END(polyval_vpclmul_avx2)

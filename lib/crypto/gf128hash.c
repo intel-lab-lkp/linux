@@ -348,6 +348,23 @@ void ghash_final(struct ghash_ctx *ctx, u8 out[GHASH_BLOCK_SIZE])
 }
 EXPORT_SYMBOL_GPL(ghash_final);
 
+void ghash(const struct ghash_key *key, const u8 *data,
+	   size_t len, u8 out[GHASH_BLOCK_SIZE])
+{
+	struct ghash_ctx ctx;
+
+	ghash_init(&ctx, key);
+#ifdef ghash_arch
+	if (ghash_arch(&ctx.acc, key, data, len)) {
+		ghash_final(&ctx, out);
+		return;
+	}
+#endif
+	ghash_update(&ctx, data, len);
+	ghash_final(&ctx, out);
+}
+EXPORT_SYMBOL_GPL(ghash);
+
 void polyval_preparekey(struct polyval_key *key,
 			const u8 raw_key[POLYVAL_BLOCK_SIZE])
 {
@@ -424,6 +441,23 @@ void polyval_final(struct polyval_ctx *ctx, u8 out[POLYVAL_BLOCK_SIZE])
 	memzero_explicit(ctx, sizeof(*ctx));
 }
 EXPORT_SYMBOL_GPL(polyval_final);
+
+void polyval(const struct polyval_key *key, const u8 *data,
+	     size_t len, u8 out[POLYVAL_BLOCK_SIZE])
+{
+	struct polyval_ctx ctx;
+
+	polyval_init(&ctx, key);
+#ifdef polyval_arch
+	if (polyval_arch(&ctx.acc, key, data, len)) {
+		polyval_final(&ctx, out);
+		return;
+	}
+#endif
+	polyval_update(&ctx, data, len);
+	polyval_final(&ctx, out);
+}
+EXPORT_SYMBOL_GPL(polyval);
 
 #ifdef gf128hash_mod_init_arch
 static int __init gf128hash_mod_init(void)

@@ -160,7 +160,7 @@
 //   A * x^-64 mod G(x) lets dot(A, B) skip one reduction step.  preparekey
 //   precomputes H^1 * x^-64 mod G(x) for computing H^2..H^8 and stores it in
 //   key->h_times_xm64 for gf128hash_mul_pclmul{,_avx} and the 1-block path in
-//   {ghash,polyval}_blocks_pclmul{,_avx}.
+//   {ghash,polyval}_pclmul{,_avx}.
 
 #include <linux/linkage.h>
 
@@ -169,7 +169,12 @@
 	// operands (pshufb, movdqa, pand).
 .p2align 4
 
-	// pshufb mask that reverses the order of the bytes in a 16-byte block
+	// For an n-byte tail the mask at .Lpad-n selects the last n bytes
+	// and right-pads with zeros.  The mask at .Lpad+n also reverses
+	// the result for GHASH.  .Lbswap_mask reverses a whole block.
+	.octa	0x0f0e0d0c0b0a09080706050403020100
+.Lpad:
+	.fill	16, 1, 0x80
 .Lbswap_mask:
 	.octa	0x000102030405060708090a0b0c0d0e0f
 
@@ -342,19 +347,19 @@
 .endm
 
 // void
-// {ghash,polyval}_blocks_pclmul{,_avx}(struct polyval_elem *acc,
+// {ghash,polyval}_pclmul{,_avx}(struct polyval_elem *acc,
 //					const struct gf128hash_key_x86 *key,
-//					const u8 *data, size_t nblocks);
+//					const u8 *data, size_t len);
 //
-// Update the POLYVAL-format accumulator @acc with @nblocks >= 1 full 16-byte
-// blocks from @data.  If \bswap_data=1 (GHASH), each block is byte-reversed to
-// convert it to POLYVAL format.
-.macro	_gf128hash_blocks	bswap_data
+// Update the POLYVAL-format accumulator @acc with @len >= 16 bytes from
+// @data, zero-padding any final partial block.  If \bswap_data=1 (GHASH),
+// each block is byte-reversed to convert it to POLYVAL format.
+.macro	_gf128hash_bytes	bswap_data
 	.set	ACC_PTR,		%rdi
 	.set	KEY,			%rsi
 	.set	DATA,			%rdx
-	.set	NBLOCKS,		%rcx
-	.set	NBLOCKS_32,		%ecx
+	.set	NBYTES,		%rcx
+	.set	NBYTES_32,		%ecx
 	.set	POWERS_XORED_PTR,	%r8
 
 	// %rax and %r9d are used as loop/temporary registers.
@@ -373,14 +378,14 @@
 	movdqu		(ACC_PTR), ACC
 	movq		.Lgfpoly(%rip), GFPOLY
 
-	// Handle nblocks == 1 specially.  This case is common (e.g. for 1-block
+	// Handle len == 16 specially.  This case is common (e.g. for 1-block
 	// associated data, the incremental AES-GCM lengths block, and the HCTR2
 	// length and tweak blocks), and the stride loop below requires at least
 	// 2 blocks.
-	cmp		$1, NBLOCKS
+	cmp		$16, NBYTES
 	je		.Lblocks_1x\@
 
-	// Process the blocks in strides of 8, then process any remaining 2..7
+	// Process the blocks in strides of 8, then process any remaining 2..8
 	// blocks as one final stride (or 1 remaining block via .Lblocks_1x).
 	// For an n-block stride of POLYVAL-format message blocks M_0..M_{n-1},
 	// let B_0 = M_0 + acc, B_i = M_i for 1 <= i < n, and K_i = H^(n-i).
@@ -403,7 +408,7 @@
 	// non-VEX pclmulqdq also requires 16-byte alignment (while struct
 	// gf128hash_key_x86 is only 8-byte aligned).
 	lea		OFFSETOF_H_POWERS_XORED(KEY), POWERS_XORED_PTR
-	sub		$8, NBLOCKS
+	sub		$128, NBYTES
 	jb		.Lblocks_tail\@
 	mov		$7*8, %r9d
 .Lblocks_karatsuba\@:
@@ -430,6 +435,7 @@
 .if \bswap_data
 	pshufb		BSWAP_MASK, TMP1
 .endif
+.Lblocks_add_product\@:
 	_vpclmulqdq	$0x00, TMP0, TMP1, TMP2
 	pxor		TMP2, LO		// LO += (K_i)_L * (M_i)_L
 	pshufd		$0x4e, TMP1, TMP2
@@ -448,28 +454,69 @@
 	_gf128hash_reduce LO, MI, ACC, GFPOLY, TMP2
 
 	sub		$-128, DATA	// DATA += 128 (compact imm8)
-	sub		$8, NBLOCKS
+	sub		$128, NBYTES
 	jae		.Lblocks_karatsuba\@
 
 .Lblocks_tail\@:
-	add		$8, NBLOCKS
+	add		$128, NBYTES
 	jz		.Lblocks_done\@
-	cmp		$1, NBLOCKS
+	cmp		$16, NBYTES
 	je		.Lblocks_1x\@
 
-	// 2 <= n = NBLOCKS <= 7 blocks remain.  Process them as one more stride
-	// that starts with K_0 = H^n = h_powers[8-n]: advance KEY by 16*(8-n)
-	// and POWERS_XORED_PTR by 8*(8-n), and set %r9d = 8*(n-1).  Set
-	// NBLOCKS = 0 so that after the stride, the sub $8 underflows into
-	// .Lblocks_tail, where add $8 yields 0 and jumps to .Lblocks_done
-	// (over-advancing DATA by 128 is harmless since it is no longer used).
-	lea		-8(,NBLOCKS,8), %r9d	// 8*(n-1)
+	// With n full blocks left, start the key pointers at H^n for
+	// aligned input, or H^(n+1) if the partial block needs H^1.
+	mov		NBYTES_32, %eax
+	and		$15, %eax
+	jnz		.Lblocks_partial\@
+
+	// Process the remaining 2..7 full blocks as one more stride.
+	shr		$4, NBYTES
+	lea		-8(,NBYTES,8), %r9d	// 8*(n-1)
 	mov		$7*8, %eax
 	sub		%r9d, %eax		// 8*(8-n)
-	add		%rax, POWERS_XORED_PTR	// POWERS_XORED_PTR += 8*(8-n)
-	lea		(KEY,%rax,2), KEY	// KEY += 16*(8-n)
-	xor		NBLOCKS_32, NBLOCKS_32
+	add		%rax, POWERS_XORED_PTR
+	lea		(KEY,%rax,2), KEY
+	xor		NBYTES_32, NBYTES_32
 	jmp		.Lblocks_karatsuba\@
+
+.Lblocks_partial\@:
+	// Read the last 16 bytes of the input, overlapping the preceding
+	// full block.  Load the unaligned shuffle mask separately for SSE.
+	movdqu		-16(DATA,NBYTES), TMP0
+	lea		.Lpad(%rip), %r9
+.if !\bswap_data
+	neg		%rax
+.endif
+	movdqu		(%r9,%rax), TMP1
+	pshufb		TMP1, TMP0
+	shr		$4, NBYTES
+	jz		.Lblocks_mul_1x\@
+
+	// Start the sum with the padded block times H^1.  Keep the first
+	// full block XOR'd with the incoming accumulator in TMP1.
+	movdqu		(DATA), TMP1
+.if \bswap_data
+	pshufb		BSWAP_MASK, TMP1
+.endif
+	pxor		ACC, TMP1
+	movdqu		OFFSETOFEND_H_POWERS-16(KEY), ACC
+	pshufd		$0x4e, TMP0, MI
+	pxor		TMP0, MI
+	_vpclmulqdq	$0x00, TMP0, ACC, LO
+	pclmulqdq	$0x11, TMP0, ACC
+	movq		7*8(POWERS_XORED_PTR), TMP2
+	pclmulqdq	$0x00, TMP2, MI
+
+	// Add the n full blocks with H^(n+1)..H^2, then reduce once.
+	lea		-8(,NBYTES,8), %r9d	// 8*(n-1)
+	mov		$6*8, %eax
+	sub		%r9d, %eax		// 8*(7-n)
+	add		%rax, POWERS_XORED_PTR
+	lea		(KEY,%rax,2), KEY
+	xor		NBYTES_32, NBYTES_32
+	xor		%eax, %eax
+	movdqu		OFFSETOF_H_POWERS(KEY), TMP0
+	jmp		.Lblocks_add_product\@
 
 .Lblocks_1x\@:
 	// Process one block: ACC = dot(ACC + M_0, H^1), using H^1 and
@@ -478,6 +525,7 @@
 .if \bswap_data
 	pshufb		BSWAP_MASK, TMP0
 .endif
+.Lblocks_mul_1x\@:
 	pxor		TMP0, ACC
 	movdqu		OFFSETOFEND_H_POWERS-16(KEY), TMP0	// H^1
 	movdqu		OFFSETOF_H_TIMES_XM64(KEY), TMP1	// H^1 * x^-64
@@ -498,12 +546,12 @@ SYM_FUNC_END(polyval_preparekey_pclmul)
 SYM_FUNC_START(gf128hash_mul_pclmul)
 	_gf128hash_mul_func
 SYM_FUNC_END(gf128hash_mul_pclmul)
-SYM_FUNC_START(ghash_blocks_pclmul)
-	_gf128hash_blocks	1
-SYM_FUNC_END(ghash_blocks_pclmul)
-SYM_FUNC_START(polyval_blocks_pclmul)
-	_gf128hash_blocks	0
-SYM_FUNC_END(polyval_blocks_pclmul)
+SYM_FUNC_START(ghash_pclmul)
+	_gf128hash_bytes	1
+SYM_FUNC_END(ghash_pclmul)
+SYM_FUNC_START(polyval_pclmul)
+	_gf128hash_bytes	0
+SYM_FUNC_END(polyval_pclmul)
 
 .set	USE_AVX, 1
 
@@ -551,9 +599,9 @@ SYM_FUNC_END(polyval_preparekey_pclmul_avx)
 SYM_FUNC_START(gf128hash_mul_pclmul_avx)
 	_gf128hash_mul_func
 SYM_FUNC_END(gf128hash_mul_pclmul_avx)
-SYM_FUNC_START(ghash_blocks_pclmul_avx)
-	_gf128hash_blocks	1
-SYM_FUNC_END(ghash_blocks_pclmul_avx)
-SYM_FUNC_START(polyval_blocks_pclmul_avx)
-	_gf128hash_blocks	0
-SYM_FUNC_END(polyval_blocks_pclmul_avx)
+SYM_FUNC_START(ghash_pclmul_avx)
+	_gf128hash_bytes	1
+SYM_FUNC_END(ghash_pclmul_avx)
+SYM_FUNC_START(polyval_pclmul_avx)
+	_gf128hash_bytes	0
+SYM_FUNC_END(polyval_pclmul_avx)
