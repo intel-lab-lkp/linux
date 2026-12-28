@@ -5605,6 +5605,12 @@ static int e1000_tx_map(struct e1000_ring *tx_ring, struct sk_buff *skb,
 	unsigned int offset = 0, size, count = 0, i;
 	unsigned int f, bytecount, segs;
 
+	segs = skb_shinfo(skb)->gso_segs ?: 1;
+	bytecount = skb->len;
+	/* The linear head can contain payload. Only the headers repeat. */
+	if (segs > 1 && skb_is_gso(skb))
+		bytecount += (segs - 1) * skb_tcp_all_headers(skb);
+
 	i = tx_ring->next_to_use;
 
 	while (len) {
@@ -5661,10 +5667,6 @@ static int e1000_tx_map(struct e1000_ring *tx_ring, struct sk_buff *skb,
 			count++;
 		}
 	}
-
-	segs = skb_shinfo(skb)->gso_segs ? : 1;
-	/* multiply data chunks by size of headers */
-	bytecount = ((segs - 1) * skb_headlen(skb)) + skb->len;
 
 	tx_ring->buffer_info[i].skb = skb;
 	tx_ring->buffer_info[i].segs = segs;
