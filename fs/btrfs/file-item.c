@@ -127,16 +127,16 @@ int btrfs_inode_clear_file_extent_range(struct btrfs_inode *inode, u64 start,
 
 static size_t bytes_to_csum_size(const struct btrfs_fs_info *fs_info, u32 bytes)
 {
-	ASSERT(IS_ALIGNED(bytes, fs_info->sectorsize));
+	ASSERT(IS_ALIGNED(bytes, fs_info->csum_unit));
 
-	return (bytes >> fs_info->sectorsize_bits) * fs_info->csum_size;
+	return (bytes >> fs_info->csum_unit_bits) * fs_info->csum_size;
 }
 
 static size_t csum_size_to_bytes(const struct btrfs_fs_info *fs_info, u32 csum_size)
 {
 	ASSERT(IS_ALIGNED(csum_size, fs_info->csum_size));
 
-	return (csum_size / fs_info->csum_size) << fs_info->sectorsize_bits;
+	return (csum_size / fs_info->csum_size) << fs_info->csum_unit_bits;
 }
 
 static inline u32 max_ordered_sum_bytes(const struct btrfs_fs_info *fs_info)
@@ -228,7 +228,7 @@ btrfs_lookup_csum(struct btrfs_trans_handle *trans,
 			goto fail;
 
 		csum_offset = (bytenr - found_key.offset) >>
-				fs_info->sectorsize_bits;
+				fs_info->csum_unit_bits;
 		csums_in_item = btrfs_item_size(leaf, path->slots[0]);
 		csums_in_item /= csum_size;
 
@@ -269,9 +269,9 @@ int btrfs_lookup_file_extent(struct btrfs_trans_handle *trans,
  * Find checksums for logical bytenr range [disk_bytenr, disk_bytenr + len) and
  * store the result to @dst.
  *
- * Return >0 for the number of sectors we found.
- * Return 0 for the range [disk_bytenr, disk_bytenr + sectorsize) has no csum
- * for it. Caller may want to try next sector until one range is hit.
+ * Return >0 for the number of csum units we found.
+ * Return 0 for the range [disk_bytenr, disk_bytenr + csum_unit) has no csum
+ * for it. Caller may want to try next csum unit until one range is hit.
  * Return <0 for fatal error.
  */
 static int search_csum_tree(struct btrfs_fs_info *fs_info,
@@ -281,15 +281,15 @@ static int search_csum_tree(struct btrfs_fs_info *fs_info,
 	struct btrfs_root *csum_root;
 	struct btrfs_csum_item *item = NULL;
 	struct btrfs_key key;
-	const u32 sectorsize = fs_info->sectorsize;
+	const u32 csum_unit = fs_info->csum_unit;
 	const u32 csum_size = fs_info->csum_size;
 	u32 itemsize;
 	int ret;
 	u64 csum_start;
 	u64 csum_len;
 
-	ASSERT(IS_ALIGNED(disk_bytenr, sectorsize) &&
-	       IS_ALIGNED(len, sectorsize));
+	ASSERT(IS_ALIGNED(disk_bytenr, csum_unit) &&
+	       IS_ALIGNED(len, csum_unit));
 
 	/* Check if the current csum item covers disk_bytenr */
 	if (path->nodes[0]) {
@@ -299,10 +299,14 @@ static int search_csum_tree(struct btrfs_fs_info *fs_info,
 		itemsize = btrfs_item_size(path->nodes[0], path->slots[0]);
 
 		csum_start = key.offset;
-		csum_len = (itemsize / csum_size) * sectorsize;
+		csum_len = (u64)(itemsize / csum_size) * csum_unit;
 
-		if (in_range(disk_bytenr, csum_start, csum_len))
+		if (in_range(disk_bytenr, csum_start, csum_len)) {
+			item = (struct btrfs_csum_item *)((unsigned char *)item +
+				bytes_to_csum_size(fs_info,
+						   disk_bytenr - csum_start));
 			goto found;
+		}
 	}
 
 	/* Current item doesn't contain the desired range, search again */
@@ -324,14 +328,14 @@ static int search_csum_tree(struct btrfs_fs_info *fs_info,
 	itemsize = btrfs_item_size(path->nodes[0], path->slots[0]);
 
 	csum_start = key.offset;
-	csum_len = (itemsize / csum_size) * sectorsize;
+	csum_len = (u64)(itemsize / csum_size) * csum_unit;
 	ASSERT(in_range(disk_bytenr, csum_start, csum_len),
 	       "disk_bytenr=%llu csum_start=%llu csum_len=%llu",
 	       disk_bytenr, csum_start, csum_len);
 
 found:
 	ret = (min(csum_start + csum_len, disk_bytenr + len) -
-		   disk_bytenr) >> fs_info->sectorsize_bits;
+		   disk_bytenr) >> fs_info->csum_unit_bits;
 	read_extent_buffer(path->nodes[0], dst, (unsigned long)item,
 			ret * csum_size);
 out:
@@ -351,11 +355,11 @@ int btrfs_lookup_bio_sums(struct btrfs_bio *bbio)
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
 	struct bio *bio = &bbio->bio;
 	BTRFS_PATH_AUTO_FREE(path);
-	const u32 sectorsize = fs_info->sectorsize;
+	const u32 csum_unit = fs_info->csum_unit;
 	const u32 csum_size = fs_info->csum_size;
 	u32 orig_len = bio->bi_iter.bi_size;
 	u64 orig_disk_bytenr = bio->bi_iter.bi_sector << SECTOR_SHIFT;
-	const unsigned int nblocks = orig_len >> fs_info->sectorsize_bits;
+	const unsigned int nr_csums = orig_len >> fs_info->csum_unit_bits;
 	int ret = 0;
 	u32 bio_offset = 0;
 	bool using_commit_root = false;
@@ -381,8 +385,8 @@ int btrfs_lookup_bio_sums(struct btrfs_bio *bbio)
 	if (!path)
 		return -ENOMEM;
 
-	if (nblocks * csum_size > BTRFS_BIO_INLINE_CSUM_SIZE) {
-		bbio->csum = kvcalloc(nblocks, csum_size, GFP_NOFS);
+	if (nr_csums * csum_size > BTRFS_BIO_INLINE_CSUM_SIZE) {
+		bbio->csum = kvcalloc(nr_csums, csum_size, GFP_NOFS);
 		if (!bbio->csum)
 			return -ENOMEM;
 	} else {
@@ -390,10 +394,10 @@ int btrfs_lookup_bio_sums(struct btrfs_bio *bbio)
 	}
 
 	/*
-	 * If requested number of sectors is larger than one leaf can contain,
+	 * If requested number of csums is larger than one leaf can contain,
 	 * kick the readahead for csum tree.
 	 */
-	if (nblocks > fs_info->csums_per_leaf)
+	if (nr_csums > fs_info->csums_per_leaf)
 		path->reada = READA_FORWARD;
 
 	/*
@@ -431,7 +435,7 @@ int btrfs_lookup_bio_sums(struct btrfs_bio *bbio)
 		int count;
 		u64 cur_disk_bytenr = orig_disk_bytenr + bio_offset;
 		u8 *csum_dst = bbio->csum +
-			(bio_offset >> fs_info->sectorsize_bits) * csum_size;
+			(bio_offset >> fs_info->csum_unit_bits) * csum_size;
 
 		count = search_csum_tree(fs_info, path, cur_disk_bytenr,
 					 orig_len - bio_offset, csum_dst);
@@ -480,18 +484,24 @@ int btrfs_lookup_bio_sums(struct btrfs_bio *bbio)
 			count = 1;
 
 			if (btrfs_is_data_reloc_root(inode->root)) {
-				u64 file_offset = bbio->file_offset + bio_offset;
+				/*
+				 * The inode io_tree requires sectorsize aligned
+				 * extent states, so expand to cover the full
+				 * sectorsize block.
+				 */
+				u64 file_offset = round_down(bbio->file_offset + bio_offset,
+							     fs_info->sectorsize);
 
 				btrfs_set_extent_bit(&inode->io_tree, file_offset,
-						     file_offset + sectorsize - 1,
+						     file_offset + fs_info->sectorsize - 1,
 						     EXTENT_NODATASUM, NULL);
 			} else {
 				btrfs_warn_rl(fs_info,
 			"csum hole found for disk bytenr range [%llu, %llu)",
-				cur_disk_bytenr, cur_disk_bytenr + sectorsize);
+				cur_disk_bytenr, cur_disk_bytenr + csum_unit);
 			}
 		}
-		bio_offset += count * sectorsize;
+		bio_offset += count * csum_unit;
 	}
 
 	if (using_commit_root)
@@ -525,8 +535,8 @@ int btrfs_lookup_csums_list(struct btrfs_root *root, u64 start, u64 end,
 	int ret;
 	bool found_csums = false;
 
-	ASSERT(IS_ALIGNED(start, fs_info->sectorsize) &&
-	       IS_ALIGNED(end + 1, fs_info->sectorsize));
+	ASSERT(IS_ALIGNED(start, fs_info->csum_unit) &&
+	       IS_ALIGNED(end + 1, fs_info->csum_unit));
 
 	path = btrfs_alloc_path();
 	if (!path)
@@ -654,7 +664,7 @@ out:
  *
  * This version will set the corresponding bits in @csum_bitmap to represent
  * that there is a csum found.
- * Each bit represents a sector. Thus caller should ensure @csum_buf passed
+ * Each bit represents a csum unit. Thus caller should ensure @csum_buf passed
  * in is large enough to contain all csums.
  */
 int btrfs_lookup_csums_bitmap(struct btrfs_root *root, struct btrfs_path *path,
@@ -669,8 +679,8 @@ int btrfs_lookup_csums_bitmap(struct btrfs_root *root, struct btrfs_path *path,
 	bool free_path = false;
 	int ret;
 
-	ASSERT(IS_ALIGNED(start, fs_info->sectorsize) &&
-	       IS_ALIGNED(end + 1, fs_info->sectorsize));
+	ASSERT(IS_ALIGNED(start, fs_info->csum_unit) &&
+	       IS_ALIGNED(end + 1, fs_info->csum_unit));
 
 	if (!path) {
 		path = btrfs_alloc_path();
@@ -772,8 +782,8 @@ search_forward:
 					   bytes_to_csum_size(fs_info, size));
 
 			bitmap_set(csum_bitmap,
-				(start - orig_start) >> fs_info->sectorsize_bits,
-				size >> fs_info->sectorsize_bits);
+				(start - orig_start) >> fs_info->csum_unit_bits,
+				size >> fs_info->csum_unit_bits);
 
 			start += size;
 		}
@@ -791,13 +801,13 @@ static void csum_one_bio(struct btrfs_bio *bbio)
 	struct btrfs_inode *inode = bbio->inode;
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
 	struct btrfs_ordered_sum *sums = bbio->sums;
-	const u32 blocksize = fs_info->sectorsize;
+	const u32 csum_unit = fs_info->csum_unit;
 	int index = 0;
 
 	for (struct bvec_iter *iter = &bbio->csum_saved_iter;
 	     iter->bi_size;
-	     bio_advance_iter(&bbio->bio, iter, blocksize)) {
-		btrfs_csum_one_bio_block(fs_info, &bbio->bio, iter, sums->sums + index);
+	     bio_advance_iter(&bbio->bio, iter, csum_unit)) {
+		btrfs_csum_one_bio_unit(fs_info, &bbio->bio, iter, sums->sums + index);
 
 		index += fs_info->csum_size;
 	}
@@ -888,11 +898,11 @@ static noinline void truncate_one_csum(struct btrfs_trans_handle *trans,
 	const u32 csum_size = fs_info->csum_size;
 	u64 csum_end;
 	u64 end_byte = bytenr + len;
-	u32 blocksize_bits = fs_info->sectorsize_bits;
+	const u32 csum_unit_bits = fs_info->csum_unit_bits;
 
 	leaf = path->nodes[0];
 	csum_end = btrfs_item_size(leaf, path->slots[0]) / csum_size;
-	csum_end <<= blocksize_bits;
+	csum_end <<= csum_unit_bits;
 	csum_end += key->offset;
 
 	if (key->offset < bytenr && csum_end <= end_byte) {
@@ -902,7 +912,7 @@ static noinline void truncate_one_csum(struct btrfs_trans_handle *trans,
 		 *   [csum     ]
 		 *   A simple truncate off the end of the item
 		 */
-		u32 new_size = (bytenr - key->offset) >> blocksize_bits;
+		u32 new_size = (bytenr - key->offset) >> csum_unit_bits;
 		new_size *= csum_size;
 		btrfs_truncate_item(trans, path, new_size, 1);
 	} else if (key->offset >= bytenr && csum_end > end_byte &&
@@ -913,7 +923,7 @@ static noinline void truncate_one_csum(struct btrfs_trans_handle *trans,
 		 *                 [csum     ]
 		 * we need to truncate from the beginning of the csum
 		 */
-		u32 new_size = (csum_end - end_byte) >> blocksize_bits;
+		u32 new_size = (csum_end - end_byte) >> csum_unit_bits;
 		new_size *= csum_size;
 
 		btrfs_truncate_item(trans, path, new_size, 0);
@@ -939,7 +949,7 @@ int btrfs_del_csums(struct btrfs_trans_handle *trans,
 	struct extent_buffer *leaf;
 	int ret = 0;
 	const u32 csum_size = fs_info->csum_size;
-	u32 blocksize_bits = fs_info->sectorsize_bits;
+	const u32 csum_unit_bits = fs_info->csum_unit_bits;
 
 	ASSERT(btrfs_root_id(root) == BTRFS_CSUM_TREE_OBJECTID ||
 	       btrfs_root_id(root) == BTRFS_TREE_LOG_OBJECTID);
@@ -975,7 +985,7 @@ int btrfs_del_csums(struct btrfs_trans_handle *trans,
 			break;
 
 		csum_end = btrfs_item_size(leaf, path->slots[0]) / csum_size;
-		csum_end <<= blocksize_bits;
+		csum_end <<= csum_unit_bits;
 		csum_end += key.offset;
 
 		/* this csum ends before we start, we're done */
@@ -1037,10 +1047,10 @@ int btrfs_del_csums(struct btrfs_trans_handle *trans,
 			 * a nicely formed csum item that we can neatly
 			 * truncate.
 			 */
-			offset = (bytenr - key.offset) >> blocksize_bits;
+			offset = (bytenr - key.offset) >> csum_unit_bits;
 			offset *= csum_size;
 
-			shift_len = (len >> blocksize_bits) * csum_size;
+			shift_len = (len >> csum_unit_bits) * csum_size;
 
 			item_offset = btrfs_item_ptr_offset(leaf,
 							    path->slots[0]);
@@ -1180,7 +1190,7 @@ again:
 	if (btrfs_leaf_free_space(leaf) >= csum_size) {
 		btrfs_item_key_to_cpu(leaf, &found_key, path->slots[0]);
 		csum_offset = (bytenr - found_key.offset) >>
-			fs_info->sectorsize_bits;
+			fs_info->csum_unit_bits;
 		goto extend_csum;
 	}
 
@@ -1200,7 +1210,7 @@ again:
 
 	leaf = path->nodes[0];
 	btrfs_item_key_to_cpu(leaf, &found_key, path->slots[0]);
-	csum_offset = (bytenr - found_key.offset) >> fs_info->sectorsize_bits;
+	csum_offset = (bytenr - found_key.offset) >> fs_info->csum_unit_bits;
 
 	if (found_key.type != BTRFS_EXTENT_CSUM_KEY ||
 	    found_key.objectid != BTRFS_EXTENT_CSUM_OBJECTID ||
@@ -1216,7 +1226,7 @@ extend_csum:
 		u32 diff;
 
 		tmp = sums->len - total_bytes;
-		tmp >>= fs_info->sectorsize_bits;
+		tmp >>= fs_info->csum_unit_bits;
 		WARN_ON(tmp < 1);
 		extend_nr = max_t(int, 1, tmp);
 
@@ -1255,7 +1265,7 @@ extend_csum:
 			if (ret < 0)
 				return ret;
 
-			tmp = (next_offset - bytenr) >> fs_info->sectorsize_bits;
+			tmp = (next_offset - bytenr) >> fs_info->csum_unit_bits;
 			if (tmp <= INT_MAX)
 				extend_nr = min_t(int, extend_nr, tmp);
 		}
@@ -1281,9 +1291,9 @@ insert:
 		u64 tmp;
 
 		tmp = sums->len - total_bytes;
-		tmp >>= fs_info->sectorsize_bits;
+		tmp >>= fs_info->csum_unit_bits;
 		tmp = min(tmp, (next_offset - file_key.offset) >>
-					 fs_info->sectorsize_bits);
+					 fs_info->csum_unit_bits);
 
 		tmp = max_t(u64, 1, tmp);
 		tmp = min_t(u64, tmp, MAX_CSUM_ITEMS(fs_info, csum_size));
@@ -1303,7 +1313,7 @@ csum:
 	item = (struct btrfs_csum_item *)((unsigned char *)item +
 					  csum_offset * csum_size);
 found:
-	ins_size = (u32)(sums->len - total_bytes) >> fs_info->sectorsize_bits;
+	ins_size = (u32)(sums->len - total_bytes) >> fs_info->csum_unit_bits;
 	ins_size *= csum_size;
 	ins_size = min_t(u32, (unsigned long)item_end - (unsigned long)item,
 			      ins_size);
@@ -1312,7 +1322,7 @@ found:
 
 	index += ins_size;
 	ins_size /= csum_size;
-	total_bytes += (ins_size << fs_info->sectorsize_bits);
+	total_bytes += ((u64)ins_size << fs_info->csum_unit_bits);
 
 	if (total_bytes < sums->len) {
 		btrfs_release_path(path);

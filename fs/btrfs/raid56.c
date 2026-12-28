@@ -233,7 +233,7 @@ int btrfs_alloc_stripe_hash_table(struct btrfs_fs_info *info)
 
 static void memcpy_from_bio_to_stripe(struct btrfs_raid_bio *rbio, unsigned int sector_nr)
 {
-	const u32 step = min(rbio->bioc->fs_info->sectorsize, PAGE_SIZE);
+	const u32 step = min(rbio->bioc->fs_info->csum_unit, PAGE_SIZE);
 
 	ASSERT(sector_nr < rbio->nr_sectors);
 	for (int i = 0; i < rbio->sector_nsteps; i++) {
@@ -317,7 +317,7 @@ static int rbio_bucket(struct btrfs_raid_bio *rbio)
  */
 static void index_stripe_sectors(struct btrfs_raid_bio *rbio)
 {
-	const u32 step = min(rbio->bioc->fs_info->sectorsize, PAGE_SIZE);
+	const u32 step = min(rbio->bioc->fs_info->csum_unit, PAGE_SIZE);
 	u32 offset;
 	int i;
 
@@ -346,7 +346,7 @@ static void index_stripe_sectors(struct btrfs_raid_bio *rbio)
 static void steal_rbio(struct btrfs_raid_bio *src, struct btrfs_raid_bio *dest)
 {
 	const u32 nr_data_blocks = rbio_nr_data_sectors(src);
-	const u32 last_data_pos = nr_data_blocks << src->bioc->fs_info->sectorsize_bits;
+	const u32 last_data_pos = nr_data_blocks << src->bioc->fs_info->csum_unit_bits;
 	const u32 last_pindex = round_up(last_data_pos, PAGE_SIZE) >> PAGE_SHIFT;
 
 	if (!test_bit(RBIO_CACHE_READY_BIT, &src->flags))
@@ -972,18 +972,18 @@ static struct btrfs_raid_bio *alloc_rbio(struct btrfs_fs_info *fs_info,
 	const unsigned int num_pages = round_up(stripe_len * real_stripes, PAGE_SIZE) >>
 				       PAGE_SHIFT;
 	const unsigned int stripe_nsectors =
-		stripe_len >> fs_info->sectorsize_bits;
+		stripe_len >> fs_info->csum_unit_bits;
 	const unsigned int num_sectors = stripe_nsectors * real_stripes;
-	const unsigned int step = min(fs_info->sectorsize, PAGE_SIZE);
-	const unsigned int sector_nsteps = fs_info->sectorsize / step;
+	const unsigned int step = min(fs_info->csum_unit, PAGE_SIZE);
+	const unsigned int sector_nsteps = fs_info->csum_unit / step;
 	struct btrfs_raid_bio *rbio;
 
 	/*
-	 * For bs <= ps cases, ps must be aligned to bs.
-	 * For bs > ps cases, bs must be aligned to ps.
+	 * For csum_unit <= ps cases, ps must be aligned to csum_unit.
+	 * For csum_unit > ps cases, csum_unit must be aligned to ps.
 	 */
-	ASSERT(IS_ALIGNED(PAGE_SIZE, fs_info->sectorsize) ||
-	       IS_ALIGNED(fs_info->sectorsize, PAGE_SIZE));
+	ASSERT(IS_ALIGNED(PAGE_SIZE, fs_info->csum_unit) ||
+	       IS_ALIGNED(fs_info->csum_unit, PAGE_SIZE));
 	/*
 	 * Our current stripe len should be fixed to 64k thus stripe_nsectors
 	 * (at most 16) should be no larger than BITS_PER_LONG.
@@ -1151,8 +1151,8 @@ static int rbio_add_io_paddrs(struct btrfs_raid_bio *rbio, struct bio_list *bio_
 			      phys_addr_t *paddrs, unsigned int stripe_nr,
 			      unsigned int sector_nr, enum req_op op)
 {
-	const u32 sectorsize = rbio->bioc->fs_info->sectorsize;
-	const u32 step = min(sectorsize, PAGE_SIZE);
+	const u32 csum_unit = rbio->bioc->fs_info->csum_unit;
+	const u32 step = min(csum_unit, PAGE_SIZE);
 	struct bio *last = bio_list->tail;
 	int ret;
 	struct bio *bio;
@@ -1171,7 +1171,7 @@ static int rbio_add_io_paddrs(struct btrfs_raid_bio *rbio, struct bio_list *bio_
 	ASSERT(paddrs != NULL);
 
 	stripe = &rbio->bioc->stripes[stripe_nr];
-	disk_start = stripe->physical + sector_nr * sectorsize;
+	disk_start = stripe->physical + sector_nr * csum_unit;
 
 	/* if the device is missing, just fail this stripe */
 	if (!stripe->dev->bdev) {
@@ -1200,7 +1200,7 @@ static int rbio_add_io_paddrs(struct btrfs_raid_bio *rbio, struct bio_list *bio_
 		if (last_end == disk_start && !last->bi_status &&
 		    last->bi_bdev == stripe->dev->bdev) {
 			ret = bio_add_paddrs(last, paddrs, rbio->sector_nsteps, step);
-			if (ret == sectorsize)
+			if (ret == csum_unit)
 				return 0;
 		}
 	}
@@ -1213,7 +1213,7 @@ static int rbio_add_io_paddrs(struct btrfs_raid_bio *rbio, struct bio_list *bio_
 	bio->bi_private = rbio;
 
 	ret = bio_add_paddrs(bio, paddrs, rbio->sector_nsteps, step);
-	ASSERT(ret == sectorsize);
+	ASSERT(ret == csum_unit);
 	bio_list_add(bio_list, bio);
 	return 0;
 }
@@ -1221,8 +1221,8 @@ static int rbio_add_io_paddrs(struct btrfs_raid_bio *rbio, struct bio_list *bio_
 static void index_one_bio(struct btrfs_raid_bio *rbio, struct bio *bio)
 {
 	struct btrfs_fs_info *fs_info = rbio->bioc->fs_info;
-	const u32 step = min(fs_info->sectorsize, PAGE_SIZE);
-	const u32 step_bits = min(fs_info->sectorsize_bits, PAGE_SHIFT);
+	const u32 step = min(fs_info->csum_unit, PAGE_SIZE);
+	const u32 step_bits = min(fs_info->csum_unit_bits, PAGE_SHIFT);
 	struct bvec_iter iter = bio->bi_iter;
 	phys_addr_t paddr;
 	u32 offset = (bio->bi_iter.bi_sector << SECTOR_SHIFT) -
@@ -1322,7 +1322,7 @@ static void generate_pq_vertical_step(struct btrfs_raid_bio *rbio, unsigned int 
 				      unsigned int step_nr)
 {
 	void **pointers = rbio->finish_pointers;
-	const u32 step = min(rbio->bioc->fs_info->sectorsize, PAGE_SIZE);
+	const u32 step = min(rbio->bioc->fs_info->csum_unit, PAGE_SIZE);
 	int stripe;
 	const bool has_qstripe = rbio->bioc->map_type & BTRFS_BLOCK_GROUP_RAID6;
 
@@ -1477,12 +1477,12 @@ static void set_rbio_range_error(struct btrfs_raid_bio *rbio, struct bio *bio)
 	struct btrfs_fs_info *fs_info = rbio->bioc->fs_info;
 	u32 offset = (bio->bi_iter.bi_sector << SECTOR_SHIFT) -
 		     rbio->bioc->full_stripe_logical;
-	int total_nr_sector = offset >> fs_info->sectorsize_bits;
+	int total_nr_sector = offset >> fs_info->csum_unit_bits;
 
 	ASSERT(total_nr_sector < rbio_nr_data_sectors(rbio));
 
 	bitmap_set(rbio->error_bitmap, total_nr_sector,
-		   bio->bi_iter.bi_size >> fs_info->sectorsize_bits);
+		   bio->bi_iter.bi_size >> fs_info->csum_unit_bits);
 
 	/*
 	 * Special handling for raid56_alloc_missing_rbio() used by
@@ -1526,8 +1526,8 @@ static int find_stripe_sector_nr(struct btrfs_raid_bio *rbio, phys_addr_t paddr)
  */
 static void set_bio_pages_uptodate(struct btrfs_raid_bio *rbio, struct bio *bio)
 {
-	const u32 sectorsize = rbio->bioc->fs_info->sectorsize;
-	const u32 step = min(sectorsize, PAGE_SIZE);
+	const u32 csum_unit = rbio->bioc->fs_info->csum_unit;
+	const u32 step = min(csum_unit, PAGE_SIZE);
 	u32 offset = 0;
 	phys_addr_t paddr;
 
@@ -1535,7 +1535,7 @@ static void set_bio_pages_uptodate(struct btrfs_raid_bio *rbio, struct bio *bio)
 
 	btrfs_bio_for_each_block_all(paddr, bio, step) {
 		/* Hitting the first step of a sector. */
-		if (IS_ALIGNED(offset, sectorsize)) {
+		if (IS_ALIGNED(offset, csum_unit)) {
 			int sector_nr = find_stripe_sector_nr(rbio, paddr);
 
 			ASSERT(sector_nr >= 0);
@@ -1573,7 +1573,7 @@ static void rbio_update_error_bitmap(struct btrfs_raid_bio *rbio, struct bio *bi
 	 * Instead use set_bit() for each bit, as set_bit() itself is atomic.
 	 */
 	for (int i = total_sector_nr; i < total_sector_nr +
-	     (bio_size >> rbio->bioc->fs_info->sectorsize_bits); i++)
+	     (bio_size >> rbio->bioc->fs_info->csum_unit_bits); i++)
 		set_bit(i, rbio->error_bitmap);
 }
 
@@ -1594,16 +1594,16 @@ static void verify_bio_data_sectors(struct btrfs_raid_bio *rbio,
 
 	for (struct bvec_iter iter = init_bvec_iter_for_bio(bio);
 	     iter.bi_size;
-	     bio_advance_iter(bio, &iter, fs_info->sectorsize), total_sector_nr++) {
+	     bio_advance_iter(bio, &iter, fs_info->csum_unit), total_sector_nr++) {
 		u8 csum_buf[BTRFS_CSUM_SIZE];
 		u8 *expected_csum;
 
-		/* No csum for this sector, skip to the next sector. */
+		/* No csum for this unit, skip to the next unit. */
 		if (!test_bit(total_sector_nr, rbio->csum_bitmap))
 			continue;
 
 		expected_csum = rbio->csum_buf + total_sector_nr * fs_info->csum_size;
-		btrfs_csum_one_bio_block(fs_info, bio, &iter, csum_buf);
+		btrfs_csum_one_bio_unit(fs_info, bio, &iter, csum_buf);
 		if (unlikely(memcmp(csum_buf, expected_csum, fs_info->csum_size) != 0))
 			set_bit(total_sector_nr, rbio->error_bitmap);
 	}
@@ -1745,7 +1745,7 @@ static void rbio_add_bio(struct btrfs_raid_bio *rbio, struct bio *orig_bio)
 	const u64 orig_logical = orig_bio->bi_iter.bi_sector << SECTOR_SHIFT;
 	const u64 full_stripe_start = rbio->bioc->full_stripe_logical;
 	const u32 orig_len = orig_bio->bi_iter.bi_size;
-	const u32 sectorsize = fs_info->sectorsize;
+	const u32 csum_unit = fs_info->csum_unit;
 	u64 cur_logical;
 
 	ASSERT_RBIO_LOGICAL(orig_logical >= full_stripe_start &&
@@ -1758,9 +1758,9 @@ static void rbio_add_bio(struct btrfs_raid_bio *rbio, struct bio *orig_bio)
 
 	/* Update the dbitmap. */
 	for (cur_logical = orig_logical; cur_logical < orig_logical + orig_len;
-	     cur_logical += sectorsize) {
+	     cur_logical += csum_unit) {
 		int bit = ((u32)(cur_logical - full_stripe_start) >>
-			   fs_info->sectorsize_bits) % rbio->stripe_nsectors;
+			   fs_info->csum_unit_bits) % rbio->stripe_nsectors;
 
 		set_bit(bit, &rbio->dbitmap);
 	}
@@ -1809,12 +1809,12 @@ void raid56_parity_write(struct bio *bio, struct btrfs_io_context *bioc)
 	start_async_work(rbio, rmw_rbio_work);
 }
 
-static void calculate_block_csum_paddrs(struct btrfs_fs_info *fs_info,
-					const phys_addr_t paddrs[], u8 *dest)
+static void calculate_unit_csum_paddrs(struct btrfs_fs_info *fs_info,
+				       const phys_addr_t paddrs[], u8 *dest)
 {
-	const u32 blocksize = fs_info->sectorsize;
-	const u32 step = min(blocksize, PAGE_SIZE);
-	const u32 nr_steps = blocksize / step;
+	const u32 csum_unit = fs_info->csum_unit;
+	const u32 step = min(csum_unit, PAGE_SIZE);
+	const u32 nr_steps = csum_unit / step;
 	struct btrfs_csum_ctx csum;
 
 	btrfs_csum_init(&csum, fs_info->csum_type);
@@ -1847,7 +1847,7 @@ static int verify_one_sector(struct btrfs_raid_bio *rbio,
 	if (stripe_nr >= rbio->nr_data)
 		return 0;
 
-	/* No data checksum for this sector. */
+	/* No data checksum for this unit. */
 	if (!test_bit(total_sector_nr, rbio->csum_bitmap))
 		return 0;
 
@@ -1855,14 +1855,13 @@ static int verify_one_sector(struct btrfs_raid_bio *rbio,
 	 * If we're rebuilding a read, we have to use pages from the
 	 * bio list if possible.
 	 */
-	if (rbio->operation == BTRFS_RBIO_READ_REBUILD) {
+	if (rbio->operation == BTRFS_RBIO_READ_REBUILD)
 		paddrs = sector_paddrs_in_rbio(rbio, stripe_nr, sector_nr, 0);
-	} else {
+	else
 		paddrs = rbio_stripe_paddrs(rbio, stripe_nr, sector_nr);
-	}
 
 	csum_expected = rbio->csum_buf + total_sector_nr * fs_info->csum_size;
-	calculate_block_csum_paddrs(fs_info, paddrs, csum_buf);
+	calculate_unit_csum_paddrs(fs_info, paddrs, csum_buf);
 	if (unlikely(memcmp(csum_buf, csum_expected, fs_info->csum_size) != 0))
 		return -EIO;
 	return 0;
@@ -1875,7 +1874,7 @@ static void recover_vertical_step(struct btrfs_raid_bio *rbio,
 				  void **pointers, void **unmap_array)
 {
 	struct btrfs_fs_info *fs_info = rbio->bioc->fs_info;
-	const u32 step = min(fs_info->sectorsize, PAGE_SIZE);
+	const u32 step = min(fs_info->csum_unit, PAGE_SIZE);
 	int stripe_nr;
 
 	ASSERT(step_nr < rbio->sector_nsteps);
@@ -2241,7 +2240,7 @@ static void fill_data_csums(struct btrfs_raid_bio *rbio)
 	struct btrfs_root *csum_root;
 	const unsigned int nr_data_sectors = rbio_nr_data_sectors(rbio);
 	const u64 start = rbio->bioc->full_stripe_logical;
-	const u32 len = nr_data_sectors << fs_info->sectorsize_bits;
+	const u32 len = nr_data_sectors << fs_info->csum_unit_bits;
 	int ret;
 
 	/* The rbio should not have its csum buffer initialized. */
@@ -2282,7 +2281,7 @@ static void fill_data_csums(struct btrfs_raid_bio *rbio)
 					rbio->csum_buf, rbio->csum_bitmap);
 	if (ret < 0)
 		goto error;
-	if (bitmap_empty(rbio->csum_bitmap, len >> fs_info->sectorsize_bits))
+	if (bitmap_empty(rbio->csum_bitmap, nr_data_sectors))
 		goto no_csum;
 	return;
 
@@ -2560,6 +2559,7 @@ struct btrfs_raid_bio *raid56_parity_alloc_scrub_rbio(struct bio *bio,
 	}
 	ASSERT_RBIO_STRIPE(i < rbio->real_stripes, rbio, i);
 
+	ASSERT(stripe_nsectors == rbio->stripe_nsectors);
 	bitmap_copy(&rbio->dbitmap, dbitmap, stripe_nsectors);
 	return rbio;
 }
@@ -2567,7 +2567,7 @@ struct btrfs_raid_bio *raid56_parity_alloc_scrub_rbio(struct bio *bio,
 static int alloc_rbio_sector_pages(struct btrfs_raid_bio *rbio,
 				  int sector_nr)
 {
-	const u32 step = min(PAGE_SIZE, rbio->bioc->fs_info->sectorsize);
+	const u32 step = min(PAGE_SIZE, rbio->bioc->fs_info->csum_unit);
 	const u32 base = sector_nr * rbio->sector_nsteps;
 
 	for (int i = base; i < base + rbio->sector_nsteps; i++) {
@@ -2614,7 +2614,7 @@ static bool verify_one_parity_step(struct btrfs_raid_bio *rbio,
 {
 	const unsigned int nr_data = rbio->nr_data;
 	const bool has_qstripe = (rbio->real_stripes - rbio->nr_data == 2);
-	const u32 step = min(rbio->bioc->fs_info->sectorsize, PAGE_SIZE);
+	const u32 step = min(rbio->bioc->fs_info->csum_unit, PAGE_SIZE);
 	void *parity;
 	bool ret = false;
 
@@ -3013,6 +3013,6 @@ void raid56_parity_cache_data_folios(struct btrfs_raid_bio *rbio,
 			       vaddr + cur_off - offset_in_full_stripe, cur_len);
 	}
 	bitmap_set(rbio->stripe_uptodate_bitmap,
-		   offset_in_full_stripe >> fs_info->sectorsize_bits,
-		   stripe_len >> fs_info->sectorsize_bits);
+		   offset_in_full_stripe >> fs_info->csum_unit_bits,
+		   stripe_len >> fs_info->csum_unit_bits);
 }

@@ -3481,20 +3481,20 @@ int btrfs_finish_ordered_io(struct btrfs_ordered_extent *ordered)
 	return btrfs_finish_one_ordered(ordered);
 }
 
-/* Generate data checksum for a single fs block, pointed to by @orig_iter. */
-void btrfs_csum_one_bio_block(struct btrfs_fs_info *fs_info, struct bio *bio,
-			      const struct bvec_iter *orig_iter, u8 *csum)
+/* Generate data checksum for a single csum unit, pointed to by @orig_iter. */
+void btrfs_csum_one_bio_unit(struct btrfs_fs_info *fs_info, struct bio *bio,
+			     const struct bvec_iter *orig_iter, u8 *csum)
 {
 	struct btrfs_csum_ctx cctx;
 	struct bvec_iter iter = *orig_iter;
-	const u32 blocksize = fs_info->sectorsize;
+	const u32 csum_unit = fs_info->csum_unit;
 	u32 cur = 0;
 
 	btrfs_csum_init(&cctx, fs_info->csum_type);
-	while (cur < blocksize) {
+	while (cur < csum_unit) {
 		struct page *page = bio_iter_page(bio, iter);
 		const u32 pg_off = bio_iter_offset(bio, iter);
-		const u32 cur_len = min(bio_iter_len(bio, iter), blocksize - cur);
+		const u32 cur_len = min(bio_iter_len(bio, iter), csum_unit - cur);
 		void *kaddr;
 
 		kaddr = kmap_local_page(page) + pg_off;
@@ -3508,17 +3508,18 @@ void btrfs_csum_one_bio_block(struct btrfs_fs_info *fs_info, struct bio *bio,
 }
 
 /*
- * Verify the checksum of a single data sector, which can be scattered at
+ * Verify the checksum of a single csum unit, which can be scattered at
  * different noncontiguous pages.
  *
  * @bbio:	btrfs_io_bio which contains the csum
- * @orig_iter:	bvec iter pointing to the start of the block
- * @dev:	device the sector is on (optional)
+ * @orig_iter:	bvec iter pointing to the start of the csum unit
+ * @dev:	device the csum unit is on (optional)
  *
- * Check if the checksum on a data block is valid.  When a checksum mismatch is
- * detected, report the error and fill the corrupted range with zero.
+ * Check if the checksum on a data csum unit is valid.  When a checksum
+ * mismatch is detected, report the error and fill the corrupted range with
+ * zero.
  *
- * Return %true if the sector is ok or had no checksum to start with, else %false.
+ * Return %true if the csum unit is ok or had no checksum to start with, else %false.
  */
 bool btrfs_bio_data_csum_ok(struct btrfs_bio *bbio,
 			    const struct bvec_iter *orig_iter,
@@ -3527,10 +3528,10 @@ bool btrfs_bio_data_csum_ok(struct btrfs_bio *bbio,
 	struct btrfs_inode *inode = bbio->inode;
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
 	struct bvec_iter iter = *orig_iter;
-	const u32 blocksize = fs_info->sectorsize;
+	const u32 csum_unit = fs_info->csum_unit;
 	const u32 bio_offset = (iter.bi_sector - bbio->saved_iter.bi_sector) << SECTOR_SHIFT;
 	u64 file_offset = bbio->file_offset + bio_offset;
-	u64 end = file_offset + blocksize - 1;
+	u64 end = file_offset + csum_unit - 1;
 	u8 *csum_expected;
 	u8 csum[BTRFS_CSUM_SIZE];
 	u32 cur = 0;
@@ -3540,31 +3541,30 @@ bool btrfs_bio_data_csum_ok(struct btrfs_bio *bbio,
 	if (!bbio->csum)
 		return true;
 
+	/*
+	 * Skip the range without csum for data reloc inode.  EXTENT_NODATASUM
+	 * is cleared once when the original read bio completes so concurrent
+	 * repair units of the same block do not race on the bit.
+	 */
 	if (btrfs_is_data_reloc_root(inode->root) &&
 	    btrfs_test_range_bit(&inode->io_tree, file_offset, end, EXTENT_NODATASUM,
-				 NULL)) {
-		/* Skip the range without csum for data reloc inode */
-		btrfs_clear_extent_bit(&inode->io_tree, file_offset, end,
-				       EXTENT_NODATASUM, NULL);
+				 NULL))
 		return true;
-	}
 
-	csum_expected = bbio->csum + (bio_offset >> fs_info->sectorsize_bits) *
+	csum_expected = bbio->csum + (bio_offset >> fs_info->csum_unit_bits) *
 				fs_info->csum_size;
-	btrfs_csum_one_bio_block(fs_info, &bbio->bio, orig_iter, csum);
-	if (unlikely(memcmp(csum, csum_expected, fs_info->csum_size) != 0))
-		goto zeroit;
-	return true;
+	btrfs_csum_one_bio_unit(fs_info, &bbio->bio, orig_iter, csum);
+	if (likely(memcmp(csum, csum_expected, fs_info->csum_size) == 0))
+		return true;
 
-zeroit:
 	btrfs_print_data_csum_error(inode, file_offset, csum, csum_expected,
 				    bbio->mirror_num);
 	if (dev)
 		btrfs_dev_stat_inc_and_print(dev, BTRFS_DEV_STAT_CORRUPTION_ERRS);
-	while (cur < blocksize) {
+	while (cur < csum_unit) {
 		struct page *page = bio_iter_page(&bbio->bio, iter);
 		const u32 pg_off = bio_iter_offset(&bbio->bio, iter);
-		const u32 cur_len = min(bio_iter_len(&bbio->bio, iter), blocksize - cur);
+		const u32 cur_len = min(bio_iter_len(&bbio->bio, iter), csum_unit - cur);
 
 		memzero_page(page, pg_off, cur_len);
 

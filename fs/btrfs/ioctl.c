@@ -5315,8 +5315,8 @@ static int copy_csums_to_user(struct btrfs_fs_info *fs_info, u64 disk_bytenr,
 		sums = list_first_entry(&list, struct btrfs_ordered_sum, list);
 		list_del(&sums->list);
 
-		offset = ((sums->logical - disk_bytenr) >> fs_info->sectorsize_bits) * csum_size;
-		copy_size = (sums->len >> fs_info->sectorsize_bits) * csum_size;
+		offset = ((sums->logical - disk_bytenr) >> fs_info->csum_unit_bits) * csum_size;
+		copy_size = (sums->len >> fs_info->csum_unit_bits) * csum_size;
 
 		if (copy_to_user(buf + offset, sums->sums, copy_size)) {
 			kfree(sums);
@@ -5548,7 +5548,8 @@ static int btrfs_ioctl_get_csums(struct file *file, void __user *argp)
 				entry_csum_size = 0;
 			} else {
 				entry.type = BTRFS_GET_CSUMS_HAS_CSUMS;
-				entry_csum_size = (range_len >> fs_info->sectorsize_bits) * csum_size;
+				entry_csum_size = (range_len >> fs_info->csum_unit_bits) *
+						  csum_size;
 			}
 		}
 

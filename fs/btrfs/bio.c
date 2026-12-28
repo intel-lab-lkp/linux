@@ -174,9 +174,20 @@ static int prev_repair_mirror(const struct btrfs_failed_bio *fbio, int cur_mirro
 	return cur_mirror - 1;
 }
 
+static void clear_data_reloc_nodatasum(struct btrfs_bio *bbio)
+{
+	struct btrfs_inode *inode = bbio->inode;
+
+	if (btrfs_is_data_reloc_root(inode->root))
+		btrfs_clear_extent_bit(&inode->io_tree, bbio->file_offset,
+				       bbio->file_offset + bbio->saved_iter.bi_size - 1,
+				       EXTENT_NODATASUM, NULL);
+}
+
 static void btrfs_repair_done(struct btrfs_failed_bio *fbio)
 {
 	if (atomic_dec_and_test(&fbio->repair_count)) {
+		clear_data_reloc_nodatasum(fbio->bbio);
 		btrfs_bio_end_io(fbio->bbio, fbio->bbio->bio.bi_status);
 		mempool_free(fbio, &btrfs_failed_bio_pool);
 	}
@@ -190,8 +201,8 @@ static void btrfs_end_repair_bio(struct btrfs_bio *repair_bbio,
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
 	int mirror = repair_bbio->mirror_num;
 
-	/* Repair bbio should be exactly one block sized. */
-	ASSERT(repair_bbio->saved_iter.bi_size == fs_info->sectorsize);
+	/* Repair bbio should be exactly one csum unit sized. */
+	ASSERT(repair_bbio->saved_iter.bi_size == fs_info->csum_unit);
 
 	if (repair_bbio->bio.bi_status ||
 	    !btrfs_bio_data_csum_ok(repair_bbio, &repair_bbio->saved_iter, dev)) {
@@ -200,7 +211,7 @@ static void btrfs_end_repair_bio(struct btrfs_bio *repair_bbio,
 
 		/*
 		 * The mirror that failed for the original bio is tried last,
-		 * as it may still be good for this block.
+		 * as it may still be good for this csum unit.
 		 */
 		if (mirror == fbio->bbio->mirror_num) {
 			btrfs_debug(fs_info, "no mirror left");
@@ -214,8 +225,8 @@ static void btrfs_end_repair_bio(struct btrfs_bio *repair_bbio,
 	}
 
 	/*
-	 * The original mirror is good for this block. The other mirrors are
-	 * bad, but leave them to scrub.
+	 * The original mirror is good for this csum unit. The other mirrors
+	 * are bad, but leave them to scrub.
 	 */
 	if (mirror == fbio->bbio->mirror_num)
 		goto done;
@@ -223,7 +234,7 @@ static void btrfs_end_repair_bio(struct btrfs_bio *repair_bbio,
 	do {
 		mirror = prev_repair_mirror(fbio, mirror);
 		btrfs_repair_bbio_failure(repair_bbio, &repair_bbio->saved_iter,
-					  fs_info->sectorsize, mirror);
+					  fs_info->csum_unit, mirror);
 	} while (mirror != fbio->bbio->mirror_num);
 
 done:
@@ -232,22 +243,23 @@ done:
 }
 
 /*
- * Try to kick off a repair read to the next available mirror for a bad sector.
+ * Try to kick off a repair read to the next available mirror for a bad csum
+ * unit.
  *
  * This primarily tries to recover good data to serve the actual read request,
  * but also tries to write the good data back to the bad mirror(s) when a
  * read succeeded to restore the redundancy.
  */
-static struct btrfs_failed_bio *repair_one_sector(struct btrfs_bio *failed_bbio,
-						  const struct bvec_iter *orig_iter,
-						  struct btrfs_failed_bio *fbio)
+static struct btrfs_failed_bio *repair_one_unit(struct btrfs_bio *failed_bbio,
+						const struct bvec_iter *orig_iter,
+						struct btrfs_failed_bio *fbio)
 {
 	struct btrfs_inode *inode = failed_bbio->inode;
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
 	struct btrfs_bio *repair_bbio;
 	struct bio *repair_bio;
 	struct bvec_iter iter = *orig_iter;
-	const u32 sectorsize = fs_info->sectorsize;
+	const u32 csum_unit = fs_info->csum_unit;
 	const u32 bio_offset = ((iter.bi_sector - failed_bbio->saved_iter.bi_sector) <<
 				SECTOR_SHIFT);
 	const u64 logical = (iter.bi_sector << SECTOR_SHIFT);
@@ -258,7 +270,7 @@ static struct btrfs_failed_bio *repair_one_sector(struct btrfs_bio *failed_bbio,
 	btrfs_debug(fs_info, "repair read error: read error at %llu",
 		    failed_bbio->file_offset + bio_offset);
 
-	num_copies = btrfs_num_copies(fs_info, logical, sectorsize);
+	num_copies = btrfs_num_copies(fs_info, logical, csum_unit);
 	if (num_copies == 1) {
 		btrfs_debug(fs_info, "no copy to repair from");
 		failed_bbio->bio.bi_status = BLK_STS_IOERR;
@@ -274,14 +286,14 @@ static struct btrfs_failed_bio *repair_one_sector(struct btrfs_bio *failed_bbio,
 
 	atomic_inc(&fbio->repair_count);
 
-	repair_bio = bio_alloc_bioset(NULL, max(1, sectorsize >> PAGE_SHIFT),
+	repair_bio = bio_alloc_bioset(NULL, max(1, csum_unit >> PAGE_SHIFT),
 				      REQ_OP_READ, GFP_NOFS, &btrfs_repair_bioset);
 	repair_bio->bi_iter.bi_sector = logical >> SECTOR_SHIFT;
-	while (cur < sectorsize) {
+	while (cur < csum_unit) {
 		struct page *page = bio_iter_page(&failed_bbio->bio, iter);
 		const u32 pg_off = bio_iter_offset(&failed_bbio->bio, iter);
 		const u32 cur_len = min(bio_iter_len(&failed_bbio->bio, iter),
-					sectorsize - cur);
+					csum_unit - cur);
 		int ret;
 
 		ret = bio_add_page(repair_bio, page, cur_len, pg_off);
@@ -305,7 +317,7 @@ static void btrfs_check_read_bio(struct btrfs_bio *bbio, struct btrfs_device *de
 {
 	struct btrfs_inode *inode = bbio->inode;
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
-	const u32 sectorsize = fs_info->sectorsize;
+	const u32 csum_unit = fs_info->csum_unit;
 	struct bvec_iter iter;
 	blk_status_t status = bbio->bio.bi_status;
 	struct btrfs_failed_bio *fbio = NULL;
@@ -313,8 +325,8 @@ static void btrfs_check_read_bio(struct btrfs_bio *bbio, struct btrfs_device *de
 	/* Read-repair requires the inode field to be set by the submitter. */
 	ASSERT(inode);
 
-	/* The original bbio should be sectorsize aligned. */
-	ASSERT(IS_ALIGNED(bbio->saved_iter.bi_size, sectorsize));
+	/* The bbio should be csum_unit aligned. */
+	ASSERT(IS_ALIGNED(bbio->saved_iter.bi_size, csum_unit));
 
 	/*
 	 * Hand off repair bios to the repair code as there is no upper level
@@ -329,17 +341,19 @@ static void btrfs_check_read_bio(struct btrfs_bio *bbio, struct btrfs_device *de
 	bbio->bio.bi_status = BLK_STS_OK;
 
 	for (iter = bbio->saved_iter; iter.bi_size;
-	     bio_advance_iter(&bbio->bio, &iter, sectorsize)) {
+	     bio_advance_iter(&bbio->bio, &iter, csum_unit)) {
 		if (status || !btrfs_bio_data_csum_ok(bbio, &iter, dev))
-			fbio = repair_one_sector(bbio, &iter, fbio);
+			fbio = repair_one_unit(bbio, &iter, fbio);
 	}
 	if (bbio->csum != bbio->csum_inline)
 		kvfree(bbio->csum);
 
-	if (fbio)
+	if (fbio) {
 		btrfs_repair_done(fbio);
-	else
+	} else {
+		clear_data_reloc_nodatasum(bbio);
 		btrfs_bio_end_io(bbio, bbio->bio.bi_status);
+	}
 }
 
 static void btrfs_log_dev_io_error(const struct bio *bio, struct btrfs_device *dev)
@@ -770,10 +784,16 @@ static void assert_bbio_alignment(struct btrfs_bio *bbio)
 	struct btrfs_fs_info *fs_info = bbio->inode->root->fs_info;
 	struct bio_vec bvec;
 	struct bvec_iter iter;
-	const u32 blocksize = fs_info->sectorsize;
-	const u32 alignment = min(blocksize, PAGE_SIZE);
+	u32 blocksize;
+	u32 alignment;
 	const u64 logical = bbio->bio.bi_iter.bi_sector << SECTOR_SHIFT;
 	const u32 length = bbio->bio.bi_iter.bi_size;
+
+	if (bbio->bio.bi_pool == &btrfs_repair_bioset || bbio->is_scrub)
+		blocksize = fs_info->csum_unit;
+	else
+		blocksize = fs_info->sectorsize;
+	alignment = min(blocksize, PAGE_SIZE);
 
 	/* The logical and length should still be aligned to blocksize. */
 	ASSERT(IS_ALIGNED(logical, blocksize) && IS_ALIGNED(length, blocksize) &&
@@ -834,9 +854,9 @@ int btrfs_repair_bbio_failure(struct btrfs_bio *bbio, const struct bvec_iter *or
 	BUG_ON(!mirror_num);
 
 	/* Basic alignment checks. */
-	ASSERT(IS_ALIGNED(logical, fs_info->sectorsize));
-	ASSERT(IS_ALIGNED(length, fs_info->sectorsize));
-	ASSERT(IS_ALIGNED(fileoff, fs_info->sectorsize));
+	ASSERT(IS_ALIGNED(logical, fs_info->csum_unit));
+	ASSERT(IS_ALIGNED(length, fs_info->csum_unit));
+	ASSERT(IS_ALIGNED(fileoff, fs_info->csum_unit));
 	/* Either it's a single data or metadata block. */
 	ASSERT(length <= BTRFS_MAX_BLOCKSIZE);
 

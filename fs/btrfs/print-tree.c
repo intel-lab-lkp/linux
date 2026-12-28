@@ -336,7 +336,7 @@ static void print_extent_csum(const struct extent_buffer *eb, int i)
 {
 	const struct btrfs_fs_info *fs_info = eb->fs_info;
 	const u32 size = btrfs_item_size(eb, i);
-	const u32 csum_bytes = (size / fs_info->csum_size) * fs_info->sectorsize;
+	const u32 csum_bytes = (size / fs_info->csum_size) * fs_info->csum_unit;
 	struct btrfs_key key;
 
 	btrfs_item_key_to_cpu(eb, &key, i);

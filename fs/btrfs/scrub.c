@@ -136,7 +136,7 @@ struct scrub_stripe {
 
 	u16 mirror_num;
 
-	/* Should be stripe_len / sectorsize. */
+	/* Should be stripe_len / csum_unit. */
 	u16 nr_sectors;
 
 	/*
@@ -357,7 +357,7 @@ static int init_scrub_stripe(struct btrfs_fs_info *fs_info,
 	 *
 	 * This will be updated for every chunk using its stripe_len.
 	 */
-	stripe->nr_sectors = BTRFS_STRIPE_LEN >> fs_info->sectorsize_bits;
+	stripe->nr_sectors = BTRFS_STRIPE_LEN >> fs_info->csum_unit_bits;
 	stripe->stripe_len = BTRFS_STRIPE_LEN;
 	stripe->state = 0;
 
@@ -377,8 +377,8 @@ static int init_scrub_stripe(struct btrfs_fs_info *fs_info,
 	if (!stripe->sectors)
 		goto error;
 
-	stripe->csums = kcalloc(BTRFS_STRIPE_LEN >> fs_info->sectorsize_bits,
-				fs_info->csum_size, GFP_KERNEL);
+	stripe->csums = kcalloc(stripe->nr_sectors, fs_info->csum_size,
+				GFP_KERNEL);
 	if (!stripe->csums)
 		goto error;
 	return 0;
@@ -588,7 +588,7 @@ static int scrub_print_warning_inode(u64 inum, u64 offset, u64 num_bytes,
 				  btrfs_dev_name(swarn->dev),
 				  swarn->physical,
 				  root, inum, offset,
-				  fs_info->sectorsize, nlink,
+				  fs_info->csum_unit, nlink,
 				  (char *)(unsigned long)ipath->fspath->val[i]);
 
 	btrfs_put_root(local_root);
@@ -723,9 +723,9 @@ static void scrub_calc_vaddr_csum(struct btrfs_fs_info *fs_info,
 static void scrub_verify_one_metadata(struct scrub_stripe *stripe, int sector_nr)
 {
 	struct btrfs_fs_info *fs_info = stripe->bg->fs_info;
-	const u32 sectors_per_tree = fs_info->nodesize >> fs_info->sectorsize_bits;
-	const u64 logical = stripe->logical + (sector_nr << fs_info->sectorsize_bits);
-	void *first_vaddr = stripe->buffer + (sector_nr << fs_info->sectorsize_bits);
+	const u32 sectors_per_tree = fs_info->nodesize >> fs_info->csum_unit_bits;
+	const u64 logical = stripe->logical + (sector_nr << fs_info->csum_unit_bits);
+	void *first_vaddr = stripe->buffer + (sector_nr << fs_info->csum_unit_bits);
 	struct btrfs_header *header = first_vaddr;
 	u8 calculated_csum[BTRFS_CSUM_SIZE];
 
@@ -793,7 +793,7 @@ static void scrub_verify_one_sector(struct scrub_stripe *stripe, int sector_nr)
 {
 	struct btrfs_fs_info *fs_info = stripe->bg->fs_info;
 	struct scrub_sector_verification *sector = &stripe->sectors[sector_nr];
-	const u32 sectors_per_tree = fs_info->nodesize >> fs_info->sectorsize_bits;
+	const u32 sectors_per_tree = fs_info->nodesize >> fs_info->csum_unit_bits;
 	u8 csum_buf[BTRFS_CSUM_SIZE];
 
 	ASSERT(sector_nr >= 0 && sector_nr < stripe->nr_sectors);
@@ -820,7 +820,7 @@ static void scrub_verify_one_sector(struct scrub_stripe *stripe, int sector_nr)
 			btrfs_warn_rl(fs_info,
 			"scrub: tree block at %llu crosses stripe boundary %llu",
 				      stripe->logical +
-				      (sector_nr << fs_info->sectorsize_bits),
+				      (sector_nr << fs_info->csum_unit_bits),
 				      stripe->logical);
 			return;
 		}
@@ -838,8 +838,8 @@ static void scrub_verify_one_sector(struct scrub_stripe *stripe, int sector_nr)
 	}
 
 	scrub_calc_vaddr_csum(fs_info,
-			      stripe->buffer + (sector_nr << fs_info->sectorsize_bits),
-			      fs_info->sectorsize, csum_buf);
+			      stripe->buffer + (sector_nr << fs_info->csum_unit_bits),
+			      fs_info->csum_unit, csum_buf);
 	if (memcmp(csum_buf, sector->csum, fs_info->csum_size)) {
 		scrub_bitmap_set_bit_csum_error(stripe, sector_nr);
 		scrub_bitmap_set_bit_error(stripe, sector_nr);
@@ -853,7 +853,7 @@ static void scrub_verify_one_sector(struct scrub_stripe *stripe, int sector_nr)
 static void scrub_verify_one_stripe(struct scrub_stripe *stripe, unsigned long bitmap)
 {
 	struct btrfs_fs_info *fs_info = stripe->bg->fs_info;
-	const u32 sectors_per_tree = fs_info->nodesize >> fs_info->sectorsize_bits;
+	const u32 sectors_per_tree = fs_info->nodesize >> fs_info->csum_unit_bits;
 	int sector_nr;
 
 	for_each_set_bit(sector_nr, &bitmap, stripe->nr_sectors) {
@@ -871,11 +871,11 @@ static unsigned int calc_sector_number(const struct btrfs_bio *bbio)
 	/* Scrub bbios all have their @file_offset set to the logical bytenr. */
 	ASSERT(bbio->file_offset >= stripe->logical &&
 	       bbio->file_offset < stripe->logical + (stripe->nr_sectors <<
-						      fs_info->sectorsize_bits),
+						      fs_info->csum_unit_bits),
 	       "scrub bio logical=%llu stripe logical=%llu stripe len=%u",
 	       bbio->file_offset, stripe->logical,
-	       stripe->nr_sectors << fs_info->sectorsize_bits);
-	return (bbio->file_offset - stripe->logical) >> fs_info->sectorsize_bits;
+	       stripe->nr_sectors << fs_info->csum_unit_bits);
+	return (bbio->file_offset - stripe->logical) >> fs_info->csum_unit_bits;
 }
 
 /*
@@ -889,7 +889,7 @@ static void scrub_read_endio_common(struct btrfs_bio *bbio)
 	struct btrfs_fs_info *fs_info = stripe->bg->fs_info;
 	unsigned int sector_nr = calc_sector_number(bbio);
 	const u32 bio_size = bio_get_size(&bbio->bio);
-	const u32 sectors = bio_size >> fs_info->sectorsize_bits;
+	const u32 sectors = bio_size >> fs_info->csum_unit_bits;
 
 
 	/*
@@ -898,7 +898,7 @@ static void scrub_read_endio_common(struct btrfs_bio *bbio)
 	 */
 	if (is_vmalloc_addr(stripe->buffer))
 		invalidate_kernel_vmap_range(
-			stripe->buffer + (sector_nr << fs_info->sectorsize_bits),
+			stripe->buffer + (sector_nr << fs_info->csum_unit_bits),
 			bio_size);
 
 	if (bbio->bio.bi_status) {
@@ -935,19 +935,19 @@ static void scrub_bio_add_sector(struct btrfs_bio *bbio, struct scrub_stripe *st
 				 int sector_nr)
 {
 	struct btrfs_fs_info *fs_info = bbio->inode->root->fs_info;
-	const u32 offset = sector_nr << fs_info->sectorsize_bits;
+	const u32 offset = sector_nr << fs_info->csum_unit_bits;
 	int ret;
 
-	ASSERT(offset + fs_info->sectorsize <= stripe->stripe_len);
+	ASSERT(offset + fs_info->csum_unit <= stripe->stripe_len);
 
 	if (is_vmalloc_addr(stripe->buffer)) {
-		ret = bio_add_vmalloc(&bbio->bio, stripe->buffer + offset, fs_info->sectorsize);
+		ret = bio_add_vmalloc(&bbio->bio, stripe->buffer + offset, fs_info->csum_unit);
 		ASSERT(ret == true);
 		return;
 	}
 	ret = bio_add_page(&bbio->bio, virt_to_page(stripe->buffer + offset),
-			   fs_info->sectorsize, offset_in_page(stripe->buffer + offset));
-	ASSERT(ret == fs_info->sectorsize);
+			   fs_info->csum_unit, offset_in_page(stripe->buffer + offset));
+	ASSERT(ret == fs_info->csum_unit);
 }
 
 static struct btrfs_bio *alloc_scrub_bbio(struct btrfs_fs_info *fs_info,
@@ -1014,7 +1014,7 @@ static void scrub_stripe_submit_repair_read(struct scrub_stripe *stripe,
 		if (!bbio)
 			bbio = alloc_scrub_bbio(fs_info, REQ_OP_READ,
 						stripe->logical +
-						(i << fs_info->sectorsize_bits),
+						(i << fs_info->csum_unit_bits),
 						scrub_repair_read_endio, stripe);
 
 		scrub_bio_add_sector(bbio, stripe, i);
@@ -1052,7 +1052,7 @@ static void scrub_stripe_report_errors(struct scrub_ctx *sctx,
 	 * thus no need for dev/physical, error reporting still needs dev and physical.
 	 */
 	if (!bitmap_empty(&errors->init_error_bitmap, stripe->nr_sectors)) {
-		u64 mapped_len = fs_info->sectorsize;
+		u64 mapped_len = fs_info->csum_unit;
 		struct btrfs_io_context *bioc = NULL;
 		int stripe_index = stripe->mirror_num - 1;
 		int ret;
@@ -1076,9 +1076,9 @@ static void scrub_stripe_report_errors(struct scrub_ctx *sctx,
 skip:
 	for_each_set_bit(sector_nr, &extent_bitmap, stripe->nr_sectors) {
 		const u64 sector_logical = stripe->logical +
-					   ((u64)sector_nr << fs_info->sectorsize_bits);
+					   ((u64)sector_nr << fs_info->csum_unit_bits);
 		const u64 sector_physical = physical +
-					   ((u64)sector_nr << fs_info->sectorsize_bits);
+					   ((u64)sector_nr << fs_info->csum_unit_bits);
 		bool repaired = false;
 
 		if (scrub_bitmap_test_bit_is_metadata(stripe, sector_nr)) {
@@ -1154,14 +1154,14 @@ skip:
 		btrfs_dev_stat_inc_and_print(stripe->dev, BTRFS_DEV_STAT_CORRUPTION_ERRS);
 	/* Generation mismatch error is based on each metadata, not each block. */
 	for (int i = 0; i < errors->nr_meta_gen_errors;
-	     i += (fs_info->nodesize >> fs_info->sectorsize_bits))
+	     i += (fs_info->nodesize >> fs_info->csum_unit_bits))
 		btrfs_dev_stat_inc_and_print(stripe->dev, BTRFS_DEV_STAT_GENERATION_ERRS);
 
 	spin_lock(&sctx->stat_lock);
 	sctx->stat.data_extents_scrubbed += stripe->nr_data_extents;
 	sctx->stat.tree_extents_scrubbed += stripe->nr_meta_extents;
-	sctx->stat.data_bytes_scrubbed += nr_data_sectors << fs_info->sectorsize_bits;
-	sctx->stat.tree_bytes_scrubbed += nr_meta_sectors << fs_info->sectorsize_bits;
+	sctx->stat.data_bytes_scrubbed += nr_data_sectors << fs_info->csum_unit_bits;
+	sctx->stat.tree_bytes_scrubbed += nr_meta_sectors << fs_info->csum_unit_bits;
 	sctx->stat.no_csum += nr_nodatacsum_sectors;
 	sctx->stat.read_errors += errors->nr_io_errors;
 	sctx->stat.csum_errors += errors->nr_csum_errors;
@@ -1252,7 +1252,7 @@ static void scrub_stripe_read_repair_worker(struct work_struct *work)
 		const unsigned long old_error_bitmap = scrub_bitmap_read_error(stripe);
 
 		scrub_stripe_submit_repair_read(stripe, mirror,
-						fs_info->sectorsize, true);
+						fs_info->csum_unit, true);
 		wait_scrub_stripe_io(stripe);
 		scrub_verify_one_stripe(stripe, old_error_bitmap);
 		if (scrub_bitmap_empty_error(stripe))
@@ -1303,9 +1303,9 @@ static void scrub_write_endio(struct btrfs_bio *bbio)
 
 		spin_lock_irqsave(&stripe->write_error_lock, flags);
 		bitmap_set(&stripe->write_error_bitmap, sector_nr,
-			   bio_size >> fs_info->sectorsize_bits);
+			   bio_size >> fs_info->csum_unit_bits);
 		spin_unlock_irqrestore(&stripe->write_error_lock, flags);
-		for (int i = 0; i < (bio_size >> fs_info->sectorsize_bits); i++)
+		for (int i = 0; i < (bio_size >> fs_info->csum_unit_bits); i++)
 			btrfs_dev_stat_inc_and_print(stripe->dev,
 						     BTRFS_DEV_STAT_WRITE_ERRS);
 	}
@@ -1338,7 +1338,7 @@ static void scrub_submit_write_bio(struct scrub_ctx *sctx,
 	 * And also need to update the write pointer if write finished
 	 * successfully.
 	 */
-	if (!test_bit(bio_off >> fs_info->sectorsize_bits,
+	if (!test_bit(bio_off >> fs_info->csum_unit_bits,
 		      &stripe->write_error_bitmap))
 		sctx->write_pointer += bio_len;
 }
@@ -1384,7 +1384,7 @@ static void scrub_write_sectors(struct scrub_ctx *sctx, struct scrub_stripe *str
 		if (!bbio)
 			bbio = alloc_scrub_bbio(fs_info, REQ_OP_WRITE,
 					stripe->logical +
-					(sector_nr << fs_info->sectorsize_bits),
+					(sector_nr << fs_info->csum_unit_bits),
 					scrub_write_endio, stripe);
 		scrub_bio_add_sector(bbio, stripe, sector_nr);
 	}
@@ -1655,9 +1655,9 @@ static void fill_one_extent_info(struct btrfs_fs_info *fs_info,
 	for (u64 cur_logical = max(stripe->logical, extent_start);
 	     cur_logical < min(stripe->logical + stripe->stripe_len,
 			       extent_start + extent_len);
-	     cur_logical += fs_info->sectorsize) {
+	     cur_logical += fs_info->csum_unit) {
 		const int nr_sector = (cur_logical - stripe->logical) >>
-				      fs_info->sectorsize_bits;
+				      fs_info->csum_unit_bits;
 		struct scrub_sector_verification *sector =
 						&stripe->sectors[nr_sector];
 
@@ -1779,13 +1779,13 @@ static int scrub_find_fill_first_stripe(struct btrfs_block_group *bg,
 		/*
 		 * Our csum bitmap should be large enough, as stripe_len is no
 		 * larger than BTRFS_STRIPE_LEN, and BTRFS_STRIPE_LEN contains
-		 * at most 16 sectors (4K sector size).
+		 * at most 16 csum units (4K csum unit).
 		 *
-		 * So (stripe_len >> sectorsize_bits) should be at most 16,
+		 * So (stripe_len >> csum_unit_bits) should be at most 16,
 		 * not reaching BITS_PER_LONG.
 		 */
 		ASSERT(BITS_PER_LONG >= (stripe->stripe_len >>
-					 fs_info->sectorsize_bits));
+					 fs_info->csum_unit_bits));
 
 		ret = btrfs_lookup_csums_bitmap(csum_root, csum_path,
 						stripe->logical, stripe_end,
@@ -1832,7 +1832,7 @@ static void scrub_submit_extent_sector_read(struct scrub_stripe *stripe, int mir
 {
 	struct btrfs_fs_info *fs_info = stripe->bg->fs_info;
 	struct btrfs_bio *bbio = NULL;
-	unsigned int nr_sectors = stripe_length(stripe) >> fs_info->sectorsize_bits;
+	unsigned int nr_sectors = stripe_length(stripe) >> fs_info->csum_unit_bits;
 	const unsigned long has_extent = scrub_bitmap_read_has_extent(stripe);
 	u64 stripe_len = stripe->stripe_len;
 	int i;
@@ -1859,11 +1859,11 @@ static void scrub_submit_extent_sector_read(struct scrub_stripe *stripe, int mir
 			struct btrfs_io_stripe io_stripe = {};
 			struct btrfs_io_context *bioc = NULL;
 			const u64 logical = stripe->logical +
-					    (i << fs_info->sectorsize_bits);
+					    (i << fs_info->csum_unit_bits);
 			int ret;
 
 			io_stripe.rst_search_commit_root = true;
-			stripe_len = (nr_sectors - i) << fs_info->sectorsize_bits;
+			stripe_len = (nr_sectors - i) << fs_info->csum_unit_bits;
 			/*
 			 * For RST cases, we need to manually split the bbio to
 			 * follow the RST boundary.
@@ -1932,7 +1932,7 @@ static void scrub_submit_initial_read(struct scrub_ctx *sctx,
 {
 	struct btrfs_fs_info *fs_info = sctx->fs_info;
 	struct btrfs_bio *bbio;
-	unsigned int nr_sectors = stripe_length(stripe) >> fs_info->sectorsize_bits;
+	unsigned int nr_sectors = stripe_length(stripe) >> fs_info->csum_unit_bits;
 	int mirror = stripe->mirror_num;
 
 	ASSERT(stripe->bg);
@@ -1972,7 +1972,7 @@ static bool stripe_has_metadata_error(struct scrub_stripe *stripe)
 			btrfs_err(fs_info,
 		    "scrub: stripe %llu has unrepaired metadata sector at logical %llu",
 				  stripe->logical,
-				  stripe->logical + (i << fs_info->sectorsize_bits));
+				  stripe->logical + (i << fs_info->csum_unit_bits));
 			return true;
 		}
 	}
@@ -2183,7 +2183,7 @@ static int scrub_raid56_cached_parity(struct scrub_ctx *sctx,
 	/* For RAID56 write there must be an @bioc allocated. */
 	ASSERT(bioc);
 	rbio = raid56_parity_alloc_scrub_rbio(&bio, bioc, scrub_dev, extent_bitmap,
-				map->stripe_len >> fs_info->sectorsize_bits,
+				map->stripe_len >> fs_info->csum_unit_bits,
 				sctx->readonly);
 	btrfs_put_bioc(bioc);
 	if (!rbio) {
@@ -2488,7 +2488,7 @@ static void update_scrub_stripe_len(const struct btrfs_fs_info *fs_info,
 				    struct scrub_stripe *stripe)
 {
 	stripe->stripe_len = map->stripe_len;
-	stripe->nr_sectors = map->stripe_len >> fs_info->sectorsize_bits;
+	stripe->nr_sectors = map->stripe_len >> fs_info->csum_unit_bits;
 }
 
 static noinline_for_stack int scrub_stripe(struct scrub_ctx *sctx,
