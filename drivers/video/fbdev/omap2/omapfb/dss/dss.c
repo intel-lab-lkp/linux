@@ -1066,7 +1066,6 @@ static int dss_video_pll_probe(struct platform_device *pdev)
 static int dss_bind(struct device *dev)
 {
 	struct platform_device *pdev = to_platform_device(dev);
-	struct resource *dss_mem;
 	u32 rev;
 	int r;
 
@@ -1076,18 +1075,9 @@ static int dss_bind(struct device *dev)
 	if (!dss.feat)
 		return -ENODEV;
 
-	dss_mem = platform_get_resource(dss.pdev, IORESOURCE_MEM, 0);
-	if (!dss_mem) {
-		DSSERR("can't get IORESOURCE_MEM DSS\n");
-		return -EINVAL;
-	}
-
-	dss.base = devm_ioremap(&pdev->dev, dss_mem->start,
-				resource_size(dss_mem));
-	if (!dss.base) {
-		DSSERR("can't ioremap DSS\n");
-		return -ENOMEM;
-	}
+	dss.base = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(dss.base))
+		return PTR_ERR(dss.base);
 
 	r = dss_get_clocks();
 	if (r)
