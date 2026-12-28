@@ -16,6 +16,7 @@
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/irqchip.h>
+#include <linux/of.h>
 #include <linux/suspend.h>
 #include <linux/platform_device.h>
 #include <linux/syscore_ops.h>
@@ -273,12 +274,24 @@ static int __init pxa27x_init(void)
 	int ret = 0;
 
 	if (cpu_is_pxa27x()) {
+		struct device_node *np;
+
 		pxa_register_wdt(RCSR);
 
 		pxa27x_init_pm();
 
 		register_syscore(&pxa_irq_syscore);
 		register_syscore(&pxa2xx_mfp_syscore);
+
+		np = of_find_node_by_path("/pxabus/i2c@40f00180");
+		if (np && of_device_is_available(np)) {
+			unsigned long flags;
+
+			local_irq_save(flags);
+			PCFR |= PCFR_PI2CEN;
+			local_irq_restore(flags);
+		}
+		of_node_put(np);
 	}
 
 	return ret;
