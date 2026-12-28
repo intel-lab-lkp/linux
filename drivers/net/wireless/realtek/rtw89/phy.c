@@ -521,8 +521,15 @@ void rtw89_phy_ra_update_sta_link(struct rtw89_dev *rtwdev,
 
 	if (changed & IEEE80211_RC_SUPP_RATES_CHANGED)
 		ra->upd_mask = 1;
-	if (changed & (IEEE80211_RC_BW_CHANGED | IEEE80211_RC_NSS_CHANGED))
-		ra->upd_bw_nss_mask = 1;
+	/* Always keep the firmware's view of bw/NSS in sync.  The periodic
+	 * RA refresh (rtw89_phy_ra_update() from rtw89_core_track()) only
+	 * passes IEEE80211_RC_SUPP_RATES_CHANGED, so if the station's
+	 * bandwidth is finalised after the initial sta_rc_update(),
+	 * upd_bw_nss_mask is never set and the firmware keeps the bw_cap
+	 * taken at association.  On 8922A that pins TX to 20 MHz on a
+	 * 160 MHz channel while RX uses the full width.
+	 */
+	ra->upd_bw_nss_mask = 1;
 
 	rtw89_debug(rtwdev, RTW89_DBG_RA,
 		    "ra update: macid = %d, bw = %d, nss = %d, gi = %d %d",
