@@ -15,3 +15,8 @@ void chacha20_block_zbb(struct chacha_state *state, u8 *out);
 struct sha3_state;
 
 void sha3_keccakf_zbb(struct sha3_state *state, const u64 *rc);
+
+struct sha256_block_state;
+
+void sha256_blocks_zbb(struct sha256_block_state *state, const u8 *data,
+		       size_t nblocks, const u32 *k);

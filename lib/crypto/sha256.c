@@ -19,6 +19,9 @@
 #include <linux/wordpart.h>
 #include "fips-sha.h"
 
+#ifdef RISCV_ZBB_VARIANT
+#include "riscv/zbb.h"
+#else
 static const struct sha256_block_state sha224_iv = {
 	.h = {
 		SHA224_H0, SHA224_H1, SHA224_H2, SHA224_H3,
@@ -53,6 +56,7 @@ static const u32 sha256_K[64] = {
 	0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
 	0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 };
+#endif
 
 #define Ch(x, y, z) ((z) ^ ((x) & ((y) ^ (z))))
 #define Maj(x, y, z) (((x) & (y)) | ((z) & ((x) | (y))))
@@ -74,14 +78,14 @@ static inline void BLEND_OP(int I, u32 *W)
 #define SHA256_ROUND(i, a, b, c, d, e, f, g, h)                    \
 	do {                                                       \
 		u32 t1, t2;                                        \
-		t1 = h + e1(e) + Ch(e, f, g) + sha256_K[i] + W[i]; \
+		t1 = h + e1(e) + Ch(e, f, g) + k[i] + W[i];        \
 		t2 = e0(a) + Maj(a, b, c);                         \
 		d += t1;                                           \
 		h = t1 + t2;                                       \
 	} while (0)
 
 static void sha256_block_generic(struct sha256_block_state *state,
-				 const u8 *input, u32 W[64])
+				 const u8 *input, u32 W[64], const u32 *k)
 {
 	u32 a, b, c, d, e, f, g, h;
 	int i;
@@ -143,17 +147,31 @@ static void sha256_block_generic(struct sha256_block_state *state,
 }
 
 static void __maybe_unused
-sha256_blocks_generic(struct sha256_block_state *state,
-		      const u8 *data, size_t nblocks)
+sha256_blocks_core(struct sha256_block_state *state, const u8 *data,
+		   size_t nblocks, const u32 *k)
 {
 	u32 W[64];
 
 	do {
-		sha256_block_generic(state, data, W);
+		sha256_block_generic(state, data, W, k);
 		data += SHA256_BLOCK_SIZE;
 	} while (--nblocks);
 
 	memzero_explicit(W, sizeof(W));
+}
+
+#ifdef RISCV_ZBB_VARIANT
+void sha256_blocks_zbb(struct sha256_block_state *state, const u8 *data,
+		       size_t nblocks, const u32 *k)
+{
+	sha256_blocks_core(state, data, nblocks, k);
+}
+#else
+static void __maybe_unused
+sha256_blocks_generic(struct sha256_block_state *state,
+		      const u8 *data, size_t nblocks)
+{
+	sha256_blocks_core(state, data, nblocks, sha256_K);
 }
 
 #if defined(CONFIG_CRYPTO_LIB_SHA256_ARCH) && !defined(__DISABLE_EXPORTS)
@@ -513,3 +531,4 @@ module_exit(sha256_mod_exit);
 
 MODULE_DESCRIPTION("SHA-224, SHA-256, HMAC-SHA224, and HMAC-SHA256 library functions");
 MODULE_LICENSE("GPL");
+#endif /* !RISCV_ZBB_VARIANT */

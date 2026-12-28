@@ -323,6 +323,11 @@ endif # CONFIG_CRYPTO_LIB_SHA1_ARCH
 
 obj-$(CONFIG_CRYPTO_LIB_SHA256) += libsha256.o
 libsha256-y := sha256.o
+libsha256-$(CONFIG_CRYPTO_LIB_RISCV_ZBB) += riscv/sha256-zbb.o
+CFLAGS_riscv/sha256-zbb.o += $(KBUILD_BASE_ISA)_zbb -DRISCV_ZBB_VARIANT
+CFLAGS_REMOVE_riscv/sha256-zbb.o += $(CC_FLAGS_LTO)
+$(obj)/riscv/sha256-zbb.o: $(src)/sha256.c FORCE
+	$(call if_changed_rule,cc_o_c)
 ifeq ($(CONFIG_CRYPTO_LIB_SHA256_ARCH),y)
 CFLAGS_sha256.o += -I$(src)/$(SRCARCH)
 
@@ -340,7 +345,7 @@ $(obj)/arm64/sha256-core.S: $(src)/arm64/sha2-armv8.pl
 endif
 
 libsha256-$(CONFIG_PPC) += powerpc/sha256-spe-asm.o
-libsha256-$(CONFIG_RISCV) += riscv/sha256-riscv64-zvknha_or_zvknhb-zvkb.o
+libsha256-$(CONFIG_CRYPTO_LIB_RISCV_VECTOR) += riscv/sha256-riscv64-zvknha_or_zvknhb-zvkb.o
 libsha256-$(CONFIG_SPARC) += sparc/sha256_asm.o
 libsha256-$(CONFIG_X86) += x86/sha256-ssse3-asm.o \
 			   x86/sha256-avx2-asm.o \
