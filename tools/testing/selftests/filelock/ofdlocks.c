@@ -39,6 +39,10 @@ int main(void)
 	int fd = open("/tmp/aa", O_RDWR | O_CREAT | O_EXCL, 0600);
 	int fd2 = open("/tmp/aa", O_RDONLY);
 
+	/* memcmp() below compares the padding too */
+	memset(&fl, 0, sizeof(fl));
+	memset(&fl2, 0, sizeof(fl2));
+
 	ksft_print_header();
 	ksft_set_plan(5);
 
