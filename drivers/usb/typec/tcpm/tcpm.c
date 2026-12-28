@@ -542,6 +542,8 @@ struct tcpm_port {
 	struct kthread_work vdm_state_machine;
 	struct hrtimer enable_frs_timer;
 	struct kthread_work enable_frs;
+	struct hrtimer rp_value_timer;
+	struct kthread_work rp_value_work;
 	struct hrtimer vdm_discovery_timer;
 	struct kthread_work vdm_discovery_work;
 	bool vdm_discovery_armed;
@@ -6626,6 +6628,29 @@ done:
 	mutex_unlock(&port->lock);
 }
 
+/*
+ * Wait for tRpValueChange before following the source: one that supports PD 3.x
+ * switches to 1.5 A for each message it sends. For a lower value, the time runs
+ * from when the source left the value in use, so that changes between lower
+ * values do not put it off. A higher one has to last that long itself.
+ */
+static void tcpm_rp_value_changed(struct tcpm_port *port)
+{
+	u32 limit = tcpm_get_current_limit(port);
+
+	if (limit == port->current_limit) {
+		hrtimer_cancel(&port->rp_value_timer);
+	} else if (tcpm_port_is_disconnected(port)) {
+		hrtimer_cancel(&port->rp_value_timer);
+		tcpm_set_current_limit(port, limit, 5000);
+	} else if (limit > port->current_limit ||
+		   !hrtimer_is_queued(&port->rp_value_timer)) {
+		hrtimer_start(&port->rp_value_timer,
+			      ms_to_ktime(PD_T_RP_VALUE_CHANGE),
+			      HRTIMER_MODE_REL);
+	}
+}
+
 static void _tcpm_cc_change(struct tcpm_port *port, enum typec_cc_status cc1,
 			    enum typec_cc_status cc2)
 {
@@ -6739,9 +6764,7 @@ static void _tcpm_cc_change(struct tcpm_port *port, enum typec_cc_status cc1,
 			tcpm_set_state(port, unattached_state(port), 0);
 		else if (!port->pd_capable &&
 			 (cc1 != old_cc1 || cc2 != old_cc2))
-			tcpm_set_current_limit(port,
-					       tcpm_get_current_limit(port),
-					       5000);
+			tcpm_rp_value_changed(port);
 		break;
 
 	case AUDIO_ACC_ATTACHED:
@@ -7326,6 +7349,28 @@ static void tcpm_enable_frs_work(struct kthread_work *work)
 	}
 resched:
 	mod_enable_frs_delayed_work(port, GET_SINK_CAP_RETRY_MS);
+unlock:
+	mutex_unlock(&port->lock);
+}
+
+static void tcpm_rp_value_work(struct kthread_work *work)
+{
+	struct tcpm_port *port = container_of(work, struct tcpm_port,
+					      rp_value_work);
+	u32 limit;
+
+	mutex_lock(&port->lock);
+	if (port->state != SNK_READY || port->pd_capable ||
+	    tcpm_port_is_disconnected(port))
+		goto unlock;
+
+	/* The source changed its Rp again since this work was queued */
+	if (hrtimer_is_queued(&port->rp_value_timer))
+		goto unlock;
+
+	limit = tcpm_get_current_limit(port);
+	if (limit != port->current_limit)
+		tcpm_set_current_limit(port, limit, 5000);
 unlock:
 	mutex_unlock(&port->lock);
 }
@@ -8916,6 +8961,16 @@ static enum hrtimer_restart enable_frs_timer_handler(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
+static enum hrtimer_restart rp_value_timer_handler(struct hrtimer *timer)
+{
+	struct tcpm_port *port = container_of(timer, struct tcpm_port,
+					      rp_value_timer);
+
+	if (port->registered)
+		kthread_queue_work(port->wq, &port->rp_value_work);
+	return HRTIMER_NORESTART;
+}
+
 static enum hrtimer_restart vdm_discovery_timer_handler(struct hrtimer *timer)
 {
 	struct tcpm_port *port = container_of(timer, struct tcpm_port, vdm_discovery_timer);
@@ -8956,11 +9011,14 @@ struct tcpm_port *tcpm_register_port(struct device *dev, struct tcpc_dev *tcpc)
 	kthread_init_work(&port->event_work, tcpm_pd_event_handler);
 	kthread_init_work(&port->enable_frs, tcpm_enable_frs_work);
 	kthread_init_work(&port->vdm_discovery_work, tcpm_vdm_discovery_work);
+	kthread_init_work(&port->rp_value_work, tcpm_rp_value_work);
 	hrtimer_setup(&port->state_machine_timer, state_machine_timer_handler, CLOCK_MONOTONIC,
 		      HRTIMER_MODE_REL);
 	hrtimer_setup(&port->vdm_state_machine_timer, vdm_state_machine_timer_handler,
 		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrtimer_setup(&port->enable_frs_timer, enable_frs_timer_handler, CLOCK_MONOTONIC,
+		      HRTIMER_MODE_REL);
+	hrtimer_setup(&port->rp_value_timer, rp_value_timer_handler, CLOCK_MONOTONIC,
 		      HRTIMER_MODE_REL);
 	hrtimer_setup(&port->vdm_discovery_timer, vdm_discovery_timer_handler, CLOCK_MONOTONIC,
 		      HRTIMER_MODE_REL);
@@ -9053,6 +9111,7 @@ EXPORT_SYMBOL_GPL(tcpm_register_port);
 static void tcpm_cancel_timers(struct tcpm_port *port)
 {
 	hrtimer_cancel(&port->vdm_discovery_timer);
+	hrtimer_cancel(&port->rp_value_timer);
 	hrtimer_cancel(&port->enable_frs_timer);
 	hrtimer_cancel(&port->vdm_state_machine_timer);
 	hrtimer_cancel(&port->state_machine_timer);
