@@ -47,6 +47,7 @@ CFLAGS_lineinfo_kunit.o += $(call cc-option,-fno-inline-functions-called-once)
 obj-$(CONFIG_LINEINFO_KUNIT_TEST) += lineinfo_kunit_test.o
 lineinfo_kunit_test-y := lineinfo_kunit.o lineinfo_kunit_second.o
 
+obj-$(CONFIG_MEMCAT_P_KUNIT_TEST) += memcat_p_kunit.o
 obj-$(CONFIG_MEMCPY_KUNIT_TEST) += memcpy_kunit.o
 obj-$(CONFIG_MIN_HEAP_KUNIT_TEST) += min_heap_kunit.o
 CFLAGS_overflow_kunit.o = $(call cc-disable-warning, tautological-constant-out-of-range-compare)
