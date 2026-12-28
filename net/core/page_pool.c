@@ -19,6 +19,7 @@
 
 #include <linux/dma-direction.h>
 #include <linux/dma-mapping.h>
+#include <linux/kmsan-checks.h>
 #include <linux/page-flags.h>
 #include <linux/mm.h> /* for put_page() */
 #include <linux/poison.h>
@@ -553,6 +554,11 @@ static bool page_pool_dma_map(struct page_pool *pool, netmem_ref netmem, gfp_t g
 	 * into page private data (i.e 32bit cpu with 64bit DMA caps)
 	 * This mapping is kept for lifetime of page, until leaving pool.
 	 */
+
+	/* New pages are blank on purpose: the device fills them later. */
+	kmsan_unpoison_memory(page_address(netmem_to_page(netmem)),
+			      PAGE_SIZE << pool->p.order);
+
 	dma = dma_map_page_attrs(pool->p.dev, netmem_to_page(netmem), 0,
 				 (PAGE_SIZE << pool->p.order), pool->p.dma_dir,
 				 DMA_ATTR_SKIP_CPU_SYNC |
