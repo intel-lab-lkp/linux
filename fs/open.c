@@ -64,6 +64,11 @@ int do_truncate(const struct mnt_idmap *idmap, struct dentry *dentry,
 	if (ret)
 		return ret;
 
+	if (IS_IMMUTABLE(dentry->d_inode)) {
+		inode_unlock(dentry->d_inode);
+		return -EPERM;
+	}
+
 	/* Note any delegations or leases have already been broken: */
 	ret = notify_change(idmap, dentry, &newattrs, NULL);
 	inode_unlock(dentry->d_inode);
@@ -180,6 +185,8 @@ int do_ftruncate(struct file *file, loff_t length, unsigned int flags)
 
 	/* Check IS_APPEND on real upper inode */
 	if (IS_APPEND(file_inode(file)))
+		return -EPERM;
+	if (IS_IMMUTABLE(file_inode(file)))
 		return -EPERM;
 
 	error = security_file_truncate(file);
