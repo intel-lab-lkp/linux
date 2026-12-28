@@ -61,6 +61,12 @@
 	status = "okay";
 };
 
+&iris {
+	firmware-name = "qcom/sm8750/LENOVO/elden/vpu35_4v.mbn";
+
+	status = "okay";
+};
+
 &qupv3_2 {
 	status = "okay";
 };
