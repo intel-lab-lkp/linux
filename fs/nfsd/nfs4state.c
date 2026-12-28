@@ -4569,8 +4569,8 @@ out_new:
 		trace_nfsd_clid_replaced(&conf->cl_clientid);
 	}
 	new->cl_minorversion = cstate->minorversion;
-	new->cl_spo_must_allow.u.words[0] = exid->spo_must_allow[0];
-	new->cl_spo_must_allow.u.words[1] = exid->spo_must_allow[1];
+	bitmap_from_arr32(new->cl_spo_must_allow.u.longs,
+			  exid->spo_must_allow, 2 * BITS_PER_TYPE(u32));
 
 	/* Contrived initial CREATE_SESSION response */
 	new->cl_cs_slot.sl_status = nfserr_seq_misordered;
