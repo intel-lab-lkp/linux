@@ -5221,11 +5221,12 @@ static enum sync_action md_get_active_sync_action(struct mddev *mddev)
 	struct md_rdev *rdev;
 	bool is_recover = false;
 
-	if (mddev->resync_offset < MaxSector)
-		return ACTION_RESYNC;
-
+	/* the same order as in md_choose_sync_action() */
 	if (mddev->reshape_position != MaxSector)
 		return ACTION_RESHAPE;
+
+	if (mddev->resync_offset < MaxSector)
+		return ACTION_RESYNC;
 
 	rcu_read_lock();
 	rdev_for_each_rcu(rdev, mddev) {
