@@ -14,6 +14,7 @@
 
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/tty.h>
 #include <linux/uaccess.h>
@@ -240,6 +241,18 @@ struct xr_data {
 	const struct xr_type *type;
 	u8 channel;			/* zero-based index or interface number */
 	struct serial_rs485 rs485;
+
+	/* A USB reset loses the UART state, including manual modem outputs. */
+	struct mutex mctrl_mutex;	/* serialise GPIO writes and cached outputs */
+	unsigned int mctrl;
+	u32 baudrate;
+	u16 tx_break;
+	u16 gpio_mode;
+	u8 flow;
+	u8 xon;
+	u8 xoff;
+	u8 format;
+	struct usb_cdc_line_coding line;
 };
 
 static int xr_set_reg(struct usb_serial_port *port, u8 channel, u16 reg, u16 val)
@@ -461,14 +474,16 @@ static int xr_tiocmget(struct tty_struct *tty)
 	return ret;
 }
 
-static int xr_tiocmset_port(struct usb_serial_port *port,
-			    unsigned int set, unsigned int clear)
+static int xr_set_mctrl(struct usb_serial_port *port, unsigned int set, unsigned int clear)
 {
 	struct xr_data *data = usb_get_serial_port_data(port);
 	const struct xr_type *type = data->type;
 	u16 gpio_set = 0;
 	u16 gpio_clr = 0;
 	int ret = 0;
+	int err;
+
+	lockdep_assert_held(&data->mctrl_mutex);
 
 	/* Modem control pins are active low, so set & clr are swapped */
 	if (set & TIOCM_RTS)
@@ -480,14 +495,31 @@ static int xr_tiocmset_port(struct usb_serial_port *port,
 	if (clear & TIOCM_DTR)
 		gpio_set |= XR_GPIO_DTR;
 
-	/* Writing '0' to gpio_{set/clr} bits has no effect, so no need to do */
-	if (gpio_clr)
+	/* Writing '0' to gpio_{set/clr} bits has no effect. */
+	if (gpio_clr) {
 		ret = xr_set_reg_uart(port, type->gpio_clear, gpio_clr);
+		if (!ret)
+			data->mctrl |= set & (TIOCM_DTR | TIOCM_RTS);
+	}
 
-	if (gpio_set)
-		ret = xr_set_reg_uart(port, type->gpio_set, gpio_set);
+	if (gpio_set) {
+		err = xr_set_reg_uart(port, type->gpio_set, gpio_set);
+		if (!err)
+			data->mctrl &= ~clear;
+		if (!ret)
+			ret = err;
+	}
 
 	return ret;
+}
+
+static int xr_tiocmset_port(struct usb_serial_port *port,
+			    unsigned int set, unsigned int clear)
+{
+	struct xr_data *data = usb_get_serial_port_data(port);
+
+	guard(mutex)(&data->mctrl_mutex);
+	return xr_set_mctrl(port, set, clear);
 }
 
 static int xr_tiocmset(struct tty_struct *tty,
@@ -512,6 +544,7 @@ static int xr_break_ctl(struct tty_struct *tty, int break_state)
 	struct xr_data *data = usb_get_serial_port_data(port);
 	const struct xr_type *type = data->type;
 	u16 state;
+	int ret;
 
 	if (break_state == 0)
 		state = 0;
@@ -520,7 +553,11 @@ static int xr_break_ctl(struct tty_struct *tty, int break_state)
 
 	dev_dbg(&port->dev, "Turning break %s\n", state == 0 ? "off" : "on");
 
-	return xr_set_reg_uart(port, type->tx_break, state);
+	ret = xr_set_reg_uart(port, type->tx_break, state);
+	if (!ret)
+		data->tx_break = state;
+
+	return ret;
 }
 
 /* Tx and Rx clock mask values obtained from section 3.3.4 of datasheet */
@@ -559,17 +596,15 @@ static const struct xr_txrx_clk_mask xr21v141x_txrx_clk_masks[] = {
 	{ 0xfff, 0xffe, 0xffd },
 };
 
-static int xr21v141x_set_baudrate(struct tty_struct *tty, struct usb_serial_port *port)
+static int xr21v141x_set_baudrate(struct usb_serial_port *port, u32 baud)
 {
-	u32 divisor, baud, idx;
+	u32 divisor, idx;
 	u16 tx_mask, rx_mask;
 	int ret;
 
-	baud = tty->termios.c_ospeed;
 	if (!baud)
 		return 0;
 
-	baud = clamp(baud, XR21V141X_MIN_SPEED, XR21V141X_MAX_SPEED);
 	divisor = XR_INT_OSC_HZ / baud;
 	idx = ((32 * XR_INT_OSC_HZ) / baud) & 0x1f;
 	tx_mask = xr21v141x_txrx_clk_masks[idx].tx;
@@ -620,9 +655,30 @@ static int xr21v141x_set_baudrate(struct tty_struct *tty, struct usb_serial_port
 	if (ret)
 		return ret;
 
-	tty_encode_baud_rate(tty, baud, baud);
-
 	return 0;
+}
+
+static int xr_write_flow_mode(struct usb_serial_port *port)
+{
+	struct xr_data *data = usb_get_serial_port_data(port);
+	const struct xr_type *type = data->type;
+	int ret = 0;
+	int err;
+
+	/* Keep programming the remaining registers but report the first error. */
+	if (data->flow == XR_UART_FLOW_MODE_SW) {
+		ret = xr_set_reg_uart(port, type->xon_char, data->xon);
+		err = xr_set_reg_uart(port, type->xoff_char, data->xoff);
+		if (!ret)
+			ret = err;
+	}
+
+	err = xr_set_reg_uart(port, type->flow_control, data->flow);
+	if (!ret)
+		ret = err;
+
+	err = xr_set_reg_uart(port, type->gpio_mode, data->gpio_mode);
+	return ret ?: err;
 }
 
 static void xr_set_flow_mode(struct tty_struct *tty,
@@ -631,7 +687,7 @@ static void xr_set_flow_mode(struct tty_struct *tty,
 {
 	struct xr_data *data = usb_get_serial_port_data(port);
 	const struct xr_type *type = data->type;
-	u16 flow, gpio_mode;
+	u16 gpio_mode;
 	bool rs485_enabled;
 	int ret;
 
@@ -662,23 +718,19 @@ static void xr_set_flow_mode(struct tty_struct *tty,
 	if (C_CRTSCTS(tty) && C_BAUD(tty) != B0 && !rs485_enabled) {
 		dev_dbg(&port->dev, "Enabling hardware flow ctrl\n");
 		gpio_mode |= XR_GPIO_MODE_SEL_RTS_CTS;
-		flow = XR_UART_FLOW_MODE_HW;
+		data->flow = XR_UART_FLOW_MODE_HW;
 	} else if (I_IXON(tty)) {
-		u8 start_char = START_CHAR(tty);
-		u8 stop_char = STOP_CHAR(tty);
-
 		dev_dbg(&port->dev, "Enabling sw flow ctrl\n");
-		flow = XR_UART_FLOW_MODE_SW;
-
-		xr_set_reg_uart(port, type->xon_char, start_char);
-		xr_set_reg_uart(port, type->xoff_char, stop_char);
+		data->flow = XR_UART_FLOW_MODE_SW;
+		data->xon = START_CHAR(tty);
+		data->xoff = STOP_CHAR(tty);
 	} else {
 		dev_dbg(&port->dev, "Disabling flow ctrl\n");
-		flow = XR_UART_FLOW_MODE_NONE;
+		data->flow = XR_UART_FLOW_MODE_NONE;
 	}
 
-	xr_set_reg_uart(port, type->flow_control, flow);
-	xr_set_reg_uart(port, type->gpio_mode, gpio_mode);
+	data->gpio_mode = gpio_mode;
+	xr_write_flow_mode(port);
 
 	xr_uart_enable(port);
 
@@ -692,12 +744,17 @@ static void xr21v141x_set_line_settings(struct tty_struct *tty,
 				        struct usb_serial_port *port,
 				        const struct ktermios *old_termios)
 {
+	struct xr_data *data = usb_get_serial_port_data(port);
 	struct ktermios *termios = &tty->termios;
+	u32 baud = termios->c_ospeed;
 	u8 bits = 0;
-	int ret;
 
-	if (!old_termios || (tty->termios.c_ospeed != old_termios->c_ospeed))
-		xr21v141x_set_baudrate(tty, port);
+	if (baud && (!old_termios || baud != old_termios->c_ospeed)) {
+		baud = clamp(baud, XR21V141X_MIN_SPEED, XR21V141X_MAX_SPEED);
+		data->baudrate = baud;
+		if (!xr21v141x_set_baudrate(port, baud))
+			tty_encode_baud_rate(tty, baud, baud);
+	}
 
 	switch (C_CSIZE(tty)) {
 	case CS5:
@@ -742,9 +799,24 @@ static void xr21v141x_set_line_settings(struct tty_struct *tty,
 	else
 		bits |= XR_UART_STOP_1;
 
-	ret = xr_set_reg_uart(port, XR21V141X_REG_FORMAT, bits);
+	data->format = bits;
+	xr_set_reg_uart(port, XR21V141X_REG_FORMAT, bits);
+}
+
+static int xr_cdc_write_line_coding(struct usb_serial_port *port)
+{
+	struct xr_data *data = usb_get_serial_port_data(port);
+	struct usb_host_interface *alt = port->serial->interface->cur_altsetting;
+	int ret;
+
+	ret = usb_control_msg_send(port->serial->dev, 0, USB_CDC_REQ_SET_LINE_CODING,
+				   USB_TYPE_CLASS | USB_RECIP_INTERFACE, 0,
+				   alt->desc.bInterfaceNumber, &data->line,
+				   sizeof(data->line), USB_CTRL_SET_TIMEOUT, GFP_NOIO);
 	if (ret)
-		return;
+		dev_err(&port->dev, "Failed to set line coding: %d\n", ret);
+
+	return ret;
 }
 
 static void xr_cdc_set_line_coding(struct tty_struct *tty,
@@ -752,14 +824,7 @@ static void xr_cdc_set_line_coding(struct tty_struct *tty,
 				   const struct ktermios *old_termios)
 {
 	struct xr_data *data = usb_get_serial_port_data(port);
-	struct usb_host_interface *alt = port->serial->interface->cur_altsetting;
-	struct usb_device *udev = port->serial->dev;
-	struct usb_cdc_line_coding *lc;
-	int ret;
-
-	lc = kzalloc_obj(*lc);
-	if (!lc)
-		return;
+	struct usb_cdc_line_coding *lc = &data->line;
 
 	if (tty->termios.c_ospeed)
 		lc->dwDTERate = cpu_to_le32(tty->termios.c_ospeed);
@@ -812,15 +877,7 @@ static void xr_cdc_set_line_coding(struct tty_struct *tty,
 		break;
 	}
 
-	ret = usb_control_msg(udev, usb_sndctrlpipe(udev, 0),
-			USB_CDC_REQ_SET_LINE_CODING,
-			USB_TYPE_CLASS | USB_RECIP_INTERFACE,
-			0, alt->desc.bInterfaceNumber,
-			lc, sizeof(*lc), USB_CTRL_SET_TIMEOUT);
-	if (ret < 0)
-		dev_err(&port->dev, "Failed to set line coding: %d\n", ret);
-
-	kfree(lc);
+	xr_cdc_write_line_coding(port);
 }
 
 static void xr_sanitize_serial_rs485(struct serial_rs485 *rs485)
@@ -939,9 +996,12 @@ static int xr_open(struct tty_struct *tty, struct usb_serial_port *port)
 
 static void xr_close(struct usb_serial_port *port)
 {
+	struct xr_data *data = usb_get_serial_port_data(port);
+
 	usb_serial_generic_close(port);
 
 	xr_uart_disable(port);
+	data->tx_break = 0;
 }
 
 static int xr_probe(struct usb_serial *serial, const struct usb_device_id *id)
@@ -974,36 +1034,31 @@ static int xr_probe(struct usb_serial *serial, const struct usb_device_id *id)
 	return 0;
 }
 
-static int xr_gpio_init(struct usb_serial_port *port, const struct xr_type *type)
+static int xr_port_init(struct usb_serial_port *port)
 {
-	u16 mask, mode;
+	struct xr_data *data = usb_get_serial_port_data(port);
+	const struct xr_type *type = data->type;
+	u16 mask;
 	int ret;
 
-	/*
-	 * Configure all pins as GPIO except for Receive and Transmit Toggle.
-	 */
-	mode = 0;
-	if (type->have_xmit_toggle)
-		mode |= XR_GPIO_MODE_RX_TOGGLE | XR_GPIO_MODE_TX_TOGGLE;
+	if (type->custom_driver) {
+		ret = xr_set_reg_uart(port, type->custom_driver, XR_CUSTOM_DRIVER_ACTIVE);
+		if (ret)
+			return ret;
+	}
 
-	ret = xr_set_reg_uart(port, type->gpio_mode, mode);
+	ret = xr_set_reg_uart(port, type->gpio_mode, data->gpio_mode);
 	if (ret)
 		return ret;
 
-	/*
-	 * Configure DTR and RTS as outputs and make sure they are deasserted
-	 * (active low), and configure RI, CD, DSR and CTS as inputs.
-	 */
+	/* Only DTR and RTS are outputs. Both start deasserted at probe. */
 	mask = XR_GPIO_DTR | XR_GPIO_RTS;
 	ret = xr_set_reg_uart(port, type->gpio_direction, mask);
 	if (ret)
 		return ret;
 
-	ret = xr_set_reg_uart(port, type->gpio_set, mask);
-	if (ret)
-		return ret;
-
-	return 0;
+	guard(mutex)(&data->mctrl_mutex);
+	return xr_set_mctrl(port, data->mctrl, ~data->mctrl);
 }
 
 static int xr_port_probe(struct usb_serial_port *port)
@@ -1022,6 +1077,9 @@ static int xr_port_probe(struct usb_serial_port *port)
 		return -ENOMEM;
 
 	data->type = type;
+	mutex_init(&data->mctrl_mutex);
+	if (type->have_xmit_toggle)
+		data->gpio_mode = XR_GPIO_MODE_RX_TOGGLE | XR_GPIO_MODE_TX_TOGGLE;
 
 	desc = &port->serial->interface->cur_altsetting->desc;
 	if (type_id == XR21V141X)
@@ -1031,21 +1089,11 @@ static int xr_port_probe(struct usb_serial_port *port)
 
 	usb_set_serial_port_data(port, data);
 
-	if (type->custom_driver) {
-		ret = xr_set_reg_uart(port, type->custom_driver,
-				XR_CUSTOM_DRIVER_ACTIVE);
-		if (ret)
-			goto err_free;
+	ret = xr_port_init(port);
+	if (ret) {
+		usb_set_serial_port_data(port, NULL);
+		kfree(data);
 	}
-
-	ret = xr_gpio_init(port, type);
-	if (ret)
-		goto err_free;
-
-	return 0;
-
-err_free:
-	kfree(data);
 
 	return ret;
 }
@@ -1054,6 +1102,7 @@ static void xr_port_remove(struct usb_serial_port *port)
 {
 	struct xr_data *data = usb_get_serial_port_data(port);
 
+	usb_set_serial_port_data(port, NULL);
 	kfree(data);
 }
 
