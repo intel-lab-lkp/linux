@@ -116,6 +116,38 @@ This does mean that the 'middle' header will get summed multiple times, but
 there doesn't seem to be a way to avoid that without incurring bigger costs
 (e.g. in SKB bloat).
 
+LCO and checksum rewriting helpers
+----------------------------------
+
+When a header rewrite changes fields that are covered by a checksum field,
+inet_proto_csum_replace4(), inet_proto_csum_replace16() and
+inet_proto_csum_replace_by_diff() update that field.
+
+Under CHECKSUM_PARTIAL, two kinds of checksum fields hold the
+pseudo-header seed that the device combines with the checksum it
+computes, and both are updated as seeds:
+
+  - the offload target, the field at csum_start + csum_offset;
+  - the outer UDP checksum of a GSO tunnel (SKB_GSO_UDP_TUNNEL_CSUM),
+    which lies before csum_start.  After a GSO partial segmentation
+    (SKB_GSO_PARTIAL) it holds a complete checksum instead.
+
+skb_csum_is_seed() identifies these fields.
+
+Any other checksum field in the packet holds a complete checksum, for
+instance the LCO checksum of a locally generated encapsulated packet, a
+transport header aggregated by GRO, or a transport header embedded in an
+ICMP error.  It is updated in place, in the same way as when ip_summed is
+not CHECKSUM_PARTIAL.
+
+The helpers do not treat a zero checksum field specially when they
+update a complete checksum: zero is a valid checksum value, and a caller
+that chains several updates on the same field relies on a zero
+intermediate result being updated by the next call.  A UDP checksum of
+zero means that the checksum is disabled and cannot be told apart from a
+complete checksum of zero, so a caller that rewrites a UDP checksum under
+CHECKSUM_PARTIAL leaves a zero field alone unless skb_csum_is_seed()
+reports it, as it already does for the other ip_summed values.
 
 RCO: Remote Checksum Offload
 ============================
