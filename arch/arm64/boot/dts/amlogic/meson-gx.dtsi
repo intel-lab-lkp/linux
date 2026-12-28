@@ -589,11 +589,18 @@
 			sysctrl: system-controller@0 {
 				compatible = "amlogic,meson-gx-hhi-sysctrl", "simple-mfd", "syscon";
 				reg = <0 0 0 0x400>;
+				#address-cells = <1>;
+				#size-cells = <1>;
 
 				pwrc: power-controller {
 					compatible = "amlogic,meson-gxbb-pwrc";
 					#power-domain-cells = <1>;
 					amlogic,ao-sysctrl = <&sysctrl_AO>;
+				};
+
+				cvbs_dac: video-dac@2f4 {
+					reg = <0x2f4 0x8>;
+					#phy-cells = <0>;
 				};
 			};
 
@@ -659,6 +666,8 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			amlogic,canvas = <&canvas>;
+			phys = <&cvbs_dac>;
+			phy-names = "cvbs-dac";
 
 			/* CVBS VDAC output port */
 			cvbs_vdac_port: port@0 {
