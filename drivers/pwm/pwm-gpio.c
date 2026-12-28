@@ -204,7 +204,6 @@ static int pwm_gpio_probe(struct platform_device *pdev)
 				     dev_fwnode(dev));
 
 	chip->ops = &pwm_gpio_ops;
-	chip->atomic = true;
 
 	hrtimer_setup(&gpwm->gpio_timer, pwm_gpio_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
