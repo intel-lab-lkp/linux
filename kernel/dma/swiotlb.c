@@ -1393,7 +1393,12 @@ static int swiotlb_find_slots(struct device *dev, phys_addr_t orig_addr,
 	inc_transient_used(mem, pool->nslabs);
 
 found:
-	WRITE_ONCE(dev->dma_uses_io_tlb, true);
+	/*
+	 * The flag is never cleared once set. Avoid dirtying the cache line,
+	 * which swiotlb_find_pool() reads on every unmap and sync.
+	 */
+	if (!READ_ONCE(dev->dma_uses_io_tlb))
+		WRITE_ONCE(dev->dma_uses_io_tlb, true);
 
 	/*
 	 * The general barrier orders reads and writes against a presumed store
@@ -1403,6 +1408,8 @@ found:
 	 * First, the store to dev->dma_uses_io_tlb must be ordered before the
 	 * presumed store. This guarantees that the returned buffer address
 	 * cannot be passed to another CPU before updating dev->dma_uses_io_tlb.
+	 * If the store was skipped above, the barrier is cumulative, so the
+	 * earlier store that this CPU observed is ordered the same way.
 	 *
 	 * Second, the load from mem->pools must be ordered before the same
 	 * presumed store. This guarantees that the returned buffer address
