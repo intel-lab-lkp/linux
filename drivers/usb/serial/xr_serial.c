@@ -106,6 +106,7 @@ struct xr_txrx_clk_mask {
 static int xr21v141x_uart_enable(struct usb_serial_port *port);
 static int xr21v141x_uart_disable(struct usb_serial_port *port);
 static int xr21v141x_fifo_reset(struct usb_serial_port *port);
+static int xr_port_init(struct usb_serial_port *port);
 static void xr21v141x_set_line_settings(struct tty_struct *tty,
 					struct usb_serial_port *port,
 					const struct ktermios *old_termios);
@@ -240,6 +241,7 @@ static const struct xr_type xr_types[] = {
 struct xr_data {
 	const struct xr_type *type;
 	u8 channel;			/* zero-based index or interface number */
+	bool needs_init;
 	struct serial_rs485 rs485;
 
 	/* A USB reset loses the UART state, including manual modem outputs. */
@@ -969,7 +971,15 @@ static void xr_set_termios(struct tty_struct *tty,
 
 static int xr_open(struct tty_struct *tty, struct usb_serial_port *port)
 {
+	struct xr_data *data = usb_get_serial_port_data(port);
 	int ret;
+
+	if (data->needs_init) {
+		ret = xr_port_init(port);
+		if (ret)
+			return ret;
+		data->needs_init = false;
+	}
 
 	ret = xr_fifo_reset(port);
 	if (ret)
@@ -1047,6 +1057,12 @@ static int xr_port_init(struct usb_serial_port *port)
 			return ret;
 	}
 
+	if (tty_port_initialized(&port->port)) {
+		ret = xr_uart_disable(port);
+		if (ret)
+			return ret;
+	}
+
 	ret = xr_set_reg_uart(port, type->gpio_mode, data->gpio_mode);
 	if (ret)
 		return ret;
@@ -1106,6 +1122,78 @@ static void xr_port_remove(struct usb_serial_port *port)
 	kfree(data);
 }
 
+static int xr_restore_uart(struct usb_serial_port *port)
+{
+	struct xr_data *data = usb_get_serial_port_data(port);
+	int ret;
+
+	ret = xr_fifo_reset(port);
+	if (ret)
+		return ret;
+
+	/* XR21V141X would switch to CDC mode on a line coding request. */
+	if (data->type == &xr_types[XR21V141X]) {
+		ret = xr21v141x_set_baudrate(port, data->baudrate);
+		if (ret)
+			return ret;
+		ret = xr_set_reg_uart(port, XR21V141X_REG_FORMAT, data->format);
+	} else {
+		ret = xr_cdc_write_line_coding(port);
+	}
+	if (ret)
+		return ret;
+
+	ret = xr_write_flow_mode(port);
+	if (ret)
+		return ret;
+
+	if (data->tx_break) {
+		ret = xr_set_reg_uart(port, data->type->tx_break, data->tx_break);
+		if (ret)
+			return ret;
+	}
+
+	return xr_uart_enable(port);
+}
+
+static int xr_reset_resume(struct usb_serial *serial)
+{
+	struct usb_serial_port *port = serial->port[0];
+	struct xr_data *data = usb_get_serial_port_data(port);
+	int ret;
+
+	if (!data)
+		return 0;
+
+	ret = xr_port_init(port);
+	/*
+	 * First open may itself trigger runtime resume. In that case there
+	 * is no system PM completion to rebind a failed interface.
+	 */
+	if (!tty_port_initialized(&port->port)) {
+		data->needs_init = ret != 0;
+		return ret;
+	}
+	if (ret)
+		goto err_rebind;
+
+	ret = xr_restore_uart(port);
+	if (!ret)
+		ret = usb_serial_generic_resume(serial);
+	if (!ret)
+		return 0;
+
+	xr_uart_disable(port);
+err_rebind:
+	/*
+	 * Returning an error alone does not trigger a reprobe. Rebind the
+	 * control interface, which owns the data interface, so that an open
+	 * tty is hung up if the UART cannot be restored.
+	 */
+	serial->interface->needs_binding = 1;
+	return ret;
+}
+
 #define XR_DEVICE(vid, pid, type)					\
 	USB_DEVICE_INTERFACE_CLASS((vid), (pid), USB_CLASS_COMM),	\
 	.driver_info = (type)
@@ -1135,6 +1223,7 @@ static struct usb_serial_driver xr_device = {
 	.probe			= xr_probe,
 	.port_probe		= xr_port_probe,
 	.port_remove		= xr_port_remove,
+	.reset_resume		= xr_reset_resume,
 	.open			= xr_open,
 	.close			= xr_close,
 	.break_ctl		= xr_break_ctl,
