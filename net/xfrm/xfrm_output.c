@@ -36,10 +36,11 @@ static int xfrm_skb_check_space(struct sk_buff *skb)
 	int ntail = dst->dev->needed_tailroom - skb_tailroom(skb);
 
 	if (nhead <= 0) {
-		if (ntail <= 0)
+		if (ntail <= 0 && !skb_header_cloned(skb))
 			return 0;
 		nhead = 0;
-	} else if (ntail < 0)
+	}
+	if (ntail < 0)
 		ntail = 0;
 
 	return pskb_expand_head(skb, nhead, ntail, GFP_ATOMIC);
@@ -574,6 +575,8 @@ static int xfrm_output_one(struct sk_buff *skb, int err)
 		}
 
 		if (xfrm_offload(skb)) {
+			if (skb_is_gso(skb))
+				skb_shinfo(skb)->gso_type |= SKB_GSO_ESP;
 			x->type_offload->encap(x, skb);
 		} else {
 			/* Inner headers are invalid now. */
@@ -830,8 +833,6 @@ int xfrm_output(struct sock *sk, struct sk_buff *skb)
 		if (skb_is_gso(skb)) {
 			if (skb->inner_protocol && x->props.mode == XFRM_MODE_TUNNEL)
 				return xfrm_output_gso(net, sk, skb);
-
-			skb_shinfo(skb)->gso_type |= SKB_GSO_ESP;
 			goto out;
 		}
 
