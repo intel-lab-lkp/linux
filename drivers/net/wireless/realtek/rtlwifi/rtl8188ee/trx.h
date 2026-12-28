@@ -568,7 +568,7 @@ struct phy_status_rpt {
 	u8	cck_rpt_b_ofdm_cfosho_b;
 	u8	rsvd_1;/* ch_corr_msb; */
 	u8	noise_power_db_msb;
-	u8	path_cfotail[2];
+	s8	path_cfotail[2];
 	u8	pcts_mask[2];
 	u8	stream_rxevm[2];
 	u8	path_rxsnr[2];
