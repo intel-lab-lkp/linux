@@ -164,6 +164,12 @@ static int ext4_protect_reserved_inode(struct super_block *sb,
 	inode = ext4_iget(sb, ino, EXT4_IGET_SPECIAL);
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
+	if (!inode->i_nlink) {
+		make_bad_inode(inode);
+		iput(inode);
+		ext4_msg(sb, KERN_ERR, "reserved inode %u is deleted", ino);
+		return -EFSCORRUPTED;
+	}
 	num = (inode->i_size + sb->s_blocksize - 1) >> sb->s_blocksize_bits;
 	while (i < num) {
 		cond_resched();
