@@ -205,10 +205,9 @@ impl FalconFirmware for FwsecFirmware {
 }
 
 impl FirmwareObject<FwsecFirmware, Unsigned> {
-    fn new_fwsec(bios: &Vbios, cmd: FwsecCommand) -> Result<Self> {
-        let desc = bios.fwsec_image().header()?;
+    fn new_fwsec(data: &[u8], desc: &FalconUCodeDesc, cmd: FwsecCommand) -> Result<Self> {
         let mut ucode = KVVec::new();
-        ucode.extend_from_slice(bios.fwsec_image().ucode(&desc)?, GFP_KERNEL)?;
+        ucode.extend_from_slice(data, GFP_KERNEL)?;
 
         let hdr_offset = desc
             .imem_load_size()
@@ -313,10 +312,11 @@ impl FwsecFirmware {
         bios: &Vbios,
         cmd: FwsecCommand,
     ) -> Result<Self> {
-        let ucode = FirmwareObject::<Self, _>::new_fwsec(bios, cmd)?;
+        let image = bios.fwsec_image();
+        let desc = image.header()?;
+        let ucode = FirmwareObject::<Self, _>::new_fwsec(image.ucode(&desc)?, &desc, cmd)?;
 
         // Patch signature if needed.
-        let desc = bios.fwsec_image().header()?;
         let ucode_signed = if desc.signature_count() != 0 {
             let sig_base_img = desc
                 .imem_load_size()
@@ -357,8 +357,7 @@ impl FwsecFirmware {
             };
 
             dev_dbg!(dev, "patching signature with index {}\n", signature_idx);
-            let signature = bios
-                .fwsec_image()
+            let signature = image
                 .sigs(&desc)
                 .and_then(|sigs| sigs.get(signature_idx).ok_or(EINVAL))?;
 
