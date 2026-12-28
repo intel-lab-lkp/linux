@@ -4681,7 +4681,7 @@ bfq_choose_bfqq_for_injection(struct bfq_data *bfqd)
 	if (limit == 0 && in_serv_bfqq->last_serv_time_ns == 0 &&
 	    bfq_bfqq_wait_request(in_serv_bfqq) &&
 	    time_is_before_eq_jiffies(bfqd->last_idling_start_jiffies +
-				      bfqd->bfq_slice_idle)
+				      nsecs_to_jiffies(bfqd->bfq_slice_idle))
 		)
 		limit = 1;
 
