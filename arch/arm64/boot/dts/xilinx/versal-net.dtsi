@@ -10,6 +10,9 @@
 
 /dts-v1/;
 
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
 / {
 	compatible = "xlnx,versal-net";
 	model = "Xilinx Versal NET";
@@ -1046,13 +1049,25 @@
 			clock-names = "uartclk", "apb_pclk";
 		};
 
+		/* CSR interrupt controller: one GIC SPI in, demuxed children out */
+		smmu_irq_csr: interrupt-controller@eca10000 {
+			compatible = "xlnx,versal-net-smmu-csr";
+			reg = <0 0xeca10000 0 0x1000>;
+			interrupt-controller;
+			#interrupt-cells = <1>;		/* single cell = child ID */
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SPI 169 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
 		smmu: iommu@ec000000 {
 			compatible = "arm,smmu-v3";
 			status = "disabled";
 			reg = <0 0xec000000 0 0x40000>;
 			#iommu-cells = <1>;
-			interrupt-names = "combined";
-			interrupts = <0 169 4>;
+			/* Route SMMUv3 interrupts through the CSR instead of straight to GIC */
+			interrupt-parent = <&smmu_irq_csr>;
+			interrupt-names = "eventq", "gerror", "priq";
+			interrupts = <0>, <2>, <3>;
 			dma-coherent;
 		};
 
