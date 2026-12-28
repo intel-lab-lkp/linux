@@ -275,7 +275,7 @@ check_connections:
 	}
 	if (!dedup)
 		list->gc_next = &conn->node;
-	list->last_gc = (u32)jiffies;
+	WRITE_ONCE(list->last_gc, (u32)jiffies);
 	list->last_gc_count = list->count;
 
 add_new_node:
@@ -378,7 +378,7 @@ static bool __nf_conncount_gc_list(struct net *net,
 
 	if (!list->count)
 		ret = true;
-	list->last_gc = (u32)jiffies;
+	WRITE_ONCE(list->last_gc, (u32)jiffies);
 	list->last_gc_count = list->count;
 
 	return ret;
@@ -388,6 +388,12 @@ bool nf_conncount_gc_list(struct net *net,
 			  struct nf_conncount_list *list)
 {
 	bool ret;
+
+	/* Avoid contending on list_lock when GC has already run.
+	 * Recheck last_gc under the lock in case another CPU races us.
+	 */
+	if (READ_ONCE(list->last_gc) == (u32)jiffies)
+		return false;
 
 	/* don't bother if other cpu is already doing GC */
 	if (!spin_trylock_bh(&list->list_lock))
