@@ -2085,7 +2085,8 @@ static struct nbd_device *nbd_find_get_unused(void)
 
 	idr_for_each_entry(&nbd_index_idr, nbd, id) {
 		if (refcount_read(&nbd->config_refs) ||
-		    test_bit(NBD_DESTROY_ON_DISCONNECT, &nbd->flags))
+		    test_bit(NBD_DESTROY_ON_DISCONNECT, &nbd->flags) ||
+		    test_bit(NBD_SETUP_PENDING, &nbd->flags))
 			continue;
 		if (!refcount_inc_not_zero(&nbd->refs))
 			continue;
@@ -2238,6 +2239,12 @@ again:
 	} else {
 		nbd = idr_find(&nbd_index_idr, index);
 		if (nbd) {
+			if (test_bit(NBD_SETUP_PENDING, &nbd->flags)) {
+				mutex_unlock(&nbd_index_mutex);
+				pr_err("device at index %d is being set up\n",
+					index);
+				return -EBUSY;
+			}
 			if (refcount_read(&nbd->config_refs)) {
 				mutex_unlock(&nbd_index_mutex);
 				pr_err("nbd%d already in use\n", index);
@@ -2407,14 +2414,28 @@ static int nbd_genl_disconnect(struct sk_buff *skb, struct genl_info *info)
 		pr_err("couldn't find device at index %d\n", index);
 		return -EINVAL;
 	}
+	if (test_bit(NBD_SETUP_PENDING, &nbd->flags)) {
+		mutex_unlock(&nbd_index_mutex);
+		pr_err("device at index %d is being set up\n", index);
+		return -EBUSY;
+	}
 	if (!refcount_inc_not_zero(&nbd->refs)) {
 		mutex_unlock(&nbd_index_mutex);
 		pr_err("device at index %d is going down\n", index);
 		return -EINVAL;
 	}
-	mutex_unlock(&nbd_index_mutex);
-	if (!refcount_inc_not_zero(&nbd->config_refs))
+	/*
+	 * Take the config reference together with the NBD_SETUP_PENDING
+	 * check above.  A connect that starts setting the device up after we
+	 * drop nbd_index_mutex would see a zero config_refs and create its
+	 * own config, and we would then tear that one down while it is still
+	 * being started.
+	 */
+	if (!refcount_inc_not_zero(&nbd->config_refs)) {
+		mutex_unlock(&nbd_index_mutex);
 		goto put_nbd;
+	}
+	mutex_unlock(&nbd_index_mutex);
 	nbd_disconnect_and_put(nbd);
 	nbd_config_put(nbd);
 put_nbd:
@@ -2445,14 +2466,25 @@ static int nbd_genl_reconfigure(struct sk_buff *skb, struct genl_info *info)
 		pr_err("couldn't find a device at index %d\n", index);
 		return -EINVAL;
 	}
+	if (test_bit(NBD_SETUP_PENDING, &nbd->flags)) {
+		mutex_unlock(&nbd_index_mutex);
+		pr_err("device at index %d is being set up\n", index);
+		return -EBUSY;
+	}
 	if (!refcount_inc_not_zero(&nbd->refs)) {
 		mutex_unlock(&nbd_index_mutex);
 		pr_err("device at index %d is going down\n", index);
 		return -EINVAL;
 	}
+	/*
+	 * Take the config reference together with the NBD_SETUP_PENDING
+	 * check above, so that a connect cannot start setting the device up
+	 * and create a config that we then reconfigure, or that we keep
+	 * alive if that setup fails.
+	 */
+	config = nbd_get_config_unlocked(nbd);
 	mutex_unlock(&nbd_index_mutex);
 
-	config = nbd_get_config_unlocked(nbd);
 	if (!config) {
 		dev_err(nbd_to_dev(nbd),
 			"not configured, cannot reconfigure\n");
@@ -2583,11 +2615,13 @@ static int populate_nbd_status(struct nbd_device *nbd, struct sk_buff *reply)
 	/*
 	 * nbd_dev_add() inserts the device into the idr before it is fully
 	 * initialised and only publishes it (sets nbd->refs) after
-	 * add_disk(); skip a device that is not published yet or is already
-	 * going away, so that the walk never reports a device that
-	 * nbd_total_devices does not account for.
+	 * add_disk(); skip a device that is not published yet, that is still
+	 * being set up by a connect, or that is already going away, so that
+	 * the walk never reports a device that nbd_total_devices does not
+	 * account for.
 	 */
-	if (!refcount_read(&nbd->refs))
+	if (!refcount_read(&nbd->refs) ||
+	    test_bit(NBD_SETUP_PENDING, &nbd->flags))
 		return 0;
 
 	/* This is a little racey, but for status it's ok.  The
