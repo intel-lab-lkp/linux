@@ -3265,6 +3265,45 @@ static inline unsigned char *skb_checksum_start(const struct sk_buff *skb)
 	return skb->head + skb->csum_start;
 }
 
+/**
+ * skb_csum_is_seed - does @sum hold a pseudo-header checksum seed?
+ * @sum: checksum field within the packet data
+ * @skb: the socket buffer
+ *
+ * Under CHECKSUM_PARTIAL, the device folds the pseudo-header seed into the
+ * final checksum it computes.  Two kinds of checksum fields hold such a
+ * seed:
+ *
+ * - the offload target, the field at csum_start + csum_offset;
+ * - the outer UDP checksum of a GSO tunnel (SKB_GSO_UDP_TUNNEL_CSUM),
+ *   which lies before csum_start.  After a partial segmentation
+ *   (SKB_GSO_PARTIAL) it holds a complete checksum instead, and so does
+ *   a transport header at or after csum_start of a packet aggregated by
+ *   fraglist GRO, which carries the same GSO type.
+ *
+ * Any other checksum field of a CHECKSUM_PARTIAL packet holds a complete
+ * checksum, and a zero UDP checksum field then means that the checksum
+ * is disabled.
+ *
+ * Return: true if @sum holds a pseudo-header seed, false otherwise.
+ */
+static inline bool skb_csum_is_seed(const __sum16 *sum,
+				    const struct sk_buff *skb)
+{
+	unsigned char *target = skb_checksum_start(skb) + skb->csum_offset;
+	unsigned int gso_type = skb_shinfo(skb)->gso_type;
+
+	if (skb->ip_summed != CHECKSUM_PARTIAL)
+		return false;
+
+	if (sum == (const __sum16 *)target)
+		return true;
+
+	return (gso_type & (SKB_GSO_UDP_TUNNEL_CSUM | SKB_GSO_PARTIAL)) ==
+		SKB_GSO_UDP_TUNNEL_CSUM &&
+	       sum < (const __sum16 *)skb_checksum_start(skb);
+}
+
 static inline int skb_transport_offset(const struct sk_buff *skb)
 {
 	return skb_transport_header(skb) - skb->data;

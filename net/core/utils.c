@@ -432,10 +432,30 @@ void inet_proto_csum_replace4(__sum16 *sum, struct sk_buff *skb,
 			skb->csum = ~csum_add(csum_sub(~(skb->csum),
 						       (__force __wsum)from),
 					      (__force __wsum)to);
-	} else if (pseudohdr)
-		*sum = ~csum_fold(csum_add(csum_sub(csum_unfold(*sum),
-						    (__force __wsum)from),
-					   (__force __wsum)to));
+	} else if (skb_csum_is_seed(sum, skb)) {
+		/* A pseudo-header seed: update it as such for the fields
+		 * it covers; other fields lie within the range that is
+		 * checksummed, which needs no update.
+		 */
+		if (pseudohdr)
+			*sum = ~csum_fold(csum_add(csum_sub(csum_unfold(*sum),
+							    (__force __wsum)from),
+						   (__force __wsum)to));
+	} else {
+		/* A complete checksum: the LCO checksum of a locally
+		 * generated encapsulated packet, or a transport header
+		 * aggregated by GRO or embedded in an ICMP error.  Update
+		 * it in place, as on the non-CHECKSUM_PARTIAL path.
+		 *
+		 * Zero is a valid checksum value here, and a chained update
+		 * must not lose a zero intermediate result, so the field is
+		 * not skipped.  A UDP checksum of zero means that the
+		 * checksum is disabled and cannot be told apart from a
+		 * complete checksum of zero; callers that may rewrite a
+		 * disabled UDP checksum test for it before calling.
+		 */
+		csum_replace4(sum, from, to);
+	}
 }
 EXPORT_SYMBOL(inet_proto_csum_replace4);
 
@@ -455,6 +475,9 @@ EXPORT_SYMBOL(inet_proto_csum_replace4);
  * update skb->csum, because update in 3 fields a.) IPv4 src/dst address,
  * b.) IPv4 Header checksum and c.) L4 header checksum results in same diff as
  * L4 Header checksum for skb->csum calculation.
+ *
+ * See skb_csum_is_seed() for the fields that hold a pseudo-header seed
+ * under CHECKSUM_PARTIAL.
  */
 void inet_proto_csum_replace16(__sum16 *sum, struct sk_buff *skb,
 			       const __be32 *from, const __be32 *to,
@@ -467,9 +490,16 @@ void inet_proto_csum_replace16(__sum16 *sum, struct sk_buff *skb,
 	if (skb->ip_summed != CHECKSUM_PARTIAL) {
 		*sum = csum_fold(csum_partial(diff, sizeof(diff),
 				 ~csum_unfold(*sum)));
-	} else if (pseudohdr)
-		*sum = ~csum_fold(csum_partial(diff, sizeof(diff),
-				  csum_unfold(*sum)));
+	} else if (skb_csum_is_seed(sum, skb)) {
+		/* Pseudo-header seed, see inet_proto_csum_replace4(). */
+		if (pseudohdr)
+			*sum = ~csum_fold(csum_partial(diff, sizeof(diff),
+						       csum_unfold(*sum)));
+	} else {
+		/* Complete checksum, see inet_proto_csum_replace4(). */
+		*sum = csum_fold(csum_partial(diff, sizeof(diff),
+					      ~csum_unfold(*sum)));
+	}
 }
 EXPORT_SYMBOL(inet_proto_csum_replace16);
 
@@ -480,8 +510,13 @@ void inet_proto_csum_replace_by_diff(__sum16 *sum, struct sk_buff *skb,
 		csum_replace_by_diff(sum, diff);
 		if (skb->ip_summed == CHECKSUM_COMPLETE && pseudohdr && !ipv6)
 			skb->csum = ~csum_sub(diff, skb->csum);
-	} else if (pseudohdr) {
-		*sum = ~csum_fold(csum_add(diff, csum_unfold(*sum)));
+	} else if (skb_csum_is_seed(sum, skb)) {
+		/* Pseudo-header seed, see inet_proto_csum_replace4(). */
+		if (pseudohdr)
+			*sum = ~csum_fold(csum_add(diff, csum_unfold(*sum)));
+	} else {
+		/* Complete checksum, see inet_proto_csum_replace4(). */
+		csum_replace_by_diff(sum, diff);
 	}
 }
 EXPORT_SYMBOL(inet_proto_csum_replace_by_diff);
