@@ -143,6 +143,14 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
 	if (S_ISDIR(inode->i_mode))
 		return -EPERM;
 
+	/*
+	 * A symlink or junction to a directory is a directory record.
+	 * The new name goes into the record of the file, for a stream too,
+	 * and a stream has no record of its own.
+	 */
+	if (ni->base->mi.mrec->flags & RECORD_FLAG_DIR)
+		return -EPERM;
+
 	if (inode->i_nlink >= NTFS_LINK_MAX)
 		return -EMLINK;
 
