@@ -118,23 +118,35 @@ udp_fast_csum_update(int af, struct udphdr *uhdr,
 }
 
 static inline void
-udp_partial_csum_update(int af, struct udphdr *uhdr,
-		     const union nf_inet_addr *oldip,
-		     const union nf_inet_addr *newip,
-		     __be16 oldlen, __be16 newlen)
+udp_partial_csum_update(struct sk_buff *skb, int af, struct udphdr *uhdr,
+			const union nf_inet_addr *oldip,
+			const union nf_inet_addr *newip,
+			__be16 oldlen, __be16 newlen,
+			__be16 oldport, __be16 newport)
 {
+	/* Leave a disabled checksum at zero: only a seed may be zero. */
+	if (!uhdr->check && !skb_csum_is_seed(&uhdr->check, skb))
+		return;
+
 #ifdef CONFIG_IP_VS_IPV6
 	if (af == AF_INET6)
-		uhdr->check =
-			~csum_fold(ip_vs_check_diff16(oldip->ip6, newip->ip6,
-					 ip_vs_check_diff2(oldlen, newlen,
-						csum_unfold(uhdr->check))));
+		inet_proto_csum_replace16(&uhdr->check, skb, oldip->ip6,
+					  newip->ip6, true);
 	else
 #endif
-	uhdr->check =
-		~csum_fold(ip_vs_check_diff4(oldip->ip, newip->ip,
-				ip_vs_check_diff2(oldlen, newlen,
-						csum_unfold(uhdr->check))));
+		inet_proto_csum_replace4(&uhdr->check, skb, oldip->ip,
+					 newip->ip, true);
+	inet_proto_csum_replace2(&uhdr->check, skb, oldlen, newlen, true);
+	inet_proto_csum_replace2(&uhdr->check, skb, oldport, newport, false);
+
+	/* A complete checksum can fold to zero, which the peer would read
+	 * as a disabled checksum; 0xffff is the same value in one's
+	 * complement arithmetic and does not have that meaning.  Write it
+	 * after the last update: a further update with equal old and new
+	 * values folds an intermediate 0xffff back to zero.
+	 */
+	if (!uhdr->check)
+		uhdr->check = CSUM_MANGLED_0;
 }
 
 
@@ -183,9 +195,10 @@ udp_snat_handler(struct sk_buff *skb, struct ip_vs_protocol *pp,
 	 *	Adjust UDP checksums
 	 */
 	if (skb->ip_summed == CHECKSUM_PARTIAL) {
-		udp_partial_csum_update(cp->af, udph, &cp->daddr, &cp->vaddr,
+		udp_partial_csum_update(skb, cp->af, udph, &cp->daddr, &cp->vaddr,
 					htons(oldlen),
-					htons(skb->len - udphoff));
+					htons(skb->len - udphoff),
+					cp->dport, cp->vport);
 	} else if (!payload_csum && (udph->check != 0)) {
 		/* Only port and addr are changed, do fast csum update */
 		udp_fast_csum_update(cp->af, udph, &cp->daddr, &cp->vaddr,
@@ -267,9 +280,10 @@ udp_dnat_handler(struct sk_buff *skb, struct ip_vs_protocol *pp,
 	 *	Adjust UDP checksums
 	 */
 	if (skb->ip_summed == CHECKSUM_PARTIAL) {
-		udp_partial_csum_update(cp->af, udph, &cp->vaddr, &cp->daddr,
+		udp_partial_csum_update(skb, cp->af, udph, &cp->vaddr, &cp->daddr,
 					htons(oldlen),
-					htons(skb->len - udphoff));
+					htons(skb->len - udphoff),
+					cp->vport, cp->dport);
 	} else if (!payload_csum && (udph->check != 0)) {
 		/* Only port and addr are changed, do fast csum update */
 		udp_fast_csum_update(cp->af, udph, &cp->vaddr, &cp->daddr,
