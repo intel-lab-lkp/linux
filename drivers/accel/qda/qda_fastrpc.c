@@ -58,6 +58,27 @@ static void setup_pages_from_gem_obj(struct qda_gem_obj *qda_gem_obj,
 	pages->size = qda_gem_obj->size;
 }
 
+/*
+ * Translate an address in the caller's own mapping of a buffer into an offset
+ * within that buffer. The in-page bits are kept, since the DSP takes the
+ * in-page offset from the low bits of the address it is given.
+ */
+static int calculate_vma_offset(u64 user_ptr, u64 *offset)
+{
+	struct vm_area_struct *vma;
+	int ret = -EFAULT;
+
+	mmap_read_lock(current->mm);
+	vma = vma_lookup(current->mm, user_ptr);
+	if (vma) {
+		*offset = user_ptr - vma->vm_start;
+		ret = 0;
+	}
+	mmap_read_unlock(current->mm);
+
+	return ret;
+}
+
 static u64 calculate_page_aligned_size(u64 addr, u64 len)
 {
 	u64 pg_start = (addr & PAGE_MASK) >> PAGE_SHIFT;
@@ -375,37 +396,41 @@ struct qda_fastrpc_invoke_ctx *qda_fastrpc_context_alloc(struct qda_dev *qdev)
  * else is mapped in the same context bank.
  *
  * Every argument that names a buffer goes through here, whichever form it
- * takes on the wire, so none of them can skip the check. The handle is looked
- * up in the calling session's own table, so a session cannot name another's
- * buffer, and an argument with no handle at all is rejected rather than
- * passed through: the DSP would otherwise be handed a region with nothing
- * backing it.
+ * takes on the wire, so none of them can skip the check. @offset is the
+ * offset within the buffer; the caller has already translated it from
+ * whichever form its ABI uses, since the legacy ABI predates GEM handles and
+ * names a region by an address in the caller's own mapping instead.
+ *
+ * The buffer is either one the legacy shim resolved from an fd into
+ * @ctx->gem_objs[i], or a GEM handle looked up in the calling session's own
+ * table, so a session cannot name another's buffer. An argument with neither
+ * is rejected rather than passed through: the DSP would otherwise be handed a
+ * region with nothing backing it.
  *
  * On success @ctx->gem_objs[i] owns a reference, released when the invocation
  * is freed.
  */
 static int resolve_arg_buffer(struct qda_fastrpc_invoke_ctx *ctx, int i,
-			      struct qda_gem_obj **out)
+			      u64 offset, struct qda_gem_obj **out)
 {
 	u64 len = ctx->args[i].length;
-	struct qda_gem_obj *qda_gem_obj;
 	struct drm_gem_object *gem_obj;
+	struct qda_gem_obj *qda_gem_obj;
 	int err;
-
-	if (!ctx->args[i].handle)
-		return -EINVAL;
 
 	if (ctx->gem_objs[i]) {
 		gem_obj = ctx->gem_objs[i];
 	} else {
+		if (!ctx->args[i].handle)
+			return -EINVAL;
+
 		err = get_gem_obj_from_handle(ctx, ctx->args[i].handle, &gem_obj);
 		if (err)
 			return err;
 	}
 
 	qda_gem_obj = to_qda_gem_obj(gem_obj);
-	if (ctx->args[i].offset > qda_gem_obj->size ||
-	    len > qda_gem_obj->size - ctx->args[i].offset) {
+	if (offset > qda_gem_obj->size || len > qda_gem_obj->size - offset) {
 		drm_dbg_driver(&ctx->qdev->drm_dev,
 			       "Argument %d is out of bounds of its buffer\n", i);
 		if (!ctx->gem_objs[i])
@@ -423,6 +448,13 @@ static int resolve_arg_buffer(struct qda_fastrpc_invoke_ctx *ctx, int i,
  * Resolve the address of an in/out buffer argument. The buffer, and the
  * region of it this argument describes, are validated by
  * resolve_arg_buffer().
+ *
+ * The two ABIs describe that region differently. The accel UAPI names an
+ * offset within the buffer directly. The legacy ABI predates GEM handles and
+ * names an address in the caller's own mapping of the buffer, or 0 for the
+ * start of it, so that address is first translated into an offset within the
+ * buffer; only then is it checked, so the legacy form cannot skip the bounds
+ * check the accel form gets.
  */
 static int process_msg_buffer(struct qda_fastrpc_invoke_ctx *ctx, int i,
 			      union qda_remote_arg *rpra,
@@ -431,9 +463,21 @@ static int process_msg_buffer(struct qda_fastrpc_invoke_ctx *ctx, int i,
 	u64 len = ctx->args[i].length;
 	struct qda_gem_obj *qda_gem_obj;
 	u64 unaligned_addr;
+	u64 offset;
 	int err;
 
-	err = resolve_arg_buffer(ctx, i, &qda_gem_obj);
+	if (ctx->gem_objs[i]) {
+		offset = 0;
+		if (ctx->args[i].offset) {
+			err = calculate_vma_offset(ctx->args[i].offset, &offset);
+			if (err)
+				return err;
+		}
+	} else {
+		offset = ctx->args[i].offset;
+	}
+
+	err = resolve_arg_buffer(ctx, i, offset, &qda_gem_obj);
 	if (err)
 		return err;
 
@@ -443,7 +487,7 @@ static int process_msg_buffer(struct qda_fastrpc_invoke_ctx *ctx, int i,
 	 * replaces was. The stream ID sits far above the page mask, so masking
 	 * for the page descriptor leaves it in place.
 	 */
-	unaligned_addr = qda_gem_dsp_addr(qda_gem_obj) + ctx->args[i].offset;
+	unaligned_addr = qda_gem_dsp_addr(qda_gem_obj) + offset;
 	rpra[i].buf.addr = unaligned_addr;
 	pages[i].addr = unaligned_addr & PAGE_MASK;
 	pages[i].size = calculate_page_aligned_size(unaligned_addr, len);
@@ -470,7 +514,7 @@ static int process_dma_handle(struct qda_fastrpc_invoke_ctx *ctx, int i,
 	struct qda_gem_obj *qda_gem_obj;
 	int err;
 
-	err = resolve_arg_buffer(ctx, i, &qda_gem_obj);
+	err = resolve_arg_buffer(ctx, i, ctx->args[i].offset, &qda_gem_obj);
 	if (err)
 		return err;
 
@@ -712,6 +756,115 @@ int qda_fastrpc_invoke_common(struct qda_dev *qdev, struct qda_fastrpc_invoke_ct
 	qda_fastrpc_cleanup_handlelist(ctx);
 
 	return 0;
+}
+
+/**
+ * qda_fastrpc_invoke_legacy() - Perform a dynamic invocation on behalf of the legacy shim
+ * @qdev: Device to invoke on
+ * @session: Legacy session (no backing drm_file)
+ * @handle: Remote handle to invoke on the DSP
+ * @sc: FastRPC scalars value encoding the number of in/out buffers
+ * @legacy_args: Kernel-side argument array, one entry per QDA_REMOTE_SCALARS_LENGTH(sc)
+ *
+ * Unlike the accel UAPI path, the argument descriptors and any backing GEM
+ * objects already live in kernel memory: the shim has already resolved
+ * every fd-backed argument via its own import path, since a legacy session
+ * has no GEM handle table to resolve a handle-based argument against.
+ * Ownership of each @legacy_args[i].obj reference transfers to this function,
+ * on failure as well as on success.
+ *
+ * Return: 0 on success, -EPERM for an invocation on the reserved handle,
+ * negative error code on failure
+ */
+int qda_fastrpc_invoke_legacy(struct qda_dev *qdev, struct qda_session *session,
+			      u32 handle, u32 sc, struct qda_legacy_invoke_arg *legacy_args)
+{
+	struct qda_fastrpc_invoke_ctx *ctx;
+	struct drm_qda_fastrpc_invoke_args *args;
+	u32 nscalars;
+	int err;
+	int i;
+
+	nscalars = QDA_REMOTE_SCALARS_LENGTH(sc);
+
+	/*
+	 * Handle 1 is the kernel's own, as on the accel path: both interfaces
+	 * reach the same process and protection domain management calls.
+	 */
+	if (handle == QDA_FASTRPC_INIT_HANDLE) {
+		err = -EPERM;
+		goto err_put_legacy_objs;
+	}
+
+	/*
+	 * An fd naming a buffer another session exported resolves to the
+	 * original object, still mapped in that session's context bank, so
+	 * the same check as for a handle applies.
+	 */
+	for (i = 0; i < nscalars; ++i) {
+		if (legacy_args[i].obj &&
+		    to_qda_gem_obj(legacy_args[i].obj)->iommu_dev != session->assigned_iommu_dev) {
+			err = -EACCES;
+			goto err_put_legacy_objs;
+		}
+	}
+
+	ctx = qda_fastrpc_context_alloc(qdev);
+	if (IS_ERR(ctx)) {
+		err = PTR_ERR(ctx);
+		goto err_put_legacy_objs;
+	}
+
+	/* Dropped by qda_fastrpc_context_free(), as for the accel UAPI path */
+	qda_session_get(session);
+	ctx->session = session;
+	ctx->handle = handle;
+	ctx->sc = sc;
+
+	ctx->nbufs = QDA_REMOTE_SCALARS_INBUFS(sc) + QDA_REMOTE_SCALARS_OUTBUFS(sc);
+	if (nscalars) {
+		args = kzalloc_objs(*args, nscalars);
+		if (!args) {
+			err = -ENOMEM;
+			goto err_put_legacy_objs_ctx;
+		}
+
+		ctx->gem_objs = kzalloc_objs(*ctx->gem_objs, nscalars);
+		if (!ctx->gem_objs) {
+			kfree(args);
+			err = -ENOMEM;
+			goto err_put_legacy_objs_ctx;
+		}
+
+		for (i = 0; i < nscalars; ++i) {
+			args[i].offset = legacy_args[i].ptr;
+			args[i].length = legacy_args[i].length;
+			/* process_dma_handle() skips handle args whose handle is 0 */
+			args[i].handle = (i >= ctx->nbufs && legacy_args[i].obj) ?
+					 (u32)legacy_args[i].fd : 0;
+			ctx->gem_objs[i] = legacy_args[i].obj;
+		}
+
+		ctx->args = args;
+	}
+
+	ctx->nscalars = nscalars;
+
+	err = qda_fastrpc_invoke_common(qdev, ctx);
+
+	kref_put(&ctx->refcount, qda_fastrpc_context_free);
+
+	return err;
+
+err_put_legacy_objs_ctx:
+	kref_put(&ctx->refcount, qda_fastrpc_context_free);
+err_put_legacy_objs:
+	/* The context never took the objects, so release them here */
+	for (i = 0; i < nscalars; ++i)
+		if (legacy_args[i].obj)
+			drm_gem_object_put(legacy_args[i].obj);
+
+	return err;
 }
 
 /*
