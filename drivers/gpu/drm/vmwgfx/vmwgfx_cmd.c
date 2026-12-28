@@ -191,6 +191,10 @@ static bool vmw_fifo_is_full(struct vmw_private *dev_priv, uint32_t bytes)
 	uint32_t min = vmw_fifo_mem_read(dev_priv, SVGA_FIFO_MIN);
 	uint32_t stop = vmw_fifo_mem_read(dev_priv, SVGA_FIFO_STOP);
 
+	/* Once NEXT_CMD has wrapped, the free space ends at STOP. */
+	if (next_cmd < stop)
+		return stop - next_cmd <= bytes;
+
 	return ((max - next_cmd) + (stop - min) <= bytes);
 }
 
