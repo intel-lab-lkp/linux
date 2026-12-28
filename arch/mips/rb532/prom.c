@@ -122,4 +122,6 @@ void __init prom_init(void)
 	/* give all RAM to boot allocator,
 	 * except for the first 0x400 and the last 0x200 bytes */
 	memblock_add(ddrbase + 0x400, memsize - 0x600);
+
+	setup_8250_early_printk_port(CKSEG1ADDR(REGBASE + UART0BASE), 2, 0);
 }

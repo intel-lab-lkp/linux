@@ -1024,6 +1024,7 @@ config MIKROTIK_RB532
 	select HAVE_PCI
 	select IRQ_MIPS_CPU
 	select SYS_HAS_CPU_MIPS32_R1
+	select SYS_HAS_EARLY_PRINTK
 	select SYS_SUPPORTS_32BIT_KERNEL
 	select SYS_SUPPORTS_LITTLE_ENDIAN
 	select SWAP_IO_SPACE
@@ -1031,6 +1032,7 @@ config MIKROTIK_RB532
 	select GPIOLIB
 	select GPIOLIB_LEGACY
 	select MIPS_L1_CACHE_SHIFT_4
+	select USE_GENERIC_EARLY_PRINTK_8250
 	help
 	  Support the Mikrotik(tm) RouterBoard 532 series,
 	  based on the IDT RC32434 SoC.
