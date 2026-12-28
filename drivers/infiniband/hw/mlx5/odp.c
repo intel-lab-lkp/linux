@@ -169,16 +169,16 @@ static int populate_mtt(__be64 *pas, size_t start, size_t nentries,
 		return 0;
 
 	for (i = 0; i < nentries; i++) {
-		unsigned long pfn = odp->map.pfn_list[start + i];
+		size_t pfn_idx = (start + i) << (odp->page_shift - PAGE_SHIFT);
+		unsigned long pfn = odp->map.pfn_list[pfn_idx];
 		dma_addr_t dma_addr;
 
-		pfn = odp->map.pfn_list[start + i];
 		if (!(pfn & HMM_PFN_VALID))
 			/* ODP initialization */
 			continue;
 
 		dma_addr = hmm_dma_map_pfn(dev->dma_device, &odp->map,
-					   start + i, &p2pdma_state);
+					   pfn_idx, &p2pdma_state);
 		if (ib_dma_mapping_error(dev, dma_addr))
 			return -EFAULT;
 
@@ -272,7 +272,7 @@ static bool mlx5_ib_invalidate_range(struct mmu_interval_notifier *mni,
 		container_of(mni, struct ib_umem_odp, notifier);
 	struct mlx5_ib_mr *mr;
 	const u64 umr_block_mask = MLX5_UMR_MTT_NUM_ENTRIES_ALIGNMENT - 1;
-	u64 idx = 0, blk_start_idx = 0;
+	u64 idx = 0, blk_start_idx = 0, pfn_idx;
 	u64 invalidations = 0;
 	unsigned long start;
 	unsigned long end;
@@ -305,13 +305,14 @@ static bool mlx5_ib_invalidate_range(struct mmu_interval_notifier *mni,
 	 */
 	for (addr = start; addr < end; addr += BIT(umem_odp->page_shift)) {
 		idx = (addr - ib_umem_start(umem_odp)) >> umem_odp->page_shift;
+		pfn_idx = idx << (umem_odp->page_shift - PAGE_SHIFT);
 		/*
 		 * Strive to write the MTTs in chunks, but avoid overwriting
 		 * non-existing MTTs. The huristic here can be improved to
 		 * estimate the cost of another UMR vs. the cost of bigger
 		 * UMR.
 		 */
-		if (umem_odp->map.pfn_list[idx] & HMM_PFN_VALID) {
+		if (umem_odp->map.pfn_list[pfn_idx] & HMM_PFN_VALID) {
 			if (!in_block) {
 				blk_start_idx = idx;
 				in_block = 1;

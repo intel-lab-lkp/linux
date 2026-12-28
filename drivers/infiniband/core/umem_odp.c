@@ -433,7 +433,8 @@ void ib_umem_odp_unmap_dma_pages(struct ib_umem_odp *umem_odp, u64 virt,
 	bound = min_t(u64, bound, ib_umem_end(umem_odp));
 	for (addr = virt; addr < bound; addr += BIT(umem_odp->page_shift)) {
 		u64 offset = addr - ib_umem_start(umem_odp);
-		size_t idx = offset >> umem_odp->page_shift;
+		size_t idx = ALIGN_DOWN(offset, BIT(umem_odp->page_shift)) >>
+			     PAGE_SHIFT;
 		unsigned long pfn = umem_odp->map.pfn_list[idx];
 
 		if (!hmm_dma_unmap_pfn(dev->dma_device, &umem_odp->map, idx))

@@ -923,7 +923,7 @@ dma_addr_t hmm_dma_map_pfn(struct device *dev, struct hmm_dma_map *map,
 	unsigned long *pfns = map->pfn_list;
 	struct page *page = hmm_pfn_to_page(pfns[idx]);
 	phys_addr_t paddr = hmm_pfn_to_phys(pfns[idx]);
-	size_t offset = idx * map->dma_entry_size;
+	size_t offset = idx * PAGE_SIZE;
 	unsigned long attrs = DMA_ATTR_REQUIRE_COHERENT;
 	dma_addr_t dma_addr;
 	int ret;
@@ -1028,7 +1028,7 @@ bool hmm_dma_unmap_pfn(struct device *dev, struct hmm_dma_map *map, size_t idx)
 	if (pfns[idx] & HMM_PFN_P2PDMA_BUS)
 		; /* no need to unmap bus address P2P mappings */
 	else if (dma_use_iova(state))
-		dma_iova_unlink(dev, state, idx * map->dma_entry_size,
+		dma_iova_unlink(dev, state, idx * PAGE_SIZE,
 				map->dma_entry_size, DMA_BIDIRECTIONAL, attrs);
 	else if (dma_need_unmap(dev))
 		dma_unmap_phys(dev, dma_addrs[idx], map->dma_entry_size,
