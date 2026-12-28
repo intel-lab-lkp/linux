@@ -46,6 +46,14 @@ static const struct brcmf_dmi_data meegopad_t08_data = {
 	BRCM_CC_43340_CHIP_ID, 2, "meegopad-t08"
 };
 
+/* The first Mobile Demand Flex10 has a BCM43241B4 with a 37.4 MHz crystal,
+ * like the Advantech MICA-071 rugged tablet, whose nvram is already in
+ * linux-firmware, so use that.
+ */
+static const struct brcmf_dmi_data mobiledemand_flex10_data = {
+	BRCM_CC_43241_CHIP_ID, 5, "Advantech-MICA-071"
+};
+
 /* The Mobile Demand Flex10A uses the exact same nvram file as the
  * MINIX NEO Z83-4 mini PC. Since the nvram for the MINIX NEO Z83-4 is
  * already in linux-firmware we just point to that here.
@@ -169,6 +177,17 @@ static const struct dmi_system_id dmi_platform_data[] = {
 			DMI_MATCH(DMI_BOARD_VERSION, "V1.1"),
 		},
 		.driver_data = (void *)&meegopad_t08_data,
+	},
+	{
+		/* Mobile Demand Flex10 rugged tablet, first (Bay Trail) model */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "To be filled by O.E.M."),
+			DMI_MATCH(DMI_BOARD_NAME, "Aptio CRB"),
+			/* Above strings are too generic, also match on BIOS version and date */
+			DMI_MATCH(DMI_BIOS_VERSION, "5.6.5"),
+			DMI_MATCH(DMI_BIOS_DATE, "03/28/2014"),
+		},
+		.driver_data = (void *)&mobiledemand_flex10_data,
 	},
 	{
 		/* Mobile Demand Flex10A rugged tablet */
