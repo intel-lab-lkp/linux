@@ -23,7 +23,7 @@ Documentation/devicetree/bindings/submitting-patches.rst 。
 如何使用它，這將使您作為核心開發人員的生活變得更加輕鬆。
 
 部分子系統和維護人員的樹有一些關於其工作流程和要求的額外資訊，請參閱
-Documentation/process/maintainer-handbooks.rst 。
+Documentation/translations/zh_TW/process/maintainer-handbooks.rst。
 
 獲取目前的原始程式碼樹
 ----------------------
