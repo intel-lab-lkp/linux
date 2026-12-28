@@ -418,21 +418,23 @@ static void anx6345_poweroff(struct anx6345 *anx6345)
 	if (anx6345->panel)
 		drm_panel_unprepare(anx6345->panel);
 
+	/*
+	 * There is no way to recover from a failed regulator_disable(), so
+	 * carry on and mark the bridge as powered off. The reset is asserted
+	 * and the panel is off at this point, so the next power on has to go
+	 * through the whole sequence anyway.
+	 */
 	err = regulator_disable(anx6345->dvdd25);
-	if (err) {
+	if (err)
 		DRM_ERROR("Failed to disable dvdd25 regulator: %d\n",
 			  err);
-		return;
-	}
 
 	usleep_range(5000, 10000);
 
 	err = regulator_disable(anx6345->dvdd12);
-	if (err) {
+	if (err)
 		DRM_ERROR("Failed to disable dvdd12 regulator: %d\n",
 			  err);
-		return;
-	}
 
 	usleep_range(1000, 2000);
 
