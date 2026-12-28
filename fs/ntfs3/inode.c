@@ -538,9 +538,6 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
 	u16 roff, asize;
 	u64 svcn;
 
-	if (nb->ni_flags & NI_FLAG_DIR)
-		return -EINVAL; /* no ADS for directories. */
-
 	ni->mi.sbi = sbi;
 	ni->mi.rno = inode->i_ino;
 
@@ -709,6 +706,11 @@ struct inode *ntfs_iget5_flags(struct super_block *sb,
 		base = ntfs_iget5_flags(sb, ref, NULL, 0);
 		if (IS_ERR(base))
 			return base;
+		if (ntfs_i(base)->ni_flags & NI_FLAG_DIR) {
+			/* No ads for directories. */
+			iput(base);
+			return ERR_PTR(-EINVAL);
+		}
 	}
 
 	inode = iget5_locked(sb, ino, ntfs_test_inode, ntfs_set_inode, &ig5);
