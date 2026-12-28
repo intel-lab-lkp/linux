@@ -1069,12 +1069,23 @@ static int amd_gpio_suspend_hibernate_common(struct device *dev, bool is_suspend
 				  pin, is_suspend ? "suspend" : "hibernate");
 		}
 
+		raw_spin_unlock_irqrestore(&gpio_dev->lock, flags);
+	}
+
+	for (i = 0; i < desc->npins; i++) {
+		int pin = desc->pins[i].number;
+
+		if (!amd_gpio_should_save(gpio_dev, pin))
+			continue;
+
+		raw_spin_lock_irqsave(&gpio_dev->lock, flags);
+
 		/*
 		 * debounce enabled over suspend has shown issues with a GPIO
 		 * being unable to wake the system, as we're only interested in
 		 * the actual wakeup event, clear it.
 		 */
-		if (gpio_dev->saved_regs[i] & (DB_CNTRl_MASK << DB_CNTRL_OFF)) {
+		if (readl(amd_gpio_pin_reg(gpio_dev, pin)) & (DB_CNTRl_MASK << DB_CNTRL_OFF)) {
 			amd_gpio_set_debounce(gpio_dev, pin, 0);
 			pm_pr_dbg("Clearing debounce for GPIO #%d during %s.\n",
 				  pin, is_suspend ? "suspend" : "hibernate");
