@@ -1521,21 +1521,31 @@ static loff_t cifs_remap_file_range(struct file *src_file, loff_t off,
 	 * server could even support copy of range where source = target
 	 */
 	lock_two_nondirectories(target_inode, src_inode);
-	filemap_invalidate_lock(target_inode->i_mapping);
 
 	if (len == 0) {
 		loff_t src_size = i_size_read(src_inode);
 
 		if (off > src_size) {
 			rc = -EINVAL;
-			goto unlock;
+			goto unlock_inodes;
 		}
 		len = src_size - off;
 		if (!len) {
 			rc = 0;
-			goto unlock;
+			goto unlock_inodes;
 		}
 	}
+
+	/*
+	 * Not under the invalidate lock: this can make the server break our own
+	 * lease, and the break may have to invalidate the mapping. It also has to
+	 * come before dirty folios are discarded, as it can fail.
+	 */
+	rc = file_modified(dst_file);
+	if (rc)
+		goto unlock_inodes;
+
+	filemap_invalidate_lock(target_inode->i_mapping);
 
 	cifs_dbg(FYI, "clone range\n");
 
@@ -1625,6 +1635,7 @@ static loff_t cifs_remap_file_range(struct file *src_file, loff_t off,
 		CIFS_I(target_inode)->time = 0;
 unlock:
 	filemap_invalidate_unlock(target_inode->i_mapping);
+unlock_inodes:
 	/* although unlocking in the reverse order from locking is not
 	   strictly necessary here it is a little cleaner to be consistent */
 	unlock_two_nondirectories(src_inode, target_inode);
