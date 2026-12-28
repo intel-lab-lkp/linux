@@ -7,7 +7,9 @@
 #include <linux/fcntl.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/list.h>
 #include <linux/miscdevice.h>
+#include <linux/mutex.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/slab.h>
@@ -19,9 +21,36 @@
 #include "qda_fastrpc.h"
 #include "qda_legacy_ops.h"
 
+/*
+ * Translates the legacy way of naming a mapping into the handle the driver
+ * issues. The core holds the buffer and remembers the address and length, so
+ * this carries no buffer reference of its own: it exists only because the
+ * legacy ioctls name a mapping by the address map returned, or by the fd,
+ * rather than by a handle.
+ *
+ * A half-built entry is never published: an entry appears on its list only
+ * once the DSP has made the mapping and a handle names it.
+ */
+struct qda_shim_mapping {
+	struct list_head node;
+	u64 key;
+	u64 vaddr;
+	u64 size;
+	u32 map_handle;
+};
+
 /* State of one open /dev/fastrpc-* file */
 struct qda_shim_file {
 	struct qda_session *session;
+	/* Protects @mmap_list and @mem_map_list */
+	struct mutex maps_lock;
+	/*
+	 * Two lists, since the two legacy unmap paths name a mapping
+	 * differently: MUNMAP only gets back the address map returned, while
+	 * MEM_UNMAP uses the fd as the identifier the DSP tracks it by.
+	 */
+	struct list_head mmap_list;
+	struct list_head mem_map_list;
 	/* Opened through the /dev/fastrpc-<dsp>-secure node */
 	bool secure_node;
 	/* Properties of the qda_shim_dev this file was opened on */
@@ -83,6 +112,88 @@ static struct drm_gem_object *shim_import_fd(struct qda_session *session, s32 fd
 	return obj;
 }
 
+/*
+ * Record a mapping the DSP has already made. The list is only a translation
+ * from the legacy (address, length) pair to the handle naming the mapping, so
+ * an entry is added only once that handle exists: nothing half-built is ever
+ * visible to a concurrent unmap.
+ */
+static int shim_mapping_add(struct qda_shim_file *sf, struct list_head *list, u64 key,
+			    u64 vaddr, u64 size, u32 map_handle)
+{
+	struct qda_shim_mapping *m, *new;
+
+	new = kzalloc_obj(*new);
+	if (!new)
+		return -ENOMEM;
+
+	new->key = key;
+	new->vaddr = vaddr;
+	new->size = size;
+	new->map_handle = map_handle;
+
+	guard(mutex)(&sf->maps_lock);
+
+	list_for_each_entry(m, list, node) {
+		if (m->key == key) {
+			kfree(new);
+			return -EEXIST;
+		}
+	}
+	list_add_tail(&new->node, list);
+
+	return 0;
+}
+
+/*
+ * Take a mapping off its list and return it. The caller owns it afterwards,
+ * and either frees it once the DSP has dropped the mapping or puts it back
+ * with shim_mapping_attach() if the DSP refused.
+ */
+static struct qda_shim_mapping *shim_mapping_detach(struct qda_shim_file *sf,
+						    struct list_head *list, u64 key, u64 vaddr)
+{
+	struct qda_shim_mapping *m;
+
+	guard(mutex)(&sf->maps_lock);
+
+	list_for_each_entry(m, list, node) {
+		if (m->key == key && m->vaddr == vaddr) {
+			list_del(&m->node);
+			return m;
+		}
+	}
+
+	return NULL;
+}
+
+static void shim_mapping_attach(struct qda_shim_file *sf, struct list_head *list,
+				struct qda_shim_mapping *m)
+{
+	guard(mutex)(&sf->maps_lock);
+	list_add_tail(&m->node, list);
+}
+
+/*
+ * Drop whatever the file still has recorded. The core unmaps the session's
+ * remaining mappings on the DSP and releases the buffers they hold, so this
+ * only frees the translation entries.
+ */
+static void shim_mappings_release(struct qda_shim_file *sf)
+{
+	struct qda_shim_mapping *m, *tmp;
+
+	list_for_each_entry_safe(m, tmp, &sf->mmap_list, node) {
+		list_del(&m->node);
+		kfree(m);
+	}
+
+	list_for_each_entry_safe(m, tmp, &sf->mem_map_list, node) {
+		list_del(&m->node);
+		kfree(m);
+	}
+}
+
 static int qda_shim_open(struct inode *inode, struct file *file)
 {
 	struct qda_shim_node *snode = container_of(file->private_data, struct qda_shim_node,
@@ -101,6 +212,9 @@ static int qda_shim_open(struct inode *inode, struct file *file)
 		return err;
 	}
 
+	mutex_init(&sf->maps_lock);
+	INIT_LIST_HEAD(&sf->mmap_list);
+	INIT_LIST_HEAD(&sf->mem_map_list);
 	sf->secure_node = snode->secure;
 	sf->secure_channel = snode->sdev->secure_channel;
 	sf->unsigned_support = snode->sdev->unsigned_support;
@@ -114,8 +228,10 @@ static int qda_shim_release(struct inode *inode, struct file *file)
 {
 	struct qda_shim_file *sf = file->private_data;
 
+	shim_mappings_release(sf);
 	qda_legacy_ops_table.release(sf->session);
 	qda_legacy_ops_table.session_destroy(sf->session);
+	mutex_destroy(&sf->maps_lock);
 	kfree(sf);
 
 	return 0;
@@ -198,6 +314,175 @@ static long qda_shim_init_create(struct qda_shim_file *sf, void __user *argp)
 	return err;
 }
 
+static long qda_shim_mmap(struct qda_shim_file *sf, void __user *argp)
+{
+	struct fastrpc_req_mmap args;
+	struct drm_gem_object *obj;
+	u32 map_handle;
+	int err;
+
+	if (copy_from_user(&args, argp, sizeof(args)))
+		return -EFAULT;
+
+	/*
+	 * A request that names no file descriptor asks for memory to be added
+	 * to the DSP's heap, so the buffer is allocated here rather than
+	 * supplied by the caller. The mapping keeps it alive afterwards.
+	 */
+	obj = shim_import_fd(sf->session, args.fd);
+	if (IS_ERR(obj))
+		return PTR_ERR(obj);
+	if (!obj) {
+		obj = qda_legacy_ops_table.alloc_obj(sf->session, args.size);
+		if (IS_ERR(obj))
+			return PTR_ERR(obj);
+	}
+
+	/* The mapping takes its own reference on the buffer */
+	err = qda_legacy_ops_table.mmap(sf->session, obj, args.vaddrin, args.size, args.flags,
+					&args.vaddrout, &map_handle);
+	drm_gem_object_put(obj);
+	if (err)
+		return err;
+
+	err = shim_mapping_add(sf, &sf->mmap_list, args.vaddrout, args.vaddrout, args.size,
+			       map_handle);
+	if (err)
+		goto err_unmap;
+
+	if (copy_to_user(argp, &args, sizeof(args))) {
+		struct qda_shim_mapping *m;
+
+		/*
+		 * The caller never learns the address, so the mapping would
+		 * be unreachable through the legacy ABI: take it down rather
+		 * than leave it until close.
+		 */
+		m = shim_mapping_detach(sf, &sf->mmap_list, args.vaddrout, args.vaddrout);
+		if (m) {
+			qda_legacy_ops_table.unmap(sf->session, m->map_handle);
+			kfree(m);
+		}
+		return -EFAULT;
+	}
+
+	return 0;
+
+err_unmap:
+	qda_legacy_ops_table.unmap(sf->session, map_handle);
+
+	return err;
+}
+
+static long qda_shim_munmap(struct qda_shim_file *sf, void __user *argp)
+{
+	struct fastrpc_req_munmap args;
+	struct qda_shim_mapping *m;
+	int err;
+
+	if (copy_from_user(&args, argp, sizeof(args)))
+		return -EFAULT;
+
+	m = shim_mapping_detach(sf, &sf->mmap_list, args.vaddrout, args.vaddrout);
+	if (!m)
+		return -ENOENT;
+
+	/* The recorded length is what the DSP is told, so it has to agree */
+	if (m->size != args.size) {
+		shim_mapping_attach(sf, &sf->mmap_list, m);
+		return -EINVAL;
+	}
+
+	err = qda_legacy_ops_table.unmap(sf->session, m->map_handle);
+	if (err) {
+		shim_mapping_attach(sf, &sf->mmap_list, m);
+		return err;
+	}
+
+	kfree(m);
+
+	return 0;
+}
+
+static long qda_shim_mem_map(struct qda_shim_file *sf, void __user *argp)
+{
+	struct fastrpc_mem_map args;
+	struct drm_gem_object *obj;
+	u32 map_handle;
+	int err;
+
+	if (copy_from_user(&args, argp, sizeof(args)))
+		return -EFAULT;
+
+	if (args.offset < 0)
+		return -EINVAL;
+
+	obj = shim_import_fd(sf->session, args.fd);
+	if (IS_ERR(obj))
+		return PTR_ERR(obj);
+	if (!obj)
+		return -EINVAL;
+
+	err = qda_legacy_ops_table.mem_map(sf->session, obj, args.flags, args.attrs, args.offset,
+					   args.vaddrin, args.length, args.fd, &args.vaddrout,
+					   &map_handle);
+	drm_gem_object_put(obj);
+	if (err)
+		return err;
+
+	/*
+	 * Keyed by fd, which is the identifier the DSP tracks the buffer by,
+	 * so the same fd cannot be mapped twice: the DSP could not tell the
+	 * two apart on unmap.
+	 */
+	err = shim_mapping_add(sf, &sf->mem_map_list, args.fd, args.vaddrout, args.length,
+			       map_handle);
+	if (err)
+		goto err_unmap;
+
+	if (copy_to_user(argp, &args, sizeof(args))) {
+		struct qda_shim_mapping *m;
+
+		m = shim_mapping_detach(sf, &sf->mem_map_list, args.fd, args.vaddrout);
+		if (m) {
+			qda_legacy_ops_table.unmap(sf->session, m->map_handle);
+			kfree(m);
+		}
+		return -EFAULT;
+	}
+
+	return 0;
+
+err_unmap:
+	qda_legacy_ops_table.unmap(sf->session, map_handle);
+
+	return err;
+}
+
+static long qda_shim_mem_unmap(struct qda_shim_file *sf, void __user *argp)
+{
+	struct fastrpc_mem_unmap args;
+	struct qda_shim_mapping *m;
+	int err;
+
+	if (copy_from_user(&args, argp, sizeof(args)))
+		return -EFAULT;
+
+	m = shim_mapping_detach(sf, &sf->mem_map_list, args.fd, args.vaddr);
+	if (!m)
+		return -ENOENT;
+
+	err = qda_legacy_ops_table.unmap(sf->session, m->map_handle);
+	if (err) {
+		shim_mapping_attach(sf, &sf->mem_map_list, m);
+		return err;
+	}
+
+	kfree(m);
+
+	return 0;
+}
+
 static long qda_shim_invoke(struct qda_shim_file *sf, void __user *argp)
 {
 	struct qda_legacy_invoke_arg *largs;
@@ -269,6 +554,14 @@ static long qda_shim_dispatch(struct qda_shim_file *sf, unsigned int cmd, void _
 		return qda_shim_alloc_dma_buf(sf, argp);
 	case FASTRPC_IOCTL_INIT_CREATE:
 		return qda_shim_init_create(sf, argp);
+	case FASTRPC_IOCTL_MMAP:
+		return qda_shim_mmap(sf, argp);
+	case FASTRPC_IOCTL_MUNMAP:
+		return qda_shim_munmap(sf, argp);
+	case FASTRPC_IOCTL_MEM_MAP:
+		return qda_shim_mem_map(sf, argp);
+	case FASTRPC_IOCTL_MEM_UNMAP:
+		return qda_shim_mem_unmap(sf, argp);
 	case FASTRPC_IOCTL_INVOKE:
 		return qda_shim_invoke(sf, argp);
 	default:

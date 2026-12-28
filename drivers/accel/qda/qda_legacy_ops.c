@@ -79,6 +79,79 @@ static int legacy_release(struct qda_session *session)
 	return qda_release_dsp_process(session);
 }
 
+static int legacy_mmap(struct qda_session *session, struct drm_gem_object *obj,
+		       u64 vaddrin, u64 size, u32 flags, u64 *vaddrout, u32 *map_handle)
+{
+	struct qda_mem_map_args args = {
+		.map = {
+			.request = QDA_REQUEST_MMAP,
+			.flags = flags,
+			.vaddrin = vaddrin,
+			.size = size,
+		},
+		.obj = obj,
+	};
+	int err;
+
+	err = qda_session_mem_map(session, &args);
+	if (err)
+		return err;
+
+	*vaddrout = args.map.vaddrout;
+	*map_handle = args.map.map_handle;
+
+	return 0;
+}
+
+static int legacy_mem_map(struct qda_session *session, struct drm_gem_object *obj, u32 flags,
+			  u32 attrs, u64 offset, u64 vaddrin, u64 size, s32 dsp_handle,
+			  u64 *vaddrout, u32 *map_handle)
+{
+	struct qda_mem_map_args args = {
+		.map = {
+			.request = QDA_REQUEST_MEM_MAP,
+			.flags = flags,
+			.attrs = attrs,
+			.offset = offset,
+			.dsp_handle = dsp_handle,
+			.vaddrin = vaddrin,
+			.size = size,
+		},
+		.obj = obj,
+	};
+	int err;
+
+	err = qda_session_mem_map(session, &args);
+	if (err)
+		return err;
+
+	*vaddrout = args.map.vaddrout;
+	*map_handle = args.map.map_handle;
+
+	return 0;
+}
+
+/*
+ * The mapping holds the buffer itself, so the shim only has to name it: the
+ * address and length the DSP is told come from what the driver recorded.
+ */
+static int legacy_unmap(struct qda_session *session, u32 map_handle)
+{
+	return qda_session_mem_unmap(session, map_handle);
+}
+
+/*
+ * Allocate a buffer for a legacy request that names none of its own, such as
+ * a map request that asks the kernel to grow the DSP's heap. The caller owns
+ * the returned reference.
+ */
+static struct drm_gem_object *legacy_alloc_obj(struct qda_session *session, u64 size)
+{
+	struct qda_dev *qdev = session->qda_dev;
+
+	return qda_gem_create_object(&qdev->drm_dev, qdev->iommu_mgr, size, session);
+}
+
 /*
  * As the GEM_CREATE ioctl, but exporting a DMA-BUF rather than installing a
  * handle: a session the shim created has no DRM file to hold handles, and the
@@ -124,6 +197,10 @@ const struct qda_legacy_ops qda_legacy_ops_table = {
 	.session_destroy = legacy_session_destroy,
 	.init_create = legacy_init_create,
 	.release = legacy_release,
+	.mmap = legacy_mmap,
+	.mem_map = legacy_mem_map,
+	.unmap = legacy_unmap,
+	.alloc_obj = legacy_alloc_obj,
 	.alloc_dmabuf = legacy_alloc_dmabuf,
 	.import_dmabuf = legacy_import_dmabuf,
 	.invoke = legacy_invoke,
