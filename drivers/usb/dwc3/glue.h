@@ -171,7 +171,9 @@ void dwc3_enable_susphy(struct dwc3 *dwc, bool enable);
  *
  * Updates PRTCAP of the controller and current_dr_role inside the dwc3
  * structure. For DRD controllers, this also disables SUSPHY unless explicitly
- * told to skip via the ignore_susphy parameter.
+ * told to skip via the ignore_susphy parameter. In host mode, it also sets
+ * GUSB2PHYCFG.EUSB2OPMODE for USB2 ports with an eUSB2 PHY, which requires
+ * dwc->lock to be held.
  *
  * This is usually handled by the dwc3 core code and should only be used
  * when skip_core_init_mode is used and the glue layer needs to manage mode

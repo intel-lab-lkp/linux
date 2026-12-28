@@ -161,6 +161,28 @@ void dwc3_enable_susphy(struct dwc3 *dwc, bool enable)
 }
 EXPORT_SYMBOL_GPL(dwc3_enable_susphy);
 
+/*
+ * eUSB2 PHYs need GUSB2PHYCFG.EUSB2OPMODE set in host mode for proper UTMI
+ * signaling during USB2 test modes. The setting is optional in device mode,
+ * so it is not cleared when switching to device mode.
+ */
+void dwc3_set_eusb2_host_opmode(struct dwc3 *dwc)
+{
+	u32 reg;
+	int i;
+
+	lockdep_assert_held(&dwc->lock);
+
+	for (i = 0; i < dwc->num_usb2_ports; i++) {
+		if (phy_get_type(dwc->usb2_generic_phy[i]) != PHY_TYPE_EUSB2)
+			continue;
+
+		reg = dwc3_readl(dwc, DWC3_GUSB2PHYCFG(i));
+		reg |= DWC3_GUSB2PHYCFG_EUSB2OPMODE;
+		dwc3_writel(dwc, DWC3_GUSB2PHYCFG(i), reg);
+	}
+}
+
 void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy)
 {
 	unsigned int hw_mode;
@@ -182,6 +204,9 @@ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy)
 	reg &= ~(DWC3_GCTL_PRTCAPDIR(DWC3_GCTL_PRTCAP_OTG));
 	reg |= DWC3_GCTL_PRTCAPDIR(mode);
 	dwc3_writel(dwc, DWC3_GCTL, reg);
+
+	if (mode == DWC3_GCTL_PRTCAP_HOST)
+		dwc3_set_eusb2_host_opmode(dwc);
 
 	dwc->current_dr_role = mode;
 	trace_dwc3_set_prtcap(dwc, mode);
@@ -2712,7 +2737,8 @@ static int dwc3_resume_common(struct dwc3 *dwc, pm_message_t msg)
 			ret = dwc3_core_init_for_resume(dwc);
 			if (ret)
 				return ret;
-			dwc3_set_prtcap(dwc, DWC3_GCTL_PRTCAP_HOST, true);
+			scoped_guard(spinlock_irqsave, &dwc->lock)
+				dwc3_set_prtcap(dwc, DWC3_GCTL_PRTCAP_HOST, true);
 			break;
 		}
 		/* Restore GUSB2PHYCFG bits that were modified in suspend */
@@ -2746,6 +2772,8 @@ static int dwc3_resume_common(struct dwc3 *dwc, pm_message_t msg)
 		dwc3_otg_init(dwc);
 		if (dwc->current_otg_role == DWC3_OTG_ROLE_HOST) {
 			dwc3_otg_host_init(dwc);
+			scoped_guard(spinlock_irqsave, &dwc->lock)
+				dwc3_set_eusb2_host_opmode(dwc);
 		} else if (dwc->current_otg_role == DWC3_OTG_ROLE_DEVICE) {
 			dwc3_gadget_resume(dwc);
 		}

@@ -380,6 +380,7 @@ void dwc3_otg_update(struct dwc3 *dwc, bool ignore_idstatus)
 		spin_lock_irqsave(&dwc->lock, flags);
 		dwc3_otgregs_init(dwc);
 		dwc3_otg_host_init(dwc);
+		dwc3_set_eusb2_host_opmode(dwc);
 		spin_unlock_irqrestore(&dwc->lock, flags);
 		dwc3_pre_set_role(dwc, USB_ROLE_HOST);
 		ret = dwc3_host_init(dwc);
