@@ -114,6 +114,8 @@ static int qda_fastrpc_invoke(u32 type, void *data, struct qda_session *session)
 		goto out_put;
 
 	err = qda_fastrpc_invoke_common(qdev, ctx);
+	if (!err)
+		qda_fastrpc_return_result(ctx, data);
 
 	/*
 	 * The init memory is the process heap: the DSP keeps using it for as
@@ -190,4 +192,42 @@ int qda_session_init_create(struct qda_session *session, struct qda_init_create_
 int qda_release_dsp_process(struct qda_session *session)
 {
 	return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_RELEASE, NULL, session);
+}
+
+/**
+ * qda_ioctl_mmap() - Map a buffer into the DSP's address space
+ * @dev: DRM device structure
+ * @data: User-space data (struct drm_qda_mem_map)
+ * @file_priv: DRM file private data
+ *
+ * Fields a request type does not use must be zero, so that a field given a
+ * meaning later cannot already carry a value an older caller left in it.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+int qda_ioctl_mmap(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+	struct drm_qda_mem_map *map_req = data;
+
+	/* Output only; the unmap ioctl takes the handle this returns */
+	if (map_req->map_handle)
+		return -EINVAL;
+
+	switch (map_req->request) {
+	case QDA_REQUEST_MMAP:
+		/*
+		 * A plain mapping has no region attributes, offset or
+		 * DSP-side identifier, so a caller that set them asked for
+		 * something this request does not do.
+		 */
+		if (map_req->attrs || map_req->offset || map_req->dsp_handle)
+			return -EINVAL;
+
+		return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_MMAP, data, file_priv->driver_priv);
+	case QDA_REQUEST_MEM_MAP:
+		return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_MEM_MAP, data,
+					  file_priv->driver_priv);
+	default:
+		return -EINVAL;
+	}
 }

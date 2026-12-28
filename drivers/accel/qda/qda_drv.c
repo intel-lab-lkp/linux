@@ -41,6 +41,8 @@ struct qda_session *qda_session_alloc(struct qda_dev *qdev)
 	session->remote_session_id = atomic_inc_return(&qdev->session_id_seq);
 	INIT_LIST_HEAD(&session->msg_buf_pool);
 	mutex_init(&session->msg_buf_pool_lock);
+	/* ALLOC1 so handle 0 is never issued and names no mapping */
+	xa_init_flags(&session->mappings, XA_FLAGS_ALLOC1);
 	kref_init(&session->ref);
 
 	return session;
@@ -72,6 +74,7 @@ static void qda_session_release(struct kref *ref)
 	struct qda_session *session = container_of(ref, struct qda_session, ref);
 
 	qda_session_msg_buf_pool_destroy(session);
+	qda_session_mappings_destroy(session);
 
 	if (session->init_mem_gem_obj)
 		drm_gem_object_put(&session->init_mem_gem_obj->base);
@@ -103,6 +106,104 @@ void qda_session_put(struct qda_session *session)
 }
 EXPORT_SYMBOL_FOR_MODULES(qda_session_put, "qda_fastrpc_shim");
 
+/**
+ * qda_session_mapping_add() - Record a mapping the DSP has made
+ * @session: Session the mapping belongs to
+ * @obj: Buffer that was mapped
+ * @request: QDA_REQUEST_* the mapping was made with
+ * @dsp_handle: Identifier the DSP tracks the buffer by, for MEM_MAP
+ * @vaddr: Address the DSP reported it mapped the buffer at
+ * @size: Length the DSP was told to map
+ * @handle: Returned handle naming the mapping
+ *
+ * Takes a reference on @obj, so the buffer outlives the GEM handle it was
+ * named by and the DSP cannot be left using memory that has been freed. The
+ * reference is dropped by qda_session_mapping_free().
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+int qda_session_mapping_add(struct qda_session *session, struct drm_gem_object *obj,
+			    u32 request, s32 dsp_handle, u64 vaddr, u64 size, u32 *handle)
+{
+	struct qda_mapping *mapping;
+	u32 id;
+	int ret;
+
+	mapping = kzalloc_obj(*mapping);
+	if (!mapping)
+		return -ENOMEM;
+
+	mapping->request = request;
+	mapping->dsp_handle = dsp_handle;
+	mapping->vaddr = vaddr;
+	mapping->size = size;
+
+	ret = xa_alloc(&session->mappings, &id, mapping, xa_limit_32b, GFP_KERNEL);
+	if (ret) {
+		kfree(mapping);
+		return ret;
+	}
+
+	drm_gem_object_get(obj);
+	mapping->obj = obj;
+	*handle = id;
+
+	return 0;
+}
+
+/**
+ * qda_session_mapping_take() - Remove a mapping from the session and return it
+ * @session: Session the mapping belongs to
+ * @handle: Handle the map ioctl returned
+ *
+ * The mapping leaves the table before the DSP is asked to unmap it, so a
+ * second unmap of the same handle finds nothing rather than racing the first.
+ * The caller owns the returned mapping and either frees it with
+ * qda_session_mapping_free() once the DSP has dropped it, or puts it back if
+ * the DSP refused.
+ *
+ * Return: The mapping, or NULL if @handle names none
+ */
+struct qda_mapping *qda_session_mapping_take(struct qda_session *session, u32 handle)
+{
+	return xa_erase(&session->mappings, handle);
+}
+
+/**
+ * qda_session_mapping_free() - Release a mapping and the buffer it held
+ * @mapping: Mapping previously removed with qda_session_mapping_take()
+ *
+ * Only call this once the DSP is known not to be using the mapping any more,
+ * since it drops the reference that keeps the buffer alive.
+ */
+void qda_session_mapping_free(struct qda_mapping *mapping)
+{
+	drm_gem_object_put(mapping->obj);
+	kfree(mapping);
+}
+
+/**
+ * qda_session_mappings_destroy() - Release every mapping a session still has
+ * @session: Session being torn down
+ *
+ * Runs with the session's last reference gone, so nothing can add a mapping
+ * while the table is emptied. Only the buffer references are released here:
+ * releasing the session's process has already made the DSP drop every
+ * mapping it held for it.
+ */
+void qda_session_mappings_destroy(struct qda_session *session)
+{
+	struct qda_mapping *mapping;
+	unsigned long id;
+
+	xa_for_each(&session->mappings, id, mapping) {
+		xa_erase(&session->mappings, id);
+		qda_session_mapping_free(mapping);
+	}
+
+	xa_destroy(&session->mappings);
+}
+
 static void qda_postclose(struct drm_device *dev, struct drm_file *file)
 {
 	struct qda_session *session = file->driver_priv;
@@ -130,6 +231,7 @@ static const struct drm_ioctl_desc qda_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(QDA_GEM_MMAP_OFFSET, qda_ioctl_gem_mmap_offset, 0),
 	DRM_IOCTL_DEF_DRV(QDA_REMOTE_INVOKE, qda_ioctl_invoke, 0),
 	DRM_IOCTL_DEF_DRV(QDA_REMOTE_SESSION_CREATE, qda_ioctl_init_create, 0),
+	DRM_IOCTL_DEF_DRV(QDA_REMOTE_MMAP, qda_ioctl_mmap, 0),
 };
 
 static const struct drm_driver qda_drm_driver = {

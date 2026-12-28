@@ -54,6 +54,27 @@ enum qda_domain {
 };
 
 /**
+ * struct qda_mapping - One buffer mapped into a DSP's address space
+ *
+ * A mapping is an object with its own lifetime rather than something looked
+ * up by the address and length it was made with. It holds a reference on the
+ * buffer it maps, so the DSP cannot be left using memory that has been
+ * freed, however the GEM handle it was named by is disposed of.
+ */
+struct qda_mapping {
+	/** @obj: The mapped buffer, referenced for as long as the mapping lives */
+	struct drm_gem_object *obj;
+	/** @vaddr: Address the DSP mapped it at, as the DSP reported */
+	u64 vaddr;
+	/** @size: Length of the mapping in bytes, as the DSP was told */
+	u64 size;
+	/** @dsp_handle: Identifier the DSP tracks the buffer by, for MEM_MAP */
+	s32 dsp_handle;
+	/** @request: QDA_REQUEST_* the mapping was made with, which the unmap must match */
+	u32 request;
+};
+
+/**
  * struct qda_session - One user of a DSP
  *
  * Created either by the accel UAPI, one per open DRM file, or by the legacy
@@ -95,6 +116,12 @@ struct qda_session {
 	int msg_buf_pool_count;
 	/** @msg_buf_pool_lock: Protects @msg_buf_pool and @msg_buf_pool_count */
 	struct mutex msg_buf_pool_lock;
+	/**
+	 * @mappings: Buffers this session has mapped into the DSP, keyed by
+	 * the handle the map ioctl returned. ID 0 is never handed out, so a
+	 * zeroed handle names nothing.
+	 */
+	struct xarray mappings;
 	/** @ref: Dropped by the owner of the session and by every invocation */
 	struct kref ref;
 };
@@ -180,5 +207,12 @@ void qda_session_put(struct qda_session *session);
 
 /* DSP process management */
 int qda_release_dsp_process(struct qda_session *session);
+
+/* DSP address space mappings */
+int qda_session_mapping_add(struct qda_session *session, struct drm_gem_object *obj,
+			    u32 request, s32 dsp_handle, u64 vaddr, u64 size, u32 *handle);
+struct qda_mapping *qda_session_mapping_take(struct qda_session *session, u32 handle);
+void qda_session_mapping_free(struct qda_mapping *mapping);
+void qda_session_mappings_destroy(struct qda_session *session);
 
 #endif /* __QDA_DRV_H__ */
