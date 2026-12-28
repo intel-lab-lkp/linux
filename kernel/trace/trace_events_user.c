@@ -2659,11 +2659,14 @@ static long user_unreg_get(struct user_unreg __user *ureg,
 
 	ret = copy_struct_from_user(kreg, sizeof(*kreg), ureg, size);
 
+	if (ret)
+		return ret;
+
 	/* Ensure no reserved values, since we don't support any yet */
 	if (kreg->__reserved || kreg->__reserved2)
 		return -EINVAL;
 
-	return ret;
+	return 0;
 }
 
 static int user_event_mm_clear_bit(struct user_event_mm *user_mm,
