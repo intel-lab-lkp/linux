@@ -17,6 +17,26 @@ config QCOM_CPR
 	  To compile this driver as a module, choose M here: the module will
 	  be called qcom-cpr
 
+config QCOM_CPR4
+	bool "Qualcomm Core Power Reduction v4 (CPRv4) support"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on HAS_IOMEM
+	depends on OF
+	depends on PM
+	depends on NVMEM
+	depends on REGULATOR
+	depends on QCOM_SMEM=y
+	select MFD_SYSCON
+	select REGMAP
+	select PM_OPP
+	select PM_GENERIC_DOMAINS
+	help
+	  Say Y here to enable CPRv4 voltage control on Qualcomm IPQ8074
+	  SoCs. The controller uses ring oscillator measurements to
+	  adjust the CPU supply voltage within the limits of each operating
+	  point. The driver reads calibration fuses and exposes voltage levels
+	  as power domain performance states for CPU frequency scaling.
+
 config QCOM_RPMHPD
 	tristate "Qualcomm RPMh Power domain driver"
 	depends on QCOM_RPMH && QCOM_COMMAND_DB
