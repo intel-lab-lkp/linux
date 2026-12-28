@@ -2450,6 +2450,31 @@ static int pwm_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
 	return pwm_set_waveform_might_sleep(pwm, &wf, true);
 }
 
+static void pwmchip_unregister(struct pwm_chip *chip)
+{
+	unsigned int i;
+
+	guard(mutex)(&pwm_lock);
+
+	scoped_guard(pwmchip, chip)
+		chip->operational = false;
+
+	for (i = 0; i < chip->npwm; ++i) {
+		struct pwm_device *pwm = &chip->pwms[i];
+
+		if (test_and_clear_bit(PWMF_REQUESTED, &pwm->flags)) {
+			dev_warn(&chip->dev, "Freeing requested PWM #%u\n", i);
+			if (pwm->chip->ops->free)
+				pwm->chip->ops->free(pwm->chip, pwm);
+		}
+	}
+
+	if (IS_ENABLED(CONFIG_OF))
+		of_pwmchip_remove(chip);
+
+	idr_remove(&pwm_chips, chip->id);
+}
+
 /**
  * __pwmchip_add() - register a new PWM chip
  * @chip: the PWM chip to add
@@ -2568,27 +2593,7 @@ void pwmchip_remove(struct pwm_chip *chip)
 
 	pwmchip_sysfs_unexport(chip);
 
-	scoped_guard(mutex, &pwm_lock) {
-		unsigned int i;
-
-		scoped_guard(pwmchip, chip)
-			chip->operational = false;
-
-		for (i = 0; i < chip->npwm; ++i) {
-			struct pwm_device *pwm = &chip->pwms[i];
-
-			if (test_and_clear_bit(PWMF_REQUESTED, &pwm->flags)) {
-				dev_warn(&chip->dev, "Freeing requested PWM #%u\n", i);
-				if (pwm->chip->ops->free)
-					pwm->chip->ops->free(pwm->chip, pwm);
-			}
-		}
-
-		if (IS_ENABLED(CONFIG_OF))
-			of_pwmchip_remove(chip);
-
-		idr_remove(&pwm_chips, chip->id);
-	}
+	pwmchip_unregister(chip);
 
 	cdev_device_del(&chip->cdev, &chip->dev);
 }
