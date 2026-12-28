@@ -21,6 +21,7 @@
 #include <linux/acpi.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
+#include <linux/i2c.h>
 #include <linux/kernel.h>
 #include <linux/mei_cl_bus.h>
 #include <linux/module.h>
@@ -432,6 +433,35 @@ err:
 	return ret;
 }
 
+static int mei_ace_reprobe_consumer(struct device *dev, void *data)
+{
+	struct acpi_device *ivsc = data;
+	struct acpi_device *adev = ACPI_COMPANION(dev);
+
+	if (adev && acpi_device_dep(adev->handle, ivsc->handle) &&
+	    device_attach(dev) <= 0)
+		dev_dbg(dev, "no driver bound after probing again\n");
+
+	return 0;
+}
+
+/*
+ * The camera sensors depend on the IVSC in ACPI, so normally they are only
+ * enumerated once acpi_dev_clear_dependencies() is called below. But when the
+ * IVSC and the sensor are created again while their dependencies are already
+ * met, e.g. because the LJCA USB adapter they sit behind was reset while
+ * resuming from hibernation, the sensor driver may probe while the IVSC still
+ * owns the camera, and fail. Probe such sensors again now that the host owns
+ * the camera. The ACPI dependency list can't be used for this, as met
+ * dependencies are removed from it, so check _DEP of the I2C devices instead.
+ */
+static void mei_ace_reprobe_consumers(struct acpi_device *adev)
+{
+	if (IS_REACHABLE(CONFIG_I2C))
+		bus_for_each_dev(&i2c_bus_type, NULL, adev,
+				 mei_ace_reprobe_consumer);
+}
+
 /* switch camera to host before probe sensor device */
 static void mei_ace_post_probe_work(struct work_struct *work)
 {
@@ -454,6 +484,7 @@ static void mei_ace_post_probe_work(struct work_struct *work)
 		return;
 
 	acpi_dev_clear_dependencies(adev);
+	mei_ace_reprobe_consumers(adev);
 }
 
 static int mei_ace_probe(struct mei_cl_device *cldev,
