@@ -101,6 +101,7 @@ TEST_GEN_FILES += mdwe_test
 TEST_GEN_FILES += hugetlb_fault_after_madv
 TEST_GEN_FILES += hugetlb_madv_vs_map
 TEST_GEN_FILES += hugetlb_dio
+TEST_GEN_FILES += hugetlb_cgroup
 TEST_GEN_FILES += droppable
 TEST_GEN_FILES += guard-regions
 TEST_GEN_FILES += merge
@@ -189,11 +190,14 @@ TEST_FILES += run_vmtests.sh
 TEST_FILES += write_hugetlb_memory.sh
 
 include ../lib.mk
+include ../cgroup/lib/libcgroup.mk
 
 $(TEST_GEN_PROGS): vm_util.c $(top_srcdir)/tools/lib/mm/hugepage_settings.c \
 		   $(top_srcdir)/tools/lib/mm/file_utils.c
 $(TEST_GEN_FILES): vm_util.c $(top_srcdir)/tools/lib/mm/hugepage_settings.c \
 		   $(top_srcdir)/tools/lib/mm/file_utils.c
+
+$(OUTPUT)/hugetlb_cgroup: $(LIBCGROUP_O)
 
 $(OUTPUT)/uffd-stress: uffd-common.c
 $(OUTPUT)/uffd-unit-tests: uffd-common.c
