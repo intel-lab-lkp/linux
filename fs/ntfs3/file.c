@@ -1204,6 +1204,8 @@ out:
 		ni->i_valid = iocb->ki_pos;
 	if (iocb->ki_pos > i_size)
 		i_size_write(inode, iocb->ki_pos);
+	/* Writeback may have stored the inode since file_modified(). */
+	mark_inode_dirty(inode);
 
 	return written;
 }

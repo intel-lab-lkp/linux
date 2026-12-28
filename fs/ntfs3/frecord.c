@@ -3167,6 +3167,36 @@ static bool ni_update_parent(struct ntfs_inode *ni, struct NTFS_DUP_INFO *dup,
 }
 
 /*
+ * ni_store_valid - Put the valid size of $DATA into its record.
+ *
+ * ni_update_parent() does it as well, but only where the times or the flags
+ * have changed since the record was last written.  Write-back that comes
+ * between file_modified() and the data stores the times; the valid size that
+ * rises after it is the only change then, and all that was written read as
+ * zeros after the next mount.
+ */
+static void ni_store_valid(struct ntfs_inode *ni)
+{
+	struct ATTRIB *attr;
+	struct mft_inode *mi;
+	__le64 valid;
+
+	if (!S_ISREG(ni->vfs_inode.i_mode) || is_resident(ni))
+		return;
+
+	attr = ni_find_attr(ni, NULL, NULL, ATTR_DATA, NULL, 0, NULL, &mi);
+	if (!attr || !attr->non_res)
+		return;
+
+	valid = cpu_to_le64(min_t(u64, ni->i_valid,
+				  le64_to_cpu(attr->nres.data_size)));
+	if (attr->nres.valid_size != valid) {
+		attr->nres.valid_size = valid;
+		mi->dirty = true;
+	}
+}
+
+/*
  * ni_write_inode - Write MFT base record and all subrecords to disk.
  */
 int ni_write_inode(struct inode *inode, int sync, const char *hint)
@@ -3245,6 +3275,9 @@ int ni_write_inode(struct inode *inode, int sync, const char *hint)
 		/* std attribute is always in primary MFT record. */
 		if (modified)
 			ni->mi.dirty = true;
+
+		if (!ntfs_is_meta_file(sbi, inode->i_ino))
+			ni_store_valid(ni);
 
 		if (!ntfs_is_meta_file(sbi, inode->i_ino) &&
 		    (modified || (ni->ni_flags & NI_FLAG_UPDATE_PARENT))
