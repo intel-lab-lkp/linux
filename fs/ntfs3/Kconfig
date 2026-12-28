@@ -3,6 +3,7 @@ config NTFS3_FS
 	tristate "NTFS Read-Write file system support"
 	depends on !NTFS_FS || m
 	select BUFFER_HEAD
+	select CRYPTO_LIB_SHA256
 	select NLS
 	select LEGACY_DIRECT_IO
 	help

@@ -71,6 +71,8 @@
 #include <linux/seq_file.h>
 #include <linux/statfs.h>
 
+#include <crypto/sha2.h>
+
 #include "debug.h"
 #include "ntfs.h"
 #include "ntfs_fs.h"
@@ -920,6 +922,48 @@ static const struct super_operations ntfs_sops = {
 	.write_inode = ntfs3_write_inode,
 };
 
+/*
+ * File handle of an ADS. The ADS cannot be found by it, so this type is not
+ * known to generic_fh_to_dentry(), and decoding it gives ESTALE.
+ */
+#define NTFS_FILEID_ADS 0xa1
+
+struct ntfs_ads_fid {
+	u32 ino;
+	u32 generation;
+	u8 name_hash[16]; /* first half of the SHA-256 of the name */
+};
+
+/*
+ * ntfs_encode_fh - export_operations::encode_fh
+ */
+static int ntfs_encode_fh(struct inode *inode, u32 *fh, int *max_len,
+			  struct inode *parent)
+{
+	const struct ntfs_inode *ni = ntfs_i(inode);
+	struct ntfs_ads_fid *fid = (struct ntfs_ads_fid *)fh;
+	const int len = sizeof(*fid) / sizeof(u32);
+	u8 hash[SHA256_DIGEST_SIZE];
+
+	if (is_ni_base(ni))
+		return generic_encode_ino32_fh(inode, fh, max_len, parent);
+
+	if (*max_len < len) {
+		*max_len = len;
+		return FILEID_INVALID;
+	}
+
+	sha256((const u8 *)ni->file.ads.name, ni->file.ads.len * sizeof(u16),
+	       hash);
+
+	fid->ino = inode->i_ino;
+	fid->generation = inode->i_generation;
+	memcpy(fid->name_hash, hash, sizeof(fid->name_hash));
+	*max_len = len;
+
+	return NTFS_FILEID_ADS;
+}
+
 static struct inode *ntfs_export_get_inode(struct super_block *sb, u64 ino,
 					   u32 generation)
 {
@@ -964,7 +1008,7 @@ static int ntfs_nfs_commit_metadata(struct inode *inode)
 }
 
 static const struct export_operations ntfs_export_ops = {
-	.encode_fh = generic_encode_ino32_fh,
+	.encode_fh = ntfs_encode_fh,
 	.fh_to_dentry = ntfs_fh_to_dentry,
 	.fh_to_parent = ntfs_fh_to_parent,
 	.get_parent = ntfs3_get_parent,
