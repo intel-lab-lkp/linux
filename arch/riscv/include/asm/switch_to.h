@@ -19,6 +19,9 @@
 #ifdef CONFIG_FPU
 extern void __fstate_save(struct task_struct *save_to);
 extern void __fstate_restore(struct task_struct *restore_from);
+/* These two helpers expect FS to be enabled by the caller. */
+void __fstate_save_fs_on(struct task_struct *save_to);
+void __fstate_restore_fs_on(struct task_struct *restore_from);
 
 static inline void __fstate_clean(struct pt_regs *regs)
 {

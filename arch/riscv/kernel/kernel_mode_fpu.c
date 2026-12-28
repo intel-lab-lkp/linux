@@ -13,16 +13,26 @@
 
 void kernel_fpu_begin(void)
 {
+	struct pt_regs *regs = task_pt_regs(current);
+
 	preempt_disable();
-	fstate_save_preempt_off(current, task_pt_regs(current));
-	csr_set(CSR_SSTATUS, SR_FS);
+	csr_set(CSR_STATUS, SR_FS);
+	if ((regs->status & SR_FS) == SR_FS_DIRTY) {
+		__fstate_save_fs_on(current);
+		__fstate_clean(regs);
+	}
 }
 EXPORT_SYMBOL_GPL(kernel_fpu_begin);
 
 void kernel_fpu_end(void)
 {
-	csr_clear(CSR_SSTATUS, SR_FS);
-	fstate_restore_preempt_off(current, task_pt_regs(current));
+	struct pt_regs *regs = task_pt_regs(current);
+
+	if ((regs->status & SR_FS) != SR_FS_OFF) {
+		__fstate_restore_fs_on(current);
+		__fstate_clean(regs);
+	}
+	csr_clear(CSR_STATUS, SR_FS);
 	preempt_enable();
 }
 EXPORT_SYMBOL_GPL(kernel_fpu_end);
