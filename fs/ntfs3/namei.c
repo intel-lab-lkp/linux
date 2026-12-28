@@ -80,6 +80,113 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
 }
 
 /*
+ * ntfs_is_ads_name - Is the name of @dentry made from the one of @file?
+ *
+ * "f:s" is, for "f". The caller holds d_lock of @dentry.
+ */
+static bool ntfs_is_ads_name(const struct dentry *dentry,
+			     const struct dentry *file)
+{
+	const char *name = dentry->d_name.name;
+	const char *colon;
+	size_t len;
+
+	/* A colon in front belongs to the name of the file. */
+	colon = memchr(name + 1, ':', dentry->d_name.len - 1);
+	if (!colon)
+		return false;
+
+	len = colon - name;
+	if (dentry->d_flags & DCACHE_OP_COMPARE)
+		return !dentry->d_op->d_compare(dentry, len, name,
+						&file->d_name);
+
+	return len == file->d_name.len && !memcmp(name, file->d_name.name, len);
+}
+
+/*
+ * ntfs_forget_names - Drop the names of an ADS inode from the dcache.
+ *
+ * @file: name of the base file that goes away, or NULL for all names.
+ *
+ * With @file, this takes all names in its directory. If "g" is a link to "f"
+ * there, "g:s" is only looked up again. But d_invalidate() detaches what is
+ * mounted on a name, so leave a mount on "g:s" alone.
+ */
+static void ntfs_forget_names(struct inode *inode, const struct dentry *file)
+{
+	struct dentry *alias, *prev = NULL;
+	bool drop;
+
+	spin_lock(&inode->i_lock);
+	for_each_alias(alias, inode) {
+		spin_lock(&alias->d_lock);
+		drop = !d_unhashed(alias) &&
+		       (!file || (alias->d_parent == file->d_parent &&
+				  (!d_mountpoint(alias) ||
+				   ntfs_is_ads_name(alias, file))));
+		/* One that stays is only taken to drop the lock. */
+		if (!drop && !need_resched()) {
+			spin_unlock(&alias->d_lock);
+			continue;
+		}
+		dget_dlock(alias);
+		spin_unlock(&alias->d_lock);
+		spin_unlock(&inode->i_lock);
+
+		if (drop)
+			d_invalidate(alias);
+		/* The list goes on from @alias, so keep it until the next. */
+		dput(prev);
+		prev = alias;
+		cond_resched();
+
+		spin_lock(&inode->i_lock);
+	}
+	spin_unlock(&inode->i_lock);
+	dput(prev);
+}
+
+/*
+ * ntfs_drop_ads_names - Forget the names of the streams of a file.
+ *
+ * "f:s" is a dentry of its own beside "f". When "f" goes away, "f:s" has to go
+ * too, or it still leads to the old file after another one gets the name "f".
+ * The caller holds i_rwsem of the directory, so they cannot come back.
+ */
+static void ntfs_drop_ads_names(struct inode *inode, const struct dentry *file)
+{
+	struct ntfs_inode *ni;
+	struct inode *ads, *prev = NULL;
+
+	spin_lock(&inode->i_lock);
+	list_for_each_entry(ni, &ntfs_i(inode)->ads_list, ads_list) {
+		ads = &ni->vfs_inode;
+
+		spin_lock_nested(&ads->i_lock, SINGLE_DEPTH_NESTING);
+		/* One without a name is only taken to drop the lock. */
+		if ((inode_state_read(ads) & (I_NEW | I_FREEING | I_WILL_FREE)) ||
+		    (hlist_empty(&ads->i_dentry) && !need_resched())) {
+			spin_unlock(&ads->i_lock);
+			continue;
+		}
+		__iget(ads);
+		spin_unlock(&ads->i_lock);
+		spin_unlock(&inode->i_lock);
+
+		ntfs_forget_names(ads, file);
+		/* The list goes on from @ads, so keep it until the next. */
+		iput(prev);
+		prev = ads;
+		cond_resched();
+
+		spin_lock(&inode->i_lock);
+	}
+	spin_unlock(&inode->i_lock);
+	iput(prev);
+}
+
+/*
  * ntfs_lookup - inode_operations::lookup
  */
 static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
@@ -88,6 +195,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
 	struct ntfs_inode *ni = ntfs_i(dir);
 	struct cpu_str *uni = kmalloc(PATH_MAX, GFP_KERNEL);
 	struct inode *inode;
+	bool ads;
 	int err;
 
 	trace_ntfs3_lookup(dir, dentry);
@@ -108,6 +216,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
 	inode = dir_search_flags(dir, uni, NULL, flags);
 	ni_unlock(ni);
 
+	ads = uni->ads_len;
 	kfree(uni);
 
 	/*
@@ -119,6 +228,13 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
 		iput(inode);
 		return ERR_PTR(-EINVAL);
 	}
+
+	/*
+	 * Do not hash the name of a missing stream. It can get one without a
+	 * change of this name, by a rename or through another link of the file.
+	 */
+	if (!inode && ads)
+		return NULL;
 
 	return d_splice_alias(inode, dentry);
 }
@@ -212,6 +328,9 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
 		/* Remove general file/dir. */
 		err = ntfs_unlink_inode(dir, dentry);
 		ni_unlock(dir_ni);
+
+		if (!err)
+			ntfs_drop_ads_names(inode, dentry);
 	} else {
 		ni_lock(ni);
 		/* Remove ADS. */
@@ -219,8 +338,10 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
 				     ni->file.ads.len, false, NULL);
 		ni_unlock(ni);
 
-		if (!err)
+		if (!err) {
 			drop_nlink(inode);
+			ntfs_forget_names(inode, NULL);
+		}
 	}
 
 	return err;
@@ -466,6 +587,12 @@ out_unlock:
 		ni_unlock(new_dir_ni);
 	ni_unlock(ni);
 	ni_unlock(dir_ni);
+
+	if (!err) {
+		if (new_inode)
+			ntfs_drop_ads_names(new_inode, new_dentry);
+		ntfs_drop_ads_names(inode, dentry);
+	}
 out:
 	kfree(target_de);
 	kfree(de);
