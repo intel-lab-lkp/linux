@@ -367,10 +367,21 @@ static int mt7996_led_set_blink(struct led_classdev *led_cdev,
 				unsigned long *delay_on,
 				unsigned long *delay_off)
 {
+	struct mt76_phy *mphy = container_of(led_cdev, struct mt76_phy,
+					     leds.cdev);
 	u16 delta_on = 0, delta_off = 0;
 
 #define HW_TICK		10
 #define TO_HW_TICK(_t)	(((_t) > HW_TICK) ? ((_t) / HW_TICK) : HW_TICK)
+
+	/* The mac80211 throughput trigger is shared by all bands of the hw
+	 * and keeps blinking as long as any band is up. Keep the LED of a
+	 * band that is not running off instead of following the trigger.
+	 */
+	if (!test_bit(MT76_STATE_RUNNING, &mphy->state)) {
+		mt7996_led_set_config(led_cdev, 0, 0xff);
+		return 0;
+	}
 
 	if (*delay_on)
 		delta_on = TO_HW_TICK(*delay_on);
