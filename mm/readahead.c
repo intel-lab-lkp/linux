@@ -146,25 +146,11 @@ file_ra_state_init(struct file_ra_state *ra, struct address_space *mapping)
 }
 EXPORT_SYMBOL_GPL(file_ra_state_init);
 
-/**
- * read_pages() - Start IO for a contiguous range of allocated folios in the
- *                page cache.
- * @rac: Readahead control.
- *
- * When read_pages() returns, it is guaranteed that all of the folios will have
- * been processed or removed so that ``readahead_count(rac) == 0``. However,
- * that does not imply that ``readahead_index(rac)`` will be updated to point
- * to the end of the originally requested range because, for example, the
- * filesystem may expand the range upwards.
- */
-static void read_pages(struct readahead_control *rac)
+static void __read_pages(struct readahead_control *rac)
 {
 	const struct address_space_operations *aops = rac->mapping->a_ops;
 	struct folio *folio;
 	struct blk_plug plug;
-
-	if (!readahead_count(rac))
-		return;
 
 	if (unlikely(rac->_workingset))
 		psi_memstall_enter(&rac->_pflags);
@@ -190,6 +176,23 @@ static void read_pages(struct readahead_control *rac)
 	rac->_workingset = false;
 
 	BUG_ON(readahead_count(rac));
+}
+
+/**
+ * read_pages() - Start IO for a contiguous range of allocated folios in the
+ *                page cache.
+ * @rac: Readahead control.
+ *
+ * When read_pages() returns, it is guaranteed that all of the folios will have
+ * been processed or removed so that ``readahead_count(rac) == 0``. However,
+ * that does not imply that ``readahead_index(rac)`` will be updated to point
+ * to the end of the originally requested range because, for example, the
+ * filesystem may expand the range upwards.
+ */
+static __always_inline void read_pages(struct readahead_control *rac)
+{
+	if (readahead_count(rac))
+		__read_pages(rac);
 }
 
 static struct folio *ractl_alloc_folio(struct readahead_control *ractl,
