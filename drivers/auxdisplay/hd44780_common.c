@@ -95,6 +95,38 @@ int hd44780_common_clear_display(struct charlcd *lcd)
 }
 EXPORT_SYMBOL_GPL(hd44780_common_clear_display);
 
+static void hd44780_common_set_mode(struct hd44780_common *hdc)
+{
+	hdc->write_cmd(hdc, LCD_CMD_DISPLAY_CTRL |
+				    ((hdc->hd44780_common_flags & LCD_FLAG_D) ?
+					     LCD_CMD_DISPLAY_ON :
+					     0) |
+				    ((hdc->hd44780_common_flags & LCD_FLAG_C) ?
+					     LCD_CMD_CURSOR_ON :
+					     0) |
+				    ((hdc->hd44780_common_flags & LCD_FLAG_B) ?
+					     LCD_CMD_BLINK_ON :
+					     0));
+}
+
+static void hd44780_common_set_function(struct hd44780_common *hdc)
+{
+	/*
+	 * The controller ignores the F bit when N is set.
+	 * Thus, a 5x10 font request has no effect in two-line mode.
+	 */
+	hdc->write_cmd(hdc,
+		       LCD_CMD_FUNCTION_SET |
+			       ((hdc->ifwidth == 8) ? LCD_CMD_DATA_LEN_8BITS :
+						      0) |
+			       ((hdc->hd44780_common_flags & LCD_FLAG_F) ?
+					LCD_CMD_FONT_5X10_DOTS :
+					0) |
+			       ((hdc->hd44780_common_flags & LCD_FLAG_N) ?
+					LCD_CMD_TWO_LINES :
+					0));
+}
+
 int hd44780_common_init_display(struct charlcd *lcd)
 {
 	struct hd44780_common *hdc = lcd->drvdata;
@@ -135,27 +167,15 @@ int hd44780_common_init_display(struct charlcd *lcd)
 	}
 
 	/* set font height and lines number */
-	hdc->write_cmd(hdc,
-		LCD_CMD_FUNCTION_SET |
-		((hdc->ifwidth == 8) ? LCD_CMD_DATA_LEN_8BITS : 0) |
-		((hdc->hd44780_common_flags & LCD_FLAG_F) ?
-			LCD_CMD_FONT_5X10_DOTS : 0) |
-		((hdc->hd44780_common_flags & LCD_FLAG_N) ?
-			LCD_CMD_TWO_LINES : 0));
+	hd44780_common_set_function(hdc);
 	long_sleep(10);
 
 	/* display off, cursor off, blink off */
 	hdc->write_cmd(hdc, LCD_CMD_DISPLAY_CTRL);
 	long_sleep(10);
 
-	hdc->write_cmd(hdc,
-		LCD_CMD_DISPLAY_CTRL |	/* set display mode */
-		((hdc->hd44780_common_flags & LCD_FLAG_D) ?
-			LCD_CMD_DISPLAY_ON : 0) |
-		((hdc->hd44780_common_flags & LCD_FLAG_C) ?
-			LCD_CMD_CURSOR_ON : 0) |
-		((hdc->hd44780_common_flags & LCD_FLAG_B) ?
-			LCD_CMD_BLINK_ON : 0));
+	/* set display mode */
+	hd44780_common_set_mode(hdc);
 
 	charlcd_backlight(lcd,
 			(hdc->hd44780_common_flags & LCD_FLAG_L) ? 1 : 0);
@@ -204,18 +224,6 @@ int hd44780_common_shift_display(struct charlcd *lcd,
 }
 EXPORT_SYMBOL_GPL(hd44780_common_shift_display);
 
-static void hd44780_common_set_mode(struct hd44780_common *hdc)
-{
-	hdc->write_cmd(hdc,
-		LCD_CMD_DISPLAY_CTRL |
-		((hdc->hd44780_common_flags & LCD_FLAG_D) ?
-			LCD_CMD_DISPLAY_ON : 0) |
-		((hdc->hd44780_common_flags & LCD_FLAG_C) ?
-			LCD_CMD_CURSOR_ON : 0) |
-		((hdc->hd44780_common_flags & LCD_FLAG_B) ?
-			LCD_CMD_BLINK_ON : 0));
-}
-
 int hd44780_common_display(struct charlcd *lcd, enum charlcd_onoff on)
 {
 	struct hd44780_common *hdc = lcd->drvdata;
@@ -257,17 +265,6 @@ int hd44780_common_blink(struct charlcd *lcd, enum charlcd_onoff on)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(hd44780_common_blink);
-
-static void hd44780_common_set_function(struct hd44780_common *hdc)
-{
-	hdc->write_cmd(hdc,
-		LCD_CMD_FUNCTION_SET |
-		((hdc->ifwidth == 8) ? LCD_CMD_DATA_LEN_8BITS : 0) |
-		((hdc->hd44780_common_flags & LCD_FLAG_F) ?
-			LCD_CMD_FONT_5X10_DOTS : 0) |
-		((hdc->hd44780_common_flags & LCD_FLAG_N) ?
-			LCD_CMD_TWO_LINES : 0));
-}
 
 int hd44780_common_fontsize(struct charlcd *lcd, enum charlcd_fontsize size)
 {
