@@ -137,8 +137,11 @@ int hd44780_common_init_display(struct charlcd *lcd)
 	if (hdc->ifwidth != 4 && hdc->ifwidth != 8)
 		return -EINVAL;
 
-	hdc->hd44780_common_flags = ((lcd->height > 1) ? LCD_FLAG_N : 0) |
-		LCD_FLAG_D | LCD_FLAG_C | LCD_FLAG_B;
+	if (!hdc->reinit)
+		hdc->hd44780_common_flags =
+			((lcd->height > 1) ? LCD_FLAG_N : 0) | LCD_FLAG_D |
+			LCD_FLAG_C | LCD_FLAG_B;
+	hdc->reinit = false;
 
 	long_sleep(20);		/* wait 20 ms after power-up for the paranoid */
 
@@ -266,6 +269,23 @@ int hd44780_common_blink(struct charlcd *lcd, enum charlcd_onoff on)
 }
 EXPORT_SYMBOL_GPL(hd44780_common_blink);
 
+static int hd44780_common_update_mode(struct charlcd *lcd)
+{
+	struct hd44780_common *hdc = lcd->drvdata;
+
+	/*
+	 * N and F cannot be changed by a plain function set once the
+	 * controller is initialised (unless the data length also changes),
+	 * so run the initialisation sequence again with the new flags.
+	 */
+	hdc->reinit = true;
+
+	/* keep the software cursor position in step: back to the start */
+	lcd->addr.x = 0;
+	lcd->addr.y = 0;
+	return hd44780_common_init_display(lcd);
+}
+
 int hd44780_common_fontsize(struct charlcd *lcd, enum charlcd_fontsize size)
 {
 	struct hd44780_common *hdc = lcd->drvdata;
@@ -275,8 +295,7 @@ int hd44780_common_fontsize(struct charlcd *lcd, enum charlcd_fontsize size)
 	else
 		hdc->hd44780_common_flags &= ~LCD_FLAG_F;
 
-	hd44780_common_set_function(hdc);
-	return 0;
+	return hd44780_common_update_mode(lcd);
 }
 EXPORT_SYMBOL_GPL(hd44780_common_fontsize);
 
@@ -289,8 +308,7 @@ int hd44780_common_lines(struct charlcd *lcd, enum charlcd_lines lines)
 	else
 		hdc->hd44780_common_flags &= ~LCD_FLAG_N;
 
-	hd44780_common_set_function(hdc);
-	return 0;
+	return hd44780_common_update_mode(lcd);
 }
 EXPORT_SYMBOL_GPL(hd44780_common_lines);
 

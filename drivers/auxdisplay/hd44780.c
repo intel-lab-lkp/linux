@@ -299,6 +299,7 @@ static int hd44780_probe(struct platform_device *pdev)
 		hdc->write_cmd_raw4 = hd44780_write_cmd_raw_gpio4;
 	}
 
+	hdc->reinit = false;
 	ret = charlcd_register(lcd);
 	if (ret)
 		goto fail3;
