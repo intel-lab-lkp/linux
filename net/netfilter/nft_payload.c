@@ -742,8 +742,32 @@ static int nft_payload_l4csum_update(const struct nft_pktinfo *pkt,
 					      tsum);
 		}
 	} else {
-		sum = ~csum_fold(csum_add(csum_sub(csum_unfold(sum), fsum),
-					  tsum));
+		__sum16 *csump;
+
+		/* Under CHECKSUM_PARTIAL this is only reached for a network
+		 * header rewrite, i.e. a pseudo-header change.  Let the
+		 * helper tell the seed at the offload target apart from a
+		 * complete checksum (LCO, fraglist GRO).  It writes the
+		 * field in place, so make it writable first;
+		 * skb_ensure_writable() may move skb->data.
+		 */
+		if (skb_ensure_writable(skb, l4csum_offset + sizeof(sum)))
+			return -1;
+
+		csump = (__sum16 *)(skb->data + l4csum_offset);
+		inet_proto_csum_replace_by_diff(csump, skb,
+						csum_sub(tsum, fsum),
+						true,
+						pkt->state->pf == NFPROTO_IPV6);
+		/* A complete checksum that folds to zero must be stored as
+		 * CSUM_MANGLED_0: for IPv6 UDP and UDP-Lite zero is not a
+		 * valid checksum, and for IPv4 UDP it would turn a
+		 * checksummed packet into a nocheck one.  A seed may
+		 * legitimately be zero and must not be mangled.
+		 */
+		if (*csump == 0 && !skb_csum_is_seed(csump, skb))
+			*csump = CSUM_MANGLED_0;
+		return 0;
 	}
 
 	if (skb_ensure_writable(skb, l4csum_offset + sizeof(sum)) ||
