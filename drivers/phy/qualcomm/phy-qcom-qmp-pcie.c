@@ -5714,8 +5714,14 @@ static int qmp_pcie_init(struct phy *phy)
 {
 	struct qmp_pcie *qmp = phy_get_drvdata(phy);
 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+	const struct qmp_phy_cfg_tbls *mode_tbls;
 	void __iomem *pcs = qmp->pcs;
 	int ret;
+
+	if (qmp->mode == PHY_MODE_PCIE_RC)
+		mode_tbls = cfg->tbls_rc;
+	else
+		mode_tbls = cfg->tbls_ep;
 
 	/*
 	 * We can skip PHY initialization if all of the following conditions
@@ -5730,7 +5736,8 @@ static int qmp_pcie_init(struct phy *phy)
 		qphy_checkbits(pcs, cfg->regs[QPHY_START_CTRL], SERDES_START | PCS_START) &&
 		qphy_checkbits(pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL], cfg->pwrdn_ctrl);
 
-	if (!qmp->skip_init && !cfg->tbls.serdes_num) {
+	if (!qmp->skip_init && !cfg->tbls.serdes_num &&
+	    !(mode_tbls && mode_tbls->serdes_num)) {
 		dev_err(qmp->dev, "Init sequence not available\n");
 		return -ENODATA;
 	}
