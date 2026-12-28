@@ -450,6 +450,121 @@ static void gud_fb_handle_damage(struct gud_device *gdrm, struct drm_framebuffer
 	gud_flush_damage(gdrm, fb, src, !drm_gem_is_imported(fb->obj[0]), damage);
 }
 
+/*
+ * Send the display configuration to the device with GUD_REQ_SET_STATE_CHECK,
+ * optionally applying it with GUD_REQ_SET_STATE_COMMIT under gdrm->state_lock
+ * so concurrent atomic checks cannot overwrite the staged state.
+ */
+static int gud_state_set(struct gud_device *gdrm, const struct drm_display_mode *mode,
+			 const struct drm_format_info *format, unsigned int rotation,
+			 const struct drm_connector_state *connector_state,
+			 bool commit)
+{
+	struct drm_device *drm = &gdrm->drm;
+	unsigned int i, num_properties;
+	struct gud_state_req *req;
+	int idx, ret;
+	size_t len;
+
+	if (format->format == DRM_FORMAT_XRGB8888 && gdrm->xrgb8888_emulation_format)
+		format = gdrm->xrgb8888_emulation_format;
+
+	len = struct_size(req, properties,
+			  size_add(GUD_PROPERTIES_MAX_NUM, GUD_CONNECTOR_PROPERTIES_MAX_NUM));
+	req = kzalloc(len, GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	gud_from_display_mode(&req->mode, mode);
+
+	req->format = gud_from_fourcc(format->format);
+	if (drm_WARN_ON_ONCE(drm, !req->format)) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	req->connector = drm_connector_index(connector_state->connector);
+
+	ret = gud_connector_fill_properties(connector_state, req->properties);
+	if (ret < 0)
+		goto out;
+
+	num_properties = ret;
+	for (i = 0; i < gdrm->num_properties; i++) {
+		u16 prop = gdrm->properties[i];
+		u64 val;
+
+		switch (prop) {
+		case GUD_PROPERTY_ROTATION:
+			/* DRM UAPI matches the protocol so use value directly */
+			val = rotation;
+			break;
+		default:
+			drm_WARN_ON_ONCE(drm, 1);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		req->properties[num_properties].prop = cpu_to_le16(prop);
+		req->properties[num_properties].val = cpu_to_le64(val);
+		num_properties++;
+	}
+
+	if (drm_dev_enter(drm, &idx)) {
+		len = struct_size(req, properties, num_properties);
+		mutex_lock(&gdrm->state_lock);
+		ret = gud_usb_set(gdrm, GUD_REQ_SET_STATE_CHECK, 0, req, len);
+		if (!ret && commit)
+			ret = gud_usb_set(gdrm, GUD_REQ_SET_STATE_COMMIT, 0, NULL, 0);
+		mutex_unlock(&gdrm->state_lock);
+		drm_dev_exit(idx);
+	} else {
+		ret = -ENODEV;
+	}
+out:
+	kfree(req);
+
+	return ret;
+}
+
+int gud_state_commit(struct gud_device *gdrm, const struct drm_display_mode *mode,
+		     const struct drm_format_info *format, unsigned int rotation,
+		     const struct drm_connector_state *connector_state)
+{
+	return gud_state_set(gdrm, mode, format, rotation, connector_state, true);
+}
+
+static const struct drm_connector_state *
+gud_find_active_connector_state(struct drm_device *drm,
+				struct drm_atomic_commit *state)
+{
+	struct drm_connector_state *connector_state;
+	struct drm_connector *connector;
+	struct drm_connector_list_iter conn_iter;
+	unsigned int i;
+
+	for_each_new_connector_in_state(state, connector, connector_state, i) {
+		if (connector_state->crtc)
+			return connector_state;
+	}
+
+	/*
+	 * DRM_IOCTL_MODE_OBJ_SETPROPERTY on the rotation property will not have
+	 * the connector included in the state.
+	 */
+	connector_state = NULL;
+	drm_connector_list_iter_begin(drm, &conn_iter);
+	drm_for_each_connector_iter(connector, &conn_iter) {
+		if (connector->state->crtc) {
+			connector_state = connector->state;
+			break;
+		}
+	}
+	drm_connector_list_iter_end(&conn_iter);
+
+	return connector_state;
+}
+
 int gud_plane_atomic_check(struct drm_plane *plane,
 			   struct drm_atomic_commit *state)
 {
@@ -458,16 +573,11 @@ int gud_plane_atomic_check(struct drm_plane *plane,
 	struct drm_plane_state *new_plane_state = drm_atomic_get_new_plane_state(state, plane);
 	struct drm_crtc *crtc = new_plane_state->crtc;
 	struct drm_crtc_state *crtc_state = NULL;
-	const struct drm_display_mode *mode;
 	struct drm_framebuffer *old_fb = old_plane_state->fb;
-	struct drm_connector_state *connector_state = NULL;
+	const struct drm_connector_state *connector_state;
 	struct drm_framebuffer *fb = new_plane_state->fb;
 	const struct drm_format_info *format;
-	struct drm_connector *connector;
-	unsigned int i, num_properties;
-	struct gud_state_req *req;
-	int idx, ret;
-	size_t len;
+	int ret;
 
 	if (crtc)
 		crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
@@ -488,7 +598,6 @@ int gud_plane_atomic_check(struct drm_plane *plane,
 	if (old_plane_state->rotation != new_plane_state->rotation)
 		crtc_state->mode_changed = true;
 
-	mode = &crtc_state->mode;
 	format = fb->format;
 
 	if (old_fb && old_fb->format != format)
@@ -501,87 +610,12 @@ int gud_plane_atomic_check(struct drm_plane *plane,
 	if (hweight32(crtc_state->connector_mask) != 1)
 		return -EINVAL;
 
-	if (format->format == DRM_FORMAT_XRGB8888 && gdrm->xrgb8888_emulation_format)
-		format = gdrm->xrgb8888_emulation_format;
-
-	for_each_new_connector_in_state(state, connector, connector_state, i) {
-		if (connector_state->crtc)
-			break;
-		connector_state = NULL;
-	}
-
-	/*
-	 * DRM_IOCTL_MODE_OBJ_SETPROPERTY on the rotation property will not have
-	 * the connector included in the state.
-	 */
-	if (!connector_state) {
-		struct drm_connector_list_iter conn_iter;
-
-		drm_connector_list_iter_begin(plane->dev, &conn_iter);
-		drm_for_each_connector_iter(connector, &conn_iter) {
-			if (connector->state->crtc) {
-				connector_state = connector->state;
-				break;
-			}
-		}
-		drm_connector_list_iter_end(&conn_iter);
-	}
-
+	connector_state = gud_find_active_connector_state(plane->dev, state);
 	if (drm_WARN_ON_ONCE(plane->dev, !connector_state))
 		return -ENOENT;
 
-	len = struct_size(req, properties,
-			  size_add(GUD_PROPERTIES_MAX_NUM, GUD_CONNECTOR_PROPERTIES_MAX_NUM));
-	req = kzalloc(len, GFP_KERNEL);
-	if (!req)
-		return -ENOMEM;
-
-	gud_from_display_mode(&req->mode, mode);
-
-	req->format = gud_from_fourcc(format->format);
-	if (drm_WARN_ON_ONCE(plane->dev, !req->format)) {
-		ret = -EINVAL;
-		goto out;
-	}
-
-	req->connector = drm_connector_index(connector_state->connector);
-
-	ret = gud_connector_fill_properties(connector_state, req->properties);
-	if (ret < 0)
-		goto out;
-
-	num_properties = ret;
-	for (i = 0; i < gdrm->num_properties; i++) {
-		u16 prop = gdrm->properties[i];
-		u64 val;
-
-		switch (prop) {
-		case GUD_PROPERTY_ROTATION:
-			/* DRM UAPI matches the protocol so use value directly */
-			val = new_plane_state->rotation;
-			break;
-		default:
-			drm_WARN_ON_ONCE(plane->dev, 1);
-			ret = -EINVAL;
-			goto out;
-		}
-
-		req->properties[num_properties].prop = cpu_to_le16(prop);
-		req->properties[num_properties].val = cpu_to_le64(val);
-		num_properties++;
-	}
-
-	if (drm_dev_enter(fb->dev, &idx)) {
-		len = struct_size(req, properties, num_properties);
-		ret = gud_usb_set(gdrm, GUD_REQ_SET_STATE_CHECK, 0, req, len);
-		drm_dev_exit(idx);
-	}  else {
-		ret = -ENODEV;
-	}
-out:
-	kfree(req);
-
-	return ret;
+	return gud_state_set(gdrm, &crtc_state->mode, format, new_plane_state->rotation,
+			     connector_state, false);
 }
 
 void gud_crtc_atomic_enable(struct drm_crtc *crtc,
@@ -589,13 +623,26 @@ void gud_crtc_atomic_enable(struct drm_crtc *crtc,
 {
 	struct drm_device *drm = crtc->dev;
 	struct gud_device *gdrm = to_gud_device(drm);
+	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+	struct drm_plane_state *plane_state = gdrm->plane.state;
+	const struct drm_connector_state *connector_state;
 	int idx;
 
 	if (!drm_dev_enter(drm, &idx))
 		return;
 
+	connector_state = gud_find_active_connector_state(drm, state);
+
 	gud_usb_set_u8(gdrm, GUD_REQ_SET_CONTROLLER_ENABLE, 1);
-	gud_usb_set(gdrm, GUD_REQ_SET_STATE_COMMIT, 0, NULL, 0);
+	if (plane_state->fb && connector_state) {
+		gud_state_commit(gdrm, &crtc_state->mode,
+				 plane_state->fb->format, plane_state->rotation,
+				 connector_state);
+	} else {
+		mutex_lock(&gdrm->state_lock);
+		gud_usb_set(gdrm, GUD_REQ_SET_STATE_COMMIT, 0, NULL, 0);
+		mutex_unlock(&gdrm->state_lock);
+	}
 	gud_usb_set_u8(gdrm, GUD_REQ_SET_DISPLAY_ENABLE, 1);
 
 	drm_dev_exit(idx);

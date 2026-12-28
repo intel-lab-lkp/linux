@@ -37,6 +37,7 @@ struct gud_device {
 	unsigned int stats_num_errors;
 
 	struct mutex ctrl_lock; /* Serialize get/set and status transfers */
+	struct mutex state_lock; /* Serialize state check and commit transfers */
 
 	struct mutex damage_lock; /* Protects the following members: */
 	struct drm_framebuffer *fb;
@@ -70,7 +71,10 @@ int gud_plane_atomic_check(struct drm_plane *plane,
 			   struct drm_atomic_commit *state);
 void gud_plane_atomic_update(struct drm_plane *plane,
 			     struct drm_atomic_commit *atomic_state);
-int gud_connector_fill_properties(struct drm_connector_state *connector_state,
+int gud_state_commit(struct gud_device *gdrm, const struct drm_display_mode *mode,
+		     const struct drm_format_info *format, unsigned int rotation,
+		     const struct drm_connector_state *connector_state);
+int gud_connector_fill_properties(const struct drm_connector_state *connector_state,
 				  struct gud_property_req *properties);
 int gud_get_connectors(struct gud_device *gdrm);
 

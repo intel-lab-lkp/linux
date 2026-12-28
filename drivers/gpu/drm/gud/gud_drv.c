@@ -432,6 +432,7 @@ static void gud_free_buffers_and_mutex(void *data)
 	sg_free_table(&gdrm->bulk_sgt);
 	vfree(gdrm->bulk_buf);
 	gdrm->bulk_buf = NULL;
+	mutex_destroy(&gdrm->state_lock);
 	mutex_destroy(&gdrm->ctrl_lock);
 }
 
@@ -583,6 +584,7 @@ static int gud_probe(struct usb_interface *intf, const struct usb_device_id *id)
 		return -EINVAL;
 
 	mutex_init(&gdrm->ctrl_lock);
+	mutex_init(&gdrm->state_lock);
 	mutex_init(&gdrm->damage_lock);
 	INIT_WORK(&gdrm->work, gud_flush_work);
 	gud_clear_damage(gdrm);
