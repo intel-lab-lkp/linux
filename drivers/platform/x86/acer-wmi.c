@@ -36,6 +36,7 @@
 #include <linux/unaligned.h>
 #include <linux/bitfield.h>
 #include <linux/bitmap.h>
+#include <linux/mutex.h>
 
 MODULE_AUTHOR("Carlos Corbacho");
 MODULE_DESCRIPTION("Acer Laptop WMI Extras Driver");
@@ -370,6 +371,7 @@ static struct rfkill *wireless_rfkill;
 static struct rfkill *bluetooth_rfkill;
 static struct rfkill *threeg_rfkill;
 static bool rfkill_inited;
+static DEFINE_MUTEX(acer_rfkill_lock);
 
 /* Each low-level interface must define at least some of the following */
 struct wmi_interface {
@@ -2503,11 +2505,13 @@ static int acer_rfkill_init(struct device *dev)
 {
 	int err;
 
+	mutex_lock(&acer_rfkill_lock);
 	if (has_cap(ACER_CAP_WIRELESS)) {
 		wireless_rfkill = acer_rfkill_register(dev, RFKILL_TYPE_WLAN,
 			"acer-wireless", ACER_CAP_WIRELESS);
 		if (IS_ERR(wireless_rfkill)) {
 			err = PTR_ERR(wireless_rfkill);
+			wireless_rfkill = NULL;
 			goto error_wireless;
 		}
 	}
@@ -2518,6 +2522,7 @@ static int acer_rfkill_init(struct device *dev)
 			ACER_CAP_BLUETOOTH);
 		if (IS_ERR(bluetooth_rfkill)) {
 			err = PTR_ERR(bluetooth_rfkill);
+			bluetooth_rfkill = NULL;
 			goto error_bluetooth;
 		}
 	}
@@ -2528,6 +2533,7 @@ static int acer_rfkill_init(struct device *dev)
 			ACER_CAP_THREEG);
 		if (IS_ERR(threeg_rfkill)) {
 			err = PTR_ERR(threeg_rfkill);
+			threeg_rfkill = NULL;
 			goto error_threeg;
 		}
 	}
@@ -2539,19 +2545,23 @@ static int acer_rfkill_init(struct device *dev)
 		schedule_delayed_work(&acer_rfkill_work,
 			round_jiffies_relative(HZ));
 
+	mutex_unlock(&acer_rfkill_lock);
 	return 0;
 
 error_threeg:
 	if (has_cap(ACER_CAP_BLUETOOTH)) {
 		rfkill_unregister(bluetooth_rfkill);
 		rfkill_destroy(bluetooth_rfkill);
+		bluetooth_rfkill = NULL;
 	}
 error_bluetooth:
 	if (has_cap(ACER_CAP_WIRELESS)) {
 		rfkill_unregister(wireless_rfkill);
 		rfkill_destroy(wireless_rfkill);
+		wireless_rfkill = NULL;
 	}
 error_wireless:
+	mutex_unlock(&acer_rfkill_lock);
 	return err;
 }
 
@@ -2561,20 +2571,25 @@ static void acer_rfkill_exit(void)
 	    has_cap(ACER_CAP_WIRELESS | ACER_CAP_BLUETOOTH | ACER_CAP_THREEG))
 		cancel_delayed_work_sync(&acer_rfkill_work);
 
-	if (has_cap(ACER_CAP_WIRELESS)) {
+	mutex_lock(&acer_rfkill_lock);
+	if (has_cap(ACER_CAP_WIRELESS) && wireless_rfkill) {
 		rfkill_unregister(wireless_rfkill);
 		rfkill_destroy(wireless_rfkill);
+		wireless_rfkill = NULL;
 	}
 
-	if (has_cap(ACER_CAP_BLUETOOTH)) {
+	if (has_cap(ACER_CAP_BLUETOOTH) && bluetooth_rfkill) {
 		rfkill_unregister(bluetooth_rfkill);
 		rfkill_destroy(bluetooth_rfkill);
+		bluetooth_rfkill = NULL;
 	}
 
-	if (has_cap(ACER_CAP_THREEG)) {
+	if (has_cap(ACER_CAP_THREEG) && threeg_rfkill) {
 		rfkill_unregister(threeg_rfkill);
 		rfkill_destroy(threeg_rfkill);
+		threeg_rfkill = NULL;
 	}
+	mutex_unlock(&acer_rfkill_lock);
 }
 
 static void acer_wmi_notify(union acpi_object *obj, void *context)
@@ -2612,15 +2627,17 @@ static void acer_wmi_notify(union acpi_object *obj, void *context)
 			switch (key->keycode) {
 			case KEY_WLAN:
 			case KEY_BLUETOOTH:
-				if (has_cap(ACER_CAP_WIRELESS))
+				mutex_lock(&acer_rfkill_lock);
+				if (has_cap(ACER_CAP_WIRELESS) && wireless_rfkill)
 					rfkill_set_sw_state(wireless_rfkill,
 						!(device_state & ACER_WMID3_GDS_WIRELESS));
-				if (has_cap(ACER_CAP_THREEG))
+				if (has_cap(ACER_CAP_THREEG) && threeg_rfkill)
 					rfkill_set_sw_state(threeg_rfkill,
 						!(device_state & ACER_WMID3_GDS_THREEG));
-				if (has_cap(ACER_CAP_BLUETOOTH))
+				if (has_cap(ACER_CAP_BLUETOOTH) && bluetooth_rfkill)
 					rfkill_set_sw_state(bluetooth_rfkill,
 						!(device_state & ACER_WMID3_GDS_BLUETOOTH));
+				mutex_unlock(&acer_rfkill_lock);
 				break;
 			case KEY_TOUCHPAD_TOGGLE:
 				scancode = (device_state & ACER_WMID3_GDS_TOUCHPAD) ?
