@@ -73,6 +73,12 @@ static void nft_flow_offload_eval(const struct nft_expr *expr,
 	if (!ct)
 		goto out;
 
+	/* An ICMP error shares the conntrack entry of the flow it is about, but
+	 * does not have that flow's transport header at nft_thoff().
+	 */
+	if (pkt->tprot != nf_ct_protonum(ct))
+		goto out;
+
 	switch (ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.dst.protonum) {
 	case IPPROTO_TCP:
 		tcph = skb_header_pointer(pkt->skb, nft_thoff(pkt),
