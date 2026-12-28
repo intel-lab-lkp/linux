@@ -7316,7 +7316,7 @@ static int brcmf_enable_bw40_2g(struct brcmf_cfg80211_info *cfg)
 	struct brcmf_chanspec_list *list;
 	u8 *pbuf;
 	u32 val;
-	int err;
+	int err, ret;
 	struct brcmu_chan ch;
 	u32 num_chan;
 	int i, j;
@@ -7331,6 +7331,27 @@ static int brcmf_enable_bw40_2g(struct brcmf_cfg80211_info *cfg)
 		band_bwcap.bw_cap = cpu_to_le32(WLC_BW_CAP_40MHZ);
 		err = brcmf_fil_iovar_data_set(ifp, "bw_cap", &band_bwcap,
 					       sizeof(band_bwcap));
+
+		if (err == -EBADE) {
+			/* The firmware rejected the set while the interface
+			 * is up (e.g. BCME_NOTDOWN): bw_cap changes are only
+			 * accepted while down. Cycle the interface around a
+			 * retry, like brcmf_p2p_set_firmware() does for the
+			 * apsta iovar. Devices where the direct set succeeds
+			 * are unaffected. Called only from attach, where the
+			 * firmware interface is up.
+			 */
+			ret = brcmf_fil_cmd_int_set(ifp, BRCMF_C_DOWN, 1);
+			if (ret)
+				return ret;
+
+			err = brcmf_fil_iovar_data_set(ifp, "bw_cap",
+						       &band_bwcap,
+						       sizeof(band_bwcap));
+			ret = brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
+			if (!err)
+				err = ret;
+		}
 	} else {
 		brcmf_dbg(INFO, "fallback to mimo_bw_cap\n");
 		val = WLC_N_BW_40ALL;
