@@ -31,6 +31,7 @@ properties:
           - const: syscon
       - items:
           - enum:
+              - axis,artpec8-pmu
               - axis,artpec9-pmu
               - samsung,exynos2200-pmu
               - samsung,exynos7870-pmu
