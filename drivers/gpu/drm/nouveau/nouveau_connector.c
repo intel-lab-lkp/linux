@@ -418,6 +418,19 @@ nouveau_connector_ddc_detect(struct drm_connector *connector)
 	int ret;
 	bool switcheroo_ddc = false;
 
+	/* Dual-mode DP connectors share HPD between their TMDS and DP outputs,
+	 * so HPD alone can't tell them apart.  Try DP first, and fall back to
+	 * the others if there's no response over AUX.
+	 */
+	nv_encoder = find_encoder(connector, DCB_OUTPUT_DP);
+	if (nv_encoder && nvif_object_constructed(&nv_encoder->outp.object)) {
+		ret = nouveau_dp_detect(conn, nv_encoder);
+		if (ret == NOUVEAU_DP_MST)
+			return NULL;
+		if (ret == NOUVEAU_DP_SST)
+			return nv_encoder;
+	}
+
 	drm_connector_for_each_possible_encoder(connector, encoder) {
 		nv_encoder = nouveau_encoder(encoder);
 
@@ -425,13 +438,8 @@ nouveau_connector_ddc_detect(struct drm_connector *connector)
 			enum nvif_outp_detect_status status;
 
 			if (nv_encoder->dcb->type == DCB_OUTPUT_DP) {
-				ret = nouveau_dp_detect(conn, nv_encoder);
-				if (ret == NOUVEAU_DP_MST)
-					return NULL;
-				if (ret != NOUVEAU_DP_SST)
-					continue;
-
-				return nv_encoder;
+				/* Already handled above. */
+				continue;
 			} else {
 				status = nvif_outp_detect(&nv_encoder->outp);
 				switch (status) {
