@@ -134,6 +134,7 @@ enum imx_pcie_variants {
 /* Preserve MSI capability for platforms that require it */
 #define IMX_PCIE_FLAG_KEEP_MSI_CAP		BIT(13)
 #define IMX_PCIE_FLAG_PM_RUNTIME		BIT(14)
+#define IMX_PCIE_FLAG_EN_CLK_EARLY		BIT(15)
 
 #define imx_check_flag(pci, val)	(pci->drvdata->flags & val)
 
@@ -837,21 +838,37 @@ static void imx95_pcie_clr_clkreq_override(struct imx_pcie *imx_pcie)
 	imx95_pcie_clkreq_override(imx_pcie, false);
 }
 
-static int imx_pcie_clk_enable(struct imx_pcie *imx_pcie)
+static int imx_pcie_clk_enable(struct imx_pcie *imx_pcie, bool pre_en_clk)
 {
-	struct dw_pcie *pci = imx_pcie->pci;
-	struct device *dev = pci->dev;
-	int ret;
+	bool flag_en_clk_early = false;
+	int r;
 
-	ret = clk_bulk_prepare_enable(imx_pcie->num_clks, imx_pcie->clks);
-	if (ret)
-		return ret;
+	/*
+	 * +-------------------+------------+-----------------+----------------+
+	 * | FLAG_EN_CLK_EARLY | pre_en_clk | clk_bulk_enable | enable_ref_clk |
+	 * +-------------------+------------+-----------------+----------------+
+	 * | TRUE              | TRUE       | Enabled         | Not invoked    |
+	 * +-------------------+------------+-----------------+----------------+
+	 * | TRUE              | FALSE      | Not invoked     | Enabled        |
+	 * +-------------------+------------+-----------------+----------------+
+	 * | FALSE             | FALSE      | Enabled         | Enabled        |
+	 * +-------------------+------------+-----------------+----------------+
+	 */
+	if (imx_check_flag(imx_pcie, IMX_PCIE_FLAG_EN_CLK_EARLY))
+		flag_en_clk_early = true;
+	if (pre_en_clk || !flag_en_clk_early) {
+		r = clk_bulk_prepare_enable(imx_pcie->num_clks, imx_pcie->clks);
+		if (r)
+			return r;
+	}
 
-	if (imx_pcie->drvdata->enable_ref_clk)
-		imx_pcie->drvdata->enable_ref_clk(imx_pcie, true);
+	if (!pre_en_clk) {
+		if (imx_pcie->drvdata->enable_ref_clk)
+			imx_pcie->drvdata->enable_ref_clk(imx_pcie, true);
 
-	/* allow the clocks to stabilize */
-	usleep_range(200, 500);
+		/* allow the clocks to stabilize */
+		usleep_range(200, 500);
+	}
 	return 0;
 }
 
@@ -1448,6 +1465,14 @@ static int imx_pcie_host_init(struct dw_pcie_rp *pp)
 		pp->bridge->disable_device = imx_pcie_disable_device;
 	}
 
+	if (imx_check_flag(imx_pcie, IMX_PCIE_FLAG_EN_CLK_EARLY)) {
+		ret = imx_pcie_clk_enable(imx_pcie, true);
+		if (ret) {
+			dev_err(dev, "unable to enable pcie clocks: %d\n", ret);
+			goto err_pwrctrl_power_off;
+		}
+	}
+
 	if (imx_pcie->drvdata->select_ref_clk_src)
 		imx_pcie->drvdata->select_ref_clk_src(imx_pcie);
 
@@ -1458,7 +1483,7 @@ static int imx_pcie_host_init(struct dw_pcie_rp *pp)
 
 	imx_pcie_configure_type(imx_pcie);
 
-	ret = imx_pcie_clk_enable(imx_pcie);
+	ret = imx_pcie_clk_enable(imx_pcie, false);
 	if (ret) {
 		dev_err(dev, "unable to enable pcie clocks: %d\n", ret);
 		goto err_pwrctrl_power_off;
@@ -2188,6 +2213,7 @@ static const struct imx_pcie_drvdata drvdata[] = {
 		.flags = IMX_PCIE_FLAG_HAS_SERDES |
 			 IMX_PCIE_FLAG_HAS_LUT |
 			 IMX_PCIE_FLAG_8GT_ECN_ERR051586 |
+			 IMX_PCIE_FLAG_EN_CLK_EARLY |
 			 IMX_PCIE_FLAG_PM_RUNTIME |
 			 IMX_PCIE_FLAG_SUPPORTS_SUSPEND,
 		.ltssm_off = IMX95_PE0_GEN_CTRL_3,
@@ -2247,6 +2273,7 @@ static const struct imx_pcie_drvdata drvdata[] = {
 		.variant = IMX95_EP,
 		.flags = IMX_PCIE_FLAG_HAS_SERDES |
 			 IMX_PCIE_FLAG_8GT_ECN_ERR051586 |
+			 IMX_PCIE_FLAG_EN_CLK_EARLY |
 			 IMX_PCIE_FLAG_SUPPORT_64BIT,
 		.ltssm_off = IMX95_PE0_GEN_CTRL_3,
 		.ltssm_mask = IMX95_PCIE_LTSSM_EN,
