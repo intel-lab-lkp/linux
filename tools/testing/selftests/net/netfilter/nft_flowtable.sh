@@ -239,6 +239,7 @@ make_file()
 check_counters()
 {
 	local what=$1
+	local slow=$2
 	local ok=1
 
 	local orig repl
@@ -252,6 +253,19 @@ check_counters()
 	fs=$(du -sb "$nsin")
 	local max_orig=${fs%%/*}
 	local max_repl=$((max_orig))
+
+	# no flow: the forward hook sees the whole file in both directions.
+	if [ "$slow" = slow ]; then
+		if [ "$orig_cnt" -le "$max_orig" ] ||
+		   [ "$repl_cnt" -le "$max_repl" ]; then
+			echo "FAIL: $what: counters $orig_cnt/$repl_cnt," \
+			     "expected both above $max_orig" 1>&2
+			ret=1
+		else
+			echo "PASS: $what"
+		fi
+		return
+	fi
 
 	# flowtable fastpath should bypass normal routing one, i.e. the counters in forward hook
 	# should always be lower than the size of the transmitted file (max_orig).
@@ -847,9 +861,131 @@ ip -net "$nsr1" addr add dead:1::1/64 dev veth0 nodad
 ip -net "$nsr1" link set up dev veth0
 }
 
+# Move the ns1 side to $1 and its gateway on nsr1 to $2, transfer a file over
+# IPv4 and IPv6 and check the counters, see check_counters() for $4.
+test_bridge_vlan_dev()
+{
+	local dev1=$1
+	local devr=$2
+	local what=$3
+	local slow=$4
+	local mac1 macr
+
+	mac1=$(ip netns exec "$ns1" cat /sys/class/net/eth0/address)
+	macr=$(ip netns exec "$nsr1" cat /sys/class/net/veth0/address)
+
+	ip -net "$nsr1" addr add 10.0.1.1/24 dev "$devr"
+	ip -net "$nsr1" addr add dead:1::1/64 dev "$devr" nodad
+	ip -net "$ns1" addr add 10.0.1.99/24 dev "$dev1"
+	ip -net "$ns1" addr add dead:1::99/64 dev "$dev1" nodad
+	ip -net "$ns1" route replace default via 10.0.1.1
+	ip -net "$ns1" route replace default via dead:1::1
+
+	# ns1 gets the untagged frames on eth0, not on $dev1: no ARP or ND.
+	ip -net "$nsr1" neigh replace 10.0.1.99 lladdr "$mac1" dev "$devr"
+	ip -net "$nsr1" neigh replace dead:1::99 lladdr "$mac1" dev "$devr"
+	ip -net "$ns1" neigh replace 10.0.1.1 lladdr "$macr" dev "$dev1"
+	ip -net "$ns1" neigh replace dead:1::1 lladdr "$macr" dev "$dev1"
+
+	ip netns exec "$nsr1" nft reset counters table inet filter > /dev/null
+	if test_tcp_forwarding "$ns1" "$ns2" 1 4 10.0.2.99 12345; then
+		check_counters "$what" "$slow"
+	else
+		echo "FAIL: $what" 1>&2
+		ret=1
+	fi
+
+	ip netns exec "$nsr1" nft reset counters table inet filter > /dev/null
+	if test_tcp_forwarding "$ns1" "$ns2" 1 6 "[dead:2::99]" 12345; then
+		check_counters "IPv6 $what" "$slow"
+	else
+		echo "FAIL: IPv6 $what" 1>&2
+		ret=1
+	fi
+
+	ip -net "$nsr1" addr flush dev "$devr" scope global
+	ip -net "$ns1" addr flush dev "$dev1" scope global
+}
+
+# veth0 is a port of a vlan filtering bridge that sends VLAN 10 untagged and has
+# it as pvid. ns1 tags its frames, like a switch that tags what it hands to the
+# cpu.
+test_bridge_vlan_pvid()
+{
+if ! bridge -V > /dev/null 2>&1 ||
+   ! ip -net "$nsr1" link add name br0 type bridge vlan_filtering 1 \
+     vlan_default_pvid 0 2> /dev/null; then
+	echo "SKIP: could not add vlan filtering bridge"
+	return
+fi
+
+ip netns exec "$nsr1" sysctl net.ipv4.conf.default.forwarding=1 > /dev/null
+ip netns exec "$nsr1" sysctl net.ipv4.conf.br0.forwarding=1 > /dev/null
+ip -net "$nsr1" addr flush dev veth0 scope global
+ip -net "$nsr1" link set veth0 master br0
+ip -net "$nsr1" link set up dev br0
+ip -net "$nsr1" link add link br0 name br0.10 type vlan id 10
+ip -net "$nsr1" link add link br0.10 name br0.10.20 type vlan id 20
+ip -net "$nsr1" link add link br0 name br0.20 type vlan id 20
+bridge -n "$nsr1" vlan add vid 10 dev veth0 pvid untagged
+bridge -n "$nsr1" vlan add vid 10 dev br0 self
+bridge -n "$nsr1" vlan add vid 20 dev br0 self
+
+ip -net "$ns1" addr flush dev eth0 scope global
+ip -net "$ns1" link add link eth0 name eth0.10 type vlan id 10
+ip -net "$ns1" link add link eth0.10 name eth0.10.20 type vlan id 20
+ip -net "$ns1" link add link eth0 name eth0.20 type vlan id 20
+ip -net "$ns2" route add default via dead:2::1
+
+for dev in br0.10 br0.10.20 br0.20; do
+	ip -net "$nsr1" link set up dev "$dev"
+	ip -net "$ns1" link set up dev "eth0${dev#br0}"
+done
+
+test_bridge_vlan_dev eth0.10 br0.10 "untagged bridge pvid"
+
+# ns1 gets the replies with VLAN 20 only. A frame like that from ns1 is not in
+# VLAN 10: no flow.
+test_bridge_vlan_dev eth0.10.20 br0.10.20 "vlan in untagged bridge pvid" slow
+
+# An untagged frame from veth0 is not in VLAN 20: no flow.
+bridge -n "$nsr1" vlan add vid 20 dev veth0 untagged
+test_bridge_vlan_dev eth0.20 br0.20 "untagged bridge vlan, other pvid" slow
+
+# The address on the bridge, which has the pvid of veth0.
+bridge -n "$nsr1" vlan add vid 10 dev br0 self pvid untagged
+test_bridge_vlan_dev eth0.10 br0 "bridge with the pvid of the port"
+
+# The bridge is in VLAN 20, an untagged frame from veth0 is not: no flow.
+bridge -n "$nsr1" vlan add vid 10 dev br0 self
+bridge -n "$nsr1" vlan add vid 20 dev br0 self pvid untagged
+test_bridge_vlan_dev eth0.20 br0 "bridge with another pvid than the port" slow
+
+# veth0.10 gets the frames of ns1 before the bridge does.
+ip -net "$nsr1" link add link veth0 name veth0.10 type vlan id 10
+ip -net "$nsr1" link set up dev veth0.10
+test_bridge_vlan_dev eth0.10 veth0.10 "vlan device on a bridge port"
+
+# restore test topology
+ip -net "$nsr1" link delete veth0.10
+ip -net "$nsr1" link delete br0
+ip -net "$ns1" link delete eth0.10
+ip -net "$ns1" link delete eth0.20
+ip -net "$ns2" route del default via dead:2::1
+
+ip -net "$ns1" addr add 10.0.1.99/24 dev eth0
+ip -net "$ns1" route add default via 10.0.1.1
+ip -net "$ns1" addr add dead:1::99/64 dev eth0 nodad
+ip -net "$ns1" route replace default via dead:1::1
+ip -net "$nsr1" addr add 10.0.1.1/24 dev veth0
+ip -net "$nsr1" addr add dead:1::1/64 dev veth0 nodad
+}
+
 test_ipip
 
 test_bridge
+
+test_bridge_vlan_pvid
 
 KEY_SHA="0x"$(ps -af | sha1sum | cut -d " " -f 1)
 KEY_AES="0x"$(ps -af | md5sum | cut -d " " -f 1)
