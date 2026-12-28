@@ -100,6 +100,7 @@ struct tc358762 {
 	struct gpio_desc *reset_gpio;
 	bool pre_enabled;
 	int error;
+	u32 lcdctrl;
 	bool use_vtg;
 };
 
@@ -171,6 +172,11 @@ static void tc358762_pre_enable(struct drm_bridge *bridge,
 				struct drm_atomic_commit *state)
 {
 	struct tc358762 *ctx = bridge_to_tc358762(bridge);
+	struct drm_connector_state *conn_state;
+	struct drm_bridge_state *bridge_state;
+	struct drm_crtc_state *crtc_state;
+	struct drm_connector *connector;
+	struct drm_display_mode *mode;
 	int ret;
 
 	ret = regulator_enable(ctx->regulator);
@@ -181,21 +187,6 @@ static void tc358762_pre_enable(struct drm_bridge *bridge,
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 		usleep_range(5000, 10000);
 	}
-
-	ctx->pre_enabled = true;
-}
-
-static void tc358762_enable(struct drm_bridge *bridge,
-			    struct drm_atomic_commit *state)
-{
-	struct tc358762 *ctx = bridge_to_tc358762(bridge);
-	struct drm_connector_state *conn_state;
-	struct drm_bridge_state *bridge_state;
-	struct drm_crtc_state *crtc_state;
-	struct drm_connector *connector;
-	struct drm_display_mode *mode;
-	u32 lcdctrl;
-	int ret;
 
 	bridge_state = drm_atomic_get_new_bridge_state(state, bridge);
 
@@ -244,26 +235,23 @@ static void tc358762_enable(struct drm_bridge *bridge,
 		tc358762_write(ctx, LCDC_VFUEN, BIT(0));
 	}
 
-	lcdctrl = FIELD_PREP(LCDCTRL_PXLFORM, LCDCTRL_PXLFORM_RGB888) |
-		  LCDCTRL_DPI_EN;
+	ctx->lcdctrl = FIELD_PREP(LCDCTRL_PXLFORM, LCDCTRL_PXLFORM_RGB888) | LCDCTRL_DPI_EN;
 
 	if (ctx->use_vtg)
-		lcdctrl |= LCDCTRL_VTGEN;
+		ctx->lcdctrl |= LCDCTRL_VTGEN;
 
 	/* Note: DCLK_POL affects pixdata, de and syncs */
 	if (bridge_state->output_bus_cfg.flags & DRM_BUS_FLAG_PIXDATA_DRIVE_POSEDGE)
-		lcdctrl |= LCDCTRL_DCLK_POL;
+		ctx->lcdctrl |= LCDCTRL_DCLK_POL;
 
 	if (mode->flags & DRM_MODE_FLAG_PHSYNC)
-		lcdctrl |= LCDCTRL_HSYNC_POL;
+		ctx->lcdctrl |= LCDCTRL_HSYNC_POL;
 
 	if (mode->flags & DRM_MODE_FLAG_PVSYNC)
-		lcdctrl |= LCDCTRL_VSYNC_POL;
+		ctx->lcdctrl |= LCDCTRL_VSYNC_POL;
 
 	if (bridge_state->output_bus_cfg.flags & DRM_BUS_FLAG_DE_LOW)
-		lcdctrl |= LCDCTRL_DE_POL;
-
-	tc358762_write(ctx, LCDCTRL, lcdctrl);
+		ctx->lcdctrl |= LCDCTRL_DE_POL;
 
 	tc358762_write(ctx, PPI_STARTPPI, PPI_STARTPPI_STARTPPI);
 	tc358762_write(ctx, DSI_STARTDSI, DSI_STARTDSI_STARTDSI);
@@ -273,6 +261,21 @@ static void tc358762_enable(struct drm_bridge *bridge,
 	ret = tc358762_clear_error(ctx);
 	if (ret < 0)
 		dev_err(ctx->dev, "error initializing bridge (%d)\n", ret);
+
+	ctx->pre_enabled = true;
+}
+
+static void tc358762_enable(struct drm_bridge *bridge,
+			    struct drm_atomic_commit *state)
+{
+	struct tc358762 *ctx = bridge_to_tc358762(bridge);
+	int ret;
+
+	tc358762_write(ctx, LCDCTRL, ctx->lcdctrl);
+
+	ret = tc358762_clear_error(ctx);
+	if (ret < 0)
+		dev_err(ctx->dev, "error enabling bridge (%d)\n", ret);
 }
 
 static int tc358762_attach(struct drm_bridge *bridge,
