@@ -640,7 +640,13 @@ dbUpdatePMap(struct inode *ipbmap,
 		lastlblkno = lblkno;
 
 		LOGSYNC_LOCK(log, flags);
-		if (mp->lsn != 0) {
+		/*
+		 * mp->lsn is zero for a metapage that was linked by a
+		 * transaction which logged no page of its own, so it
+		 * cannot tell whether the metapage is on the list.
+		 * The list itself can.
+		 */
+		if (!list_empty(&mp->synclist)) {
 			/* inherit older/smaller lsn */
 			logdiff(diffp, mp->lsn, log);
 			if (difft < diffp) {
