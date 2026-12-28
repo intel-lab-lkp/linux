@@ -1127,6 +1127,110 @@ EXPORT_SYMBOL_NS_GPL(ipu_bridge_get_ipu6, "INTEL_IPU_BRIDGE");
 
 static DEFINE_MUTEX(ipu_bridge_mutex);
 
+/* Bridges set up by ipu_bridge_init(), protected by ipu_bridge_mutex */
+static LIST_HEAD(ipu_bridges);
+
+static struct ipu_bridge *ipu_bridge_find(struct device *dev)
+{
+	struct fwnode_handle *fwnode = dev_fwnode(dev);
+	struct fwnode_handle *ipu_fwnode;
+	struct ipu_bridge *bridge;
+
+	list_for_each_entry(bridge, &ipu_bridges, list) {
+		ipu_fwnode = software_node_fwnode(&bridge->ipu_hid_node);
+		if (fwnode == ipu_fwnode ||
+		    (!IS_ERR_OR_NULL(fwnode) && fwnode->secondary == ipu_fwnode))
+			return bridge;
+	}
+
+	return NULL;
+}
+
+static void ipu_bridge_reattach_sensor(struct device *dev,
+				       struct ipu_sensor *sensor)
+{
+	struct fwnode_handle *primary = acpi_fwnode_handle(sensor->adev);
+	struct fwnode_handle *fwnode;
+
+	if (primary->secondary)
+		return;
+
+	fwnode = software_node_fwnode(&sensor->swnodes[SWNODE_SENSOR_HID]);
+	if (!fwnode)
+		return;
+
+	/*
+	 * As in ipu_bridge_connect_sensor(), only set the secondary pointer of
+	 * the ACPI node, not the one of the software node. That way
+	 * device_remove_software_node() leaves the software node alone when
+	 * the sensor device is removed: it was not added to the device with
+	 * device_add_software_node().
+	 */
+	primary->secondary = fwnode;
+	dev_info(dev, "reattached fwnode to %s\n", acpi_dev_name(sensor->adev));
+}
+
+static void ipu_bridge_reattach_ivsc(struct device *dev,
+				     struct ipu_sensor *sensor)
+{
+	struct device *csi_dev;
+
+	if (!sensor->csi_dev)
+		return;
+
+	/*
+	 * Look the device up on its bus by name: when it is being probed, it
+	 * is not yet on the list of children of its parent.
+	 */
+	csi_dev = bus_find_device_by_name(sensor->csi_dev->bus, NULL,
+					  dev_name(sensor->csi_dev));
+	if (!csi_dev)
+		return;
+
+	if (csi_dev == sensor->csi_dev || dev_fwnode(csi_dev) ||
+	    ACPI_COMPANION(csi_dev->parent) != sensor->ivsc_adev) {
+		put_device(csi_dev);
+		return;
+	}
+
+	put_device(sensor->csi_dev);
+	sensor->csi_dev = csi_dev;
+
+	if (ipu_bridge_instantiate_ivsc(sensor))
+		dev_warn(dev, "failed to reattach fwnode to %s\n",
+			 dev_name(csi_dev));
+	else
+		dev_info(dev, "reattached fwnode to %s\n", dev_name(csi_dev));
+}
+
+/*
+ * On some platforms the sensor and the IVSC sit behind the LJCA USB adapter.
+ * When that adapter is unbound and bound again (e.g. because it was reset
+ * while resuming from hibernation), all of its children are removed and
+ * created again:
+ *
+ * - Removing the sensor's I2C device unbinds its ACPI companion, which clears
+ *   the secondary fwnode (our software node) of the ACPI node.
+ * - The IVSC CSI device is a MEI client device. The new one lacks the software
+ *   node that was assigned to the original one.
+ *
+ * Either way the camera is gone until reboot. mei-csi calls ipu_bridge_init()
+ * from its probe, so attach the software nodes again here.
+ */
+static void ipu_bridge_reattach(struct device *dev)
+{
+	struct ipu_bridge *bridge = ipu_bridge_find(dev);
+	unsigned int i;
+
+	if (!bridge)
+		return;
+
+	for (i = 0; i < bridge->n_sensors; i++) {
+		ipu_bridge_reattach_sensor(dev, &bridge->sensors[i]);
+		ipu_bridge_reattach_ivsc(dev, &bridge->sensors[i]);
+	}
+}
+
 int ipu_bridge_init(struct device *dev,
 		    ipu_parse_sensor_fwnode_t parse_sensor_fwnode)
 {
@@ -1137,8 +1241,10 @@ int ipu_bridge_init(struct device *dev,
 
 	guard(mutex)(&ipu_bridge_mutex);
 
-	if (!ipu_bridge_check_fwnode_graph(dev_fwnode(dev)))
+	if (!ipu_bridge_check_fwnode_graph(dev_fwnode(dev))) {
+		ipu_bridge_reattach(dev);
 		return 0;
+	}
 
 	if (!ipu_bridge_ivsc_is_ready())
 		return dev_err_probe(dev, -EPROBE_DEFER,
@@ -1185,6 +1291,7 @@ int ipu_bridge_init(struct device *dev,
 	}
 
 	set_secondary_fwnode(dev, fwnode);
+	list_add_tail(&bridge->list, &ipu_bridges);
 
 	return 0;
 

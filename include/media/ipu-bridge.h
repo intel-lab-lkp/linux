@@ -196,6 +196,7 @@ typedef int (*ipu_parse_sensor_fwnode_t)(struct acpi_device *adev,
 					 struct ipu_sensor *sensor);
 
 struct ipu_bridge {
+	struct list_head list;
 	struct device *dev;
 	/* PCI product ID of the IPU, 0 if it is not a PCI device */
 	u16 pci_id;
