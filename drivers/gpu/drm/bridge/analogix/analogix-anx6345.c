@@ -405,12 +405,16 @@ static void anx6345_poweron(struct anx6345 *anx6345)
 	if (anx6345->panel)
 		drm_panel_prepare(anx6345->panel);
 
+	drm_dp_dpcd_set_powered(&anx6345->aux, true);
 	anx6345->powered = true;
 }
 
 static void anx6345_poweroff(struct anx6345 *anx6345)
 {
 	int err;
+
+	/* Wait for the ongoing AUX transfer and reject the new ones */
+	drm_dp_dpcd_set_powered(&anx6345->aux, false);
 
 	gpiod_set_value_cansleep(anx6345->gpiod_reset, 1);
 	usleep_range(1000, 2000);
@@ -616,10 +620,7 @@ static int anx6345_bridge_attach(struct drm_bridge *bridge,
 	}
 
 	/* Register aux channel */
-	anx6345->aux.name = "DP-AUX";
-	anx6345->aux.dev = &anx6345->client->dev;
 	anx6345->aux.drm_dev = bridge->dev;
-	anx6345->aux.transfer = anx6345_aux_transfer;
 
 	err = drm_dp_aux_register(&anx6345->aux);
 	if (err < 0) {
@@ -872,6 +873,11 @@ static int anx6345_i2c_probe(struct i2c_client *client)
 			goto err_unregister_i2c;
 		}
 	}
+
+	anx6345->aux.name = "DP-AUX";
+	anx6345->aux.dev = dev;
+	anx6345->aux.transfer = anx6345_aux_transfer;
+	drm_dp_aux_init(&anx6345->aux);
 
 	/* Look for supported chip ID */
 	anx6345_poweron(anx6345);
