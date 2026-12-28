@@ -3,6 +3,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/slab.h>
 #include <drm/drm_gem.h>
+#include <drm/drm_prime.h>
 #include "qda_drv.h"
 #include "qda_gem.h"
 #include "qda_memory_dma.h"
@@ -12,8 +13,21 @@ static void qda_gem_free_object(struct drm_gem_object *gem_obj)
 {
 	struct qda_gem_obj *qda_gem_obj = to_qda_gem_obj(gem_obj);
 
-	if (qda_gem_obj->virt)
+	/*
+	 * An imported buffer only holds a mapping of memory the exporter owns,
+	 * so hand the mapping back rather than freeing anything. Either way the
+	 * buffer stops naming its context bank here, so its claim on the bank
+	 * and on the bank's device is dropped.
+	 */
+	if (drm_gem_is_imported(gem_obj)) {
+		struct qda_iommu_device *iommu_dev = qda_gem_obj->iommu_dev;
+
+		drm_prime_gem_destroy(gem_obj, qda_gem_obj->sgt);
+		qda_gem_obj->iommu_dev = NULL;
+		qda_iommu_device_put_buffer(iommu_dev);
+	} else if (qda_gem_obj->virt) {
 		qda_memory_manager_free(qda_gem_obj);
+	}
 
 	drm_gem_object_release(gem_obj);
 	kfree(qda_gem_obj);
@@ -23,6 +37,10 @@ static int qda_gem_mmap_obj(struct drm_gem_object *gem_obj, struct vm_area_struc
 {
 	struct qda_gem_obj *qda_gem_obj = to_qda_gem_obj(gem_obj);
 	int ret;
+
+	/* Imported buffers have to be mapped through the exporter */
+	if (drm_gem_is_imported(gem_obj))
+		return -EINVAL;
 
 	/* The fake offset only identifies the object, it does not index into it */
 	vma->vm_pgoff = 0;
@@ -75,6 +93,7 @@ static struct sg_table *qda_gem_get_sg_table(struct drm_gem_object *gem_obj)
 
 const struct drm_gem_object_funcs qda_gem_object_funcs = {
 	.free = qda_gem_free_object,
+	.get_sg_table = qda_gem_get_sg_table,
 	.mmap = qda_gem_mmap_obj,
 	.vm_ops = &qda_gem_vm_ops,
 };

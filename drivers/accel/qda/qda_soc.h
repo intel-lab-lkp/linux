@@ -43,16 +43,4 @@ static inline u64 qda_soc_sid_offset(const struct qda_soc_data *soc_data, u32 si
 	return (u64)sid << soc_data->sid_pos;
 }
 
-/**
- * qda_soc_dma_addr() - Recover the DMA API address from a DSP-visible address
- * @soc_data: SoC parameters of the device
- * @iova: Address with the stream ID folded in
- *
- * Return: @iova with the stream ID bits cleared
- */
-static inline dma_addr_t qda_soc_dma_addr(const struct qda_soc_data *soc_data, u64 iova)
-{
-	return iova & GENMASK_ULL(soc_data->sid_pos - 1, 0);
-}
-
 #endif /* __QDA_SOC_H__ */
