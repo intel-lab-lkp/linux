@@ -44,6 +44,7 @@ struct rdma_dev_addr {
 	const struct ib_gid_attr *sgid_attr;
 	enum rdma_network_type network;
 	int hoplimit;
+	u32 mtu;
 };
 
 /**

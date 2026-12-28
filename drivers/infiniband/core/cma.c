@@ -3299,6 +3299,7 @@ static int cma_resolve_iboe_route(struct rdma_id_private *id_priv)
 	struct rdma_route *route = &id_priv->id.route;
 	struct rdma_addr *addr = &route->addr;
 	struct cma_work *work;
+	enum ib_mtu mtu;
 	int ret;
 	struct net_device *ndev;
 
@@ -3344,6 +3345,12 @@ static int cma_resolve_iboe_route(struct rdma_id_private *id_priv)
 	route->path_rec->sl = iboe_tos_to_sl(ndev, tos);
 	route->path_rec->traffic_class = tos;
 	route->path_rec->mtu = iboe_get_mtu(ndev->mtu);
+	if (route->path_rec->rec_type == SA_PATH_REC_TYPE_ROCE_V2 &&
+	    addr->dev_addr.mtu < ndev->mtu) {
+		mtu = iboe_get_mtu(addr->dev_addr.mtu);
+		if (mtu)
+			route->path_rec->mtu = mtu;
+	}
 	route->path_rec->rate_selector = IB_SA_EQ;
 	route->path_rec->rate = IB_RATE_PORT_CURRENT;
 	dev_put(ndev);
@@ -4144,6 +4151,7 @@ int rdma_resolve_addr(struct rdma_cm_id *id, struct sockaddr *src_addr,
 	ret = resolve_prepare_src(id_priv, src_addr, dst_addr);
 	if (ret)
 		return ret;
+	id->route.addr.dev_addr.mtu = 0;
 
 	if (cma_any_addr(dst_addr)) {
 		ret = cma_resolve_loopback(id_priv);
