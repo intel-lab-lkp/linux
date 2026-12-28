@@ -1936,7 +1936,7 @@ static void __init init_no_remapping_devices(void)
 	}
 }
 
-#ifdef CONFIG_SUSPEND
+#ifdef CONFIG_PM_SLEEP
 static int init_iommu_hw(void)
 {
 	struct dmar_drhd_unit *drhd;
@@ -2058,7 +2058,7 @@ static void __init init_iommu_pm_ops(void)
 
 #else
 static inline void init_iommu_pm_ops(void) {}
-#endif	/* CONFIG_PM */
+#endif	/* CONFIG_PM_SLEEP */
 
 static int __init rmrr_sanity_check(struct acpi_dmar_reserved_memory *rmrr)
 {
