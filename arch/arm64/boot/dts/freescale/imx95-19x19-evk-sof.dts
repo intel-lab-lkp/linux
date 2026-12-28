@@ -48,6 +48,11 @@
 			  "IN1R", "Headset Mic";
 	};
 
+	/* the CM7 and its memory are used by SOF */
+	remoteproc-cm7 {
+		status = "disabled";
+	};
+
 	sound-wm8962 {
 		status = "disabled";
 	};
