@@ -650,7 +650,8 @@ void rxrpc_disconnect_client_call(struct rxrpc_bundle *bundle, struct rxrpc_call
 
 	/* Deactivate the channel. */
 	chan->call = NULL;
-	set_bit(conn->bundle_shift + channel, &conn->bundle->avail_chans);
+	if (bundle->conns[conn->bundle_shift / RXRPC_MAXCALLS] == conn)
+		set_bit(conn->bundle_shift + channel, &bundle->avail_chans);
 	conn->act_chans	&= ~(1 << channel);
 
 	/* If no channels remain active, then put the connection on the idle
