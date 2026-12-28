@@ -37,6 +37,14 @@
 #include "bcdc.h"
 
 #define DCMD_RESP_TIMEOUT	msecs_to_jiffies(2500)
+
+/* Consecutive dcmd response timeouts before declaring the dongle dead and
+ * triggering a bus reset. A hung firmware may never set HMB_DATA_FWHALT,
+ * in which case the mailbox-based crash detection never fires and the
+ * driver would keep timing out forever without recovering.
+ */
+#define DCMD_TIMEOUT_RESET_LIMIT	3
+
 #define CTL_DONE_TIMEOUT	msecs_to_jiffies(2500)
 
 /* watermark expressed in number of words */
@@ -472,6 +480,7 @@ struct brcmf_sdio {
 	u8 *rxctl_orig;		/* pointer for freeing rxctl */
 	uint rxlen;		/* Length of valid data in buffer */
 	spinlock_t rxctl_lock;	/* protection lock for ctrl frame resources */
+	atomic_t dcmd_timeouts;	/* Consecutive dcmd response timeouts */
 
 	u8 sdpcm_ver;	/* Bus protocol reported by dongle */
 
@@ -3284,9 +3293,21 @@ brcmf_sdio_bus_rxctl(struct device *dev, unsigned char *msg, uint msglen)
 	if (rxlen) {
 		brcmf_dbg(CTL, "resumed on rxctl frame, got %d expected %d\n",
 			  rxlen, msglen);
+		atomic_set(&bus->dcmd_timeouts, 0);
 	} else if (timeleft == 0) {
 		brcmf_err("resumed on timeout\n");
 		brcmf_sdio_checkdied(bus);
+		/* A hung firmware may not set HMB_DATA_FWHALT, so the mailbox
+		 * crash detection never fires. Escalate repeated dcmd timeouts
+		 * to the firmware crash recovery path to reset the dongle.
+		 */
+		if (atomic_inc_return(&bus->dcmd_timeouts) >=
+		    DCMD_TIMEOUT_RESET_LIMIT) {
+			brcmf_err("dongle unresponsive after %d dcmd timeouts, resetting\n",
+				  DCMD_TIMEOUT_RESET_LIMIT);
+			atomic_set(&bus->dcmd_timeouts, 0);
+			brcmf_fw_crashed(&sdiodev->func1->dev);
+		}
 	} else if (pending) {
 		brcmf_dbg(CTL, "cancelled\n");
 		return -ERESTARTSYS;
