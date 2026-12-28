@@ -1271,7 +1271,11 @@ static int setup_callback_client(struct nfs4_client *clp, struct nfs4_cb_conn *c
 		args.authflavor = ses->se_cb_sec.flavor;
 	}
 	/* Create RPC client */
+	if (args.bc_xprt)
+		mutex_lock(&nn->nfsd_cb_bind_mutex);
 	client = rpc_create(&args);
+	if (args.bc_xprt)
+		mutex_unlock(&nn->nfsd_cb_bind_mutex);
 	if (IS_ERR(client)) {
 		trace_nfsd_cb_setup_err(clp, PTR_ERR(client));
 		return PTR_ERR(client);

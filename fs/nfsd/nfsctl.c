@@ -3066,6 +3066,7 @@ static __net_init int nfsd_net_init(struct net *net)
 	for (i = 0; i < sizeof(nn->nfsd4_minorversions); i++)
 		nn->nfsd4_minorversions[i] = nfsd_support_version(4);
 	mutex_init(&nn->nfsd_mutex);
+	mutex_init(&nn->nfsd_cb_bind_mutex);
 	nn->nfsd_info.mutex = &nn->nfsd_mutex;
 	nn->nfsd_serv = NULL;
 	nfsd4_init_leases_net(nn);
@@ -3130,6 +3131,7 @@ static __net_exit void nfsd_net_exit(struct net *net)
 	percpu_counter_destroy_many(nn->counter, NFSD_STATS_COUNTERS_NUM);
 	nfsd_idmap_shutdown(net);
 	nfsd_export_shutdown(net);
+	mutex_destroy(&nn->nfsd_cb_bind_mutex);
 	mutex_destroy(&nn->nfsd_mutex);
 }
 
