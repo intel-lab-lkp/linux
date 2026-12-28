@@ -1653,6 +1653,26 @@ sub sanitise_line {
 			next;
 		}
 
+		# Rust raw strings can contain quotes and span multiple lines.
+		if ($sanitise_quote eq '' && $c eq '"' &&
+		    substr($line, 0, $off) =~ /(?:^|[^\w])(?:b|c)?r(#*)$/) {
+			$sanitise_quote = 'r' . $1;
+			substr($res, $off, 1, 'X');
+			next;
+		}
+		if ($sanitise_quote =~ /^r(#*)$/) {
+			my $closing = '"' . $1;
+
+			if (substr($line, $off, length($closing)) eq $closing) {
+				substr($res, $off, length($closing), 'X' x length($closing));
+				$off += length($closing) - 1;
+				$sanitise_quote = '';
+				next;
+			}
+			substr($res, $off, 1, $c eq "\t" ? $c : 'X');
+			next;
+		}
+
 		# A \ in a string means ignore the next character.
 		if (($sanitise_quote eq "'" || $sanitise_quote eq '"') &&
 		    $c eq "\\") {
@@ -3984,6 +4004,13 @@ sub process {
 		    $line =~ /^\+\s*(?:[A-Z]+_)?SYM_[A-Z]+_(?:START|END)(?:_[A-Z_]+)?\s*\(\s*\.L/) {
 			WARN("AVOID_L_PREFIX",
 			     "Avoid using '.L' prefixed local symbol names for denoting a range of code via 'SYM_*_START/END' annotations; see Documentation/core-api/asm-annotations.rst\n" . $herecurr);
+		}
+
+# check for panicking Rust methods
+		if ($realfile =~ /\.rs$/ &&
+		    $sline =~ /^\+\s*.*\.((?:unwrap|expect)(?:_err)?)\s*\(/) {
+			WARN("AVOID_UNWRAP",
+			     "Avoid using '$1()' unless it is absolutely unavoidable--a Rust panic crashes the kernel\n" . $herecurr);
 		}
 
 # check we are in a valid source file C or perl if not then ignore this hunk
