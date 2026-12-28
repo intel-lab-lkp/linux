@@ -43,7 +43,9 @@ struct pcie_pme_service_data {
 	spinlock_t lock;
 	struct pcie_device *srv;
 	struct work_struct work;
-	bool noirq; /* If set, keep the PME interrupt disabled. */
+	bool noirq;	/* If set, keep the PME interrupt disabled. */
+	bool d3_noirq;	/* If set, PME interrupt was disabled for D3. */
+	bool irq_wake;	/* If set, enable_irq_wake() was called in suspend. */
 };
 
 /**
@@ -274,6 +276,11 @@ static irqreturn_t pcie_pme_irq(int irq, void *context)
 	data = get_service_data((struct pcie_device *)context);
 
 	spin_lock_irqsave(&data->lock, flags);
+	if (data->noirq) {
+		spin_unlock_irqrestore(&data->lock, flags);
+		return IRQ_NONE;
+	}
+
 	pcie_capability_read_dword(port, PCI_EXP_RTSTA, &rtsta);
 
 	if (PCI_POSSIBLE_ERROR(rtsta)) {
@@ -304,10 +311,10 @@ static irqreturn_t pcie_pme_irq(int irq, void *context)
 	}
 
 	pcie_pme_interrupt_enable(port, false);
-	spin_unlock_irqrestore(&data->lock, flags);
 
 	/* We don't use pm_wq, because it's freezable. */
 	schedule_work(&data->work);
+	spin_unlock_irqrestore(&data->lock, flags);
 
 	return IRQ_HANDLED;
 }
@@ -382,6 +389,7 @@ static int pcie_pme_probe(struct pcie_device *srv)
 	return 0;
 }
 
+#ifdef CONFIG_PM_SLEEP
 static bool pcie_pme_check_wakeup(struct pci_bus *bus)
 {
 	struct pci_dev *dev;
@@ -396,17 +404,78 @@ static bool pcie_pme_check_wakeup(struct pci_bus *bus)
 
 	return false;
 }
+#endif
 
-static void pcie_pme_disable_interrupt(struct pci_dev *port,
-				       struct pcie_pme_service_data *data)
+static bool pcie_pme_disable_interrupt(struct pci_dev *port,
+				       struct pcie_pme_service_data *data,
+				       bool d3)
 {
-	spin_lock_irq(&data->lock);
+	guard(spinlock_irq)(&data->lock);
+
+	if (data->noirq)
+		return false;
+
 	pcie_pme_interrupt_enable(port, false);
 	pcie_clear_root_pme_status(port);
 	data->noirq = true;
-	spin_unlock_irq(&data->lock);
+	if (d3)
+		data->d3_noirq = true;
+
+	return true;
 }
 
+static void pcie_pme_reenable_interrupt(struct pci_dev *port,
+					struct pcie_pme_service_data *data)
+{
+	u32 rtsta;
+
+	lockdep_assert_held(&data->lock);
+
+	pcie_capability_read_dword(port, PCI_EXP_RTSTA, &rtsta);
+	if (!PCI_POSSIBLE_ERROR(rtsta) && (rtsta & PCI_EXP_RTSTA_PME)) {
+		u16 req_id = FIELD_GET(PCI_EXP_RTSTA_PME_RQ_ID, rtsta);
+
+		if (req_id != pci_dev_id(port) ||
+		    (rtsta & PCI_EXP_RTSTA_PENDING)) {
+			if (req_id == pci_dev_id(port))
+				pcie_clear_root_pme_status(port);
+			data->noirq = false;
+			data->d3_noirq = false;
+			schedule_work(&data->work);
+			return;
+		}
+	}
+
+	pcie_clear_root_pme_status(port);
+	pcie_pme_interrupt_enable(port, true);
+	data->noirq = false;
+	data->d3_noirq = false;
+}
+
+void pcie_pme_d3_abort(struct pci_dev *port)
+{
+	struct device *dev;
+	struct pcie_pme_service_data *data;
+	bool reenabled = false;
+
+	dev = pcie_port_find_device(port, PCIE_PORT_SERVICE_PME);
+	if (!dev)
+		return;
+
+	data = get_service_data(to_pcie_device(dev));
+
+	scoped_guard(spinlock_irq, &data->lock) {
+		if (data->d3_noirq) {
+			pcie_pme_reenable_interrupt(port, data);
+			reenabled = true;
+		}
+	}
+
+	if (reenabled)
+		pci_save_state(port);
+}
+
+#ifdef CONFIG_PM_SLEEP
 /**
  * pcie_pme_suspend - Suspend PCIe PME service device.
  * @srv: PCIe service device to suspend.
@@ -418,6 +487,9 @@ static int pcie_pme_suspend(struct pcie_device *srv)
 	bool wakeup;
 	int ret;
 
+	if (port->no_d3_pme_irq && dev_pm_skip_suspend(&port->dev))
+		return 0;
+
 	if (device_may_wakeup(&port->dev)) {
 		wakeup = true;
 	} else {
@@ -427,13 +499,37 @@ static int pcie_pme_suspend(struct pcie_device *srv)
 	}
 	if (wakeup) {
 		ret = enable_irq_wake(srv->irq);
-		if (!ret)
+		if (!ret) {
+			guard(spinlock_irq)(&data->lock);
+			data->irq_wake = true;
 			return 0;
+		}
 	}
 
-	pcie_pme_disable_interrupt(port, data);
+	if (pcie_pme_disable_interrupt(port, data, false)) {
+		synchronize_hardirq(srv->irq);
+		cancel_work_sync(&data->work);
+	}
 
-	synchronize_irq(srv->irq);
+	return 0;
+}
+
+static int pcie_pme_suspend_noirq(struct pcie_device *srv)
+{
+	struct pcie_pme_service_data *data = get_service_data(srv);
+	struct pci_dev *port = srv->port;
+
+	if (!port->no_d3_pme_irq || port->skip_bus_pm ||
+	    !pci_power_manageable(port))
+		return 0;
+
+	if (pci_target_state(port, device_may_wakeup(&port->dev)) < PCI_D3hot)
+		return 0;
+
+	if (pcie_pme_disable_interrupt(port, data, true)) {
+		synchronize_hardirq(srv->irq);
+		cancel_work_sync(&data->work);
+	}
 
 	return 0;
 }
@@ -445,18 +541,76 @@ static int pcie_pme_suspend(struct pcie_device *srv)
 static int pcie_pme_resume(struct pcie_device *srv)
 {
 	struct pcie_pme_service_data *data = get_service_data(srv);
+	struct pci_dev *port = srv->port;
+	bool disable_wake;
 
-	spin_lock_irq(&data->lock);
-	if (data->noirq) {
-		struct pci_dev *port = srv->port;
+	scoped_guard(spinlock_irq, &data->lock) {
+		disable_wake = data->irq_wake;
+		data->irq_wake = false;
+
+		if (data->noirq &&
+		    (!port->no_d3_pme_irq || port->current_state == PCI_D0))
+			pcie_pme_reenable_interrupt(port, data);
+	}
+
+	if (disable_wake)
+		disable_irq_wake(srv->irq);
+
+	return 0;
+}
+#endif
+
+static int pcie_pme_runtime_suspend(struct pcie_device *srv)
+{
+	struct pcie_pme_service_data *data = get_service_data(srv);
+	struct pci_dev *port = srv->port;
+	u32 rtsta;
+
+	if (!port->no_d3_pme_irq)
+		return 0;
+
+	if (pci_target_state(port, device_can_wakeup(&port->dev)) < PCI_D3hot)
+		return 0;
+
+	scoped_guard(spinlock_irq, &data->lock) {
+		if (data->noirq)
+			return 0;
+
+		if (work_busy(&data->work)) {
+			pm_runtime_mark_last_busy(&port->dev);
+			return -EBUSY;
+		}
+
+		pcie_pme_interrupt_enable(port, false);
+		pcie_capability_read_dword(port, PCI_EXP_RTSTA, &rtsta);
+		if (!PCI_POSSIBLE_ERROR(rtsta) && (rtsta & PCI_EXP_RTSTA_PME)) {
+			pcie_pme_interrupt_enable(port, true);
+			pm_runtime_mark_last_busy(&port->dev);
+			return -EBUSY;
+		}
 
 		pcie_clear_root_pme_status(port);
-		pcie_pme_interrupt_enable(port, true);
-		data->noirq = false;
-	} else {
-		disable_irq_wake(srv->irq);
+		data->noirq = true;
+		data->d3_noirq = true;
 	}
-	spin_unlock_irq(&data->lock);
+
+	synchronize_hardirq(srv->irq);
+
+	return 0;
+}
+
+static int pcie_pme_runtime_resume(struct pcie_device *srv)
+{
+	struct pcie_pme_service_data *data = get_service_data(srv);
+	struct pci_dev *port = srv->port;
+
+	if (!port->no_d3_pme_irq)
+		return 0;
+
+	guard(spinlock_irq)(&data->lock);
+
+	if (data->d3_noirq)
+		pcie_pme_reenable_interrupt(port, data);
 
 	return 0;
 }
@@ -469,7 +623,7 @@ static void pcie_pme_remove(struct pcie_device *srv)
 {
 	struct pcie_pme_service_data *data = get_service_data(srv);
 
-	pcie_pme_disable_interrupt(srv->port, data);
+	pcie_pme_disable_interrupt(srv->port, data, false);
 	free_irq(srv->irq, srv);
 	cancel_work_sync(&data->work);
 	kfree(data);
@@ -481,9 +635,17 @@ static struct pcie_port_service_driver pcie_pme_driver = {
 	.service	= PCIE_PORT_SERVICE_PME,
 
 	.probe		= pcie_pme_probe,
+#ifdef CONFIG_PM_SLEEP
 	.suspend	= pcie_pme_suspend,
+	.suspend_noirq	= pcie_pme_suspend_noirq,
 	.resume		= pcie_pme_resume,
+#endif
+	.runtime_suspend = pcie_pme_runtime_suspend,
+	.runtime_resume	= pcie_pme_runtime_resume,
 	.remove		= pcie_pme_remove,
+	.driver		= {
+		.suppress_bind_attrs = true,
+	},
 };
 
 /**

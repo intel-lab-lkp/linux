@@ -842,8 +842,12 @@ static bool pci_pm_suspend_noirq_common(struct pci_dev *pci_dev)
 		 * it needs to stay in D0, so check skip_bus_pm to avoid
 		 * putting it into a low-power state in that case.
 		 */
-		if (!pci_dev->skip_bus_pm && pci_power_manageable(pci_dev))
+		if (!pci_dev->skip_bus_pm && pci_power_manageable(pci_dev)) {
 			pci_prepare_to_sleep(pci_dev);
+			if (pci_dev->no_d3_pme_irq &&
+			    pci_dev->current_state == PCI_D0)
+				pcie_pme_d3_abort(pci_dev);
+		}
 	}
 
 	pci_dbg(pci_dev, "PCI PM: Sleep power state: %s\n",
@@ -1431,6 +1435,8 @@ static int pci_pm_runtime_suspend(struct device *dev)
 	if (!pci_dev->state_saved) {
 		pci_save_state(pci_dev);
 		pci_finish_runtime_suspend(pci_dev);
+		if (pci_dev->no_d3_pme_irq && pci_dev->current_state == PCI_D0)
+			pcie_pme_d3_abort(pci_dev);
 	}
 
 	return 0;

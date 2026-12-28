@@ -403,6 +403,13 @@ static int pcie_port_device_suspend(struct device *dev)
 	return device_for_each_child(dev, &off, pcie_port_device_iter);
 }
 
+static int pcie_port_device_suspend_noirq(struct device *dev)
+{
+	size_t off = offsetof(struct pcie_port_service_driver, suspend_noirq);
+
+	return device_for_each_child(dev, &off, pcie_port_device_iter);
+}
+
 static int pcie_port_device_resume_noirq(struct device *dev)
 {
 	size_t off = offsetof(struct pcie_port_service_driver, resume_noirq);
@@ -664,11 +671,13 @@ static int pcie_port_runtime_idle(struct device *dev)
 
 static const struct dev_pm_ops pcie_portdrv_pm_ops = {
 	.suspend	= pcie_port_device_suspend,
+	.suspend_noirq	= pcie_port_device_suspend_noirq,
 	.resume_noirq	= pcie_port_device_resume_noirq,
 	.resume		= pcie_port_device_resume,
 	.freeze		= pcie_port_device_suspend,
 	.thaw		= pcie_port_device_resume,
 	.poweroff	= pcie_port_device_suspend,
+	.poweroff_noirq	= pcie_port_device_suspend_noirq,
 	.restore_noirq	= pcie_port_device_resume_noirq,
 	.restore	= pcie_port_device_resume,
 	.runtime_suspend = pcie_port_runtime_suspend,

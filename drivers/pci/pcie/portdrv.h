@@ -78,6 +78,7 @@ struct pcie_port_service_driver {
 	int (*probe)(struct pcie_device *dev);
 	void (*remove)(struct pcie_device *dev);
 	int (*suspend)(struct pcie_device *dev);
+	int (*suspend_noirq)(struct pcie_device *dev);
 	int (*resume_noirq)(struct pcie_device *dev);
 	int (*resume)(struct pcie_device *dev);
 	int (*runtime_suspend)(struct pcie_device *dev);
@@ -114,10 +115,12 @@ static inline bool pcie_pme_no_msi(void)
 }
 
 void pcie_pme_interrupt_enable(struct pci_dev *dev, bool enable);
+void pcie_pme_d3_abort(struct pci_dev *dev);
 #else /* !CONFIG_PCIE_PME */
 static inline void pcie_pme_disable_msi(void) {}
 static inline bool pcie_pme_no_msi(void) { return false; }
 static inline void pcie_pme_interrupt_enable(struct pci_dev *dev, bool en) {}
+static inline void pcie_pme_d3_abort(struct pci_dev *dev) {}
 #endif /* !CONFIG_PCIE_PME */
 
 struct device *pcie_port_find_device(struct pci_dev *dev, u32 service);
