@@ -1271,6 +1271,13 @@ int gpiochip_add_data_with_key(struct gpio_chip *gc, void *data,
 		goto err_put_device;
 	}
 
+	/*
+	 * Walkers of the gpio_devices list dereference desc->gdev, so it must
+	 * be set before the device is added to the list.
+	 */
+	for (desc_index = 0; desc_index < gc->ngpio; desc_index++)
+		gdev->descs[desc_index].gdev = gdev;
+
 	gdev->label = kstrdup_const(gc->label ?: "unknown", GFP_KERNEL);
 	if (!gdev->label) {
 		ret = -ENOMEM;
@@ -1343,8 +1350,6 @@ int gpiochip_add_data_with_key(struct gpio_chip *gc, void *data,
 
 	for (desc_index = 0; desc_index < gc->ngpio; desc_index++) {
 		struct gpio_desc *desc = &gdev->descs[desc_index];
-
-		desc->gdev = gdev;
 
 		/*
 		 * We would typically want to use gpiochip_get_direction() here
