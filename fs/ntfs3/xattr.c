@@ -578,6 +578,13 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
 	ni_lock(ni);
 
 	err = ntfs_get_ea(inode, name, name_len, buf, PATH_MAX, &req);
+	if (err == -ERANGE) {
+		/* One of more than 500 entries. */
+		kfree(buf);
+		buf = kvmalloc(req, GFP_NOFS);
+		err = buf ? ntfs_get_ea(inode, name, name_len, buf, req, &req) :
+			    -ENOMEM;
+	}
 
 	ni_unlock(ni);
 
@@ -593,7 +600,7 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
 	if (!IS_ERR(acl))
 		set_cached_acl(inode, type, acl);
 
-	kfree(buf);
+	kvfree(buf);
 
 	return acl;
 }
