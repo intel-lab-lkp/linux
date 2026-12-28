@@ -179,6 +179,6 @@ void qda_session_get(struct qda_session *session);
 void qda_session_put(struct qda_session *session);
 
 /* DSP process management */
-int qda_release_dsp_process(struct qda_dev *qdev, struct qda_session *session);
+int qda_release_dsp_process(struct qda_session *session);
 
 #endif /* __QDA_DRV_H__ */

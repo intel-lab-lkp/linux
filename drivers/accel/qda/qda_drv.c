@@ -117,7 +117,7 @@ static void qda_postclose(struct drm_device *dev, struct drm_file *file)
 	 * it any more.
 	 */
 	if (READ_ONCE(session->init_mem_gem_obj))
-		qda_release_dsp_process(session->qda_dev, session);
+		qda_release_dsp_process(session);
 
 	qda_session_put(session);
 }
