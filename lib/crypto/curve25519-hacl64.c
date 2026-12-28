@@ -701,11 +701,14 @@ static __always_inline void format_fcontract_trim(u64 *input)
 	u64 mask3 = u64_eq_mask(a3, 0x7ffffffffffffLLU);
 	u64 mask4 = u64_eq_mask(a4, 0x7ffffffffffffLLU);
 	u64 mask = (((mask0 & mask1) & mask2) & mask3) & mask4;
-	u64 a0_ = a0 - (0x7ffffffffffedLLU & mask);
-	u64 a1_ = a1 - (0x7ffffffffffffLLU & mask);
-	u64 a2_ = a2 - (0x7ffffffffffffLLU & mask);
-	u64 a3_ = a3 - (0x7ffffffffffffLLU & mask);
-	u64 a4_ = a4 - (0x7ffffffffffffLLU & mask);
+	u64 a0_, a1_, a2_, a3_, a4_;
+
+	OPTIMIZER_HIDE_VAR(mask);
+	a0_ = a0 - (0x7ffffffffffedLLU & mask);
+	a1_ = a1 - (0x7ffffffffffffLLU & mask);
+	a2_ = a2 - (0x7ffffffffffffLLU & mask);
+	a3_ = a3 - (0x7ffffffffffffLLU & mask);
+	a4_ = a4 - (0x7ffffffffffffLLU & mask);
 	input[0] = a0_;
 	input[1] = a1_;
 	input[2] = a2_;
