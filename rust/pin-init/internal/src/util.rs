@@ -40,7 +40,7 @@ impl AttrListExt for Vec<Attribute> {
     }
 
     fn extract_single_attr(&mut self, dcx: &DiagCtxt, path: &str) -> Option<Attribute> {
-        // FIXME: Replace with `extract_if` when MSRV >= 1.85.
+        // FIXME: Replace with `extract_if` when MSRV >= 1.87.
         let attr_pos = self.iter().position(|attr| attr.path().is_ident(path))?;
         let attr = self.remove(attr_pos);
         self.retain(|attr| {
