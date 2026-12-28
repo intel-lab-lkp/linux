@@ -84,4 +84,12 @@
 /* Use a 255 bytes config descriptor request mirroring windows behavior */
 #define USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE	BIT(19)
 
+/*
+ * Read the device and configuration descriptors again after the strings,
+ * like Windows does, for devices (such as ShanWan gamepads) that pick a mode
+ * depending on whether a string descriptor was the last descriptor read
+ * before SET_CONFIGURATION.
+ */
+#define USB_QUIRK_REREAD_DESCRIPTORS		BIT(20)
+
 #endif /* __LINUX_USB_QUIRKS_H */

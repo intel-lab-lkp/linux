@@ -2521,6 +2521,41 @@ static int usb_enumerate_device_otg(struct usb_device *udev)
 }
 
 
+/*
+ * At least one device (ShanWan gamepads) picks a mode depending on whether
+ * a string descriptor was the last descriptor read before SET_CONFIGURATION.
+ * Windows reads the device and configuration descriptors again after the
+ * strings, so do the same.
+ * The descriptors have already been read and checked, so the results are
+ * not used.
+ */
+static void usb_reread_descriptors(struct usb_device *udev)
+{
+	unsigned int len = le16_to_cpu(udev->config[0].desc.wTotalLength);
+	u8 *buf;
+	int ret;
+
+	if (!(udev->quirks & USB_QUIRK_REREAD_DESCRIPTORS))
+		return;
+
+	buf = kmalloc(max_t(unsigned int, len, USB_DT_DEVICE_SIZE), GFP_NOIO);
+	if (!buf)
+		return;
+
+	ret = usb_get_descriptor(udev, USB_DT_DEVICE, 0, buf,
+				 USB_DT_DEVICE_SIZE);
+	if (ret >= 0)
+		ret = usb_get_descriptor(udev, USB_DT_CONFIG, 0, buf,
+					 USB_DT_CONFIG_SIZE);
+	if (ret >= 0)
+		ret = usb_get_descriptor(udev, USB_DT_CONFIG, 0, buf, len);
+	if (ret < 0)
+		dev_dbg(&udev->dev, "re-reading descriptors failed: %d\n",
+			ret);
+
+	kfree(buf);
+}
+
 /**
  * usb_enumerate_device - Read device configs/intfs/otg (usbcore-internal)
  * @udev: newly addressed device (in ADDRESS state)
@@ -2554,6 +2589,7 @@ static int usb_enumerate_device(struct usb_device *udev)
 	udev->manufacturer = usb_cache_string(udev,
 					      udev->descriptor.iManufacturer);
 	udev->serial = usb_cache_string(udev, udev->descriptor.iSerialNumber);
+	usb_reread_descriptors(udev);
 
 	err = usb_enumerate_device_otg(udev);
 	if (err < 0)
@@ -5400,6 +5436,8 @@ static int descriptors_changed(struct usb_device *udev,
 			dev_dbg(&udev->dev, "serial string changed\n");
 			changed = 1;
 		}
+		if (!changed)
+			usb_reread_descriptors(udev);
 	}
 
 	kfree(buf);
