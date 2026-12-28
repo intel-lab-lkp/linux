@@ -144,6 +144,19 @@ properties:
     minItems: 2
     maxItems: 18
 
+  extcon:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    deprecated: true
+    description:
+      External connectors supplying cable states for the wrapper's VBUS
+      override. If only one phandle is specified, it supplies both states.
+    minItems: 1
+    items:
+      - description: Extcon device supplying USB (peripheral) cable events
+        maxItems: 1
+      - description: Extcon device supplying USB-HOST cable events
+        maxItems: 1
+
   qcom,select-utmi-as-pipe-clk:
     description:
       If present, disable USB3 pipe_clk requirement.
