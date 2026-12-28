@@ -170,6 +170,21 @@ static int cifs_xattr_set(const struct xattr_handler *handler,
 
 		if (!value)
 			goto out;
+		/*
+		 * The VFS leaves the permission check for system.* to the
+		 * filesystem, and without multiuser the server only sees the
+		 * account of the mount. Require what chmod() requires, and
+		 * CAP_CHOWN if the owner and group are set as well.
+		 */
+		if (!(cifs_sb_flags(cifs_sb) & CIFS_MOUNT_NO_PERM)) {
+			rc = -EPERM;
+			if (!inode_owner_or_capable(idmap, inode))
+				goto out;
+			if (handler->flags != XATTR_CIFS_ACL &&
+			    handler->flags != XATTR_CIFS_NTSD_SACL &&
+			    !capable_wrt_inode_uidgid(idmap, inode, CAP_CHOWN))
+				goto out;
+		}
 		pacl = kmalloc(size, GFP_KERNEL);
 		if (!pacl) {
 			rc = -ENOMEM;
