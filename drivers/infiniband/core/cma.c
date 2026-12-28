@@ -3450,7 +3450,6 @@ static int cma_bind_loopback(struct rdma_id_private *id_priv)
 	union ib_gid gid;
 	enum ib_port_state port_state;
 	unsigned int p;
-	u16 pkey;
 	int ret;
 
 	cma_dev = NULL;
@@ -3484,16 +3483,20 @@ port_found:
 	if (ret)
 		goto out;
 
-	ret = ib_get_cached_pkey(cma_dev->device, p, 0, &pkey);
-	if (ret)
-		goto out;
+	if (!rdma_protocol_iwarp(cma_dev->device, p)) {
+		u16 pkey;
+
+		ret = ib_get_cached_pkey(cma_dev->device, p, 0, &pkey);
+		if (ret)
+			goto out;
+		ib_addr_set_pkey(&id_priv->id.route.addr.dev_addr, pkey);
+	}
 
 	id_priv->id.route.addr.dev_addr.dev_type =
 		(rdma_protocol_ib(cma_dev->device, p)) ?
 		ARPHRD_INFINIBAND : ARPHRD_ETHER;
 
 	rdma_addr_set_sgid(&id_priv->id.route.addr.dev_addr, &gid);
-	ib_addr_set_pkey(&id_priv->id.route.addr.dev_addr, pkey);
 	id_priv->id.port_num = p;
 	cma_attach_to_dev(id_priv, cma_dev);
 	rdma_restrack_add(&id_priv->res);
