@@ -956,6 +956,15 @@ static int ovs_ct_check_limit(struct net *net,
 	if (per_zone_limit == OVS_CT_LIMIT_UNLIMITED)
 		return 0;
 
+	/* Another CPU may fill the zone between the count-only lookup
+	 * and insertion, so check the limit again after insertion.
+	 */
+	connections = nf_conncount_count_skb(net, NULL, info->family,
+					     ct_limit_info->data,
+					     &conncount_key);
+	if (connections >= per_zone_limit)
+		return -ENOMEM;
+
 	connections = nf_conncount_count_skb(net, skb, info->family,
 					     ct_limit_info->data,
 					     &conncount_key);
