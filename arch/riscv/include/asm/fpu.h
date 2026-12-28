@@ -13,4 +13,8 @@
 void kernel_fpu_begin(void);
 void kernel_fpu_end(void);
 
+#ifdef CONFIG_FPU
+void riscv_fpu_prepare_guest(void);
+#endif
+
 #endif /* ! _ASM_RISCV_FPU_H */

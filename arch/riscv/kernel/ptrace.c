@@ -79,6 +79,7 @@ static int riscv_fpr_set(struct task_struct *target,
 	int ret;
 	struct __riscv_d_ext_state *fstate = &target->thread.fstate;
 
+	riscv_fpu_invalidate_task(target);
 	ret = user_regset_copyin(&pos, &count, &kbuf, &ubuf, fstate, 0,
 				 offsetof(struct __riscv_d_ext_state, fcsr));
 	if (!ret) {

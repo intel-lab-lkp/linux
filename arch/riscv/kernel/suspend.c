@@ -9,6 +9,7 @@
 #include <linux/ftrace.h>
 #include <linux/suspend.h>
 #include <asm/csr.h>
+#include <asm/fpu.h>
 #include <asm/sbi.h>
 #include <asm/suspend.h>
 
@@ -43,6 +44,7 @@ void suspend_save_csrs(struct suspend_context *context)
 
 void suspend_restore_csrs(struct suspend_context *context)
 {
+	riscv_fpu_invalidate_cpu();
 	riscv_clear_hypervisor_csr();
 
 	csr_write(CSR_SCRATCH, 0);

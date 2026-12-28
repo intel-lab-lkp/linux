@@ -13,6 +13,7 @@
 #include <linux/sched/hotplug.h>
 #include <asm/irq.h>
 #include <asm/cpu_ops.h>
+#include <asm/fpu.h>
 #include <asm/numa.h>
 #include <asm/smp.h>
 
@@ -34,6 +35,7 @@ int __cpu_disable(void)
 	if (!cpu_ops->cpu_stop)
 		return -EOPNOTSUPP;
 
+	riscv_fpu_invalidate_cpu();
 	remove_cpu_topology(cpu);
 	numa_remove_cpu(cpu);
 	set_cpu_online(cpu, false);

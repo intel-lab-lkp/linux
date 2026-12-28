@@ -25,6 +25,10 @@ void __fstate_restore_fs_on(struct task_struct *restore_from);
 void __fstate_save_restore(struct task_struct *prev,
 			   struct task_struct *next);
 
+void riscv_fpu_invalidate_cpu(void);
+void riscv_fpu_save_and_record(struct task_struct *task, struct pt_regs *regs);
+void riscv_fpu_invalidate_task(struct task_struct *task);
+
 static inline void __fstate_clean(struct pt_regs *regs)
 {
 	regs->status = (regs->status & ~SR_FS) | SR_FS_CLEAN;
@@ -35,6 +39,7 @@ static inline void fstate_off(struct task_struct *task,
 {
 	preempt_disable();
 	regs->status = (regs->status & ~SR_FS) | SR_FS_OFF;
+	riscv_fpu_invalidate_cpu();
 	preempt_enable();
 }
 
@@ -77,17 +82,24 @@ static inline void __switch_to_fpu(struct task_struct *prev,
 {
 	struct pt_regs *prev_regs = task_pt_regs(prev);
 	struct pt_regs *next_regs = task_pt_regs(next);
+	unsigned long prev_fs = prev_regs->status & SR_FS;
+	unsigned long next_fs = next_regs->status & SR_FS;
 
-	if ((prev_regs->status & SR_FS) == SR_FS_DIRTY &&
-	    (next_regs->status & SR_FS) != SR_FS_OFF) {
+	if (unlikely(next_fs == SR_FS_OFF)) {
+		if (prev_fs != SR_FS_OFF)
+			riscv_fpu_save_and_record(prev, prev_regs);
+		return;
+	}
+
+	if (prev_fs == SR_FS_DIRTY) {
 		__fstate_save_restore(prev, next);
 		__fstate_clean(prev_regs);
 		__fstate_clean(next_regs);
 		return;
 	}
 
-	fstate_save_preempt_off(prev, prev_regs);
-	fstate_restore_preempt_off(next, next_regs);
+	__fstate_restore(next);
+	__fstate_clean(next_regs);
 }
 
 static __always_inline bool has_fpu(void)
@@ -96,6 +108,7 @@ static __always_inline bool has_fpu(void)
 	return riscv_has_extension_likely(RISCV_ISA_EXT_D);
 }
 #else
+static inline void riscv_fpu_invalidate_cpu(void) { }
 static __always_inline bool has_fpu(void) { return false; }
 #define fstate_save(task, regs) do { } while (0)
 #define fstate_restore(task, regs) do { } while (0)
