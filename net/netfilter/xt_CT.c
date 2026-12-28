@@ -148,6 +148,7 @@ static void xt_ct_put_helper(struct nf_conn_help *help)
 	 * already detached (post-replacement).
 	 */
 	helper = rcu_dereference_raw(help->helper);
+	RCU_INIT_POINTER(help->helper, NULL);
 	if (helper)
 		nf_conntrack_helper_put(helper);
 }
