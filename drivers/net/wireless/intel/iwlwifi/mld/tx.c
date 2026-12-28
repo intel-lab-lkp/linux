@@ -1375,15 +1375,13 @@ void iwl_mld_handle_tx_resp_notif(struct iwl_mld *mld,
 
 	link_sta = rcu_dereference(mld->fw_id_to_link_sta[sta_id]);
 	if (!link_sta) {
-		/* This can happen if the TX cmd was sent before pre_rcu_remove
-		 * but the TX response was received after
-		 */
 		IWL_DEBUG_TX_REPLY(mld,
 				   "Got valid sta_id (%d) but sta is NULL\n",
 				   sta_id);
 		goto out;
 	}
 
+	/* internal station, or TX response came after pre_rcu_remove */
 	if (IS_ERR(link_sta))
 		goto out;
 
@@ -1608,6 +1606,11 @@ void iwl_mld_handle_compressed_ba_notif(struct iwl_mld *mld,
 	rcu_read_lock();
 
 	link_sta = rcu_dereference(mld->fw_id_to_link_sta[sta_id]);
+
+	/* station is being removed */
+	if (link_sta == ERR_PTR(-ENOENT))
+		goto out;
+
 	if (IWL_FW_CHECK(mld, IS_ERR_OR_NULL(link_sta),
 			 "Got valid sta_id (%d) but link_sta is NULL\n",
 			 sta_id))

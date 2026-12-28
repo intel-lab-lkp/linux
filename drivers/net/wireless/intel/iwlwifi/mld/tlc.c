@@ -941,6 +941,10 @@ void iwl_mld_handle_tlc_notif(struct iwl_mld *mld,
 	link_sta = wiphy_dereference(mld->wiphy,
 				     mld->fw_id_to_link_sta[notif->sta_id]);
 
+	/* station is being removed */
+	if (link_sta == ERR_PTR(-ENOENT))
+		return;
+
 	if (WARN(IS_ERR_OR_NULL(link_sta),
 		 "link_sta of sta id (%d) doesn't exist\n", notif->sta_id))
 		return;
