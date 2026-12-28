@@ -29,6 +29,7 @@
 #include <video/mipi_display.h>
 
 #define MIPI_DBI_MAX_SPI_READ_SPEED 2000000 /* 2MHz */
+#define MIPI_DBI_CLIP_SETUP_US 150
 
 #define DCS_POWER_MODE_DISPLAY			BIT(2)
 #define DCS_POWER_MODE_DISPLAY_NORMAL_MODE	BIT(3)
@@ -339,6 +340,41 @@ int drm_mipi_dbi_plane_helper_atomic_check(struct drm_plane *plane,
 }
 EXPORT_SYMBOL(drm_mipi_dbi_plane_helper_atomic_check);
 
+/*
+ * Most of the time to set the window of a clip doesn't depend on the bus
+ * speed. Count it as the pixels that the bus can send in this time, and send
+ * the clips separately only if this looks cheaper than sending one rectangle
+ * around all of them. This is an estimate: MIPI_DBI_CLIP_SETUP_US is a bit less
+ * than the measured time, because the CPU needs some time for each pixel too.
+ */
+static bool mipi_dbi_send_clips(struct mipi_dbi_dev *dbidev,
+				const struct drm_plane_state *old_plane_state,
+				const struct drm_plane_state *plane_state,
+				const struct drm_rect *merged)
+{
+	unsigned int bpp = drm_format_info(dbidev->pixel_format)->cpp[0] * 8;
+	unsigned int speed_hz = dbidev->dbi.spi ? dbidev->dbi.spi->max_speed_hz : 0;
+	unsigned int setup_bits = speed_hz / 1000 * MIPI_DBI_CLIP_SETUP_US / 1000;
+	int max_cost = drm_rect_width(merged) * drm_rect_height(merged);
+	struct drm_atomic_helper_damage_iter iter;
+	int setup_cost = setup_bits / bpp;
+	struct drm_rect clip;
+	int cost = 0;
+
+	/* Unknown bus speed, or not on SPI */
+	if (!setup_bits)
+		return false;
+
+	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
+	drm_atomic_for_each_plane_damage(&iter, &clip) {
+		cost += setup_cost + drm_rect_width(&clip) * drm_rect_height(&clip);
+		if (cost >= max_cost)
+			return false;
+	}
+
+	return true;
+}
+
 /**
  * drm_mipi_dbi_plane_helper_atomic_update - Display update helper
  * @plane: Plane
@@ -350,10 +386,12 @@ EXPORT_SYMBOL(drm_mipi_dbi_plane_helper_atomic_check);
 void drm_mipi_dbi_plane_helper_atomic_update(struct drm_plane *plane,
 					     struct drm_atomic_commit *state)
 {
+	struct mipi_dbi_dev *dbidev = drm_to_mipi_dbi_dev(plane->dev);
 	struct drm_plane_state *plane_state = plane->state;
 	struct drm_shadow_plane_state *shadow_plane_state = to_drm_shadow_plane_state(plane_state);
 	struct drm_framebuffer *fb = plane_state->fb;
 	struct drm_plane_state *old_plane_state = drm_atomic_get_old_plane_state(state, plane);
+	struct drm_atomic_helper_damage_iter iter;
 	struct drm_rect rect;
 	int idx, ret;
 
@@ -372,8 +410,15 @@ void drm_mipi_dbi_plane_helper_atomic_update(struct drm_plane *plane,
 		goto out_drm_dev_exit;
 	}
 
-	mipi_dbi_fb_dirty(&shadow_plane_state->data[0], fb, &rect,
-			  &shadow_plane_state->fmtcnv_state);
+	if (mipi_dbi_send_clips(dbidev, old_plane_state, plane_state, &rect)) {
+		drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
+		drm_atomic_for_each_plane_damage(&iter, &rect)
+			mipi_dbi_fb_dirty(&shadow_plane_state->data[0], fb, &rect,
+					  &shadow_plane_state->fmtcnv_state);
+	} else {
+		mipi_dbi_fb_dirty(&shadow_plane_state->data[0], fb, &rect,
+				  &shadow_plane_state->fmtcnv_state);
+	}
 
 	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
 
