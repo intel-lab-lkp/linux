@@ -428,6 +428,9 @@ static irqreturn_t hym8563_irq(int irq, void *dev_id)
 		return IRQ_HANDLED;
 	}
 
+	if (data & HYM8563_CTL2_AF)
+		rtc_update_irq(hym8563->rtc, 1, RTC_IRQF | RTC_AF);
+
 	data &= ~HYM8563_CTL2_AF;
 
 	ret = i2c_smbus_write_byte_data(client, HYM8563_CTL2, data);
