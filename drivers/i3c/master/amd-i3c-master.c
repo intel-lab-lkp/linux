@@ -55,10 +55,12 @@
 #define XI3C_CR_EN_MASK				BIT(0)	/* Core Enable */
 #define XI3C_CR_RESUME_MASK			BIT(2)	/* Core Resume */
 #define XI3C_CR_IBI_MASK			BIT(3)	/* IBI ACK enable */
+#define XI3C_CR_HJ_MASK				BIT(4)	/* Hot-Join ACK enable */
 #define XI3C_SR_RESP_NOT_EMPTY_MASK		BIT(4)	/* Resp Fifo not empty status mask */
 #define XI3C_SR_IBI_STS_MASK			BIT(7)	/* IBI in progress */
 #define XI3C_RD_FIFO_NOT_EMPTY_MASK		BIT(15)	/* Read Fifo not empty status mask */
 #define XI3C_INTR_IBI_MASK			BIT(7)	/* IBI event (INTR status/enable) */
+#define XI3C_INTR_HJ_MASK			BIT(8)	/* Hot-Join event */
 
 #define XI3C_BCR_MASK				GENMASK(23, 16)
 #define XI3C_DCR_MASK				GENMASK(31, 24)
@@ -191,10 +193,11 @@ struct xi3c_xfer {
  *		     been taken from the shared response FIFO. Guarded by @lock.
  * @xfer_resp: Response word claimed for the transfer in flight; valid while
  *	       @xfer_resp_valid is set. Guarded by @lock.
- * @irq: Controller interrupt line, used for IBI events; 0 when the controller
- *	 has none and runs in polling mode only.
+ * @irq: Controller interrupt line, used for IBI/Hot-Join events; 0 when the
+ *	 controller has none and runs in polling mode only.
  * @ops: Controller ops handed to the framework, assembled at probe time from
- *	 the base ops plus, when @irq is available, the IBI callbacks.
+ *	 the base ops plus the supported IBI and Hot-Join callbacks when
+ *	 @irq is available.
  * @ibi: In-Band Interrupt slot tracking.
  * @ibi.lock: Protects @ibi.slots against the IBI handler.
  * @ibi.slots: Per-device IBI registration, indexed by slot.
@@ -1301,7 +1304,7 @@ static void xi3c_master_bus_cleanup(struct i3c_master_controller *m)
 	guard(spinlock_irqsave)(&master->reg_lock);
 
 	iowrite32(ioread32(master->membase + XI3C_CR_OFFSET) &
-		  ~(XI3C_CR_EN_MASK | XI3C_CR_IBI_MASK),
+		  ~(XI3C_CR_EN_MASK | XI3C_CR_IBI_MASK | XI3C_CR_HJ_MASK),
 		  master->membase + XI3C_CR_OFFSET);
 	xi3c_master_mask_and_clear_irqs(master);
 	master->ibi.enabled_count = 0;
@@ -1604,17 +1607,67 @@ static void xi3c_master_handle_ibi(struct xi3c_master *master)
 	xi3c_master_process_ibi(master, resp, da);
 }
 
+static int xi3c_master_disable_hotjoin(struct i3c_master_controller *m)
+{
+	struct xi3c_master *master = to_xi3c_master(m);
+
+	guard(spinlock_irqsave)(&master->reg_lock);
+	iowrite32(ioread32(master->membase + XI3C_CR_OFFSET) & ~XI3C_CR_HJ_MASK,
+		  master->membase + XI3C_CR_OFFSET);
+	iowrite32(ioread32(master->membase + XI3C_INTR_RE_OFFSET) &
+		  ~XI3C_INTR_HJ_MASK, master->membase + XI3C_INTR_RE_OFFSET);
+	iowrite32(XI3C_INTR_HJ_MASK, master->membase + XI3C_INTR_STATUS_OFFSET);
+
+	return 0;
+}
+
+static int xi3c_master_enable_hotjoin(struct i3c_master_controller *m)
+{
+	struct xi3c_master *master = to_xi3c_master(m);
+	int ret;
+
+	if (m->hotjoin)
+		return 0;
+
+	scoped_guard(spinlock_irqsave, &master->reg_lock) {
+		iowrite32(XI3C_INTR_HJ_MASK,
+			  master->membase + XI3C_INTR_STATUS_OFFSET);
+		iowrite32(ioread32(master->membase + XI3C_INTR_RE_OFFSET) |
+			  XI3C_INTR_HJ_MASK, master->membase + XI3C_INTR_RE_OFFSET);
+		iowrite32(ioread32(master->membase + XI3C_CR_OFFSET) | XI3C_CR_HJ_MASK,
+			  master->membase + XI3C_CR_OFFSET);
+	}
+
+	/* Tell targets whose Hot-Join requests were NACKed to retry. */
+	ret = i3c_master_enec_disec_locked(m, I3C_BROADCAST_ADDR, true,
+					   I3C_CCC_EVENT_HJ, true);
+	if (ret) {
+		xi3c_master_disable_hotjoin(m);
+		dev_err(master->dev, "Hot-Join ENEC CCC failed: %d\n", ret);
+	}
+
+	return ret;
+}
+
 static irqreturn_t xi3c_master_irq_handler(int irq, void *dev_id)
 {
 	struct xi3c_master *master = dev_id;
 	u32 status;
 
-	status = ioread32(master->membase + XI3C_INTR_STATUS_OFFSET);
-	if (!status)
-		return IRQ_NONE;
+	/* Serialize Hot-Join status and queueing with enable and disable. */
+	scoped_guard(spinlock_irqsave, &master->reg_lock) {
+		status = ioread32(master->membase + XI3C_INTR_STATUS_OFFSET);
+		if (!status)
+			return IRQ_NONE;
 
-	/* Write-1-to-clear the latched events before servicing them. */
-	iowrite32(status, master->membase + XI3C_INTR_STATUS_OFFSET);
+		/* Write-1-to-clear the latched events before servicing them. */
+		iowrite32(status, master->membase + XI3C_INTR_STATUS_OFFSET);
+
+		if ((status & XI3C_INTR_HJ_MASK) &&
+		    (ioread32(master->membase + XI3C_INTR_RE_OFFSET) &
+		     XI3C_INTR_HJ_MASK))
+			i3c_master_queue_hotjoin(&master->base);
+	}
 
 	/* Event latches once; drain the queued IBI responses (TID checked per entry). */
 	if (status & XI3C_INTR_IBI_MASK) {
@@ -1645,6 +1698,10 @@ static void xi3c_master_init_event_ops(struct xi3c_master *master, u32 caps)
 		master->ops.enable_ibi = xi3c_master_enable_ibi;
 		master->ops.disable_ibi = xi3c_master_disable_ibi;
 		master->ops.recycle_ibi_slot = xi3c_master_recycle_ibi_slot;
+	}
+	if (caps & XI3C_CR_HJ_MASK) {
+		master->ops.enable_hotjoin = xi3c_master_enable_hotjoin;
+		master->ops.disable_hotjoin = xi3c_master_disable_hotjoin;
 	}
 }
 
@@ -1694,14 +1751,14 @@ static int xi3c_master_probe(struct platform_device *pdev)
 		xi3c_master_mask_and_clear_irqs(master);
 
 		/* With the core disabled, read back which ACK bits exist. */
-		iowrite32(XI3C_CR_IBI_MASK,
+		iowrite32(XI3C_CR_HJ_MASK | XI3C_CR_IBI_MASK,
 			  master->membase + XI3C_CR_OFFSET);
 		caps = ioread32(master->membase + XI3C_CR_OFFSET);
 		iowrite32(0, master->membase + XI3C_CR_OFFSET);
 
 		dev_dbg(master->dev, "Event capabilities: CR=%08x\n", caps);
-		if (!(caps & XI3C_CR_IBI_MASK)) {
-			dev_warn(master->dev, "IRQ provided without IBI support\n");
+		if (!(caps & (XI3C_CR_IBI_MASK | XI3C_CR_HJ_MASK))) {
+			dev_warn(master->dev, "IRQ provided without IBI or Hot-Join support\n");
 			master->irq = 0;
 		} else {
 			ret = devm_request_irq(master->dev, master->irq,
