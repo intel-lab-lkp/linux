@@ -815,6 +815,16 @@ static void xi3c_master_resume_ibi(struct xi3c_master *master)
 	xi3c_master_suppress_ibi_for_xfer(master, false);
 }
 
+static void xi3c_master_reinit_quiesced(struct xi3c_master *master)
+{
+	guard(mutex)(&master->lock);
+
+	/* A failed IBI wait has already reinitialized the controller. */
+	if (!xi3c_master_quiesce_ibi(master))
+		xi3c_master_reinit(master);
+	xi3c_master_resume_ibi(master);
+}
+
 static int xi3c_master_common_xfer(struct xi3c_master *master,
 				   struct xi3c_xfer *xfer)
 {
@@ -881,7 +891,7 @@ static int xi3c_master_do_daa(struct i3c_master_controller *m)
 		/* NACK on ENTDAA broadcast means no devices to enumerate */
 		if (daa_cmd->err == I3C_ERROR_M2)
 			ret = 0;
-		goto err_daa;
+		goto out;
 	}
 
 	master->daa.index = 0;
@@ -895,7 +905,7 @@ static int xi3c_master_do_daa(struct i3c_master_controller *m)
 			dev_warn(master->dev,
 				 "DAA: reached %d devices, stopping enumeration\n",
 				 XI3C_MAX_DEVS);
-			xi3c_master_reinit(master);
+			xi3c_master_reinit_quiesced(master);
 			break;
 		}
 
@@ -903,7 +913,7 @@ static int xi3c_master_do_daa(struct i3c_master_controller *m)
 		if (addr < 0) {
 			dev_warn(master->dev,
 				 "DAA: no free dynamic address, stopping enumeration\n");
-			xi3c_master_reinit(master);
+			xi3c_master_reinit_quiesced(master);
 			break;
 		}
 
@@ -930,7 +940,7 @@ static int xi3c_master_do_daa(struct i3c_master_controller *m)
 			break;
 		}
 		if (ret)
-			goto err_daa;
+			goto out;
 
 		master->daa.addrs[master->daa.index] = addr;
 		last_addr = addr;
@@ -949,10 +959,6 @@ static int xi3c_master_do_daa(struct i3c_master_controller *m)
 	}
 
 	ret = 0;
-	goto out;
-
-err_daa:
-	xi3c_master_reinit(master);
 out:
 	kfree(pid_bufs);
 	kfree(xfer);
