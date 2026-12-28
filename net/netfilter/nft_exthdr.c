@@ -84,12 +84,13 @@ static int ipv4_find_option(struct net *net, struct sk_buff *skb,
 {
 	unsigned char optbuf[sizeof(struct ip_options) + 40];
 	struct ip_options *opt = (struct ip_options *)optbuf;
+	int nhoff = skb_network_offset(skb);
 	struct iphdr *iph, _iph;
 	bool found = false;
 	__be32 info;
 	int optlen;
 
-	iph = skb_header_pointer(skb, 0, sizeof(_iph), &_iph);
+	iph = skb_header_pointer(skb, nhoff, sizeof(_iph), &_iph);
 	if (!iph)
 		return -EBADMSG;
 
@@ -101,7 +102,7 @@ static int ipv4_find_option(struct net *net, struct sk_buff *skb,
 	/* Copy the options since __ip_options_compile() modifies
 	 * the options.
 	 */
-	if (skb_copy_bits(skb, sizeof(struct iphdr), opt->__data, optlen))
+	if (skb_copy_bits(skb, nhoff + sizeof(struct iphdr), opt->__data, optlen))
 		return -EBADMSG;
 	opt->optlen = optlen;
 
@@ -156,7 +157,7 @@ static void nft_exthdr_ipv4_eval(const struct nft_expr *expr,
 	} else if (err < 0) {
 		goto err;
 	}
-	offset += priv->offset;
+	offset += skb_network_offset(skb) + priv->offset;
 
 	if (nft_skb_copy_to_reg(pkt->skb, offset, dest, priv->len) < 0)
 		goto err;
