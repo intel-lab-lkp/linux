@@ -43,6 +43,7 @@
 
 #define AFE_PARAM_ID_SLIMBUS_CONFIG    0x00010212
 #define AFE_PARAM_ID_I2S_CONFIG	0x0001020D
+#define AFE_PARAM_ID_PCM_CONFIG	0x0001020E
 #define AFE_PARAM_ID_TDM_CONFIG	0x0001029D
 #define AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG	0x00010297
 #define AFE_PARAM_ID_CODEC_DMA_CONFIG	0x000102B8
@@ -128,6 +129,14 @@
 #define AFE_PORT_ID_TERTIARY_MI2S_TX        0x1005
 #define AFE_PORT_ID_QUATERNARY_MI2S_RX      0x1006
 #define AFE_PORT_ID_QUATERNARY_MI2S_TX      0x1007
+#define AFE_PORT_ID_PRIMARY_PCM_RX          0x100a
+#define AFE_PORT_ID_PRIMARY_PCM_TX          0x100b
+#define AFE_PORT_ID_SECONDARY_PCM_RX        0x100c
+#define AFE_PORT_ID_SECONDARY_PCM_TX        0x100d
+#define AFE_PORT_ID_TERTIARY_PCM_RX         0x1012
+#define AFE_PORT_ID_TERTIARY_PCM_TX         0x1013
+#define AFE_PORT_ID_QUATERNARY_PCM_RX       0x1014
+#define AFE_PORT_ID_QUATERNARY_PCM_TX       0x1015
 #define AFE_PORT_ID_QUINARY_MI2S_RX	    0x1016
 #define AFE_PORT_ID_QUINARY_MI2S_TX	    0x1017
 #define AFE_PORT_ID_SENARY_MI2S_RX          0x1018
@@ -146,6 +155,10 @@
 #define AFE_PORT_ID_INT5_MI2S_TX	    0x1039
 #define AFE_PORT_ID_INT6_MI2S_RX	    0x103a
 #define AFE_PORT_ID_INT6_MI2S_TX	    0x103b
+#define AFE_PORT_ID_QUINARY_PCM_RX          0x103c
+#define AFE_PORT_ID_QUINARY_PCM_TX          0x103d
+#define AFE_PORT_ID_SENARY_PCM_RX           0x103e
+#define AFE_PORT_ID_SENARY_PCM_TX           0x103f
 
 /* Start of the range of port IDs for TDM devices. */
 #define AFE_PORT_ID_TDM_PORT_RANGE_START	0x9000
@@ -512,6 +525,56 @@ struct afe_param_id_i2s_cfg {
 	u16	reserved;
 } __packed;
 
+#define AFE_API_VERSION_PCM_CONFIG	0x1
+
+/* afe_param_id_pcm_cfg.aux_mode: short sync (PCM) or long sync (AUX) */
+#define AFE_PORT_PCM_AUX_MODE_PCM	0x0
+#define AFE_PORT_PCM_AUX_MODE_AUX	0x1
+
+/* afe_param_id_pcm_cfg.sync_src: frame sync from outside or generated */
+#define AFE_PORT_PCM_SYNC_SRC_EXTERNAL	0x0
+#define AFE_PORT_PCM_SYNC_SRC_INTERNAL	0x1
+
+/* afe_param_id_pcm_cfg.frame_setting: number of bits per frame */
+#define AFE_PORT_PCM_BITS_PER_FRAME_8	0x0
+#define AFE_PORT_PCM_BITS_PER_FRAME_16	0x1
+#define AFE_PORT_PCM_BITS_PER_FRAME_32	0x2
+#define AFE_PORT_PCM_BITS_PER_FRAME_64	0x3
+#define AFE_PORT_PCM_BITS_PER_FRAME_128	0x4
+#define AFE_PORT_PCM_BITS_PER_FRAME_256	0x5
+
+/*
+ * afe_param_id_pcm_cfg.quantype: encoding of the samples on the PCM interface
+ * (A-law, mu-law or linear), each with or without padding.
+ */
+#define AFE_PORT_PCM_ALAW_NOPADDING	0x0
+#define AFE_PORT_PCM_MULAW_NOPADDING	0x1
+#define AFE_PORT_PCM_LINEAR_NOPADDING	0x2
+#define AFE_PORT_PCM_ALAW_PADDING	0x3
+#define AFE_PORT_PCM_MULAW_PADDING	0x4
+#define AFE_PORT_PCM_LINEAR_PADDING	0x5
+
+/*
+ * afe_param_id_pcm_cfg.ctrl_data_out_enable: whether the PCM block shares
+ * the data-out signal with other masters.
+ */
+#define AFE_PORT_PCM_CTRL_DATA_OE_DISABLE	0x0
+#define AFE_PORT_PCM_CTRL_DATA_OE_ENABLE	0x1
+
+struct afe_param_id_pcm_cfg {
+	u32	pcm_cfg_minor_version;
+	u16	aux_mode;		/* AFE_PORT_PCM_AUX_MODE_* */
+	u16	sync_src;		/* AFE_PORT_PCM_SYNC_SRC_* */
+	u16	frame_setting;		/* AFE_PORT_PCM_BITS_PER_FRAME_* */
+	u16	quantype;		/* AFE_PORT_PCM_*_{NO,}PADDING */
+	u16	ctrl_data_out_enable;	/* AFE_PORT_PCM_CTRL_DATA_OE_* */
+	u16	reserved;
+	u32	sample_rate;
+	u16	bit_width;		/* only 16 is supported */
+	u16	num_channels;		/* 1 to 4 */
+	u16	slot_number_mapping[4];	/* 1-based slot of each channel */
+} __packed;
+
 struct afe_param_id_tdm_cfg {
 	u32	tdm_cfg_minor_version;
 	u32	num_channels;
@@ -624,6 +687,7 @@ union afe_port_config {
 	struct afe_param_id_hdmi_multi_chan_audio_cfg hdmi_multi_ch;
 	struct afe_param_id_slimbus_cfg           slim_cfg;
 	struct afe_param_id_i2s_cfg	i2s_cfg;
+	struct afe_param_id_pcm_cfg	pcm_cfg;
 	struct afe_param_id_tdm_cfg	tdm_cfg;
 	struct afe_param_id_cdc_dma_cfg	dma_cfg;
 	struct afe_param_id_usb_cfg usb_cfg;
@@ -739,6 +803,30 @@ static struct afe_port_map port_maps[AFE_PORT_MAX] = {
 				SENARY_MI2S_RX, 1, 1},
 	[SENARY_MI2S_TX] =   { AFE_PORT_ID_SENARY_MI2S_TX,
 				SENARY_MI2S_TX, 0, 1},
+	[PRIMARY_PCM_RX] =	{ AFE_PORT_ID_PRIMARY_PCM_RX,
+				  PRIMARY_PCM_RX, 1, 1},
+	[PRIMARY_PCM_TX] =	{ AFE_PORT_ID_PRIMARY_PCM_TX,
+				  PRIMARY_PCM_TX, 0, 1},
+	[SECONDARY_PCM_RX] =	{ AFE_PORT_ID_SECONDARY_PCM_RX,
+				  SECONDARY_PCM_RX, 1, 1},
+	[SECONDARY_PCM_TX] =	{ AFE_PORT_ID_SECONDARY_PCM_TX,
+				  SECONDARY_PCM_TX, 0, 1},
+	[TERTIARY_PCM_RX] =	{ AFE_PORT_ID_TERTIARY_PCM_RX,
+				  TERTIARY_PCM_RX, 1, 1},
+	[TERTIARY_PCM_TX] =	{ AFE_PORT_ID_TERTIARY_PCM_TX,
+				  TERTIARY_PCM_TX, 0, 1},
+	[QUATERNARY_PCM_RX] =	{ AFE_PORT_ID_QUATERNARY_PCM_RX,
+				  QUATERNARY_PCM_RX, 1, 1},
+	[QUATERNARY_PCM_TX] =	{ AFE_PORT_ID_QUATERNARY_PCM_TX,
+				  QUATERNARY_PCM_TX, 0, 1},
+	[QUINARY_PCM_RX] =	{ AFE_PORT_ID_QUINARY_PCM_RX,
+				  QUINARY_PCM_RX, 1, 1},
+	[QUINARY_PCM_TX] =	{ AFE_PORT_ID_QUINARY_PCM_TX,
+				  QUINARY_PCM_TX, 0, 1},
+	[SENARY_PCM_RX] =	{ AFE_PORT_ID_SENARY_PCM_RX,
+				  SENARY_PCM_RX, 1, 1},
+	[SENARY_PCM_TX] =	{ AFE_PORT_ID_SENARY_PCM_TX,
+				  SENARY_PCM_TX, 0, 1},
 	[PRIMARY_TDM_RX_0] =  { AFE_PORT_ID_PRIMARY_TDM_RX,
 				PRIMARY_TDM_RX_0, 1, 1},
 	[PRIMARY_TDM_TX_0] =  { AFE_PORT_ID_PRIMARY_TDM_TX,
@@ -1298,7 +1386,9 @@ int q6afe_port_set_sysclk(struct q6afe_port *port, int clk_id,
 		break;
 	case Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT ... Q6AFE_LPASS_CLK_ID_QUI_MI2S_OSR:
 	case Q6AFE_LPASS_CLK_ID_MCLK_1 ... Q6AFE_LPASS_CLK_ID_INT_MCLK_1:
+	/* PCM and TDM share the same bit clock IDs */
 	case Q6AFE_LPASS_CLK_ID_PRI_TDM_IBIT ... Q6AFE_LPASS_CLK_ID_QUIN_TDM_EBIT:
+	case Q6AFE_LPASS_CLK_ID_SEN_PCM_IBIT ... Q6AFE_LPASS_CLK_ID_SEN_PCM_EBIT:
 	case Q6AFE_LPASS_CLK_ID_WSA_CORE_MCLK ... Q6AFE_LPASS_CLK_ID_VA_CORE_2X_MCLK:
 		cset.clk_set_minor_version = AFE_API_VERSION_CLOCK_SET;
 		cset.clk_id = clk_id;
@@ -1685,6 +1775,60 @@ int q6afe_i2s_port_prepare(struct q6afe_port *port, struct q6afe_i2s_cfg *cfg)
 EXPORT_SYMBOL_GPL(q6afe_i2s_port_prepare);
 
 /**
+ * q6afe_pcm_port_prepare() - Prepare pcm afe port.
+ *
+ * @port: Instance of afe port
+ * @cfg: PCM configuration for the afe port
+ * Return: 0 on success, negative errno on failure.
+ */
+int q6afe_pcm_port_prepare(struct q6afe_port *port, struct q6afe_pcm_cfg *cfg)
+{
+	struct afe_param_id_pcm_cfg *pcm = &port->port_cfg.pcm_cfg;
+	int i;
+
+	switch (cfg->frame_bits) {
+	case 8:
+		pcm->frame_setting = AFE_PORT_PCM_BITS_PER_FRAME_8;
+		break;
+	case 16:
+		pcm->frame_setting = AFE_PORT_PCM_BITS_PER_FRAME_16;
+		break;
+	case 32:
+		pcm->frame_setting = AFE_PORT_PCM_BITS_PER_FRAME_32;
+		break;
+	case 64:
+		pcm->frame_setting = AFE_PORT_PCM_BITS_PER_FRAME_64;
+		break;
+	case 128:
+		pcm->frame_setting = AFE_PORT_PCM_BITS_PER_FRAME_128;
+		break;
+	case 256:
+		pcm->frame_setting = AFE_PORT_PCM_BITS_PER_FRAME_256;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	pcm->pcm_cfg_minor_version = AFE_API_VERSION_PCM_CONFIG;
+	pcm->aux_mode = AFE_PORT_PCM_AUX_MODE_PCM;
+	if (cfg->sync_internal)
+		pcm->sync_src = AFE_PORT_PCM_SYNC_SRC_INTERNAL;
+	else
+		pcm->sync_src = AFE_PORT_PCM_SYNC_SRC_EXTERNAL;
+	pcm->quantype = AFE_PORT_PCM_LINEAR_NOPADDING;
+	pcm->ctrl_data_out_enable = AFE_PORT_PCM_CTRL_DATA_OE_DISABLE;
+	pcm->reserved = 0;
+	pcm->sample_rate = cfg->sample_rate;
+	pcm->bit_width = cfg->bit_width;
+	pcm->num_channels = cfg->num_channels;
+	for (i = 0; i < ARRAY_SIZE(pcm->slot_number_mapping); i++)
+		pcm->slot_number_mapping[i] = cfg->slot_mapping[i];
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(q6afe_pcm_port_prepare);
+
+/**
  * q6afe_cdc_dma_port_prepare() - Prepare dma afe port.
  *
  * @port: Instance of afe port
@@ -1849,6 +1993,11 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 	case AFE_PORT_ID_INT6_MI2S_RX:
 	case AFE_PORT_ID_INT6_MI2S_TX:
 		cfg_type = AFE_PARAM_ID_I2S_CONFIG;
+		break;
+	case AFE_PORT_ID_PRIMARY_PCM_RX ... AFE_PORT_ID_SECONDARY_PCM_TX:
+	case AFE_PORT_ID_TERTIARY_PCM_RX ... AFE_PORT_ID_QUATERNARY_PCM_TX:
+	case AFE_PORT_ID_QUINARY_PCM_RX ... AFE_PORT_ID_SENARY_PCM_TX:
+		cfg_type = AFE_PARAM_ID_PCM_CONFIG;
 		break;
 	case AFE_PORT_ID_PRIMARY_TDM_RX ... AFE_PORT_ID_QUINARY_TDM_TX_7:
 		cfg_type = AFE_PARAM_ID_TDM_CONFIG;
