@@ -16,7 +16,7 @@
  *  ---------------------------------------------
  *
  * Test cases:
- *  - [test_xdp_veth_redirect] : ping veth33 from veth11
+ *  - [test_xdp_veth_redirect] : ping veth33 from veth11, then connect with TCP
  *
  *    veth11             veth22              veth33
  *  (XDP_PASS)          (XDP_TX)           (XDP_PASS)
@@ -225,6 +225,29 @@ static void cleanup_network(struct net_configuration *net_config)
 		SYS_NOFAIL("ip netns del %s", net_config->veth_cfg[i].namespace);
 }
 
+static void connect_tcp(const char *src_ns, const char *dst_ns)
+{
+	struct nstoken *nstoken;
+	int srv, cli;
+
+	nstoken = open_netns(dst_ns);
+	if (!ASSERT_OK_PTR(nstoken, "open dst netns"))
+		return;
+	srv = start_server(AF_INET, SOCK_STREAM, IP_DST, 0, 0);
+	close_netns(nstoken);
+	if (!ASSERT_OK_FD(srv, "start_server"))
+		return;
+
+	nstoken = open_netns(src_ns);
+	if (ASSERT_OK_PTR(nstoken, "open src netns")) {
+		cli = connect_to_fd(srv, 0);
+		close_netns(nstoken);
+		if (ASSERT_OK_FD(cli, "connect_to_fd"))
+			close(cli);
+	}
+	close(srv);
+}
+
 #define VETH_REDIRECT_SKEL_NB	3
 static void xdp_veth_redirect(u32 flags)
 {
@@ -306,6 +329,10 @@ static void xdp_veth_redirect(u32 flags)
 	 */
 	ASSERT_OK(SYS_NOFAIL("ip netns exec %s ping -c 1 -W 1 %s > /dev/null",
 			     net_config.veth_cfg[0].namespace, IP_DST), "ping");
+
+	/* Unlike ping, TCP leaves its checksum to the device */
+	connect_tcp(net_config.veth_cfg[0].namespace,
+		    net_config.veth_cfg[2].namespace);
 
 destroy_xdp_redirect_map:
 	close_netns(nstoken);
