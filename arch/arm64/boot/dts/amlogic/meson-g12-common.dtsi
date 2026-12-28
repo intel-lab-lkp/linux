@@ -210,6 +210,7 @@
 					 <&clkc CLKID_HTX_PCLK>,
 					 <&clkc CLKID_VPU_INTR>;
 				clock-names = "isfr", "iahb", "venci";
+				phys = <&hdmi_tx_phy>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 				#sound-dai-cells = <0>;
@@ -1623,6 +1624,8 @@
 					compatible = "amlogic,meson-gx-hhi-sysctrl",
 						     "simple-mfd", "syscon";
 					reg = <0 0 0 0x400>;
+					#address-cells = <1>;
+					#size-cells = <1>;
 
 					clkc: clock-controller {
 						compatible = "amlogic,g12a-clkc";
@@ -1682,6 +1685,12 @@
 						compatible = "amlogic,g12a-mipi-dphy-analog";
 						#phy-cells = <0>;
 						status = "disabled";
+					};
+
+					hdmi_tx_phy: hdmi-phy@3a0 {
+						compatible = "amlogic,meson-g12a-hdmi-tx-phy";
+						reg = <0x3a0 0x1c>;
+						#phy-cells = <0>;
 					};
 				};
 			};
