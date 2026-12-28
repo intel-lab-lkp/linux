@@ -46,6 +46,14 @@ static const struct brcmf_dmi_data meegopad_t08_data = {
 	BRCM_CC_43340_CHIP_ID, 2, "meegopad-t08"
 };
 
+/* The Mobile Demand Flex10A uses the exact same nvram file as the
+ * MINIX NEO Z83-4 mini PC. Since the nvram for the MINIX NEO Z83-4 is
+ * already in linux-firmware we just point to that here.
+ */
+static const struct brcmf_dmi_data mobiledemand_flex10a_data = {
+	BRCM_CC_4345_CHIP_ID, 6, "MINIX-NEO Z83-4"
+};
+
 static const struct brcmf_dmi_data pov_tab_p1006w_data = {
 	BRCM_CC_43340_CHIP_ID, 2, "pov-tab-p1006w-data"
 };
@@ -161,6 +169,16 @@ static const struct dmi_system_id dmi_platform_data[] = {
 			DMI_MATCH(DMI_BOARD_VERSION, "V1.1"),
 		},
 		.driver_data = (void *)&meegopad_t08_data,
+	},
+	{
+		/* Mobile Demand Flex10A rugged tablet */
+		.matches = {
+			/* Seen as "MobileDemand" in the modalias, which drops spaces */
+			DMI_MATCH(DMI_SYS_VENDOR, "Mobile"),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Flex10A"),
+			DMI_EXACT_MATCH(DMI_BOARD_NAME, "02.PMA.EMH88111V03"),
+		},
+		.driver_data = (void *)&mobiledemand_flex10a_data,
 	},
 	{
 		/* Point of View TAB-P1006W-232 */
