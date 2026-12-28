@@ -22,6 +22,7 @@
 	static const struct clk_ops name ## _mux_ops = {	\
 		.get_parent = name ## _get_parent,		\
 		.set_parent = dummy_clk_set_parent,		\
+		.determine_rate = clk_hw_determine_rate_no_reparent, \
 	};							\
 	static const struct clk_ops name ## _rate_ops = {	\
 		.recalc_rate = name ## _get_rate,		\
