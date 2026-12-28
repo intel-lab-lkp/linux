@@ -11,3 +11,7 @@ static __always_inline bool riscv_use_zbb(void)
 struct chacha_state;
 
 void chacha20_block_zbb(struct chacha_state *state, u8 *out);
+
+struct sha3_state;
+
+void sha3_keccakf_zbb(struct sha3_state *state, const u64 *rc);

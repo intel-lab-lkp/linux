@@ -377,6 +377,11 @@ endif # CONFIG_CRYPTO_LIB_SHA512_ARCH
 
 obj-$(CONFIG_CRYPTO_LIB_SHA3) += libsha3.o
 libsha3-y := sha3.o
+libsha3-$(CONFIG_CRYPTO_LIB_RISCV_ZBB) += riscv/sha3-zbb.o
+CFLAGS_riscv/sha3-zbb.o += $(KBUILD_BASE_ISA)_zbb -DRISCV_ZBB_VARIANT
+CFLAGS_REMOVE_riscv/sha3-zbb.o += $(CC_FLAGS_LTO)
+$(obj)/riscv/sha3-zbb.o: $(src)/sha3.c FORCE
+	$(call if_changed_rule,cc_o_c)
 
 ifeq ($(CONFIG_CRYPTO_LIB_SHA3_ARCH),y)
 CFLAGS_sha3.o += -I$(src)/$(SRCARCH)

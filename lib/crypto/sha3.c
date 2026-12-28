@@ -22,12 +22,15 @@
 /*
  * On some 32-bit architectures, such as h8300, GCC ends up using over 1 KB of
  * stack if the round calculation gets inlined into the loop in
- * sha3_keccakf_generic().  On the other hand, on 64-bit architectures with
+ * sha3_permute().  On the other hand, on 64-bit architectures with
  * plenty of [64-bit wide] general purpose registers, not inlining it severely
  * hurts performance.  So let's use 64-bitness as a heuristic to decide whether
  * to inline or not.
  */
-#ifdef CONFIG_64BIT
+#ifdef RISCV_ZBB_VARIANT
+#include "riscv/zbb.h"
+#define SHA3_INLINE __always_inline
+#elif defined(CONFIG_64BIT)
 #define SHA3_INLINE inline
 #else
 #define SHA3_INLINE noinline
@@ -35,6 +38,7 @@
 
 #define SHA3_KECCAK_ROUNDS 24
 
+#ifndef RISCV_ZBB_VARIANT
 static const u64 sha3_keccakf_rndc[SHA3_KECCAK_ROUNDS] = {
 	0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL,
 	0x8000000080008000ULL, 0x000000000000808bULL, 0x0000000080000001ULL,
@@ -45,11 +49,12 @@ static const u64 sha3_keccakf_rndc[SHA3_KECCAK_ROUNDS] = {
 	0x000000000000800aULL, 0x800000008000000aULL, 0x8000000080008081ULL,
 	0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL
 };
+#endif
 
 /*
  * Perform a single round of Keccak mixing.
  */
-static SHA3_INLINE void sha3_keccakf_one_round_generic(u64 st[25], int round)
+static SHA3_INLINE void sha3_keccakf_one_round_generic(u64 st[25], u64 rc)
 {
 	u64 t[5], tt, bc[5];
 
@@ -152,11 +157,11 @@ static SHA3_INLINE void sha3_keccakf_one_round_generic(u64 st[25], int round)
 	st[24] ^= bc[ 4];
 
 	/* Iota */
-	st[0] ^= sha3_keccakf_rndc[round];
+	st[0] ^= rc;
 }
 
 /* Generic implementation of the Keccak-f[1600] permutation */
-static void sha3_keccakf_generic(struct sha3_state *state)
+static void sha3_permute(struct sha3_state *state, const u64 *rc)
 {
 	/*
 	 * Temporarily convert the state words from little-endian to native-
@@ -168,10 +173,21 @@ static void sha3_keccakf_generic(struct sha3_state *state)
 		state->native_words[i] = le64_to_cpu(state->words[i]);
 
 	for (int round = 0; round < SHA3_KECCAK_ROUNDS; round++)
-		sha3_keccakf_one_round_generic(state->native_words, round);
+		sha3_keccakf_one_round_generic(state->native_words, rc[round]);
 
 	for (int i = 0; i < ARRAY_SIZE(state->words); i++)
 		state->words[i] = cpu_to_le64(state->native_words[i]);
+}
+
+#ifdef RISCV_ZBB_VARIANT
+void sha3_keccakf_zbb(struct sha3_state *state, const u64 *rc)
+{
+	sha3_permute(state, rc);
+}
+#else
+static void sha3_keccakf_generic(struct sha3_state *state)
+{
+	sha3_permute(state, sha3_keccakf_rndc);
 }
 
 /*
@@ -409,3 +425,4 @@ module_exit(sha3_mod_exit);
 
 MODULE_DESCRIPTION("SHA-3 library functions");
 MODULE_LICENSE("GPL");
+#endif /* !RISCV_ZBB_VARIANT */
