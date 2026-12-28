@@ -5779,17 +5779,23 @@ int btrfs_recover_relocation(struct btrfs_fs_info *fs_info)
 	release_recovered_fs_roots(&recovered_roots, false);
 
 	ret = merge_reloc_roots(rc);
-	if (ret)
-		goto out_unset;
 
 	unset_reloc_control(rc);
 
+	/*
+	 * Even if the merge failed, some roots can be on rc->dirty_subvol_roots.
+	 * They hold references and must be cleaned up, as in
+	 * relocate_block_group().
+	 */
 	trans = btrfs_join_transaction(rc->extent_root);
 	if (IS_ERR(trans)) {
-		ret = PTR_ERR(trans);
+		if (!ret)
+			ret = PTR_ERR(trans);
 		goto out_clean;
 	}
-	ret = btrfs_commit_transaction(trans);
+	ret2 = btrfs_commit_transaction(trans);
+	if (ret2 && !ret)
+		ret = ret2;
 out_clean:
 	ret2 = clean_dirty_subvols(rc);
 	if (ret2 < 0 && !ret)
