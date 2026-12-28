@@ -395,6 +395,11 @@ static inline struct nfs4_delegation *delegstateid(struct nfs4_stid *s)
  * A large number can be needed to get good throughput on high-latency servers.
  */
 #define NFSD_MAX_SLOTS_PER_SESSION	2048
+/*
+ * Minimum number of forechannel slots per session. With a single slot, an OPEN
+ * can hold the slot while waiting on a DELEGRETURN that needs the slot.
+ */
+#define NFSD_MIN_SLOTS_PER_SESSION	2
 /* Maximum  session per slot cache size */
 #define NFSD_SLOT_CACHE_SIZE		2048
 /* Maximum number of NFSD_SLOT_CACHE_SIZE slots per session */

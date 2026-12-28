@@ -2448,11 +2448,18 @@ static struct nfsd4_session *alloc_session(struct nfsd4_channel_attrs *fattrs,
 		return NULL;
 	xa_init(&new->se_slots);
 
-	slot = nfsd4_alloc_slot(fattrs, 0, GFP_KERNEL);
-	if (!slot || xa_is_err(xa_store(&new->se_slots, 0, slot, GFP_KERNEL)))
-		goto out_free;
+	/*
+	 * Omit __GFP_NORETRY for the minimum slots so that memory pressure does
+	 * not shrink a new session below NFSD_MIN_SLOTS_PER_SESSION.
+	 */
+	for (i = 0; i < NFSD_MIN_SLOTS_PER_SESSION; i++) {
+		slot = nfsd4_alloc_slot(fattrs, i, GFP_KERNEL);
+		if (!slot ||
+		    xa_is_err(xa_store(&new->se_slots, i, slot, GFP_KERNEL)))
+			goto out_free;
+	}
 
-	for (i = 1; i < numslots; i++) {
+	for (; i < numslots; i++) {
 		const gfp_t gfp = GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN;
 		slot = nfsd4_alloc_slot(fattrs, i, gfp);
 		if (!slot)
@@ -2471,6 +2478,8 @@ static struct nfsd4_session *alloc_session(struct nfsd4_channel_attrs *fattrs,
 	return new;
 out_free:
 	kfree(slot);
+	while (i-- > 0)
+		kfree(xa_load(&new->se_slots, i));
 	xa_destroy(&new->se_slots);
 	kfree(new);
 	return NULL;
@@ -4676,6 +4685,7 @@ nfsd4_replay_create_session(struct nfsd4_create_session *cr_ses,
 static __be32 check_forechannel_attrs(struct nfsd4_channel_attrs *ca, struct nfsd_net *nn)
 {
 	u32 maxrpc = nn->nfsd_serv->sv_max_mesg;
+	u32 maxslots;
 
 	if (ca->maxreq_sz < NFSD_MIN_REQ_HDR_SEQ_SZ)
 		return nfserr_toosmall;
@@ -4687,9 +4697,17 @@ static __be32 check_forechannel_attrs(struct nfsd4_channel_attrs *ca, struct nfs
 	ca->maxops = min_t(u32, ca->maxops, NFSD_MAX_OPS_PER_COMPOUND);
 	ca->maxresp_cached = min_t(u32, ca->maxresp_cached,
 			NFSD_SLOT_CACHE_SIZE + NFSD_MIN_HDR_SEQ_SZ);
-	/* The same ceiling bounds slot table growth in nfsd4_sequence(). */
-	ca->maxreqs = min3(ca->maxreqs, NFSD_MAX_SLOTS_PER_SESSION,
-			   svc_serv_maxthreads(nn->nfsd_serv));
+	/*
+	 * Raise a request for fewer than NFSD_MIN_SLOTS_PER_SESSION slots
+	 * instead of rejecting it. RFC 8881 Section 18.36.3 permits the server
+	 * to change the forechannel ca_maxrequests in either direction. The
+	 * thread-count ceiling bounds slot table growth in nfsd4_sequence().
+	 */
+	maxslots = clamp_t(u32, svc_serv_maxthreads(nn->nfsd_serv),
+			   NFSD_MIN_SLOTS_PER_SESSION,
+			   NFSD_MAX_SLOTS_PER_SESSION);
+	ca->maxreqs = clamp_t(u32, ca->maxreqs, NFSD_MIN_SLOTS_PER_SESSION,
+			      maxslots);
 
 	return nfs_ok;
 }
@@ -5306,8 +5324,10 @@ nfsd4_sequence(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	 */
 	if (seq->slotid == session->se_fchannel.maxreqs - 1) {
 		int s = session->se_fchannel.maxreqs;
-		int ceiling = min_t(int, NFSD_MAX_SLOTS_PER_SESSION,
-				    svc_serv_maxthreads(rqstp->rq_server));
+		int ceiling = clamp_t(int,
+				      svc_serv_maxthreads(rqstp->rq_server),
+				      NFSD_MIN_SLOTS_PER_SESSION,
+				      NFSD_MAX_SLOTS_PER_SESSION);
 		int cnt = min(DIV_ROUND_UP(s, 5), ceiling - s);
 
 		while (cnt-- > 0) {
