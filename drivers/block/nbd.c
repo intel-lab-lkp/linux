@@ -59,6 +59,7 @@ struct nbd_sock {
 	struct socket *sock;
 	struct mutex tx_lock;
 	bool dead;
+	bool corked;
 	int fallback_index;
 	int cookie;
 	spinlock_t cmd_lock;
@@ -319,6 +320,7 @@ static int nbd_disconnected(struct nbd_config *config)
 
 static void nbd_mark_nsock_dead(struct nbd_device *nbd, struct nbd_sock *nsock,
 				int notify)
+	__must_hold(&nsock->tx_lock)
 {
 	if (!nsock->dead && notify && !nbd_disconnected(nbd->config)) {
 		struct link_dead_args *args;
@@ -343,6 +345,7 @@ static void nbd_mark_nsock_dead(struct nbd_device *nbd, struct nbd_sock *nsock,
 		}
 	}
 	WRITE_ONCE(nsock->dead, true);
+	WRITE_ONCE(nsock->corked, false);
 }
 
 static void nbd_apply_limits(struct queue_limits *lim, u32 flags)
@@ -616,9 +619,52 @@ static int sock_xmit(struct nbd_device *nbd, int index, int send,
 		     struct iov_iter *iter, int msg_flags)
 {
 	struct nbd_config *config = nbd->config;
-	struct socket *sock = config->socks[index]->sock;
+	struct nbd_sock *nsock = config->socks[index];
+	int result;
 
-	return __sock_xmit(nbd, sock, send, iter, msg_flags);
+	result = __sock_xmit(nbd, nsock->sock, send, iter, msg_flags);
+	if (send && result > 0)
+		WRITE_ONCE(nsock->corked, !!(msg_flags & MSG_MORE));
+	return result;
+}
+
+static bool nbd_nsock_has_more(struct nbd_sock *nsock, bool include_writes)
+{
+	bool more;
+
+	spin_lock(&nsock->cmd_lock);
+	more = !list_empty(&nsock->cmd_list) ||
+	       (include_writes && !list_empty(&nsock->write_list));
+	spin_unlock(&nsock->cmd_lock);
+
+	return more;
+}
+
+static int nbd_more_msg_flags(struct nbd_sock *nsock, bool include_writes)
+{
+	return !need_resched() && nbd_nsock_has_more(nsock, include_writes) ?
+		MSG_MORE : 0;
+}
+
+/* Transmit the data that was held back because of MSG_MORE. */
+static void nbd_uncork_sock(struct nbd_sock *nsock)
+{
+	const struct proto_ops *ops;
+
+	lockdep_assert_held(&nsock->tx_lock);
+
+	if (!nsock->corked)
+		return;
+
+	/*
+	 * Unlike tcp_sock_set_cork(), this also closes an open kTLS record and
+	 * preserves TCP_CORK if user space has set it. AF_UNIX sockets ignore
+	 * MSG_MORE and do not implement splice_eof().
+	 */
+	ops = READ_ONCE(nsock->sock->ops);
+	if (ops->splice_eof)
+		ops->splice_eof(nsock->sock);
+	WRITE_ONCE(nsock->corked, false);
 }
 
 /*
@@ -646,13 +692,13 @@ static blk_status_t nbd_send_cmd(struct nbd_device *nbd, struct nbd_cmd *cmd,
 
 	type = req_to_nbd_cmd_type(req);
 	if (type == U32_MAX)
-		return BLK_STS_IOERR;
+		goto err_uncork;
 
 	if (rq_data_dir(req) == WRITE &&
 	    (config->flags & NBD_FLAG_READ_ONLY)) {
 		dev_err_ratelimited(disk_to_dev(nbd->disk),
 				    "Write on read-only\n");
-		return BLK_STS_IOERR;
+		goto err_uncork;
 	}
 
 	if (req->cmd_flags & REQ_FUA)
@@ -678,14 +724,15 @@ static blk_status_t nbd_send_cmd(struct nbd_device *nbd, struct nbd_cmd *cmd,
 		req, nbdcmd_to_ascii(type),
 		(unsigned long long)blk_rq_pos(req) << 9, blk_rq_bytes(req));
 	result = sock_xmit(nbd, index, 1, &from,
-			(type == NBD_CMD_WRITE) ? MSG_MORE : 0);
+			   (type == NBD_CMD_WRITE && blk_rq_bytes(req)) ?
+			   MSG_MORE : nbd_more_msg_flags(nsock, false));
 	trace_nbd_header_sent(req, handle);
 	if (result < 0) {
 		dev_err_ratelimited(disk_to_dev(nbd->disk),
 			"Send control failed (result %d)\n", result);
 		goto requeue;
 	}
-	if (type != NBD_CMD_WRITE)
+	if (type != NBD_CMD_WRITE || !blk_rq_bytes(req))
 		goto out;
 
 	bio = req->bio;
@@ -696,7 +743,8 @@ static blk_status_t nbd_send_cmd(struct nbd_device *nbd, struct nbd_cmd *cmd,
 
 		bio_for_each_segment(bvec, bio, iter) {
 			bool is_last = !next && bio_iter_last(bvec, iter);
-			int flags = is_last ? 0 : MSG_MORE;
+			int flags = is_last ?
+				nbd_more_msg_flags(nsock, true) : MSG_MORE;
 
 			dev_dbg(nbd_to_dev(nbd), "request %p: sending %d bytes data\n",
 				req, bvec.bv_len);
@@ -731,6 +779,10 @@ requeue:
 	nbd_mark_nsock_dead(nbd, nsock, 1);
 	nbd_requeue_cmd(cmd);
 	return BLK_STS_OK;
+
+err_uncork:
+	nbd_uncork_sock(nsock);
+	return BLK_STS_IOERR;
 }
 
 static int nbd_read_reply(struct nbd_device *nbd, struct socket *sock,
@@ -1109,6 +1161,12 @@ static void nbd_tx_work(struct work_struct *work)
 			blk_mq_complete_request(req);
 
 		stop = need_resched() || ktime_get_ns() >= deadline;
+		if (stop && READ_ONCE(nsock->corked)) {
+			mutex_lock(&nsock->tx_lock);
+			nbd_uncork_sock(nsock);
+			mutex_unlock(&nsock->tx_lock);
+		}
+
 		spin_lock(&nsock->cmd_lock);
 		if (stop) {
 			/* Let other tasks and work items run on this CPU. */
@@ -1308,6 +1366,7 @@ static int nbd_genl_reconnect_sock_cb(struct nbd_device *nbd, unsigned long arg)
 		nsock->fallback_index = -1;
 		nsock->sock = sock;
 		WRITE_ONCE(nsock->dead, false);
+		WRITE_ONCE(nsock->corked, false);
 		INIT_WORK(&args->work, recv_work);
 		args->index = i;
 		args->nbd = nbd;
