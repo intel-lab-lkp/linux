@@ -91,6 +91,12 @@ extern void vmw_fence_fifo_up(struct vmw_fence_manager *fman);
 
 extern void vmw_fence_fifo_down(struct vmw_fence_manager *fman);
 
+void vmw_fence_fifo_stop(struct vmw_fence_manager *fman);
+
+void vmw_fence_fifo_abort(struct vmw_fence_manager *fman);
+
+bool vmw_fence_fifo_aborted(struct vmw_fence_manager *fman);
+
 extern int vmw_fence_obj_wait_ioctl(struct drm_device *dev, void *data,
 				    struct drm_file *file_priv);
 

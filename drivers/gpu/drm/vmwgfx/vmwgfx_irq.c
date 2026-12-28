@@ -129,6 +129,10 @@ bool vmw_seqno_passed(struct vmw_private *dev_priv,
 	bool ret;
 	u32 last_read_seqno = atomic_read_acquire(&dev_priv->last_read_seqno);
 
+	/* The device was stopped and won't process anything any more. */
+	if (vmw_fence_fifo_aborted(dev_priv->fman))
+		return true;
+
 	if (last_read_seqno - seqno < VMW_FENCE_WRAP)
 		return true;
 
@@ -236,7 +240,7 @@ bool vmw_generic_waiter_add(struct vmw_private *dev_priv,
 	bool hw_programmed = false;
 
 	spin_lock(&dev_priv->waiter_lock);
-	if ((*waiter_count)++ == 0) {
+	if ((*waiter_count)++ == 0 && !dev_priv->irq_quiesced) {
 		vmw_irq_status_write(dev_priv, flag);
 		dev_priv->irq_mask |= flag;
 		vmw_write(dev_priv, SVGA_REG_IRQMASK, dev_priv->irq_mask);
@@ -292,6 +296,41 @@ static void vmw_irq_preinstall(struct drm_device *dev)
 
 	status = vmw_irq_status_read(dev_priv);
 	vmw_irq_status_write(dev_priv, status);
+}
+
+/**
+ * vmw_irq_quiesce - Mask all device interrupts and clear the latched ones.
+ *
+ * @dev_priv: Pointer to the device private structure.
+ *
+ * Leaves the device interrupts masked, so that the device doesn't raise one
+ * for whoever uses it next, and waits for running handlers to finish. Waiters
+ * added later don't unmask them. Unlike vmw_irq_uninstall(), the handlers
+ * stay installed.
+ */
+void vmw_irq_quiesce(struct vmw_private *dev_priv)
+{
+	u32 i;
+
+	if (!(dev_priv->capabilities & SVGA_CAP_IRQMASK))
+		return;
+
+	spin_lock(&dev_priv->waiter_lock);
+	dev_priv->irq_quiesced = true;
+	dev_priv->irq_mask = 0;
+	vmw_write(dev_priv, SVGA_REG_IRQMASK, 0);
+	spin_unlock(&dev_priv->waiter_lock);
+
+	/*
+	 * Clear the status the device latched. The status bits are write 1 to
+	 * clear and reading the SVGA2 status port only returns unmasked ones.
+	 */
+	vmw_irq_status_write(dev_priv, ~0U);
+	/* Make sure the writes are done before waiting for the handlers. */
+	(void)vmw_irq_status_read(dev_priv);
+
+	for (i = 0; i < dev_priv->num_irq_vectors; ++i)
+		synchronize_irq(dev_priv->irqs[i]);
 }
 
 void vmw_irq_uninstall(struct drm_device *dev)

@@ -15,6 +15,8 @@ struct vmw_fence_manager {
 	spinlock_t lock;
 	struct list_head fence_list;
 	bool fifo_down;
+	bool hw_stopped;
+	bool aborted;
 	u64 ctx;
 };
 
@@ -103,6 +105,10 @@ static bool vmw_fence_enable_signaling(struct dma_fence *f)
 
 	struct vmw_fence_manager *fman = fman_from_fence(fence);
 	struct vmw_private *dev_priv = fman->dev_priv;
+
+	/* vmw_fence_fifo_abort() signals it once the device is stopped. */
+	if (unlikely(fman->hw_stopped))
+		return true;
 check_for_race:
 	seqno = vmw_fence_read(dev_priv);
 	if (seqno - fence->base.seqno < VMW_FENCE_WRAP) {
@@ -171,6 +177,12 @@ static int vmw_fence_obj_init(struct vmw_fence_manager *fman,
 		ret = -EBUSY;
 		goto out_unlock;
 	}
+	if (unlikely(fman->aborted)) {
+		INIT_LIST_HEAD(&fence->head);
+		dma_fence_set_error(&fence->base, -ENODEV);
+		dma_fence_signal_locked(&fence->base);
+		goto out_unlock;
+	}
 	/* This creates an implicit reference to the fence from the fence
 	 * manager. It will be dropped when the fence is signaled which is
 	 * expected to happen before deletion. The dtor has code to catch
@@ -210,7 +222,10 @@ u32 vmw_fences_update(struct vmw_fence_manager *fman)
 {
 	u32 seqno;
 	spin_lock(&fman->lock);
-	seqno = __vmw_fences_update(fman);
+	if (unlikely(fman->hw_stopped))
+		seqno = atomic_read(&fman->dev_priv->last_read_seqno);
+	else
+		seqno = __vmw_fences_update(fman);
 	spin_unlock(&fman->lock);
 	return seqno;
 }
@@ -388,6 +403,59 @@ void vmw_fence_fifo_down(struct vmw_fence_manager *fman)
 		spin_lock(&fman->lock);
 	}
 	spin_unlock(&fman->lock);
+}
+
+/*
+ * vmw_fence_fifo_stop - stop signaling fence objects from the device's fence
+ * register. Stopping the device clears the register before the device is
+ * done with the work the outstanding fences cover, so it can't be trusted
+ * any more. Call vmw_fence_fifo_abort() once the device is stopped.
+ */
+void vmw_fence_fifo_stop(struct vmw_fence_manager *fman)
+{
+	spin_lock(&fman->lock);
+	fman->hw_stopped = true;
+	spin_unlock(&fman->lock);
+}
+
+/*
+ * vmw_fence_fifo_abort - signal all unsignaled fence objects with an error
+ * after the device has been stopped, since it won't signal them. Fences
+ * created after this are signaled with an error right away, and waits for
+ * sequence numbers end.
+ */
+void vmw_fence_fifo_abort(struct vmw_fence_manager *fman)
+{
+	struct vmw_private *dev_priv = fman->dev_priv;
+	struct vmw_fence_obj *fence, *next_fence;
+	bool cookie = dma_fence_begin_signalling();
+
+	spin_lock(&fman->lock);
+	WRITE_ONCE(fman->aborted, true);
+	list_for_each_entry_safe(fence, next_fence, &fman->fence_list, head) {
+		/* Leave a fence without references to its destructor. */
+		if (!dma_fence_get_rcu(&fence->base))
+			continue;
+		list_del_init(&fence->head);
+		if (fence->waiter_added) {
+			vmw_seqno_waiter_remove(dev_priv);
+			fence->waiter_added = false;
+		}
+		/* vmw_fence_enable_signaling() may have signaled it. */
+		if (!dma_fence_test_signaled_flag(&fence->base)) {
+			dma_fence_set_error(&fence->base, -ENODEV);
+			dma_fence_signal_locked(&fence->base);
+		}
+		dma_fence_put(&fence->base);
+	}
+	spin_unlock(&fman->lock);
+	dma_fence_end_signalling(cookie);
+	wake_up_all(&dev_priv->fence_queue);
+}
+
+bool vmw_fence_fifo_aborted(struct vmw_fence_manager *fman)
+{
+	return READ_ONCE(fman->aborted);
 }
 
 void vmw_fence_fifo_up(struct vmw_fence_manager *fman)

@@ -33,6 +33,7 @@
 #include <linux/aperture.h>
 #include <linux/cc_platform.h>
 #include <linux/dma-mapping.h>
+#include <linux/kexec.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/version.h>
@@ -1411,6 +1412,48 @@ static void vmw_remove(struct pci_dev *pdev)
 	vmw_driver_unload(dev);
 }
 
+/*
+ * A reboot or power off resets the device, but a kexec doesn't. The device
+ * would keep the object tables, guest-backed objects and command buffers it
+ * was given, all in memory that the next kernel owns, and can write to it,
+ * e.g. when the next kernel unhides the display.
+ *
+ * Only stop the device. User space and the fbdev console can keep calling
+ * into the driver until the kexec; their command buffers aren't submitted
+ * and their fences are signaled with an error.
+ */
+static void vmw_shutdown(struct pci_dev *pdev)
+{
+	struct drm_device *dev = pci_get_drvdata(pdev);
+	struct vmw_private *vmw = vmw_priv(dev);
+
+	if (!kexec_is_in_progress())
+		return;
+
+	vmw_fence_fifo_stop(vmw->fman);
+	if (vmw->cman)
+		vmw_cmdbuf_man_stop(vmw->cman);
+
+	/*
+	 * Turning command processing off makes the device drop its object
+	 * tables, guest-backed objects and queued command buffers before the
+	 * write returns. The FIFO isn't processed until a driver sets it up
+	 * again. Then restore the saved enable and trace settings, as unload
+	 * does, so the next kernel can use the firmware framebuffer, and read a
+	 * register back so that the writes are done before anything the device
+	 * used is freed.
+	 */
+	vmw_write(vmw, SVGA_REG_CONFIG_DONE, 0);
+	vmw_write(vmw, SVGA_REG_ENABLE, vmw->enable_state);
+	vmw_write(vmw, SVGA_REG_TRACES, vmw->traces_state);
+	(void)vmw_read(vmw, SVGA_REG_CONFIG_DONE);
+
+	if (vmw->cman)
+		vmw_cmdbuf_man_abandon(vmw->cman);
+	vmw_fence_fifo_abort(vmw->fman);
+	vmw_irq_quiesce(vmw);
+}
+
 static void vmw_debugfs_resource_managers_init(struct vmw_private *vmw)
 {
 	struct drm_minor *minor = vmw->drm.primary;
@@ -1621,6 +1664,7 @@ static struct pci_driver vmw_pci_driver = {
 	.id_table = vmw_pci_id_list,
 	.probe = vmw_probe,
 	.remove = vmw_remove,
+	.shutdown = vmw_shutdown,
 	.driver = {
 		.pm = &vmw_pm_ops
 	}

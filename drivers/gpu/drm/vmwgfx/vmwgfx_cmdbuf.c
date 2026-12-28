@@ -107,6 +107,8 @@ struct vmw_cmdbuf_context {
  * @size: The size of the command buffer space. Immutable.
  * @id: Monotonically increasing ID of the last cmdbuf submitted.
  * @num_contexts: Number of contexts actually enabled.
+ * @stopped: Command buffers are no longer submitted to the device.
+ * Protected by @lock.
  */
 struct vmw_cmdbuf_man {
 	struct mutex cur_mutex;
@@ -135,6 +137,7 @@ struct vmw_cmdbuf_man {
 	size_t size;
 	u64 id;
 	u32 num_contexts;
+	bool stopped;
 };
 
 /**
@@ -299,11 +302,20 @@ void vmw_cmdbuf_header_free(struct vmw_cmdbuf_header *header)
  * vmw_cmdbuf_header_submit: Submit a command buffer to hardware.
  *
  * @header: The header of the buffer to submit.
+ *
+ * Must be called with @man->lock held. Once the manager has been stopped,
+ * completes the buffer without submitting it, so that nothing reaches the
+ * device after vmw_cmdbuf_man_stop().
  */
 static int vmw_cmdbuf_header_submit(struct vmw_cmdbuf_header *header)
 {
 	struct vmw_cmdbuf_man *man = header->man;
 	u32 val;
+
+	if (unlikely(man->stopped)) {
+		header->cb_header->status = SVGA_CB_STATUS_COMPLETED;
+		return SVGA_CB_STATUS_COMPLETED;
+	}
 
 	header->cb_header->id = man->id++;
 
@@ -339,10 +351,24 @@ static void vmw_cmdbuf_ctx_init(struct vmw_cmdbuf_context *ctx)
  *
  * Submits command buffers to hardware until there are no more command
  * buffers to submit or the hardware can't handle more command buffers.
+ * Once the manager has been stopped, frees them instead.
  */
 static void vmw_cmdbuf_ctx_submit(struct vmw_cmdbuf_man *man,
 				  struct vmw_cmdbuf_context *ctx)
 {
+	if (unlikely(man->stopped)) {
+		struct vmw_cmdbuf_header *entry, *next;
+
+		if (list_empty(&ctx->submitted))
+			return;
+		list_for_each_entry_safe(entry, next, &ctx->submitted, list) {
+			list_del(&entry->list);
+			__vmw_cmdbuf_header_free(entry);
+		}
+		wake_up_all(&man->idle_queue);
+		return;
+	}
+
 	while (ctx->num_hw_submitted < man->max_hw_submitted &&
 	       !list_empty(&ctx->submitted) &&
 	       !ctx->block_submission) {
@@ -1381,6 +1407,55 @@ void vmw_cmdbuf_remove_pool(struct vmw_cmdbuf_man *man)
 	else
 		dma_free_coherent(man->dev_priv->drm.dev,
 				  man->size, man->map, man->handle);
+}
+
+/**
+ * vmw_cmdbuf_man_stop - Stop submitting command buffers to the device.
+ *
+ * @man: Pointer to a command buffer manager.
+ *
+ * Command buffers queued or flushed after this are freed instead of being
+ * submitted. Doesn't wait for the ones the device already has.
+ */
+void vmw_cmdbuf_man_stop(struct vmw_cmdbuf_man *man)
+{
+	spin_lock(&man->lock);
+	man->stopped = true;
+	spin_unlock(&man->lock);
+}
+
+/**
+ * vmw_cmdbuf_man_abandon - Free the command buffers the device dropped.
+ *
+ * @man: Pointer to a stopped command buffer manager.
+ *
+ * Turning command processing off makes the device drop the command buffers
+ * it has queued without completing them. Free them, and wake up anyone
+ * waiting for space or for the manager to go idle.
+ */
+void vmw_cmdbuf_man_abandon(struct vmw_cmdbuf_man *man)
+{
+	struct vmw_cmdbuf_header *entry, *next;
+	struct vmw_cmdbuf_context *ctx;
+	int i;
+
+	spin_lock(&man->lock);
+	for_each_cmdbuf_ctx(man, i, ctx) {
+		list_splice_init(&ctx->preempted, &ctx->hw_submitted);
+		list_for_each_entry_safe(entry, next, &ctx->hw_submitted, list) {
+			list_del(&entry->list);
+			__vmw_cmdbuf_header_free(entry);
+		}
+		ctx->num_hw_submitted = 0;
+	}
+	list_for_each_entry_safe(entry, next, &man->error, list) {
+		list_del(&entry->list);
+		__vmw_cmdbuf_header_free(entry);
+	}
+	vmw_cmdbuf_man_process(man);
+	spin_unlock(&man->lock);
+
+	wake_up_all(&man->idle_queue);
 }
 
 /**

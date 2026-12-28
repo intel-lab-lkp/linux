@@ -539,6 +539,7 @@ struct vmw_private {
 	atomic_t last_read_seqno;
 	struct vmw_fence_manager *fman;
 	uint32_t irq_mask; /* Updates protected by waiter_lock */
+	bool irq_quiesced; /* Protected by waiter_lock */
 
 	/*
 	 * Device state
@@ -1016,6 +1017,7 @@ bool vmw_cmd_describe(const void *buf, u32 *size, char const **cmd);
 
 extern int vmw_irq_install(struct vmw_private *dev_priv);
 extern void vmw_irq_uninstall(struct drm_device *dev);
+void vmw_irq_quiesce(struct vmw_private *dev_priv);
 extern bool vmw_seqno_passed(struct vmw_private *dev_priv,
 				uint32_t seqno);
 extern int vmw_fallback_wait(struct vmw_private *dev_priv,
@@ -1284,6 +1286,8 @@ vmw_cmdbuf_man_create(struct vmw_private *dev_priv);
 extern int vmw_cmdbuf_set_pool_size(struct vmw_cmdbuf_man *man, size_t size);
 extern void vmw_cmdbuf_remove_pool(struct vmw_cmdbuf_man *man);
 extern void vmw_cmdbuf_man_destroy(struct vmw_cmdbuf_man *man);
+void vmw_cmdbuf_man_stop(struct vmw_cmdbuf_man *man);
+void vmw_cmdbuf_man_abandon(struct vmw_cmdbuf_man *man);
 extern int vmw_cmdbuf_idle(struct vmw_cmdbuf_man *man, bool interruptible,
 			   unsigned long timeout);
 extern void *vmw_cmdbuf_reserve(struct vmw_cmdbuf_man *man, size_t size,
