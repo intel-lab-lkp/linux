@@ -168,6 +168,11 @@ static int ext4_set_context(struct inode *inode, const void *ctx, size_t len,
 	if (inode->i_sb->s_blocksize > PAGE_SIZE)
 		return -EOPNOTSUPP;
 
+	/* An indexed casefolded directory cannot be encrypted safely. */
+	if (IS_CASEFOLDED(inode) &&
+	    ext4_test_inode_flag(inode, EXT4_INODE_INDEX))
+		return -EINVAL;
+
 	res = ext4_convert_inline_data(inode);
 	if (res)
 		return res;
