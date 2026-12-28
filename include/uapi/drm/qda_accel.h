@@ -46,6 +46,7 @@ extern "C" {
 
 /* Query type definitions for drm_qda_query */
 #define QDA_QUERY_DSP_NAME		1
+#define QDA_QUERY_DSP_CAPABILITIES	2
 
 /**
  * struct drm_qda_query - Device information query structure
@@ -55,6 +56,10 @@ extern "C" {
  *                    one of the domain names the fastrpc devicetree binding
  *                    enumerates, for example "cdsp"
  *                    (output, QDA_QUERY_DSP_NAME)
+ * @payload.cap: DSP capability attribute (QDA_QUERY_DSP_CAPABILITIES)
+ * @payload.cap.attribute_id: Index of the attribute to read, as the DSP defines it
+ *                    (input)
+ * @payload.cap.capability: Value of that attribute (output)
  * @payload.reserved: Fixes the size of @payload; must be zero on input
  *
  * Used with DRM_IOCTL_QDA_QUERY to query a property of the device. One query
@@ -63,6 +68,9 @@ extern "C" {
  *
  * - QDA_QUERY_DSP_NAME: no input beyond @query_type, returns
  *   @payload.dsp_name.
+ * - QDA_QUERY_DSP_CAPABILITIES: takes @payload.cap.attribute_id, returns
+ *   @payload.cap.capability. Fails with -EOVERFLOW if the attribute is out of range,
+ *   and with -EOPNOTSUPP if the DSP does not support capability queries.
  *
  * The whole of @payload must be zero on input for every query type defined so
  * far; a query type added later may take input in its own member, but never in
@@ -76,6 +84,10 @@ struct drm_qda_query {
 	__u32 query_type;
 	union {
 		__u8 dsp_name[16];
+		struct {
+			__u32 attribute_id;
+			__u32 capability;
+		} cap;
 		__u8 reserved[28];
 	} payload;
 };

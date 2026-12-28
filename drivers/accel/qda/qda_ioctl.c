@@ -19,7 +19,9 @@
  * @file_priv: DRM file private data
  *
  * The payload a query type does not use must be zero, so that a field given a
- * meaning later cannot already carry a value an older caller left in it.
+ * meaning later cannot already carry a value an older caller left in it. The
+ * check is therefore per type: the bytes a type defines are its own, and only
+ * the rest have to be zero.
  *
  * Return: 0 on success, negative error code on failure
  */
@@ -27,15 +29,25 @@ int qda_ioctl_query(struct drm_device *dev, void *data, struct drm_file *file_pr
 {
 	struct qda_dev *qdev = qda_dev_from_drm(dev);
 	struct drm_qda_query *args = data;
-
-	if (!mem_is_zero(args->payload.reserved, sizeof(args->payload.reserved)))
-		return -EINVAL;
+	u8 *payload = args->payload.reserved;
 
 	switch (args->query_type) {
 	case QDA_QUERY_DSP_NAME:
+		/* Takes no input, so the whole payload must be zero */
+		if (!mem_is_zero(payload, sizeof(args->payload.reserved)))
+			return -EINVAL;
+
 		strscpy(args->payload.dsp_name, qdev->dsp_name,
 			sizeof(args->payload.dsp_name));
 		return 0;
+	case QDA_QUERY_DSP_CAPABILITIES:
+		if (!mem_is_zero(payload + sizeof(args->payload.cap),
+				 sizeof(args->payload.reserved) - sizeof(args->payload.cap)))
+			return -EINVAL;
+
+		return qda_get_dsp_capability(qdev, file_priv->driver_priv,
+					      args->payload.cap.attribute_id,
+					      &args->payload.cap.capability);
 	default:
 		return -EINVAL;
 	}
@@ -218,6 +230,45 @@ int qda_session_init_create(struct qda_session *session, struct qda_init_create_
 		return -EBUSY;
 
 	return qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_CREATE, create, session);
+}
+
+/**
+ * qda_get_dsp_capability() - Read one DSP capability attribute
+ * @qdev: Device whose DSP to query
+ * @session: Session the query is issued on if the cache is still empty
+ * @attribute_id: Attribute to read
+ * @capability: Receives the value of the attribute
+ *
+ * The attributes are fetched from the DSP once per device and served from the
+ * cache afterwards, to every session. The cache is only written by a query
+ * that succeeded.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+int qda_get_dsp_capability(struct qda_dev *qdev, struct qda_session *session,
+			   u32 attribute_id, u32 *capability)
+{
+	int err;
+
+	if (attribute_id >= QDA_MAX_DSP_ATTRIBUTES)
+		return -EOVERFLOW;
+
+	guard(mutex)(&qdev->attr_lock);
+
+	if (!qdev->valid_attributes) {
+		err = qda_fastrpc_invoke(QDA_FASTRPC_TYPE_GET_DSP_INFO, qdev->dsp_attributes,
+					 session);
+		if (err == (int)QDA_FASTRPC_DSP_UNSUPPORTED_API)
+			return -EOPNOTSUPP;
+		if (err)
+			return err;
+
+		qdev->valid_attributes = true;
+	}
+
+	*capability = qdev->dsp_attributes[attribute_id];
+
+	return 0;
 }
 
 /**
