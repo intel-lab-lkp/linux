@@ -904,6 +904,8 @@ static struct sk_buff *veth_xdp_rcv_skb(struct veth_rq *rq,
 		__skb_push(skb, off);
 	else if (off < 0)
 		__skb_pull(skb, -off);
+	if (off)
+		__skb_reset_checksum_unnecessary(skb);
 
 	skb_reset_mac_header(skb);
 
