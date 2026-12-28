@@ -300,7 +300,7 @@ int vfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 	/*
 	 * We cannot allow any fallocate operation on an active swapfile
 	 */
-	if (IS_SWAPFILE(inode))
+	if (IS_SWAPFILE(file->f_mapping->host))
 		return -ETXTBSY;
 
 	/*
