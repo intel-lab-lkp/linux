@@ -84,6 +84,7 @@ struct spm_driver_data {
 	const struct spm_reg_data *reg_data;
 	struct device *dev;
 	unsigned int volt_sel;
+	int voltage_error;
 	int reg_cpu;
 };
 
@@ -302,14 +303,34 @@ void spm_set_low_power_mode(struct spm_driver_data *drv,
 	spm_register_write_sync(drv, SPM_REG_SPM_CTL, ctl_val);
 }
 
-static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
+static int spm_set_voltage(struct spm_driver_data *drv, unsigned int selector)
 {
-	struct spm_driver_data *drv = rdev_get_drvdata(rdev);
+	unsigned int previous = drv->volt_sel;
+	int ret;
 
 	drv->volt_sel = selector;
+	drv->voltage_error = 0;
 
 	/* Always do the SAW register writes on the corresponding CPU */
-	return smp_call_function_single(drv->reg_cpu, drv->reg_data->set_vdd, drv, true);
+	ret = smp_call_function_single(drv->reg_cpu, drv->reg_data->set_vdd,
+				       drv, true);
+	if (ret) {
+		drv->volt_sel = previous;
+		return ret;
+	}
+
+	if (drv->voltage_error) {
+		if (drv->volt_sel == selector)
+			drv->volt_sel = previous;
+		return drv->voltage_error;
+	}
+
+	return 0;
+}
+
+static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
+{
+	return spm_set_voltage(rdev_get_drvdata(rdev), selector);
 }
 
 static int spm_get_voltage_sel(struct regulator_dev *rdev)
@@ -353,21 +374,30 @@ static void smp_set_vdd_v1_1(void *data)
 	spm_register_write(drv, SPM_REG_RST, 1);
 
 	vctl = FIELD_SET(vctl, SPM_VCTL_VLVL, vlevel);
+	spm_register_write(drv, SPM_REG_VCTL, vctl);
+
+	if (read_poll_timeout_atomic(spm_register_read,
+				     sts, (sts & SPM_VCTL_VLVL) == vlevel,
+				     1, 200, false,
+				     drv, SPM_REG_STS1)) {
+		drv->voltage_error = -ETIMEDOUT;
+		dev_err_ratelimited(drv->dev, "timeout setting the voltage (%x %x)!\n", sts, vlevel);
+
+		/* Keep the previous settings if the reported level is invalid. */
+		vlevel = sts & SPM_VCTL_VLVL;
+		volt_sel = vlevel & 0x7f;
+		if (!(vlevel & 0x80) || volt_sel > drv->reg_data->range->max_sel)
+			goto enable_avs;
+
+		drv->volt_sel = volt_sel;
+	}
+
+	/* Use the same selector for the cache, sleep sequence and AVS. */
 	data0 = FIELD_SET(data0, SPM_PMIC_DATA_0_VLVL, vlevel);
 	data1 = FIELD_SET(data1, SPM_PMIC_DATA_1_MIN_VSEL, volt_sel);
 	data1 = FIELD_SET(data1, SPM_PMIC_DATA_1_MAX_VSEL, volt_sel);
-
-	spm_register_write(drv, SPM_REG_VCTL, vctl);
 	spm_register_write(drv, SPM_REG_PMIC_DATA_0, data0);
 	spm_register_write(drv, SPM_REG_PMIC_DATA_1, data1);
-
-	if (read_poll_timeout_atomic(spm_register_read,
-				     sts, sts == vlevel,
-				     1, 200, false,
-				     drv, SPM_REG_STS1)) {
-		dev_err_ratelimited(drv->dev, "timeout setting the voltage (%x %x)!\n", sts, vlevel);
-		goto enable_avs;
-	}
 
 	if (avs_enabled) {
 		unsigned int max_avs = volt_sel;
@@ -419,6 +449,7 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
 	};
 	struct regulator_desc *rdesc;
 	struct regulator_dev *rdev;
+	unsigned int init_sel;
 	int ret;
 	bool found;
 
@@ -453,15 +484,20 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
 	 */
 	ret = linear_range_get_selector_high(drv->reg_data->range,
 					     drv->reg_data->init_uV,
-					     &drv->volt_sel,
+					     &init_sel,
 					     &found);
 	if (ret) {
 		dev_err(dev, "Initial uV value out of bounds\n");
 		return ret;
 	}
 
-	/* Always do the SAW register writes on the corresponding CPU */
-	smp_call_function_single(drv->reg_cpu, drv->reg_data->set_vdd, drv, true);
+	ret = spm_set_voltage(drv, init_sel);
+	if (ret == -ENXIO) {
+		/* Target CPU is currently offline; keep init_sel cached. */
+		drv->volt_sel = init_sel;
+	} else if (ret) {
+		return dev_err_probe(dev, ret, "failed to initialize SAW voltage\n");
+	}
 
 	rdev = devm_regulator_register(dev, rdesc, &config);
 	if (IS_ERR(rdev)) {
