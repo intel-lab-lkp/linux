@@ -566,6 +566,11 @@ struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
 	if (unlikely(ntfs3_forced_shutdown(inode->i_sb)))
 		return ERR_PTR(-EIO);
 
+	if (!is_ni_base(ni)) {
+		/* The ACL belongs to the file. */
+		return get_inode_acl(&ni->base->vfs_inode, type);
+	}
+
 	buf = kmalloc(PATH_MAX, GFP_KERNEL);
 	if (!buf)
 		return ERR_PTR(-ENOMEM);
@@ -604,6 +609,21 @@ struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
 	kvfree(buf);
 
 	return acl;
+}
+
+/*
+ * ntfs_forget_ads_acl - Drop the cached ACLs of the ADS inodes of a file.
+ *
+ * They are read from the base inode again.
+ */
+static void ntfs_forget_ads_acl(struct inode *inode, int type)
+{
+	struct ntfs_inode *ads;
+
+	spin_lock(&inode->i_lock);
+	list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list)
+		forget_cached_acl(&ads->vfs_inode, type);
+	spin_unlock(&inode->i_lock);
 }
 
 static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
@@ -676,6 +696,7 @@ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
 		}
 	}
 	set_cached_acl(inode, type, acl);
+	ntfs_forget_ads_acl(inode, type);
 	inode_set_ctime_current(inode);
 	mark_inode_dirty(inode);
 
@@ -691,6 +712,11 @@ out:
 int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
 		 struct posix_acl *acl, int type)
 {
+	if (!is_ni_base(ntfs_i(d_inode(dentry)))) {
+		/* The ACL belongs to the file. Change it there. */
+		return -EOPNOTSUPP;
+	}
+
 	return ntfs_set_acl_ex(idmap, d_inode(dentry), acl, type, false);
 }
 
