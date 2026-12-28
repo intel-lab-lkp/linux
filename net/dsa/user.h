@@ -8,6 +8,7 @@
 #include <linux/list.h>
 #include <linux/netpoll.h>
 #include <linux/types.h>
+#include <linux/xarray.h>
 #include <net/dsa.h>
 #include <net/gro_cells.h>
 
@@ -33,6 +34,9 @@ struct dsa_user_priv {
 
 	/* TC context */
 	struct list_head	mall_tc_list;
+
+	/* Cookies of the flower rules in hardware, egress and ingress */
+	struct xarray		flower_rules[2];
 };
 
 void dsa_user_mii_bus_init(struct dsa_switch *ds);

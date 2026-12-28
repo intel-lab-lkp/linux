@@ -1593,13 +1593,24 @@ static int dsa_user_add_cls_flower(struct net_device *dev,
 				   bool ingress)
 {
 	struct dsa_port *dp = dsa_user_to_port(dev);
+	struct dsa_user_priv *p = netdev_priv(dev);
 	struct dsa_switch *ds = dp->ds;
 	int port = dp->index;
+	int err;
 
 	if (!ds->ops->cls_flower_add)
 		return -EOPNOTSUPP;
 
-	return ds->ops->cls_flower_add(ds, port, cls, ingress);
+	err = xa_err(xa_store(&p->flower_rules[ingress], cls->cookie,
+			      xa_mk_value(0), GFP_KERNEL));
+	if (err)
+		return err;
+
+	err = ds->ops->cls_flower_add(ds, port, cls, ingress);
+	if (err)
+		xa_erase(&p->flower_rules[ingress], cls->cookie);
+
+	return err;
 }
 
 static int dsa_user_del_cls_flower(struct net_device *dev,
@@ -1607,11 +1618,14 @@ static int dsa_user_del_cls_flower(struct net_device *dev,
 				   bool ingress)
 {
 	struct dsa_port *dp = dsa_user_to_port(dev);
+	struct dsa_user_priv *p = netdev_priv(dev);
 	struct dsa_switch *ds = dp->ds;
 	int port = dp->index;
 
 	if (!ds->ops->cls_flower_del)
 		return -EOPNOTSUPP;
+
+	xa_erase(&p->flower_rules[ingress], cls->cookie);
 
 	return ds->ops->cls_flower_del(ds, port, cls, ingress);
 }
@@ -1674,6 +1688,23 @@ static int dsa_user_setup_tc_block_cb_eg(enum tc_setup_type type,
 					 void *type_data, void *cb_priv)
 {
 	return dsa_user_setup_tc_block_cb(type, type_data, cb_priv, false);
+}
+
+static int dsa_user_set_features(struct net_device *dev,
+				 netdev_features_t features)
+{
+	struct dsa_user_priv *p = netdev_priv(dev);
+
+	if (!(dev->features & ~features & NETIF_F_HW_TC))
+		return 0;
+
+	if (list_empty(&p->mall_tc_list) && xa_empty(&p->flower_rules[0]) &&
+	    xa_empty(&p->flower_rules[1]))
+		return 0;
+
+	netdev_err(dev, "Active offloaded tc filters, can't turn hw_tc_offload off\n");
+
+	return -EBUSY;
 }
 
 static LIST_HEAD(dsa_user_block_cb_list);
@@ -2598,6 +2629,7 @@ static const struct net_device_ops dsa_user_netdev_ops = {
 	.ndo_netpoll_cleanup	= dsa_user_netpoll_cleanup,
 	.ndo_poll_controller	= dsa_user_poll_controller,
 #endif
+	.ndo_set_features	= dsa_user_set_features,
 	.ndo_setup_tc		= dsa_user_setup_tc,
 	.ndo_get_stats64	= dsa_user_get_stats64,
 	.ndo_vlan_rx_add_vid	= dsa_user_vlan_rx_add_vid,
@@ -2813,6 +2845,8 @@ int dsa_user_create(struct dsa_port *port)
 
 	p->dp = port;
 	INIT_LIST_HEAD(&p->mall_tc_list);
+	xa_init(&p->flower_rules[0]);
+	xa_init(&p->flower_rules[1]);
 	port->user = user_dev;
 	dsa_user_setup_tagger(user_dev);
 
@@ -2889,6 +2923,8 @@ void dsa_user_destroy(struct net_device *user_dev)
 
 	dsa_port_phylink_destroy(dp);
 	gro_cells_destroy(&p->gcells);
+	xa_destroy(&p->flower_rules[0]);
+	xa_destroy(&p->flower_rules[1]);
 	free_netdev(user_dev);
 }
 
