@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 #include <linux/capability.h>
+#include <linux/mutex.h>
 #include <linux/string.h>
 #include <drm/drm_device.h>
 #include <drm/drm_file.h>
@@ -136,7 +137,8 @@ static int qda_fastrpc_invoke_obj(u32 type, void *data, struct qda_session *sess
 		qda_session_set_init_mem(session, ctx->init_mem_gem_obj);
 		if (!err)
 			WRITE_ONCE(session->pd, QDA_USER_PD);
-	} else if (!err && type == QDA_FASTRPC_RMID_INIT_ATTACH) {
+	} else if (!err && (type == QDA_FASTRPC_RMID_INIT_ATTACH ||
+			    type == QDA_FASTRPC_RMID_INIT_CREATE_STATIC)) {
 		/*
 		 * The session only moves to the attached domain once the DSP
 		 * has accepted it; a failed attach leaves it where it was.
@@ -244,6 +246,52 @@ bool qda_session_needs_release(struct qda_session *session)
 	return READ_ONCE(session->init_mem_gem_obj) || smp_load_acquire(&session->attached);
 }
 
+/*
+ * Attach to a static PD named by @args->name. The DSP expects the remote heap
+ * with the first attach after it booted and never again, so the heap is sent
+ * only until one attach has succeeded; the lock keeps two concurrent first
+ * attaches from both sending it.
+ */
+static int qda_attach_static_pd(struct qda_session *session,
+				const struct drm_qda_remote_attach *args)
+{
+	struct qda_dev *qdev = session->qda_dev;
+	struct qda_static_pd_args sargs = {
+		.name = (const char *)args->name,
+		.namelen = args->namelen,
+	};
+	int err;
+
+	/* @namelen counts the NUL, which must be the only one in the name */
+	if (!args->namelen || args->namelen > sizeof(args->name))
+		return -EINVAL;
+	if (strnlen(sargs.name, args->namelen) != args->namelen - 1)
+		return -EINVAL;
+	if (!mem_is_zero(args->name + args->namelen, sizeof(args->name) - args->namelen))
+		return -EINVAL;
+
+	/* A session reaches one domain, so it may neither own a process nor attach twice */
+	if (qda_session_needs_release(session))
+		return -EBUSY;
+
+	/* A DSP with no reserved region has no heap to give the domain */
+	if (!qdev->remote_heap_size)
+		return -ENODEV;
+
+	guard(mutex)(&qdev->remote_heap_lock);
+
+	if (!qdev->audio_init_mem) {
+		sargs.heap.addr = qdev->remote_heap_addr;
+		sargs.heap.size = qdev->remote_heap_size;
+	}
+
+	err = qda_fastrpc_invoke(QDA_FASTRPC_RMID_INIT_CREATE_STATIC, &sargs, session);
+	if (!err)
+		qdev->audio_init_mem = true;
+
+	return err;
+}
+
 /**
  * qda_ioctl_attach() - Attach to a DSP-resident protection domain
  * @dev: DRM device structure
@@ -271,6 +319,8 @@ int qda_ioctl_attach(struct drm_device *dev, void *data, struct drm_file *file_p
 	case QDA_ATTACH_SENSORS_PD:
 		pd = QDA_SENSORS_PD;
 		break;
+	case QDA_ATTACH_AUDIO_PD:
+		return qda_attach_static_pd(session, args);
 	default:
 		return -EINVAL;
 	}
