@@ -579,8 +579,8 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 				goto out;
 		}
 
-		/* Zero tail of punch. */
-		if (vbo < end_a && end_a < end) {
+		/* Zero tail of punch. The head has it if both are in one frame. */
+		if (vbo <= end_a && end_a < end) {
 			err = iomap_zero_range(inode, end_a, end - end_a, NULL,
 					       &ntfs_iomap_ops,
 					       &ntfs_iomap_folio_ops, NULL);
