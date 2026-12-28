@@ -70,6 +70,10 @@ struct dwc3_qcom_port {
 	enum usb_device_speed	usb2_speed;
 };
 
+struct dwc3_qcom_priv_data {
+	bool power_lost_in_suspend;
+};
+
 struct dwc3_qcom {
 	struct device		*dev;
 	void __iomem		*qscratch_base;
@@ -89,6 +93,10 @@ struct dwc3_qcom {
 
 	enum usb_role		current_role;
 	bool			has_eusb2_phy;
+
+	bool			power_lost_in_suspend;
+	/* Power was lost in system suspend and the reset is still pending */
+	bool			state_lost;
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -380,8 +388,13 @@ static bool dwc3_qcom_wakeup_enabled(struct dwc3_qcom *qcom, pm_message_t msg)
 static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, pm_message_t msg)
 {
 	bool wakeup = dwc3_qcom_wakeup_enabled(qcom, msg);
+	/* System suspend powers the controller down, runtime suspend does not */
+	bool power_lost = qcom->power_lost_in_suspend && !PMSG_IS_AUTO(msg);
 	u32 val;
 	int i, ret;
+
+	if (power_lost)
+		qcom->state_lost = true;
 
 	if (qcom->is_suspended) {
 		/*
@@ -397,9 +410,11 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, pm_message_t msg)
 	/*
 	 * Only a host with wakeup enabled keeps the HS PHY powered and parks
 	 * it in L2 across suspend. A peripheral disconnects from the bus and
-	 * powers the PHY off first, so its link never enters L2.
+	 * powers the PHY off first, so its link never enters L2. The same
+	 * holds for a system suspend that loses power, as the core fully
+	 * reinitializes on resume.
 	 */
-	if (dwc3_qcom_is_host(qcom) && wakeup) {
+	if (dwc3_qcom_is_host(qcom) && wakeup && !power_lost) {
 		for (i = 0; i < qcom->num_ports; i++) {
 			val = readl(qcom->qscratch_base + pwr_evnt_irq_stat_reg[i]);
 			if (!(val & PWR_EVNT_LPM_IN_L2_MASK))
@@ -415,9 +430,10 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, pm_message_t msg)
 
 	/*
 	 * The role is stable during suspend as role switching is done from a
-	 * freezable workqueue.
+	 * freezable workqueue. A system suspend that loses power cannot wake
+	 * the system through the powered-off PHYs, so don't arm the interrupts.
 	 */
-	if (dwc3_qcom_is_host(qcom) && wakeup) {
+	if (dwc3_qcom_is_host(qcom) && wakeup && !power_lost) {
 		for (i = 0; i < qcom->num_ports; i++)
 			qcom->ports[i].usb2_speed = dwc3_qcom_read_usb2_speed(qcom, i);
 		dwc3_qcom_enable_interrupts(qcom);
@@ -445,6 +461,28 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, pm_message_t msg)
 	if (dwc3_qcom_is_host(qcom) && wakeup)
 		dwc3_qcom_disable_interrupts(qcom);
 
+	/*
+	 * Only system suspend loses power; runtime suspend keeps it, so there
+	 * is no state to recover on runtime resume. Go by the recorded loss
+	 * rather than the message, so a failed system resume is recovered by
+	 * the next resume, whichever kind it is.
+	 */
+	if (qcom->state_lost) {
+		ret = reset_control_assert(qcom->resets);
+		if (ret) {
+			dev_err(qcom->dev, "failed to assert resets, err=%d\n", ret);
+			return ret;
+		}
+
+		usleep_range(10, 1000);
+
+		ret = reset_control_deassert(qcom->resets);
+		if (ret) {
+			dev_err(qcom->dev, "failed to deassert resets, err=%d\n", ret);
+			return ret;
+		}
+	}
+
 	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks);
 	if (ret < 0)
 		return ret;
@@ -460,6 +498,7 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, pm_message_t msg)
 				  PWR_EVNT_LPM_IN_L2_MASK | PWR_EVNT_LPM_OUT_L2_MASK);
 	}
 
+	qcom->state_lost = false;
 	qcom->is_suspended = false;
 
 	return 0;
@@ -706,7 +745,11 @@ static struct dwc3_glue_ops dwc3_qcom_glue_ops = {
 static void dwc3_qcom_fixup_properties(struct dwc3 *dwc,
 				       struct dwc3_properties *props)
 {
+	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+
 	props->skip_phy_init = true;
+	/* Controller loses power on system suspend, even with wakeup enabled */
+	props->needs_full_reinit = qcom->power_lost_in_suspend;
 }
 
 static int dwc3_qcom_probe(struct platform_device *pdev)
@@ -716,6 +759,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	struct dwc3_qcom	*qcom;
 	struct resource		res;
 	struct resource		*r;
+	const struct dwc3_qcom_priv_data *priv_data;
 	int			ret;
 	bool			ignore_pipe_clk;
 	bool			wakeup_source;
@@ -726,6 +770,10 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	qcom->dev = &pdev->dev;
+
+	priv_data = of_device_get_match_data(dev);
+	if (priv_data)
+		qcom->power_lost_in_suspend = priv_data->power_lost_in_suspend;
 
 	qcom->resets = devm_reset_control_array_get_optional_exclusive(dev);
 	if (IS_ERR(qcom->resets)) {
@@ -907,6 +955,24 @@ static void dwc3_qcom_complete(struct device *dev)
 static int dwc3_qcom_prepare(struct device *dev)
 {
 	struct dwc3 *dwc = dev_get_drvdata(dev);
+	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+
+	/*
+	 * Resume must always run to reset the controller, so don't let the
+	 * PM core skip it for a runtime-suspended device (direct_complete).
+	 *
+	 * Suspend then powers the core off, which accesses registers, so
+	 * bring a runtime-suspended controller back first. The PM core holds
+	 * a runtime PM reference until complete(), so it stays active and
+	 * dwc3_pm_prepare() cannot request direct_complete, but it still
+	 * applies the wakeup setup that complete() undoes.
+	 */
+	if (qcom->power_lost_in_suspend) {
+		int ret = pm_runtime_resume(dev);
+
+		if (ret < 0)
+			return ret;
+	}
 
 	return dwc3_pm_prepare(dwc);
 }
