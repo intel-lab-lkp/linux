@@ -138,8 +138,6 @@ struct zloop_zone {
 	loff_t			flushed_size;
 	unsigned int		wr_se_id;
 	unsigned int		rd_se_id;
-
-	gfp_t			old_gfp_mask;
 };
 
 struct zloop_device {
@@ -1514,8 +1512,6 @@ static void zloop_free_disk(struct gendisk *disk)
 	for (i = 0; i < zlo->nr_zones; i++) {
 		struct zloop_zone *zone = &zlo->zones[i];
 
-		mapping_set_gfp_mask(zone->file->f_mapping,
-				zone->old_gfp_mask);
 		fput(zone->file);
 	}
 
