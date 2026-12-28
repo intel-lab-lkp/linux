@@ -112,6 +112,10 @@ patternProperties:
           reg:
             maximum: 8
 
+          chan-name:
+            $ref: /schemas/types.yaml#/definitions/string
+            description: name of channel
+
         required:
           - reg
 
