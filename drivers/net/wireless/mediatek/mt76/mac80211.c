@@ -201,6 +201,14 @@ static bool mt76_led_has_ops(struct mt76_phy *phy)
 	       cdev->blink_set;
 }
 
+static const char *mt76_led_create_trigger(struct ieee80211_hw *hw)
+{
+	return ieee80211_create_tpt_led_trigger(hw,
+						IEEE80211_TPT_LEDTRIG_FL_RADIO,
+						mt76_tpt_blink,
+						ARRAY_SIZE(mt76_tpt_blink));
+}
+
 static int mt76_led_init(struct mt76_phy *phy)
 {
 	struct mt76_dev *dev = phy->dev;
@@ -232,15 +240,20 @@ static int mt76_led_init(struct mt76_phy *phy)
 		of_node_put(np);
 	}
 
-	snprintf(phy->leds.name, sizeof(phy->leds.name), "mt76-%s",
-		 wiphy_name(hw->wiphy));
+	if ((void *)phy != hw->priv) {
+		/* mac80211 supports only one throughput trigger per hw */
+		snprintf(phy->leds.name, sizeof(phy->leds.name), "mt76-%s.%u",
+			 wiphy_name(hw->wiphy), phy->band_idx);
+		phy->leds.cdev.default_trigger =
+			dev->phy.leds.cdev.default_trigger;
+		phy->leds.al = dev->phy.leds.al;
+	} else {
+		snprintf(phy->leds.name, sizeof(phy->leds.name), "mt76-%s",
+			 wiphy_name(hw->wiphy));
+		phy->leds.cdev.default_trigger = mt76_led_create_trigger(hw);
+	}
 
 	phy->leds.cdev.name = phy->leds.name;
-	phy->leds.cdev.default_trigger =
-		ieee80211_create_tpt_led_trigger(hw,
-					IEEE80211_TPT_LEDTRIG_FL_RADIO,
-					mt76_tpt_blink,
-					ARRAY_SIZE(mt76_tpt_blink));
 
 	dev_info(dev->dev,
 		"registering led '%s'\n", phy->leds.name);
@@ -254,6 +267,34 @@ static void mt76_led_cleanup(struct mt76_phy *phy)
 		return;
 
 	led_classdev_unregister(&phy->leds.cdev);
+}
+
+static void mt76_led_cleanup_device(struct mt76_dev *dev)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(dev->phys); i++)
+		if (dev->phys[i] && dev->phys[i]->hw == dev->hw)
+			mt76_led_cleanup(dev->phys[i]);
+}
+
+/* Register the LEDs of all phys that share the hw of the primary phy */
+static int mt76_led_init_device(struct mt76_dev *dev)
+{
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(dev->phys); i++) {
+		if (!dev->phys[i] || dev->phys[i]->hw != dev->hw)
+			continue;
+
+		ret = mt76_led_init(dev->phys[i]);
+		if (ret) {
+			mt76_led_cleanup_device(dev);
+			return ret;
+		}
+	}
+
+	return 0;
 }
 
 static void mt76_init_stream_cap(struct mt76_phy *phy,
@@ -583,18 +624,18 @@ int mt76_register_phy(struct mt76_phy *phy, bool vht,
 			return ret;
 	}
 
-	if (IS_ENABLED(CONFIG_MT76_LEDS)) {
-		ret = mt76_led_init(phy);
-		if (ret)
-			return ret;
-	}
-
 	wiphy_read_of_freq_limits(phy->hw->wiphy);
 	mt76_check_sband(phy, &phy->sband_2g, NL80211_BAND_2GHZ);
 	mt76_check_sband(phy, &phy->sband_5g, NL80211_BAND_5GHZ);
 	mt76_check_sband(phy, &phy->sband_6g, NL80211_BAND_6GHZ);
 
 	if ((void *)phy == phy->hw->priv) {
+		if (IS_ENABLED(CONFIG_MT76_LEDS)) {
+			ret = mt76_led_init(phy);
+			if (ret)
+				return ret;
+		}
+
 		ret = ieee80211_register_hw(phy->hw);
 		if (ret) {
 			if (IS_ENABLED(CONFIG_MT76_LEDS))
@@ -851,7 +892,7 @@ int mt76_register_device(struct mt76_dev *dev, bool vht,
 	}
 
 	if (IS_ENABLED(CONFIG_MT76_LEDS)) {
-		ret = mt76_led_init(phy);
+		ret = mt76_led_init_device(dev);
 		if (ret)
 			return ret;
 	}
@@ -859,7 +900,7 @@ int mt76_register_device(struct mt76_dev *dev, bool vht,
 	ret = ieee80211_register_hw(hw);
 	if (ret) {
 		if (IS_ENABLED(CONFIG_MT76_LEDS))
-			mt76_led_cleanup(phy);
+			mt76_led_cleanup_device(dev);
 		return ret;
 	}
 
@@ -879,7 +920,7 @@ void mt76_unregister_device(struct mt76_dev *dev)
 		return;
 
 	if (IS_ENABLED(CONFIG_MT76_LEDS))
-		mt76_led_cleanup(&dev->phy);
+		mt76_led_cleanup_device(dev);
 	mt76_tx_status_check(dev, true);
 	mt76_wcid_cleanup(dev, &dev->global_wcid);
 	ieee80211_unregister_hw(hw);
