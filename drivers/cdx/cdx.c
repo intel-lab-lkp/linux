@@ -592,6 +592,9 @@ static ssize_t rescan_store(const struct bus_type *bus,
 
 	/* Rescan all the devices */
 	for_each_compatible_node_scoped(np, NULL, compat_node_name) {
+		if (!of_device_is_available(np))
+			continue;
+
 		pd = of_find_device_by_node(np);
 		if (!pd)
 			return -EINVAL;
