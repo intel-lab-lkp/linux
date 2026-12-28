@@ -48,6 +48,8 @@
 struct ib_agent_port_private {
 	struct list_head port_list;
 	struct ib_mad_agent *agent[2];
+	refcount_t refcount;
+	struct completion comp;
 };
 
 static DEFINE_SPINLOCK(ib_agent_port_list_lock);
@@ -83,8 +85,16 @@ ib_get_agent_port(const struct ib_device *device, int port_num)
 
 	spin_lock_irqsave(&ib_agent_port_list_lock, flags);
 	entry = __ib_get_agent_port(device, port_num);
+	if (entry)
+		refcount_inc(&entry->refcount);
 	spin_unlock_irqrestore(&ib_agent_port_list_lock, flags);
 	return entry;
+}
+
+static void ib_put_agent_port(struct ib_agent_port_private *port_priv)
+{
+	if (refcount_dec_and_test(&port_priv->refcount))
+		complete(&port_priv->comp);
 }
 
 void agent_send_response(const struct ib_mad_hdr *mad_hdr, const struct ib_grh *grh,
@@ -111,7 +121,7 @@ void agent_send_response(const struct ib_mad_hdr *mad_hdr, const struct ib_grh *
 	ah = ib_create_ah_from_wc(agent->qp->pd, wc, grh, port_num);
 	if (IS_ERR(ah)) {
 		dev_err(&device->dev, "ib_create_ah_from_wc error %pe\n", ah);
-		return;
+		goto out;
 	}
 
 	if (opa && mad_hdr->base_version != OPA_MGMT_BASE_VERSION)
@@ -141,11 +151,13 @@ void agent_send_response(const struct ib_mad_hdr *mad_hdr, const struct ib_grh *
 		dev_err(&device->dev, "ib_post_send_mad error\n");
 		goto err2;
 	}
-	return;
+	goto out;
 err2:
 	ib_free_send_mad(send_buf);
 err1:
 	rdma_destroy_ah(ah, RDMA_DESTROY_AH_SLEEPABLE);
+out:
+	ib_put_agent_port(port_priv);
 }
 
 static void agent_send_handler(struct ib_mad_agent *mad_agent,
@@ -167,6 +179,9 @@ int ib_agent_port_open(struct ib_device *device, int port_num)
 		ret = -ENOMEM;
 		goto error1;
 	}
+
+	refcount_set(&port_priv->refcount, 1);
+	init_completion(&port_priv->comp);
 
 	if (rdma_cap_ib_smi(device, port_num)) {
 		/* Obtain send only MAD agent for SMI QP */
@@ -221,6 +236,9 @@ int ib_agent_port_close(struct ib_device *device, int port_num)
 	}
 	list_del(&port_priv->port_list);
 	spin_unlock_irqrestore(&ib_agent_port_list_lock, flags);
+
+	ib_put_agent_port(port_priv);
+	wait_for_completion(&port_priv->comp);
 
 	if (port_priv->agent[1])
 		ib_unregister_mad_agent(port_priv->agent[1]);
