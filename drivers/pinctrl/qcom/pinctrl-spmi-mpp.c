@@ -80,6 +80,11 @@
 /* PMIC_MPP_REG_EN_CTL */
 #define PMIC_MPP_REG_MASTER_EN_SHIFT		7
 
+/* PMIC_MPP_REG_SINK_CTL, 5 mA to 40 mA in steps of 5 mA */
+#define PMIC_MPP_REG_SINK_MASK			0x7
+#define PMIC_MPP_SINK_STEP_MA			5
+#define PMIC_MPP_SINK_MAX_MA			40
+
 /* PMIC_MPP_REG_AIN_CTL */
 #define PMIC_MPP_REG_AIN_ROUTE_SHIFT		0
 #define PMIC_MPP_REG_AIN_ROUTE_MASK		0x7
@@ -119,7 +124,7 @@
  * @aout_level: Analog output level
  * @pullup: Pullup resistor value. Valid in Bidirectional mode only.
  * @function: See pmic_mpp_functions[].
- * @drive_strength: Amount of current in sink mode
+ * @drive_strength: SINK_CTL register value selecting the sink mode current
  * @dtest: DTEST route selector
  */
 struct pmic_mpp_pad {
@@ -388,7 +393,8 @@ static int pmic_mpp_config_get(struct pinctrl_dev *pctldev,
 		arg = 1;
 		break;
 	case PIN_CONFIG_DRIVE_STRENGTH:
-		arg = pad->drive_strength;
+		arg = pad->drive_strength & PMIC_MPP_REG_SINK_MASK;
+		arg = (arg + 1) * PMIC_MPP_SINK_STEP_MA;
 		break;
 	case PMIC_MPP_CONF_ANALOG_LEVEL:
 		arg = pad->aout_level;
@@ -463,7 +469,11 @@ static int pmic_mpp_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 			pad->dtest = arg;
 			break;
 		case PIN_CONFIG_DRIVE_STRENGTH:
-			pad->drive_strength = arg;
+			if (arg < PMIC_MPP_SINK_STEP_MA ||
+			    arg > PMIC_MPP_SINK_MAX_MA ||
+			    arg % PMIC_MPP_SINK_STEP_MA)
+				return -EINVAL;
+			pad->drive_strength = arg / PMIC_MPP_SINK_STEP_MA - 1;
 			break;
 		case PMIC_MPP_CONF_AMUX_ROUTE:
 			if (arg >= PMIC_MPP_AMUX_ROUTE_ABUS4)
