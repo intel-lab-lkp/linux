@@ -564,6 +564,68 @@ int qda_ioctl_munmap(struct drm_device *dev, void *data, struct drm_file *file_p
 }
 
 /**
+ * qda_session_set_option() - Set a per-session option
+ * @session: Session to update
+ * @request_id: Option to set (QDA_SET_OPTION_*)
+ * @value: Option-specific value
+ *
+ * Shared by the accel UAPI and the legacy shim's FASTRPC_IOCTL_SET_OPTION.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+int qda_session_set_option(struct qda_session *session, u32 request_id, u32 value)
+{
+	switch (request_id) {
+	case QDA_SET_OPTION_POLL_MODE:
+		if (!session->qda_dev->poll_mode_supported)
+			return -EOPNOTSUPP;
+
+		if (value == QDA_POLL_MODE_ENABLE)
+			WRITE_ONCE(session->poll_mode, true);
+		else if (value == QDA_POLL_MODE_DISABLE)
+			WRITE_ONCE(session->poll_mode, false);
+		else
+			return -EINVAL;
+
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+/**
+ * qda_ioctl_set_option() - Set a per-file option
+ * @dev: DRM device structure
+ * @data: User-space data (struct drm_qda_set_option)
+ * @file_priv: DRM file private data
+ *
+ * The payload an option does not use must be zero, so that a field given a
+ * meaning later cannot already carry a value an older caller left in it. The
+ * check is therefore per option: the bytes an option defines are its own, and
+ * only the rest have to be zero.
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+int qda_ioctl_set_option(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+	struct drm_qda_set_option *args = data;
+
+	switch (args->request_id) {
+	case QDA_SET_OPTION_POLL_MODE:
+		/* POLL_MODE owns @value, so only the payload past it must be zero */
+		if (!mem_is_zero(args->payload.reserved + sizeof(args->payload.value),
+				 sizeof(args->payload.reserved) - sizeof(args->payload.value)))
+			return -EINVAL;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return qda_session_set_option(file_priv->driver_priv, args->request_id,
+				      args->payload.value);
+}
+
+/**
  * qda_session_mem_unmap() - Remove a mapping, naming it by handle
  * @session: Session the mapping belongs to
  * @map_handle: Handle the map call returned

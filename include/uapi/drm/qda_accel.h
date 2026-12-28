@@ -20,6 +20,7 @@ extern "C" {
 #define DRM_QDA_REMOTE_MMAP		0x05
 #define DRM_QDA_REMOTE_MUNMAP		0x06
 #define DRM_QDA_REMOTE_SESSION_ATTACH	0x07
+#define DRM_QDA_SET_OPTION		0x08
 
 #define DRM_IOCTL_QDA_QUERY		DRM_IOWR(DRM_COMMAND_BASE + DRM_QDA_QUERY, \
 					 struct drm_qda_query)
@@ -39,6 +40,8 @@ extern "C" {
 #define DRM_IOCTL_QDA_REMOTE_SESSION_ATTACH					\
 	DRM_IOW(DRM_COMMAND_BASE + DRM_QDA_REMOTE_SESSION_ATTACH,		\
 		struct drm_qda_remote_attach)
+#define DRM_IOCTL_QDA_SET_OPTION	DRM_IOW(DRM_COMMAND_BASE + DRM_QDA_SET_OPTION, \
+					 struct drm_qda_set_option)
 
 /* Request types for drm_qda_mem_map.request */
 #define QDA_REQUEST_MMAP	1	/* Map a whole buffer */
@@ -288,6 +291,49 @@ struct drm_qda_remote_attach {
 	__u32 pd_type;
 	__u32 namelen;
 	__u8 name[64];
+};
+
+/* Option selectors for drm_qda_set_option.request_id */
+#define QDA_SET_OPTION_POLL_MODE	1
+
+/* Values for drm_qda_set_option.payload.value with QDA_SET_OPTION_POLL_MODE */
+#define QDA_POLL_MODE_DISABLE	0
+#define QDA_POLL_MODE_ENABLE	1
+
+/**
+ * struct drm_qda_set_option - Set a per-file option
+ * @request_id: QDA_SET_OPTION_* selector naming the option to set (input)
+ * @payload: Per-option payload, selected by @request_id
+ * @payload.value: Value of the option (input, QDA_SET_OPTION_POLL_MODE)
+ * @payload.reserved: Fixes the size of @payload; must be zero on input
+ *
+ * Used with DRM_IOCTL_QDA_SET_OPTION to change how the driver handles later
+ * requests on this file. One option is set per call, and @request_id selects
+ * which member of @payload that call uses:
+ *
+ * - QDA_SET_OPTION_POLL_MODE: takes @payload.value, QDA_POLL_MODE_ENABLE or
+ *   QDA_POLL_MODE_DISABLE. While enabled, the driver polls shared memory for
+ *   completion of invocations of a dynamically loaded module in a user PD,
+ *   instead of waiting for the interrupt-based response, trading CPU cycles
+ *   for lower round-trip latency. If the DSP has not answered within the
+ *   polling window, the driver falls back to waiting for the response. Fails
+ *   with -EOPNOTSUPP on a DSP whose firmware does not support it.
+ *
+ * The bytes of @payload that the selected option does not define must be zero,
+ * so that a field given a meaning later cannot already carry a value an older
+ * caller left in it; an option added later may take input in its own member,
+ * but never in bytes another option has already defined. The driver rejects a
+ * non-zero value where it expects zero with -EINVAL, and rejects an unknown
+ * @request_id the same way, so that user space can tell an unsupported option
+ * on an older kernel apart from one that took effect. @payload.reserved fixes
+ * the size of the structure, so adding an option does not change the ABI.
+ */
+struct drm_qda_set_option {
+	__u32 request_id;
+	union {
+		__u32 value;
+		__u8 reserved[28];
+	} payload;
 };
 
 #if defined(__cplusplus)
