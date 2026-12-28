@@ -58,7 +58,7 @@ static void nf_flow_nat_ip_udp(struct sk_buff *skb, unsigned int thoff,
 	struct udphdr *udph;
 
 	udph = (void *)(skb_network_header(skb) + thoff);
-	if (udph->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+	if (udph->check || skb_csum_is_seed(&udph->check, skb)) {
 		inet_proto_csum_replace4(&udph->check, skb, addr,
 					 new_addr, true);
 		if (!udph->check)
@@ -946,7 +946,7 @@ static void nf_flow_nat_ipv6_udp(struct sk_buff *skb, unsigned int thoff,
 	struct udphdr *udph;
 
 	udph = (void *)(skb_network_header(skb) + thoff);
-	if (udph->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+	if (udph->check || skb_csum_is_seed(&udph->check, skb)) {
 		inet_proto_csum_replace16(&udph->check, skb, addr->s6_addr32,
 					  new_addr->s6_addr32, true);
 		if (!udph->check)

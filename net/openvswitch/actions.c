@@ -337,7 +337,7 @@ static void update_ip_l4_checksum(struct sk_buff *skb, __be32 addr,
 						sizeof(struct udphdr)))) {
 			struct udphdr *uh = udp_hdr(skb);
 
-			if (uh->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+			if (uh->check || skb_csum_is_seed(&uh->check, skb)) {
 				inet_proto_csum_replace4(&uh->check, skb,
 							 addr, new_addr, true);
 				if (!uh->check)
@@ -380,7 +380,7 @@ static void update_ipv6_checksum(struct sk_buff *skb, u8 l4_proto,
 						sizeof(struct udphdr)))) {
 			struct udphdr *uh = udp_hdr(skb);
 
-			if (uh->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+			if (uh->check || skb_csum_is_seed(&uh->check, skb)) {
 				inet_proto_csum_replace16(&uh->check, skb,
 							  addr, new_addr, true);
 				if (!uh->check)
