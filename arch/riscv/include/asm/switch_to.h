@@ -27,6 +27,7 @@ void __fstate_save_restore(struct task_struct *prev,
 
 void riscv_fpu_invalidate_cpu(void);
 void riscv_fpu_save_and_record(struct task_struct *task, struct pt_regs *regs);
+void riscv_fpu_restore_or_reuse(struct task_struct *task, struct pt_regs *regs);
 void riscv_fpu_invalidate_task(struct task_struct *task);
 
 static inline void __fstate_clean(struct pt_regs *regs)
@@ -91,11 +92,18 @@ static inline void __switch_to_fpu(struct task_struct *prev,
 		return;
 	}
 
-	if (prev_fs == SR_FS_DIRTY) {
-		__fstate_save_restore(prev, next);
-		__fstate_clean(prev_regs);
-		__fstate_clean(next_regs);
-		return;
+	if (unlikely(prev_fs != SR_FS_CLEAN)) {
+		if (prev_fs == SR_FS_DIRTY) {
+			__fstate_save_restore(prev, next);
+			__fstate_clean(prev_regs);
+			__fstate_clean(next_regs);
+			return;
+		}
+
+		if (prev_fs == SR_FS_OFF) {
+			riscv_fpu_restore_or_reuse(next, next_regs);
+			return;
+		}
 	}
 
 	__fstate_restore(next);

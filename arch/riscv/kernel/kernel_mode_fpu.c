@@ -67,6 +67,18 @@ noinline void riscv_fpu_save_and_record(struct task_struct *task,
 	fstate_set_owner(task->flags & PF_EXITING ? NULL : task);
 }
 
+noinline void riscv_fpu_restore_or_reuse(struct task_struct *task,
+					struct pt_regs *regs)
+{
+	if (READ_ONCE(*this_cpu_ptr(&riscv_fstate_owner)) == task &&
+	    fstate_task_cpu(task) == smp_processor_id())
+		return;
+
+	fstate_set_owner(NULL);
+	__fstate_restore(task);
+	__fstate_clean(regs);
+}
+
 void kernel_fpu_begin(void)
 {
 	struct pt_regs *regs = task_pt_regs(current);
