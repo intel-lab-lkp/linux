@@ -179,6 +179,19 @@ config SND_SOC_QDSP6
 	 audio drivers. This includes q6asm, q6adm,
 	 q6afe interfaces to DSP using apr.
 
+config SND_SOC_MDM9607
+	tristate "SoC Machine driver for MDM9607 boards"
+	depends on QCOM_APR
+	depends on COMMON_CLK
+	select SND_SOC_QDSP6
+	select SND_SOC_QCOM_COMMON
+	imply SND_SOC_NAU8810
+	help
+	  Support for audio on Qualcomm MDM9607 SoC-based systems,
+	  with the audio processed by the DSP, such as the SIMCom
+	  SIM7600 with NAU8810 codec.
+	  Say Y if you want to use audio devices on this SoC.
+
 config SND_SOC_MSM8996
 	tristate "SoC Machine driver for MSM8996 and APQ8096 boards"
 	depends on QCOM_APR
