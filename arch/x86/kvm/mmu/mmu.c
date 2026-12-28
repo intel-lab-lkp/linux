@@ -7505,6 +7505,7 @@ static bool shadow_mmu_try_split_huge_pages(struct kvm *kvm,
 	struct rmap_iterator iter;
 	struct kvm_mmu_page *sp;
 	u64 *huge_sptep;
+	gfn_t gfn;
 	int r;
 
 restart:
@@ -7525,6 +7526,21 @@ restart:
 
 		/* Don't bother splitting huge pages on invalid SPs. */
 		if (sp->role.invalid)
+			continue;
+
+		/*
+		 * Don't split huge pages that are being invalidated.  The
+		 * invalidation walks rmaps from 4KiB up to the largest level
+		 * and may drop mmu_lock along the way, i.e. it may have already
+		 * processed the 4KiB rmaps and so would never see, and never
+		 * zap, the new SPTEs.  Splitting is best effort, skipping a
+		 * huge page is ok as it is still write-protected afterwards.
+		 */
+		gfn = kvm_mmu_page_get_gfn(sp, spte_index(huge_sptep));
+		if (kvm->mmu_invalidate_in_progress &&
+		    gfn < kvm->mmu_invalidate_range_end &&
+		    gfn + KVM_PAGES_PER_HPAGE(sp->role.level) >
+		    kvm->mmu_invalidate_range_start)
 			continue;
 
 		r = shadow_mmu_try_split_huge_page(kvm, slot, huge_sptep);
