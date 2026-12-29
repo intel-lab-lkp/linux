@@ -882,7 +882,9 @@ static int mtk_dp_aux_wait_for_completion(struct mtk_dp *mtk_dp, bool is_read)
 		}
 
 		aux_irq_status = mtk_dp_read(mtk_dp, MTK_DP_AUX_P0_3640);
-		if (aux_irq_status & AUX_RX_AUX_RECV_COMPLETE_IRQ_AUX_TX_P0)
+		if (aux_irq_status & (AUX_RX_AUX_RECV_COMPLETE_IRQ_AUX_TX_P0 |
+				      AUX_RX_EDID_RECV_COMPLETE_IRQ_AUX_TX_P0 |
+				      AUX_RX_MCCS_RECV_COMPLETE_IRQ_AUX_TX_P0))
 			return 0;
 
 		if (aux_irq_status & AUX_400US_TIMEOUT_IRQ_AUX_TX_P0)
@@ -2232,6 +2234,7 @@ static ssize_t mtk_dp_aux_transfer(struct drm_dp_aux *mtk_aux,
 {
 	struct mtk_dp *mtk_dp = container_of(mtk_aux, struct mtk_dp, aux);
 	bool is_read;
+	bool is_write_status_update = false;
 	u8 request;
 	size_t accessed_bytes = 0;
 	int ret;
@@ -2246,10 +2249,14 @@ static ssize_t mtk_dp_aux_transfer(struct drm_dp_aux *mtk_aux,
 	case DP_AUX_I2C_MOT:
 	case DP_AUX_I2C_WRITE:
 	case DP_AUX_NATIVE_WRITE:
+		request = msg->request;
+		is_read = false;
+		break;
 	case DP_AUX_I2C_WRITE_STATUS_UPDATE:
 	case DP_AUX_I2C_WRITE_STATUS_UPDATE | DP_AUX_I2C_MOT:
-		request = msg->request & ~DP_AUX_I2C_WRITE_STATUS_UPDATE;
+		request = msg->request;
 		is_read = false;
+		is_write_status_update = true;
 		break;
 	case DP_AUX_I2C_READ:
 	case DP_AUX_NATIVE_READ:
@@ -2262,6 +2269,19 @@ static ssize_t mtk_dp_aux_transfer(struct drm_dp_aux *mtk_aux,
 			msg->request);
 		ret = -EINVAL;
 		goto err;
+	}
+
+	if (is_write_status_update) {
+		/* A write status update polls the previous write; it has no payload. */
+		ret = mtk_dp_aux_do_transfer(mtk_dp, false, request, msg->address,
+					     NULL, 0, &msg->reply);
+		if (ret) {
+			dev_info(mtk_dp->dev,
+				 "Failed to do AUX transfer: %d\n", ret);
+			goto err;
+		}
+
+		return msg->size;
 	}
 
 	do {
