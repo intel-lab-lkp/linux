@@ -598,15 +598,22 @@ out:
  * radeon_gem_va_update_vm -update the bo_va in its VM
  *
  * @rdev: radeon_device pointer
- * @bo_va: bo_va to update
+ * @vm: VM the bo_va belongs to
+ * @rbo: BO of the bo_va to update
  *
  * Update the bo_va directly after setting it's address. Errors are not
  * vital here, so they are not reported back to userspace.
+ *
+ * The BO is not reserved when this is called, so the bo_va can be removed
+ * and freed concurrently (e.g. by closing the GEM handle). Look it up again
+ * once the BO is reserved.
  */
 static void radeon_gem_va_update_vm(struct radeon_device *rdev,
-				    struct radeon_bo_va *bo_va)
+				    struct radeon_vm *vm,
+				    struct radeon_bo *rbo)
 {
 	struct radeon_bo_list *vm_bos, *entry;
+	struct radeon_bo_va *bo_va;
 	struct list_head list;
 	struct drm_exec exec;
 	unsigned domain;
@@ -614,7 +621,7 @@ static void radeon_gem_va_update_vm(struct radeon_device *rdev,
 
 	INIT_LIST_HEAD(&list);
 
-	vm_bos = radeon_vm_get_bos(rdev, bo_va->vm, &list);
+	vm_bos = radeon_vm_get_bos(rdev, vm, &list);
 	if (!vm_bos)
 		return;
 
@@ -628,7 +635,7 @@ static void radeon_gem_va_update_vm(struct radeon_device *rdev,
 				goto error_cleanup;
 		}
 
-		r = drm_exec_prepare_obj(&exec, &bo_va->bo->tbo.base, 1);
+		r = drm_exec_prepare_obj(&exec, &rbo->tbo.base, 1);
 		drm_exec_retry_on_contention(&exec);
 		if (unlikely(r))
 			goto error_cleanup;
@@ -642,16 +649,17 @@ static void radeon_gem_va_update_vm(struct radeon_device *rdev,
 			goto error_cleanup;
 	}
 
-	mutex_lock(&bo_va->vm->mutex);
-	r = radeon_vm_clear_freed(rdev, bo_va->vm);
+	mutex_lock(&vm->mutex);
+	r = radeon_vm_clear_freed(rdev, vm);
 	if (r)
 		goto error_unlock;
 
-	if (bo_va->it.start && bo_va->bo)
+	bo_va = radeon_vm_bo_find(vm, rbo);
+	if (bo_va && bo_va->it.start && bo_va->bo)
 		r = radeon_vm_bo_update(rdev, bo_va, bo_va->bo->tbo.resource);
 
 error_unlock:
-	mutex_unlock(&bo_va->vm->mutex);
+	mutex_unlock(&vm->mutex);
 
 error_cleanup:
 	drm_exec_fini(&exec);
@@ -757,7 +765,7 @@ int radeon_gem_va_ioctl(struct drm_device *dev, void *data,
 		break;
 	}
 	if (!r)
-		radeon_gem_va_update_vm(rdev, bo_va);
+		radeon_gem_va_update_vm(rdev, &fpriv->vm, rbo);
 	args->operation = RADEON_VA_RESULT_OK;
 	if (r) {
 		args->operation = RADEON_VA_RESULT_ERROR;
