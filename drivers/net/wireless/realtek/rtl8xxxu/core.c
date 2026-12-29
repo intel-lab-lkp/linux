@@ -5905,6 +5905,8 @@ void rtl8723au_rx_parse_phystats(struct rtl8xxxu_priv *priv,
 				 u32 rxmcs, struct ieee80211_hdr *hdr,
 				 bool crc_icv_err)
 {
+	int rx_path;
+
 	if (phy_stats->sgi_en)
 		rx_status->enc_flags |= RX_ENC_FLAG_SHORT_GI;
 
@@ -5930,6 +5932,13 @@ void rtl8723au_rx_parse_phystats(struct rtl8xxxu_priv *priv,
 
 		rx_status->signal =
 			(phy_stats->cck_sig_qual_ofdm_pwdb_all >> 1) - 110;
+
+		for (rx_path = 0; rx_path < priv->rx_paths; rx_path++) {
+			u8 gain = phy_stats->path_agc[rx_path].gain & 0x3f;
+
+			rx_status->chains |= BIT(rx_path);
+			rx_status->chain_signal[rx_path] = gain * 2 - 110;
+		}
 	}
 }
 
@@ -5947,6 +5956,22 @@ static void jaguar2_rx_parse_phystats_type0(struct rtl8xxxu_priv *priv,
 	rx_status->signal = rx_power;
 }
 
+static void jaguar2_rx_parse_pwdb(struct rtl8xxxu_priv *priv,
+				  struct ieee80211_rx_status *rx_status,
+				  const u8 *pwdb)
+{
+	u8 pwdb_max = 0;
+	int rx_path;
+
+	for (rx_path = 0; rx_path < priv->rx_paths; rx_path++) {
+		pwdb_max = max(pwdb_max, pwdb[rx_path]);
+		rx_status->chains |= BIT(rx_path);
+		rx_status->chain_signal[rx_path] = pwdb[rx_path] - 110;
+	}
+
+	rx_status->signal = pwdb_max - 110;
+}
+
 static void jaguar2_rx_parse_phystats_type1(struct rtl8xxxu_priv *priv,
 					    struct ieee80211_rx_status *rx_status,
 					    struct jaguar2_phy_stats_type1 *phy_stats1,
@@ -5959,8 +5984,7 @@ static void jaguar2_rx_parse_phystats_type1(struct rtl8xxxu_priv *priv,
 			 !rtl8xxxu_is_sta_sta(priv) &&
 			 (rtl8xxxu_is_packet_match_bssid(priv, hdr, 0) ||
 			  rtl8xxxu_is_packet_match_bssid(priv, hdr, 1));
-	u8 pwdb_max = 0, rxsc;
-	int rx_path;
+	u8 rxsc;
 
 	if (parse_cfo) {
 		/* Only path-A and path-B have CFO tail and short CFO */
@@ -5970,10 +5994,7 @@ static void jaguar2_rx_parse_phystats_type1(struct rtl8xxxu_priv *priv,
 		priv->cfo_tracking.packet_count++;
 	}
 
-	for (rx_path = 0; rx_path < priv->rx_paths; rx_path++)
-		pwdb_max = max(pwdb_max, phy_stats1->pwdb[rx_path]);
-
-	rx_status->signal = pwdb_max - 110;
+	jaguar2_rx_parse_pwdb(priv, rx_status, phy_stats1->pwdb);
 
 	if (rxmcs >= DESC_RATE_6M && rxmcs <= DESC_RATE_54M)
 		rxsc = phy_stats1->l_rxsc;
@@ -5992,13 +6013,7 @@ static void jaguar2_rx_parse_phystats_type2(struct rtl8xxxu_priv *priv,
 					    u32 rxmcs, struct ieee80211_hdr *hdr,
 					    bool crc_icv_err)
 {
-	u8 pwdb_max = 0;
-	int rx_path;
-
-	for (rx_path = 0; rx_path < priv->rx_paths; rx_path++)
-		pwdb_max = max(pwdb_max, phy_stats2->pwdb[rx_path]);
-
-	rx_status->signal = pwdb_max - 110;
+	jaguar2_rx_parse_pwdb(priv, rx_status, phy_stats2->pwdb);
 }
 
 void jaguar2_rx_parse_phystats(struct rtl8xxxu_priv *priv,
