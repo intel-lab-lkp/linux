@@ -1366,6 +1366,20 @@ static void intel_encoders_update_prepare(struct intel_atomic_state *state)
 
 			new_crtc_state->intel_dpll = old_crtc_state->intel_dpll;
 			new_crtc_state->dpll_hw_state = old_crtc_state->dpll_hw_state;
+
+			/*
+			 * The symbol TG Data M/N depends on the SSC state of the
+			 * active DPLL, so it needs to be kept in sync with it.
+			 */
+			if (old_crtc_state->dp_symbol_tg.enable &&
+			    new_crtc_state->dp_symbol_tg.enable) {
+				memcpy(new_crtc_state->dp_symbol_tg.data_m,
+				       old_crtc_state->dp_symbol_tg.data_m,
+				       sizeof(new_crtc_state->dp_symbol_tg.data_m));
+				memcpy(new_crtc_state->dp_symbol_tg.data_n,
+				       old_crtc_state->dp_symbol_tg.data_n,
+				       sizeof(new_crtc_state->dp_symbol_tg.data_n));
+			}
 		}
 	}
 }
