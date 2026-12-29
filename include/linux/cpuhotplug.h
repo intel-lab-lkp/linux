@@ -516,4 +516,22 @@ static inline void cpuhp_ap_report_dead(void) { }
 static inline void arch_cpuhp_cleanup_dead_cpu(unsigned int cpu) { }
 #endif
 
+/*
+ * Optional architecture hooks bracketing CPU teardown and single-phase
+ * bringup (target >= CPUHP_BRINGUP_CPU). All four run under
+ * cpu_add_remove_lock and cpu_hotplug_lock (write); the bracketed regions
+ * sleep and acquire sparse_irq_lock, so any lock taken must be sleepable
+ * and ordered between cpu_hotplug_lock and sparse_irq_lock.
+ *
+ * Each *_lock() hook returns true only when it acquired a lock, in which
+ * case its matching *_unlock() hook is called exactly once (with @dead
+ * true after teardown completed and false on rollback). Two-phase bringup
+ * stopping at CPUHP_BP_KICK_AP (such as boot-time parallel bringup or
+ * CONFIG_CPU_HOTPLUG_STATE_CONTROL) skips arch_cpuhp_online_lock().
+ */
+bool arch_cpuhp_offline_lock(unsigned int cpu);
+void arch_cpuhp_offline_unlock(unsigned int cpu, bool dead);
+bool arch_cpuhp_online_lock(unsigned int cpu);
+void arch_cpuhp_online_unlock(unsigned int cpu);
+
 #endif

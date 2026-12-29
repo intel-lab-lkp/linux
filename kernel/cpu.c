@@ -54,6 +54,7 @@
  * @rollback:	Perform a rollback
  * @single:	Single callback invocation
  * @bringup:	Single callback bringup or teardown selector
+ * @arch_online_locked:	arch_cpuhp_online_lock() is currently held
  * @node:	Remote CPU node; for multi-instance, do a
  *		single entry callback for install/remove
  * @last:	For multi-instance rollback, remember how far we got
@@ -73,6 +74,7 @@ struct cpuhp_cpu_state {
 	bool			rollback;
 	bool			single;
 	bool			bringup;
+	bool			arch_online_locked;
 	struct hlist_node	*node;
 	struct hlist_node	*last;
 	enum cpuhp_state	cb_state;
@@ -459,6 +461,11 @@ static DEFINE_MUTEX(cpu_add_remove_lock);
 bool cpuhp_tasks_frozen;
 EXPORT_SYMBOL_GPL(cpuhp_tasks_frozen);
 
+bool __weak arch_cpuhp_offline_lock(unsigned int cpu) { return false; }
+void __weak arch_cpuhp_offline_unlock(unsigned int cpu, bool dead) { }
+bool __weak arch_cpuhp_online_lock(unsigned int cpu) { return false; }
+void __weak arch_cpuhp_online_unlock(unsigned int cpu) { }
+
 /*
  * The following two APIs (cpu_maps_update_begin/done) must be used when
  * attempting to serialize the updates to cpu_online_mask & cpu_present_mask.
@@ -819,6 +826,15 @@ static int bringup_wait_for_ap_online(unsigned int cpu)
 	return 0;
 }
 
+static inline void cpuhp_arch_online_unlock(unsigned int cpu,
+					    struct cpuhp_cpu_state *st)
+{
+	if (st->arch_online_locked) {
+		st->arch_online_locked = false;
+		arch_cpuhp_online_unlock(cpu);
+	}
+}
+
 #ifdef CONFIG_HOTPLUG_SPLIT_STARTUP
 static int cpuhp_kick_ap_alive(unsigned int cpu)
 {
@@ -849,6 +865,7 @@ static int cpuhp_bringup_ap(unsigned int cpu)
 		goto out_unlock;
 
 	irq_unlock_sparse();
+	cpuhp_arch_online_unlock(cpu, st);
 
 	if (st->target <= CPUHP_AP_ONLINE_IDLE)
 		return 0;
@@ -857,6 +874,7 @@ static int cpuhp_bringup_ap(unsigned int cpu)
 
 out_unlock:
 	irq_unlock_sparse();
+	cpuhp_arch_online_unlock(cpu, st);
 	return ret;
 }
 #else
@@ -893,6 +911,7 @@ static int bringup_cpu(unsigned int cpu)
 		goto out_unlock;
 
 	irq_unlock_sparse();
+	cpuhp_arch_online_unlock(cpu, st);
 
 	if (st->target <= CPUHP_AP_ONLINE_IDLE)
 		return 0;
@@ -901,6 +920,7 @@ static int bringup_cpu(unsigned int cpu)
 
 out_unlock:
 	irq_unlock_sparse();
+	cpuhp_arch_online_unlock(cpu, st);
 	return ret;
 }
 #endif
@@ -988,12 +1008,33 @@ static int __cpuhp_invoke_callback_range(bool bringup,
 	return ret;
 }
 
-static inline int cpuhp_invoke_callback_range(bool bringup,
-					      unsigned int cpu,
-					      struct cpuhp_cpu_state *st,
-					      enum cpuhp_state target)
+static int cpuhp_invoke_callback_range(bool bringup,
+				       unsigned int cpu,
+				       struct cpuhp_cpu_state *st,
+				       enum cpuhp_state target)
 {
-	return __cpuhp_invoke_callback_range(bringup, cpu, st, target, false);
+	enum cpuhp_state kick = IS_ENABLED(CONFIG_HOTPLUG_SPLIT_STARTUP) ?
+				CPUHP_BP_KICK_AP : CPUHP_BRINGUP_CPU;
+	int ret;
+
+	/*
+	 * Skip two-phase bringup that stops at CPUHP_BP_KICK_AP (boot-time
+	 * parallel bringup or CONFIG_CPU_HOTPLUG_STATE_CONTROL) so the arch
+	 * lock is never held across separate cpu_up() calls.
+	 */
+	if (!bringup || st->state >= kick || target < CPUHP_BRINGUP_CPU)
+		return __cpuhp_invoke_callback_range(bringup, cpu, st, target,
+						     false);
+
+	ret = __cpuhp_invoke_callback_range(true, cpu, st, kick - 1, false);
+	if (!ret) {
+		st->arch_online_locked = arch_cpuhp_online_lock(cpu);
+		ret = __cpuhp_invoke_callback_range(true, cpu, st, target,
+						    false);
+		/* Also unlocks if kick or bringup exited before unlocking. */
+		cpuhp_arch_online_unlock(cpu, st);
+	}
+	return ret;
 }
 
 static inline void cpuhp_invoke_callback_range_nofail(bool bringup,
@@ -1302,10 +1343,12 @@ static int take_cpu_down(void *_param)
 static int takedown_cpu(unsigned int cpu)
 {
 	struct cpuhp_cpu_state *st = per_cpu_ptr(&cpuhp_state, cpu);
+	bool arch_locked;
 	int err;
 
 	/* Park the smpboot threads */
 	kthread_park(st->thread);
+	arch_locked = arch_cpuhp_offline_lock(cpu);
 
 	/*
 	 * Prevent irq alloc/free while the dying cpu reorganizes the
@@ -1317,6 +1360,8 @@ static int takedown_cpu(unsigned int cpu)
 	if (err) {
 		/* CPU refused to die */
 		irq_unlock_sparse();
+		if (arch_locked)
+			arch_cpuhp_offline_unlock(cpu, false);
 		/* Unpark the hotplug thread so we can rollback there */
 		kthread_unpark(st->thread);
 		return err;
@@ -1341,6 +1386,8 @@ static int takedown_cpu(unsigned int cpu)
 	__cpu_die(cpu);
 
 	cpuhp_bp_sync_dead(cpu);
+	if (arch_locked)
+		arch_cpuhp_offline_unlock(cpu, true);
 
 	lockdep_cleanup_dead_cpu(cpu, idle_thread_get(cpu));
 
