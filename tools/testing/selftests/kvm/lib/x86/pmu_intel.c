@@ -62,13 +62,20 @@ static u64 intel_get_pmu_errata(void)
 	}
 }
 
-static u32 intel_guest_gp_pmc_msr(u8 idx)
+static u32 __intel_gp_pmc_msr(bool fw_writes, u8 idx)
 {
-	if (this_cpu_has(X86_FEATURE_PDCM) &&
-	    (rdmsr(MSR_IA32_PERF_CAPABILITIES) & PMU_CAP_FW_WRITES))
+	if (fw_writes)
 		return MSR_IA32_PMC0 + idx;
 	else
 		return MSR_IA32_PERFCTR0 + idx;
+}
+
+static u32 intel_guest_gp_pmc_msr(u8 idx)
+{
+	bool fw_writes = this_cpu_has(X86_FEATURE_PDCM) &&
+			 (rdmsr(MSR_IA32_PERF_CAPABILITIES) & PMU_CAP_FW_WRITES);
+
+	return __intel_gp_pmc_msr(fw_writes, idx);
 }
 
 static u32 intel_guest_eventsel_msr(u8 idx)
@@ -92,14 +99,42 @@ static bool intel_kvm_pmu_has_branches_retired(void)
 	return kvm_pmu_has(X86_PMU_FEATURE_BRANCH_INSNS_RETIRED);
 }
 
+static u32 intel_vcpu_gp_pmc_msr(struct kvm_vcpu *vcpu, u8 idx)
+{
+	bool fw_writes = vcpu_cpuid_has(vcpu, X86_FEATURE_PDCM) &&
+			 (vcpu_get_msr(vcpu, MSR_IA32_PERF_CAPABILITIES) &
+			  PMU_CAP_FW_WRITES);
+
+	return __intel_gp_pmc_msr(fw_writes, idx);
+}
+
+static u32 intel_vcpu_eventsel_msr(struct kvm_vcpu *vcpu, u8 idx)
+{
+	return MSR_P6_EVNTSEL0 + idx;
+}
+
 static void intel_init_pmu(void)
 {
 	pmu_errata_mask = intel_get_pmu_errata();
 	pmu_info.nr_gp_counters_prop = X86_PROPERTY_PMU_NR_GP_COUNTERS;
+	if (this_cpu_has_p(X86_PROPERTY_PMU_GP_COUNTERS_BIT_WIDTH))
+		pmu_info.GP_COUNTER_BITS =
+			this_cpu_property(X86_PROPERTY_PMU_GP_COUNTERS_BIT_WIDTH);
+	if (this_cpu_has_p(X86_PROPERTY_PMU_FIXED_COUNTERS_BIT_WIDTH))
+		pmu_info.FIXED_COUNTER_BITS =
+			this_cpu_property(X86_PROPERTY_PMU_FIXED_COUNTERS_BIT_WIDTH);
+	/*
+	 * Early Intel PMU v2 CPUs (Core 2) report 0 in CPUID.0Ah.EDX even
+	 * though 3 fixed counters exist at the GP counter width.
+	 */
+	if (!pmu_info.FIXED_COUNTER_BITS)
+		pmu_info.FIXED_COUNTER_BITS = pmu_info.GP_COUNTER_BITS;
 }
 
 const struct x86_pmu_info intel_pmu_info = {
 	.PERF_GLOBAL_CTRL = MSR_CORE_PERF_GLOBAL_CTRL,
+	.PERF_GLOBAL_STATUS = MSR_CORE_PERF_GLOBAL_STATUS,
+	.PERF_GLOBAL_STATUS_CLR = MSR_CORE_PERF_GLOBAL_OVF_CTRL,
 	.INSTRUCTIONS_RETIRED = INTEL_ARCH_INSTRUCTIONS_RETIRED,
 	.BRANCHES_RETIRED = INTEL_ARCH_BRANCHES_RETIRED,
 
@@ -110,6 +145,8 @@ const struct x86_pmu_info intel_pmu_info = {
 	.guest_eventsel_msr = intel_guest_eventsel_msr,
 
 	.init = intel_init_pmu,
+	.vcpu_gp_pmc_msr = intel_vcpu_gp_pmc_msr,
+	.vcpu_eventsel_msr = intel_vcpu_eventsel_msr,
 	.kvm_has_global_ctrl = intel_kvm_pmu_has_global_ctrl,
 	.kvm_has_insns_retired = intel_kvm_pmu_has_insns_retired,
 	.kvm_has_branches_retired = intel_kvm_pmu_has_branches_retired,

@@ -122,8 +122,12 @@ enum pmu_errata {
 
 struct x86_pmu_info {
 	u32 PERF_GLOBAL_CTRL;
+	u32 PERF_GLOBAL_STATUS;
+	u32 PERF_GLOBAL_STATUS_CLR;
 	u64 INSTRUCTIONS_RETIRED;
 	u64 BRANCHES_RETIRED;
+	u8 GP_COUNTER_BITS;
+	u8 FIXED_COUNTER_BITS;
 
 	bool counts_vmentry_in_guest;
 	bool global_ctrl_rsvd_gp;
@@ -136,6 +140,8 @@ struct x86_pmu_info {
 
 	/* Host-only callbacks; never call from guest. */
 	void (*init)(void);
+	u32 (*vcpu_gp_pmc_msr)(struct kvm_vcpu *vcpu, u8 idx);
+	u32 (*vcpu_eventsel_msr)(struct kvm_vcpu *vcpu, u8 idx);
 	bool (*kvm_has_global_ctrl)(void);
 	bool (*kvm_has_insns_retired)(void);
 	bool (*kvm_has_branches_retired)(void);
@@ -178,9 +184,43 @@ static inline u32 guest_eventsel_msr(u32 pmc)
 	return pmu_info.guest_eventsel_msr(pmc);
 }
 
+static inline u32 vcpu_pmc_msr(struct kvm_vcpu *vcpu, u32 pmc)
+{
+	if (is_fixed_pmc(pmc))
+		return MSR_CORE_PERF_FIXED_CTR0 + pmc - PMU_FIXED_PMC_BASE;
+	return pmu_info.vcpu_gp_pmc_msr(vcpu, pmc);
+}
+
+static inline u32 vcpu_eventsel_msr(struct kvm_vcpu *vcpu, u32 pmc)
+{
+	TEST_ASSERT(!is_fixed_pmc(pmc), "Fixed PMC %u has no EVNTSEL MSR", pmc);
+	return pmu_info.vcpu_eventsel_msr(vcpu, pmc);
+}
+
 static inline u32 pmu_global_ctrl_msr(void)
 {
 	return pmu_info.PERF_GLOBAL_CTRL;
+}
+
+static inline u32 pmu_global_status_msr(void)
+{
+	return pmu_info.PERF_GLOBAL_STATUS;
+}
+
+static inline u32 pmu_global_status_clr_msr(void)
+{
+	return pmu_info.PERF_GLOBAL_STATUS_CLR;
+}
+
+static inline u64 pmu_counter_mask(u32 pmc)
+{
+	u8 bits = is_fixed_pmc(pmc) ? pmu_info.FIXED_COUNTER_BITS :
+				      pmu_info.GP_COUNTER_BITS;
+
+	if (!bits)
+		return 0;
+
+	return GENMASK_ULL(bits - 1, 0);
 }
 
 /*
