@@ -189,7 +189,7 @@ static ssize_t vol_cdev_read(struct file *file, __user char *buf, size_t count,
 		ubi_err(vol->ubi, "damaged volume, update marker is set");
 		return -EBADF;
 	}
-	if (*offp == vol->used_bytes || count == 0)
+	if (*offp >= vol->used_bytes || count == 0)
 		return 0;
 
 	if (vol->corrupted)
@@ -263,6 +263,11 @@ static ssize_t vol_cdev_direct_write(struct file *file, const char __user *buf,
 
 	if (vol->vol_type == UBI_STATIC_VOLUME)
 		return -EROFS;
+
+	if (count == 0)
+		return 0;
+	if (*offp >= vol->used_bytes)
+		return -ENOSPC;
 
 	lnum = div_u64_rem(*offp, vol->usable_leb_size, &off);
 	if (off & (ubi->min_io_size - 1)) {
