@@ -1927,12 +1927,12 @@ static s32 e1000_config_mac_to_phy(struct e1000_hw *hw)
 		if (ret_val)
 			return ret_val;
 
-		if (phy_data & RTL_PHY_CTRL_FD)
+		if (phy_data & BMCR_FULLDPLX)
 			ctrl |= E1000_CTRL_FD;
 		else
 			ctrl &= ~E1000_CTRL_FD;
 
-		if (phy_data & RTL_PHY_CTRL_SPD_100)
+		if (phy_data & BMCR_SPEED100)
 			ctrl |= E1000_CTRL_SPD_100;
 		else
 			ctrl |= E1000_CTRL_SPD_10;
