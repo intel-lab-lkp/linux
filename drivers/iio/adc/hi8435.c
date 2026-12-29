@@ -62,9 +62,12 @@ static int hi8435_readw(struct hi8435_priv *priv, u8 reg, u16 *val)
 
 	reg |= HI8435_READ_OPCODE;
 	ret = spi_write_then_read(priv->spi, &reg, 1, &be_val, 2);
+	if (ret < 0)
+		return ret;
+
 	*val = be16_to_cpu(be_val);
 
-	return ret;
+	return 0;
 }
 
 static int hi8435_readl(struct hi8435_priv *priv, u8 reg, u32 *val)
@@ -74,9 +77,12 @@ static int hi8435_readl(struct hi8435_priv *priv, u8 reg, u32 *val)
 
 	reg |= HI8435_READ_OPCODE;
 	ret = spi_write_then_read(priv->spi, &reg, 1, &be_val, 4);
+	if (ret < 0)
+		return ret;
+
 	*val = be32_to_cpu(be_val);
 
-	return ret;
+	return 0;
 }
 
 static int hi8435_writeb(struct hi8435_priv *priv, u8 reg, u8 val)
