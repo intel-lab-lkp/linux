@@ -542,19 +542,10 @@ struct xe_exec_queue *xe_exec_queue_create(struct xe_device *xe, struct xe_vm *v
 		goto err_post_alloc;
 
 	/*
-	 * We can only add the queue to the PXP list after the init is complete,
-	 * because the PXP termination can call exec_queue_kill and that will
-	 * go bad if the queue is only half-initialized. This means that we
-	 * can't do it when we handle the PXP extension in __xe_exec_queue_alloc
-	 * and we need to do it here instead.
-	 */
-	if (xe_exec_queue_uses_pxp(q)) {
-		err = xe_pxp_exec_queue_add(xe->pxp, q);
-		if (err)
-			goto err_post_init;
-	}
-
-	/*
+	 * Registering a PXP queue can wait on PXP termination, whose worker
+	 * kills queues and takes vm->lock, so the caller registers it after
+	 * releasing vm->lock.
+	 *
 	 * Publish the LRC BO back-pointers last: past this point the queue can
 	 * only be destroyed through xe_exec_queue_destroy(), so a concurrent
 	 * reader that takes a reference via bo->q cannot race with the
@@ -564,8 +555,6 @@ struct xe_exec_queue *xe_exec_queue_create(struct xe_device *xe, struct xe_vm *v
 
 	return q;
 
-err_post_init:
-	__xe_exec_queue_fini(q);
 err_post_alloc:
 	__xe_exec_queue_free(q);
 	return ERR_PTR(err);
@@ -1445,6 +1434,12 @@ int xe_exec_queue_create_ioctl(struct drm_device *dev, void *data,
 			err = PTR_ERR(q);
 			return err;
 		}
+
+		if (xe_exec_queue_uses_pxp(q)) {
+			err = xe_pxp_exec_queue_add(xe->pxp, q);
+			if (err)
+				goto put_exec_queue;
+		}
 	} else {
 		logical_mask = calc_validate_logical_mask(xe, eci,
 							  args->width,
@@ -1491,6 +1486,12 @@ int xe_exec_queue_create_ioctl(struct drm_device *dev, void *data,
 		xe_vm_put(vm);
 		if (IS_ERR(q))
 			return PTR_ERR(q);
+
+		if (xe_exec_queue_uses_pxp(q)) {
+			err = xe_pxp_exec_queue_add(xe->pxp, q);
+			if (err)
+				goto put_exec_queue;
+		}
 
 		if (xe_exec_queue_is_multi_queue_secondary(q)) {
 			err = xe_exec_queue_group_add(xe, q);
