@@ -1126,11 +1126,11 @@ config I2C_RK3X
 
 config I2C_RTL9300
 	tristate "Realtek RTL9300 I2C controller"
-	depends on MACH_REALTEK_RTL || COMPILE_TEST
+	depends on MACH_REALTEK_RTL || ARCH_REALTEK || COMPILE_TEST
 	select MFD_SYSCON
 	help
 	  Say Y here to include support for the I2C controller in Realtek
-	  RTL9300 SoCs.
+	  RTL9300, RTL9310, RTL9330 and RTL9607 SoCs.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called i2c-rtl9300.
