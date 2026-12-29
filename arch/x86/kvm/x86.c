@@ -2568,11 +2568,14 @@ void kvm_arch_vcpu_load(struct kvm_vcpu *vcpu, int cpu)
 		kvm_make_request(KVM_REQ_PMU, vcpu);
 	}
 
-	/* Address WBINVD may be executed by guest */
-	if (need_emulate_wbinvd(vcpu)) {
+	/*
+	 * Address WBINVD may be executed by guest. Track CPUs even before
+	 * non-coherent DMA is attached, as they may already hold dirty lines.
+	 */
+	if (unlikely(vcpu->cpu != cpu)) {
 		if (kvm_x86_call(has_wbinvd_exit)())
 			cpumask_set_cpu(cpu, vcpu->arch.wbinvd_dirty_mask);
-		else if (vcpu->cpu != -1 && vcpu->cpu != cpu)
+		else if (vcpu->cpu != -1 && need_emulate_wbinvd(vcpu))
 			wbinvd_on_cpu(vcpu->cpu);
 	}
 
@@ -5502,8 +5505,8 @@ static int kvm_emulate_wbinvd_noskip(struct kvm_vcpu *vcpu)
 
 		cpumask_set_cpu(cpu, vcpu->arch.wbinvd_dirty_mask);
 		wbinvd_on_cpus_mask(vcpu->arch.wbinvd_dirty_mask);
+		cpumask_copy(vcpu->arch.wbinvd_dirty_mask, cpumask_of(cpu));
 		put_cpu();
-		cpumask_clear(vcpu->arch.wbinvd_dirty_mask);
 	} else
 		wbinvd();
 	return X86EMUL_CONTINUE;
