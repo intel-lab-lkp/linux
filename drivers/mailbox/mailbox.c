@@ -53,7 +53,7 @@ static void msg_submit(struct mbox_chan *chan)
 	int err = -EBUSY;
 
 	scoped_guard(spinlock_irqsave, &chan->lock) {
-		if (!chan->msg_count || chan->active_req != MBOX_NO_MSG)
+		if (!chan->cl || !chan->msg_count || chan->active_req != MBOX_NO_MSG)
 			break;
 
 		count = chan->msg_count;
@@ -84,24 +84,26 @@ static void msg_submit(struct mbox_chan *chan)
 
 static void tx_tick(struct mbox_chan *chan, int r)
 {
+	struct mbox_client *cl;
 	void *mssg;
 
 	scoped_guard(spinlock_irqsave, &chan->lock) {
 		mssg = chan->active_req;
 		chan->active_req = MBOX_NO_MSG;
+		cl = chan->cl;
 	}
 
 	/* Submit next message */
 	msg_submit(chan);
 
-	if (mssg == MBOX_NO_MSG)
+	if (mssg == MBOX_NO_MSG || !cl)
 		return;
 
 	/* Notify the client */
-	if (chan->cl->tx_done)
-		chan->cl->tx_done(chan->cl, mssg, r);
+	if (cl->tx_done)
+		cl->tx_done(cl, mssg, r);
 
-	if (r != -ETIME && chan->cl->tx_block) {
+	if (r != -ETIME && cl->tx_block) {
 		chan->tx_status = r;
 		complete(&chan->tx_complete);
 	}
@@ -445,6 +447,9 @@ static void mbox_clean_and_put_channel(struct mbox_chan *chan)
 		    chan->mbox->txdone_poll)
 			chan->txdone_method = MBOX_TXDONE_BY_POLL;
 	}
+
+	/* Wait for a tx_tick() that still uses the client */
+	synchronize_rcu();
 
 	module_put(chan->mbox->dev->driver->owner);
 }
