@@ -178,10 +178,12 @@ static int sg2044_div_set_rate(struct clk_hw *hw,
 			       unsigned long rate, unsigned long parent_rate)
 {
 	struct sg2044_div *div = hw_to_sg2044_div(hw);
-	u32 value;
+	int value;
 
 	value = divider_get_val(rate, parent_rate, NULL,
 				div->div.width, div->div.flags);
+	if (value < 0)
+		return value;
 
 	guard(spinlock_irqsave)(div->common.lock);
 
