@@ -69,6 +69,7 @@ struct clk_notifier_change {
 	struct clk_notifier_change *outer;
 	const struct clk_notifier_context *context;
 	struct clk_core *core;
+	unsigned long old_parent_rate;
 	unsigned long old_rate;
 	unsigned long new_rate;
 };
@@ -1889,10 +1890,23 @@ long clk_round_rate(struct clk *clk, unsigned long rate)
 }
 EXPORT_SYMBOL_GPL(clk_round_rate);
 
+#define CLK_RATE_PM_INLINE_REFS 8
+
+struct clk_rate_pm_context {
+	struct clk_core *inline_refs[CLK_RATE_PM_INLINE_REFS];
+	struct clk_core **refs;
+	unsigned int count;
+	unsigned int capacity;
+	unsigned int first_acquired;
+};
+
 /* The prepare lock serializes changes, but permits nesting by its owner. */
 struct clk_notifier_context {
 	struct clk_notifier_context *parent;
 	struct list_head pending;
+	struct clk_rate_pm_context *rpm;
+	struct clk_core *direct_pm_core;
+	unsigned int pending_count;
 	u64 cookie;
 };
 
@@ -1903,6 +1917,9 @@ static void clk_notifier_begin_change(struct clk_notifier_context *ctx)
 {
 	lockdep_assert_held(&prepare_lock);
 	INIT_LIST_HEAD(&ctx->pending);
+	ctx->rpm = NULL;
+	ctx->direct_pm_core = NULL;
+	ctx->pending_count = 0;
 	ctx->parent = clk_active_change;
 	ctx->cookie = ++clk_change_cookie;
 	if (!ctx->cookie)
@@ -1929,7 +1946,8 @@ EXPORT_SYMBOL_GPL(clk_notifier_is_prepared);
 bool clk_notifier_prepare(struct clk_notifier_guard *guard,
 			  const struct clk_notifier_data *data)
 {
-	if (!data->context || clk_notifier_is_prepared(guard, data))
+	lockdep_assert_held(&prepare_lock);
+	if (!data->context || guard->cookie)
 		return false;
 
 	guard->cookie = data->context->cookie;
@@ -2012,9 +2030,11 @@ static int clk_notify_pre(struct clk_core *core, unsigned long new_rate)
 
 	change->core = core;
 	change->context = clk_active_change;
+	change->old_parent_rate = core->parent ? core->parent->rate : 0;
 	change->old_rate = core->rate;
 	change->new_rate = new_rate;
 	list_add_tail(&change->node, &clk_active_change->pending);
+	clk_active_change->pending_count++;
 
 	if (__clk_notify(core, PRE_RATE_CHANGE, change->old_rate,
 			 change->new_rate) & NOTIFY_STOP_MASK)
@@ -2046,7 +2066,7 @@ static void clk_notifier_end_change(struct clk_notifier_context *ctx)
 {
 	struct clk_notifier_change *change, *tmp;
 
-	/* Vetoed parent changes have no provider completion. */
+	/* A veto, failed runtime resume or ignored request can skip POST. */
 	list_for_each_entry_safe(change, tmp, &ctx->pending, node)
 		clk_notify_complete(change->core, ABORT_RATE_CHANGE,
 				    change->old_rate, change->new_rate);
@@ -2526,43 +2546,144 @@ out:
 	return top;
 }
 
-/*
- * Notify about rate changes in a subtree. Always walk down the whole tree
- * so that in case of an error we can walk down the whole tree again and
- * abort the change.
- */
-static struct clk_core *clk_propagate_rate_change(struct clk_core *core,
-						  unsigned long event)
+static bool clk_rate_pm_held(struct clk_core *core)
 {
-	struct clk_core *child, *tmp_clk, *fail_clk = NULL;
-	int ret = NOTIFY_DONE;
+	struct clk_notifier_context *ctx;
+	unsigned int i;
+
+	for (ctx = clk_active_change; ctx; ctx = ctx->parent) {
+		if (ctx->direct_pm_core == core)
+			return true;
+		if (!ctx->rpm || ctx->rpm->first_acquired == UINT_MAX)
+			continue;
+		for (i = ctx->rpm->first_acquired; i < ctx->rpm->count; i++)
+			if (ctx->rpm->refs[i] == core)
+				return true;
+	}
+
+	return false;
+}
+
+static int clk_rate_pm_add(struct clk_core *core, struct clk_rate_pm_context *rpm)
+{
+	struct clk_core **refs;
+
+	if (rpm->count == rpm->capacity) {
+		refs = kmalloc_array(rpm->capacity * 2, sizeof(*refs), GFP_NOWAIT);
+		if (!refs)
+			return -ENOMEM;
+		memcpy(refs, rpm->refs, rpm->count * sizeof(*refs));
+		if (rpm->refs != rpm->inline_refs)
+			kfree(rpm->refs);
+		rpm->refs = refs;
+		rpm->capacity *= 2;
+	}
+
+	rpm->refs[rpm->count++] = core;
+	return 0;
+}
+
+/* The PRE walk collects paths from descendants to ancestors. */
+static int clk_rate_pm_get(struct clk_rate_pm_context *rpm)
+{
+	struct clk_core *core;
+	unsigned int i;
+	int ret;
+
+	/* Acquire from ancestors to descendants before any rates change. */
+	for (i = rpm->count; i; i--) {
+		core = rpm->refs[i - 1];
+		if (clk_rate_pm_held(core)) {
+			rpm->refs[i - 1] = NULL;
+		} else {
+			ret = clk_pm_runtime_get(core);
+			if (ret)
+				return ret;
+		}
+		rpm->first_acquired = i - 1;
+	}
+
+	return 0;
+}
+
+static void clk_rate_pm_put(struct clk_rate_pm_context *rpm)
+{
+	unsigned int i;
+
+	/* Release descendants before ancestors, including after an error. */
+	for (i = rpm->first_acquired; i < rpm->count; i++)
+		if (rpm->refs[i])
+			clk_pm_runtime_put(rpm->refs[i]);
+	if (rpm->refs != rpm->inline_refs)
+		kfree(rpm->refs);
+}
+
+/* Keep notifying the rest of the subtree even if one clock vetoes. */
+static int clk_pre_rate_change(struct clk_core *core, struct clk_rate_pm_context *rpm)
+{
+	unsigned int pending = clk_active_change->pending_count;
+	struct clk_core *child;
+	int err = 0, ret;
 
 	if (core->rate == core->new_rate)
-		return NULL;
+		return 0;
 
 	if (core->notifier_count) {
-		ret = __clk_notify(core, event, core->rate, core->new_rate);
-		if (ret & NOTIFY_STOP_MASK)
-			fail_clk = core;
+		err = clk_notify_pre(core, core->new_rate);
+		if (err == -ENOMEM)
+			return err;
+		if (err)
+			pr_debug("%s: failed to set %s rate\n", __func__, core->name);
 	}
 
 	hlist_for_each_entry(child, &core->children, child_node) {
 		/* Skip children who will be reparented to another clock */
 		if (child->new_parent && child->new_parent != core)
 			continue;
-		tmp_clk = clk_propagate_rate_change(child, event);
-		if (tmp_clk)
-			fail_clk = tmp_clk;
+		ret = clk_pre_rate_change(child, rpm);
+		if (ret && ret != -EBUSY)
+			return ret;
+		if (ret)
+			err = ret;
 	}
 
 	/* handle the new child who might not be in core->children yet */
 	if (core->new_child) {
-		tmp_clk = clk_propagate_rate_change(core->new_child, event);
-		if (tmp_clk)
-			fail_clk = tmp_clk;
+		ret = clk_pre_rate_change(core->new_child, rpm);
+		if (ret)
+			err = ret;
 	}
 
-	return fail_clk;
+	/*
+	 * A failed resume here would cut off POST to every notified clock
+	 * below us. Collect this path so it can be powered before any rates
+	 * change. Nested changes can borrow an enclosing reference.
+	 */
+	if (!err && core->rpm_enabled &&
+	    pending != clk_active_change->pending_count)
+		return clk_rate_pm_add(core, rpm);
+
+	return err;
+}
+
+static void clk_post_rate_change(struct clk_core *core, unsigned long old_rate,
+				 unsigned long parent_rate)
+{
+	struct clk_notifier_change *change = core->notifier_change;
+	bool input_changed = false;
+
+	/*
+	 * A nested reparent can refresh the cached rate before this walk.
+	 * PRE can also adjust a divider to keep the output rate unchanged
+	 * despite a new input rate. ABORT would undo that compensation.
+	 */
+	if (change->context == clk_active_change) {
+		old_rate = change->old_rate;
+		input_changed = change->old_parent_rate != parent_rate;
+	}
+
+	if (old_rate != core->rate || input_changed)
+		clk_notify_complete(core, POST_RATE_CHANGE, old_rate, core->rate);
 }
 
 /*
@@ -2576,6 +2697,7 @@ static void clk_change_rate(struct clk_core *core)
 	unsigned long old_rate;
 	unsigned long best_parent_rate = 0;
 	bool skip_set_rate = false;
+	bool pm_held = core->rpm_enabled && clk_rate_pm_held(core);
 	struct clk_core *old_parent;
 	struct clk_core *parent = NULL;
 
@@ -2589,7 +2711,7 @@ static void clk_change_rate(struct clk_core *core)
 		best_parent_rate = core->parent->rate;
 	}
 
-	if (clk_pm_runtime_get(core))
+	if (!pm_held && clk_pm_runtime_get(core))
 		return;
 
 	if (core->flags & CLK_SET_RATE_UNGATE) {
@@ -2634,8 +2756,8 @@ static void clk_change_rate(struct clk_core *core)
 	if (core->flags & CLK_OPS_PARENT_ENABLE)
 		clk_core_disable_unprepare(parent);
 
-	if (core->notifier_count && old_rate != core->rate)
-		__clk_notify(core, POST_RATE_CHANGE, old_rate, core->rate);
+	if (core->notifier_count)
+		clk_post_rate_change(core, old_rate, best_parent_rate);
 
 	if (core->flags & CLK_RECALC_NEW_RATES)
 		(void)clk_calc_new_rates(core, core->new_rate);
@@ -2655,7 +2777,8 @@ static void clk_change_rate(struct clk_core *core)
 	if (core->new_child)
 		clk_change_rate(core->new_child);
 
-	clk_pm_runtime_put(core);
+	if (!pm_held)
+		clk_pm_runtime_put(core);
 }
 
 static unsigned long clk_core_req_round_rate_nolock(struct clk_core *core,
@@ -2692,7 +2815,12 @@ static int clk_core_set_rate_nolock(struct clk_core *core,
 				    unsigned long req_rate)
 {
 	struct clk_notifier_context ctx;
-	struct clk_core *top, *fail_clk;
+	struct clk_rate_pm_context rpm = {
+		.refs = rpm.inline_refs,
+		.capacity = CLK_RATE_PM_INLINE_REFS,
+		.first_acquired = UINT_MAX,
+	};
+	struct clk_core *top;
 	unsigned long rate;
 	int ret;
 
@@ -2720,14 +2848,14 @@ static int clk_core_set_rate_nolock(struct clk_core *core,
 
 	/* notify that we are about to change rates */
 	clk_notifier_begin_change(&ctx);
-	fail_clk = clk_propagate_rate_change(top, PRE_RATE_CHANGE);
-	if (fail_clk) {
-		pr_debug("%s: failed to set %s rate\n", __func__,
-				fail_clk->name);
-		clk_propagate_rate_change(top, ABORT_RATE_CHANGE);
-		ret = -EBUSY;
+	ctx.rpm = &rpm;
+	ctx.direct_pm_core = core;
+	ret = clk_pre_rate_change(top, &rpm);
+	if (ret)
 		goto err;
-	}
+	ret = clk_rate_pm_get(&rpm);
+	if (ret)
+		goto err;
 
 	/* change the rates */
 	clk_change_rate(top);
@@ -2735,6 +2863,8 @@ static int clk_core_set_rate_nolock(struct clk_core *core,
 	core->req_rate = req_rate;
 err:
 	clk_notifier_end_change(&ctx);
+	/* The provider may have changed the tree, so use the saved list. */
+	clk_rate_pm_put(&rpm);
 	clk_pm_runtime_put(core);
 
 	return ret;
