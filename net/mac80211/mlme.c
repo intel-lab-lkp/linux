@@ -11149,27 +11149,12 @@ int ieee80211_mgd_assoc(struct ieee80211_sub_if_data *sdata,
 
 	assoc_data->assoc_link_id = assoc_link_id;
 
-	if (req->ap_mld_addr) {
-		/* if there was no authentication, set up the link */
-		err = ieee80211_vif_set_links(sdata, BIT(assoc_link_id), 0);
-		if (err)
-			goto err_clear;
-	}
-
 	link = sdata_dereference(sdata->link[assoc_link_id], sdata);
-	if (WARN_ON(!link)) {
-		err = -EINVAL;
-		goto err_clear;
-	}
-
-	override = link->u.mgd.conn.mode !=
+	override = link &&
+		   (link->u.mgd.conn.mode !=
 			assoc_data->link[assoc_link_id].conn.mode ||
-		   link->u.mgd.conn.bw_limit !=
-			assoc_data->link[assoc_link_id].conn.bw_limit;
-	link->u.mgd.conn = assoc_data->link[assoc_link_id].conn;
-
-	ieee80211_setup_assoc_link(sdata, assoc_data, req, &link->u.mgd.conn,
-				   assoc_link_id);
+		    link->u.mgd.conn.bw_limit !=
+			assoc_data->link[assoc_link_id].conn.bw_limit);
 
 	if (WARN((sdata->vif.driver_flags & IEEE80211_VIF_SUPPORTS_UAPSD) &&
 		 ieee80211_hw_check(&local->hw, PS_NULLFUNC_STACK),
@@ -11245,6 +11230,11 @@ int ieee80211_mgd_assoc(struct ieee80211_sub_if_data *sdata,
 	if (err)
 		goto err_clear;
 
+	link = sdata_dereference(sdata->link[assoc_link_id], sdata);
+	link->u.mgd.conn = assoc_data->link[assoc_link_id].conn;
+	ieee80211_setup_assoc_link(sdata, assoc_data, req, &link->u.mgd.conn,
+				   assoc_link_id);
+
 	if (ieee80211_hw_check(&sdata->local->hw, NEED_DTIM_BEFORE_ASSOC)) {
 		const struct cfg80211_bss_ies *beacon_ies;
 
@@ -11272,7 +11262,7 @@ int ieee80211_mgd_assoc(struct ieee80211_sub_if_data *sdata,
 
 	return 0;
  err_clear:
-	if (!ifmgd->auth_data) {
+	if (!ifmgd->auth_data && !ieee80211_vif_is_mld(&sdata->vif)) {
 		eth_zero_addr(sdata->deflink.u.mgd.bssid);
 		ieee80211_link_info_change_notify(sdata, &sdata->deflink,
 						  BSS_CHANGED_BSSID);
