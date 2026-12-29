@@ -489,6 +489,13 @@ int siw_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *attrs,
 	list_add_tail(&qp->devq, &sdev->qp_list);
 	spin_unlock_irqrestore(&sdev->lock, flags);
 
+	/*
+	 * Publish the QP only now: once a QPN lookup (iWARP CM connect or
+	 * accept) can take a reference, creation must not fail anymore.
+	 * The slot was reserved by siw_qp_add(), so this cannot fail.
+	 */
+	xa_store(&sdev->qp_xa, qp_id(qp), qp, GFP_KERNEL);
+
 	return 0;
 
 err_out_xa:

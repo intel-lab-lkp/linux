@@ -1285,10 +1285,15 @@ void siw_rq_flush(struct siw_qp *qp)
 	}
 }
 
+/*
+ * Reserve a QPN for @qp without making the QP visible to siw_qp_id2obj().
+ * siw_create_qp() publishes it with xa_store() once creation can no
+ * longer fail.
+ */
 int siw_qp_add(struct siw_device *sdev, struct siw_qp *qp)
 {
-	int rv = xa_alloc(&sdev->qp_xa, &qp->base_qp.qp_num, qp, xa_limit_32b,
-			  GFP_KERNEL);
+	int rv = xa_alloc(&sdev->qp_xa, &qp->base_qp.qp_num, NULL,
+			  xa_limit_32b, GFP_KERNEL);
 
 	if (!rv) {
 		kref_init(&qp->ref);
