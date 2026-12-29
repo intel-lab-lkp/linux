@@ -10,9 +10,11 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/acpi.h>
 #include <linux/efi.h>
 #include <linux/gpio/machine.h>
 #include <linux/gpio/property.h>
+#include <linux/i2c.h>
 #include <linux/input-event-codes.h>
 #include <linux/mfd/arizona/pdata.h>
 #include <linux/mfd/arizona/registers.h>
@@ -25,6 +27,8 @@
 #include <linux/reboot.h>
 #include <linux/rmi.h>
 #include <linux/spi/spi.h>
+
+#include <dt-bindings/input/ti-drv260x.h>
 
 #include "shared-psy-info.h"
 #include "x86-android-tablets.h"
@@ -105,6 +109,30 @@ static const struct property_entry lenovo_yb1_x90_hideep_ts_props[] = {
 
 static const struct software_node lenovo_yb1_x90_hideep_ts_node = {
 	.properties = lenovo_yb1_x90_hideep_ts_props,
+};
+
+static const struct property_entry lenovo_yb1_right_vibrator_props[] = {
+	PROPERTY_ENTRY_U32("mode", DRV260X_LRA_MODE),
+	PROPERTY_ENTRY_U32("library-sel", DRV260X_LIB_EMPTY),
+	PROPERTY_ENTRY_U32("vib-rated-mv", 1800),
+	PROPERTY_ENTRY_GPIO("enable-gpios", &cherryview_gpiochip_nodes[0], 79, GPIO_ACTIVE_HIGH),
+	{ }
+};
+
+static const struct software_node lenovo_yb1_right_vibrator_node = {
+	.properties = lenovo_yb1_right_vibrator_props,
+};
+
+static const struct property_entry lenovo_yb1_left_vibrator_props[] = {
+	PROPERTY_ENTRY_U32("mode", DRV260X_LRA_MODE),
+	PROPERTY_ENTRY_U32("library-sel", DRV260X_LIB_EMPTY),
+	PROPERTY_ENTRY_U32("vib-rated-mv", 1800),
+	PROPERTY_ENTRY_GPIO("enable-gpios", &cherryview_gpiochip_nodes[1], 47, GPIO_ACTIVE_HIGH),
+	{ }
+};
+
+static const struct software_node lenovo_yb1_left_vibrator_node = {
+	.properties = lenovo_yb1_left_vibrator_props,
 };
 
 static const struct x86_i2c_client_info lenovo_yb1_x90_i2c_clients[] __initconst = {
@@ -276,9 +304,123 @@ static const struct x86_i2c_client_info lenovo_yogabook_x91_i2c_clients[] __init
 	},
 };
 
+/* Keep each motor independent of the other GPIO controllers. */
+static const struct software_node * const lenovo_yb1_vibrator_gpios[][2] = {
+	{ &cherryview_gpiochip_nodes[0], NULL },
+	{ &cherryview_gpiochip_nodes[1], NULL },
+};
+
+static const struct x86_i2c_client_info lenovo_yb1_vibrators[] = {
+	{
+		.board_info = {
+			.type = "drv2604l",
+			.addr = 0x5a,
+			.dev_name = "drv2604l.0",
+			.swnode = &lenovo_yb1_right_vibrator_node,
+		},
+		.adapter_path = "\\_SB_.PCI0.I2C1",
+	}, {
+		.board_info = {
+			.type = "drv2604l",
+			.addr = 0x5a,
+			.dev_name = "drv2604l.1",
+			.swnode = &lenovo_yb1_left_vibrator_node,
+		},
+		.adapter_path = "\\_SB_.PCI0.I2C4",
+	},
+};
+
+static struct device *lenovo_yb1_controllers[ARRAY_SIZE(lenovo_yb1_vibrators)];
+
+/* A missing actuator adapter must not roll back the fuel gauge on I2C1. */
+static int __init lenovo_yb1_x91_init(struct device *dev)
+{
+	const struct x86_i2c_client_info *info;
+	struct i2c_adapter *adap;
+	struct i2c_client *client;
+	acpi_handle handle;
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(lenovo_yb1_vibrators); i++) {
+		info = &lenovo_yb1_vibrators[i];
+		if (ACPI_FAILURE(acpi_get_handle(NULL, info->adapter_path, &handle)))
+			continue;
+
+		/* A missing controller can shift the INT33FF instance numbers. */
+		struct device *gpio __free(put_device) =
+			acpi_bus_find_device_by_name(lenovo_yb1_vibrator_gpios[i][0]->name);
+		if (!gpio || !acpi_dev_uid_match(to_acpi_device(gpio), i + 1))
+			continue;
+
+		ret = x86_gpio_secondary_fwnode_init(dev, lenovo_yb1_vibrator_gpios[i]);
+		if (ret) {
+			dev_warn(dev, "No enable GPIO for %s: %d\n",
+				 info->board_info.dev_name, ret);
+			continue;
+		}
+
+		struct device *controller __free(put_device) =
+			bus_find_device(&platform_bus_type, NULL, handle, device_match_acpi_handle);
+		if (!controller)
+			continue;
+
+		/* Controller removal waits for outstanding adapter references. */
+		guard(device)(controller);
+		adap = i2c_acpi_find_adapter_by_handle(handle);
+		if (!adap) {
+			dev_warn(dev, "No adapter for %s\n", info->board_info.dev_name);
+			continue;
+		}
+
+		if (adap->dev.parent != controller) {
+			put_device(&adap->dev);
+			continue;
+		}
+
+		client = i2c_new_client_device(adap, &info->board_info);
+		put_device(&adap->dev);
+		if (IS_ERR(client)) {
+			dev_warn(dev, "Failed to register %s: %pe\n",
+				 info->board_info.dev_name, client);
+			continue;
+		}
+
+		lenovo_yb1_controllers[i] = no_free_ptr(controller);
+	}
+
+	return 0;
+}
+
+static void lenovo_yb1_x91_exit(void)
+{
+	const struct software_node *node;
+	struct i2c_client *client;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(lenovo_yb1_vibrators); i++) {
+		struct device *controller __free(put_device) = lenovo_yb1_controllers[i];
+
+		if (!controller)
+			continue;
+
+		lenovo_yb1_controllers[i] = NULL;
+
+		/* The controller may already have unregistered its clients. */
+		guard(device)(controller);
+		node = lenovo_yb1_vibrators[i].board_info.swnode;
+		client = i2c_find_device_by_fwnode(software_node_fwnode(node));
+		if (client) {
+			i2c_unregister_device(client);
+			put_device(&client->dev);
+		}
+	}
+}
+
 const struct x86_dev_info lenovo_yogabook_x91_info __initconst = {
 	.i2c_client_info = lenovo_yogabook_x91_i2c_clients,
 	.i2c_client_count = ARRAY_SIZE(lenovo_yogabook_x91_i2c_clients),
+	.init = lenovo_yb1_x91_init,
+	.exit = lenovo_yb1_x91_exit,
 };
 
 /* Lenovo Yoga Tablet 2 1050F/L's Android factory image has everything hardcoded */

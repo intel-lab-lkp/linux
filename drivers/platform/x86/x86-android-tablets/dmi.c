@@ -106,10 +106,16 @@ const struct dmi_system_id x86_android_tablet_ids[] __initconst = {
 		.driver_data = (void *)&lenovo_yogabook_x90_info,
 	},
 	{
-		/* Lenovo Yoga Book X91F / X91L */
+		/* Lenovo Yoga Book X91F */
 		.matches = {
-			/* Inexact match to match F + L versions */
-			DMI_MATCH(DMI_PRODUCT_NAME, "Lenovo YB1-X91"),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Lenovo YB1-X91F"),
+		},
+		.driver_data = (void *)&lenovo_yogabook_x91_info,
+	},
+	{
+		/* Lenovo Yoga Book X91L */
+		.matches = {
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Lenovo YB1-X91L"),
 		},
 		.driver_data = (void *)&lenovo_yogabook_x91_info,
 	},
