@@ -2810,8 +2810,10 @@ static int amdgpu_device_attr_create(struct amdgpu_device *adev,
 	}
 
 	attr_entry = kmalloc_obj(*attr_entry);
-	if (!attr_entry)
+	if (!attr_entry) {
+		device_remove_file(adev->dev, dev_attr);
 		return -ENOMEM;
+	}
 
 	attr_entry->attr = attr;
 	INIT_LIST_HEAD(&attr_entry->entry);
