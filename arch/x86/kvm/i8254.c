@@ -151,10 +151,8 @@ static int pit_get_out(struct kvm_pit *pit, int channel)
 	switch (c->mode) {
 	default:
 	case 0:
-		out = (d >= c->count);
-		break;
 	case 1:
-		out = (d < c->count);
+		out = (d >= c->count);
 		break;
 	case 2:
 		out = ((mod_64(d, c->count) == 0) && (d != 0));
