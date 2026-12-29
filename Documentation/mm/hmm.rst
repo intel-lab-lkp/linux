@@ -173,9 +173,10 @@ for VMAs whose fault handlers may release the mmap lock, for example regions
 managed by ``userfaultfd``.
 
 If the mmap lock is dropped or the range is invalidated, the function refreshes
-``range->notifier_seq`` and restarts the walk internally. ``-EINTR`` is returned
-if mmap lock acquisition is interrupted or a fatal signal is pending during
-retry handling.
+``range->notifier_seq`` and resumes the walk internally, restarting from the
+beginning of the range if the notifier sequence has changed. ``-EINTR`` is
+returned if mmap lock acquisition is interrupted or a fatal signal is pending
+during retry handling.
 
 The timeout is specified in jiffies; passing ``0`` means retry indefinitely. The
 timeout exists to preserve caller policy for repeated mmu-notifier invalidation

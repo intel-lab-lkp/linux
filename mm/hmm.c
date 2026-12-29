@@ -698,13 +698,9 @@ static int hmm_do_fault(struct mm_struct *mm,
 	return -EBUSY;
 }
 
-static int hmm_range_fault_locked(struct hmm_range *range, bool *locked)
+static int hmm_range_fault_locked(struct hmm_vma_walk *hmm_vma_walk)
 {
-	struct hmm_vma_walk hmm_vma_walk = {
-		.range = range,
-		.locked = locked,
-		.last = range->start,
-	};
+	struct hmm_range *range = hmm_vma_walk->range;
 	struct mm_struct *mm = range->notifier->mm;
 	int ret;
 
@@ -715,8 +711,8 @@ static int hmm_range_fault_locked(struct hmm_range *range, bool *locked)
 		if (mmu_interval_check_retry(range->notifier,
 					     range->notifier_seq))
 			return -EBUSY;
-		ret = walk_page_range(mm, hmm_vma_walk.last, range->end,
-				      &hmm_walk_ops, &hmm_vma_walk);
+		ret = walk_page_range(mm, hmm_vma_walk->last, range->end,
+				      &hmm_walk_ops, hmm_vma_walk);
 		/*
 		 * When HMM_FAULT_PENDING is returned a walk callback
 		 * recorded a range that needs handle_mm_fault();
@@ -726,7 +722,7 @@ static int hmm_range_fault_locked(struct hmm_range *range, bool *locked)
 		 * now-present entries.
 		 */
 		if (ret == HMM_FAULT_PENDING) {
-			ret = hmm_do_fault(mm, &hmm_vma_walk);
+			ret = hmm_do_fault(mm, hmm_vma_walk);
 			if (ret == HMM_FAULT_UNLOCKED) {
 				if (fatal_signal_pending(current))
 					return -EINTR;
@@ -735,7 +731,7 @@ static int hmm_range_fault_locked(struct hmm_range *range, bool *locked)
 		}
 		/*
 		 * When -EBUSY is returned the loop restarts with
-		 * hmm_vma_walk.last set to an address that has not been stored
+		 * hmm_vma_walk->last set to an address that has not been stored
 		 * in pfns. All entries < last in the pfn array are set to their
 		 * output, and all >= are still at their input values.
 		 */
@@ -769,7 +765,12 @@ static int hmm_range_fault_locked(struct hmm_range *range, bool *locked)
  */
 int hmm_range_fault(struct hmm_range *range)
 {
-	return hmm_range_fault_locked(range, NULL);
+	struct hmm_vma_walk hmm_vma_walk = {
+		.range = range,
+		.last = range->start,
+	};
+
+	return hmm_range_fault_locked(&hmm_vma_walk);
 }
 EXPORT_SYMBOL(hmm_range_fault);
 
@@ -782,7 +783,8 @@ EXPORT_SYMBOL(hmm_range_fault);
  * The caller must not hold the mmap lock. The function takes the mmap read
  * lock internally and allows handle_mm_fault() to drop it during faults. If
  * the mmap lock is dropped or the range is invalidated, the function refreshes
- * range->notifier_seq and restarts the walk internally.
+ * range->notifier_seq and resumes the walk internally, restarting from the
+ * beginning of the range if the notifier sequence has changed.
  *
  * Passing 0 for @timeout retries indefinitely. A non-zero @timeout is a caller
  * policy limit for repeated mmu-notifier invalidation retries. HMM does not
@@ -799,9 +801,17 @@ int hmm_range_fault_unlocked_timeout(struct hmm_range *range,
 	struct mm_struct *mm = range->notifier->mm;
 	unsigned long deadline = 0;
 	bool locked = false;
+	struct hmm_vma_walk hmm_vma_walk = {
+		.range = range,
+		.locked = &locked,
+		.last = range->start,
+	};
 	int ret;
 
+	range->notifier_seq = 0;
 	do {
+		unsigned long seq;
+
 		/*
 		 * If the previous fault dropped mmap_lock, then the fault
 		 * handler made progress. Restart the retry timeout in that
@@ -811,8 +821,11 @@ int hmm_range_fault_unlocked_timeout(struct hmm_range *range,
 		if (timeout && !locked)
 			deadline = jiffies + timeout;
 
-		range->notifier_seq =
-			mmu_interval_read_begin(range->notifier);
+		seq = mmu_interval_read_begin(range->notifier);
+		/* Retain collected PFNs only within the same notifier sequence. */
+		if (seq != range->notifier_seq)
+			hmm_vma_walk.last = range->start;
+		range->notifier_seq = seq;
 
 		ret = mmap_read_lock_killable(mm);
 		if (ret)
@@ -824,7 +837,7 @@ int hmm_range_fault_unlocked_timeout(struct hmm_range *range,
 		}
 
 		locked = true;
-		ret = hmm_range_fault_locked(range, &locked);
+		ret = hmm_range_fault_locked(&hmm_vma_walk);
 		if (locked) {
 			mmap_read_unlock(mm);
 			/* Only act on an expired deadline after an invalidation collision */
