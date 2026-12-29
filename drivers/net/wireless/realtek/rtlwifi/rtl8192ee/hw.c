@@ -659,7 +659,11 @@ void rtl92ee_set_hw_reg(struct ieee80211_hw *hw, u8 variable, u8 *val)
 	case HW_VAR_KEEP_ALIVE: {
 		u8 array[2];
 
-		array[0] = 0xff;
+		/* Off: 0xff also selected an ARP response as the packet, whose
+		 * location in the reserved pages is never set. mac80211 checks
+		 * an idle connection by itself.
+		 */
+		array[0] = 0;
 		array[1] = *((u8 *)val);
 		rtl92ee_fill_h2c_cmd(hw, H2C_92E_KEEP_ALIVE_CTRL, 2, array);
 		}
