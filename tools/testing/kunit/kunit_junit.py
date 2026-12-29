@@ -4,15 +4,23 @@
 #
 # Copyright (C) 2026, Google LLC and David Gow.
 
+import re
 import xml.etree.ElementTree as ET
 from kunit_parser import Test, TestStatus
 from typing import Optional
 
+def _xml_text(text: str) -> str:
+	# ElementTree escapes markup but passes through characters forbidden
+	# by XML 1.0 (https://www.w3.org/TR/xml/#charsets).
+	return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]',
+		      lambda m: f'\\u{ord(m[0]):04x}', text)
+
 # Get a string representing a tes suite (including subtests) in JUnit XML
 def get_test_suite(test: Test, parent: Optional[ET.Element], name_prefix: str = '') -> ET.Element:
-	classname = f'{name_prefix}.{test.name}' if name_prefix else test.name
+	name = _xml_text(test.name)
+	classname = f'{name_prefix}.{name}' if name_prefix else name
 	suite_attrs = {
-		'name': test.name,
+		'name': name,
 		'tests': str(test.counts.total()),
 		'failures': str(test.counts.failed),
 		'skipped': str(test.counts.skipped),
@@ -29,18 +37,20 @@ def get_test_suite(test: Test, parent: Optional[ET.Element], name_prefix: str = 
 			get_test_suite(subtest, test_suite_element, classname)
 			continue
 		test_case_element = ET.SubElement(test_suite_element, 'testcase', {
-			'name': subtest.name,
+			'name': _xml_text(subtest.name),
 			'classname': classname,
 		})
 		if subtest.status == TestStatus.FAILURE:
 			ET.SubElement(test_case_element, 'failure', {}).text = 'Test Failed'
 		elif subtest.status == TestStatus.SKIPPED:
-			ET.SubElement(test_case_element, 'skipped', {}).text = subtest.skip_reason
+			reason = _xml_text(subtest.skip_reason)
+			ET.SubElement(test_case_element, 'skipped', {}).text = reason
 		elif subtest.status == TestStatus.TEST_CRASHED:
 			ET.SubElement(test_case_element, 'error', {}).text = 'Test Crashed'
 
 		if subtest.log:
-			ET.SubElement(test_case_element, 'system-out', {}).text = "\n".join(subtest.log)
+			log = _xml_text("\n".join(subtest.log))
+			ET.SubElement(test_case_element, 'system-out', {}).text = log
 
 	return test_suite_element
 

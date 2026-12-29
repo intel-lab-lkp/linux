@@ -721,6 +721,27 @@ class KUnitJUnitTest(unittest.TestCase):
 		result = self._junit_string('test_kernel_panic_interrupt.log')
 		self.assertTrue("<error>" in result);
 
+	def test_invalid_xml_chars_junit(self):
+		output = [
+			'KTAP version 1',
+			'1..1',
+			'    # Subtest: suite\x07',
+			'    1..1',
+			'    # \x1b[32mOK\x1b[0m\t<&>',
+			'    ok 1 - case\x01 # SKIP reason\x02',
+			'ok 1 - suite\x07 # SKIP',
+		]
+		test = kunit_parser.parse_run_tests(output, stdout)
+		root = ET.fromstring(kunit_junit.get_junit_result(test))
+		suite = root.find('testsuite')
+		self.assertEqual(suite.get('name'), r'suite\u0007')
+		case = suite.find('testcase')
+		self.assertEqual(case.get('classname'), r'main.suite\u0007')
+		self.assertEqual(case.get('name'), r'case\u0001')
+		self.assertEqual(case.findtext('skipped'), r'reason\u0002')
+		self.assertEqual(case.findtext('system-out'),
+				 '    # \\u001b[32mOK\\u001b[0m\t<&>')
+
 	def test_no_tests_junit(self):
 		result = self._junit_string('test_is_test_passed-no_tests_run_with_header.log')
 		self.assertTrue("tests=\"0\"" in result)
