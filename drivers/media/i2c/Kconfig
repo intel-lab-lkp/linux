@@ -517,6 +517,12 @@ config VIDEO_OV13855
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV13855 camera sensor.
 
+config VIDEO_OV13358
+	tristate "OmniVision OV13358 sensor support"
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV13358 monochrome camera sensor.
+
 config VIDEO_OV13B10
 	tristate "OmniVision OV13B10 sensor support"
 	help
