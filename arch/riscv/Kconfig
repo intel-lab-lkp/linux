@@ -1145,6 +1145,17 @@ config PARAVIRT_TIME_ACCOUNTING
 
 	  If in doubt, say N here.
 
+config RISCV_NONLEAF_G
+	bool "Set the global bit in shared kernel page table pointers"
+	depends on 64BIT && MMU
+	help
+	  Set the G bit in selected non-leaf entries for the linear map
+	  and the kernel image. This allows page table walkers to reuse
+	  cached pointers across address space identifiers (ASIDs).
+	  The benefit depends on the page table walker's implementation.
+
+	  If unsure, say N.
+
 config RELOCATABLE
 	bool "Build a relocatable kernel"
 	select MODULE_SECTIONS if MODULES
