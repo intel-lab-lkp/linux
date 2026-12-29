@@ -3450,7 +3450,7 @@ static int cma_bind_loopback(struct rdma_id_private *id_priv)
 	union ib_gid gid;
 	enum ib_port_state port_state;
 	unsigned int p;
-	u16 pkey;
+	u16 pkey = 0;
 	int ret;
 
 	cma_dev = NULL;
@@ -3484,9 +3484,11 @@ port_found:
 	if (ret)
 		goto out;
 
-	ret = ib_get_cached_pkey(cma_dev->device, p, 0, &pkey);
-	if (ret)
-		goto out;
+	if (!rdma_protocol_iwarp(cma_dev->device, p)) {
+		ret = ib_get_cached_pkey(cma_dev->device, p, 0, &pkey);
+		if (ret)
+			goto out;
+	}
 
 	id_priv->id.route.addr.dev_addr.dev_type =
 		(rdma_protocol_ib(cma_dev->device, p)) ?
