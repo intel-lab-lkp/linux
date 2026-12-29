@@ -1799,10 +1799,10 @@ static void delta_unregister_device(struct delta_dev *delta)
 	if (!delta)
 		return;
 
+	video_unregister_device(delta->vdev);
+
 	if (delta->m2m_dev)
 		v4l2_m2m_release(delta->m2m_dev);
-
-	video_unregister_device(delta->vdev);
 }
 
 static int delta_probe(struct platform_device *pdev)
