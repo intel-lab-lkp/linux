@@ -700,6 +700,7 @@ static int copy_args_to_argbuf(struct fuse_req *req, gfp_t gfp)
 	unsigned int num_in;
 	unsigned int num_out;
 	unsigned int in_len;
+	unsigned int out_hdr_len = 0;
 	unsigned int out_len;
 	unsigned int i;
 
@@ -708,7 +709,10 @@ static int copy_args_to_argbuf(struct fuse_req *req, gfp_t gfp)
 	in_len = fuse_len_args(num_in, (struct fuse_arg *) args->in_args);
 	out_len = fuse_len_args(num_out, args->out_args);
 
-	req->argbuf = kmalloc(in_len + out_len, gfp);
+	if (test_bit(FR_ISREPLY, &req->flags))
+		out_hdr_len = sizeof(req->out.h);
+
+	req->argbuf = kmalloc(in_len + out_hdr_len + out_len, gfp);
 	if (!req->argbuf)
 		return -ENOMEM;
 
@@ -725,7 +729,7 @@ static int copy_args_to_argbuf(struct fuse_req *req, gfp_t gfp)
 	 * region so that an unwritten reply yields zeroes rather than stale
 	 * heap contents.
 	 */
-	memset(req->argbuf + in_len, 0, out_len);
+	memset(req->argbuf + in_len, 0, out_hdr_len + out_len);
 
 	return 0;
 }
@@ -747,6 +751,8 @@ static void copy_args_from_argbuf(struct fuse_args *args, struct fuse_req *req)
 	num_in = args->in_numargs - args->in_pages;
 	num_out = args->out_numargs - args->out_pages;
 	offset = fuse_len_args(num_in, (struct fuse_arg *)args->in_args);
+	if (test_bit(FR_ISREPLY, &req->flags))
+		offset += sizeof(req->out.h);
 
 	for (i = 0; i < num_out; i++) {
 		unsigned int argsize = args->out_args[i].size;
@@ -883,6 +889,16 @@ static void virtio_fs_requests_done_work(struct work_struct *work)
 		virtqueue_disable_cb(vq);
 
 		while ((req = virtqueue_get_buf(vq, &len)) != NULL) {
+			if (test_bit(FR_ISREPLY, &req->flags) && req->argbuf) {
+				unsigned int num_in;
+				unsigned int in_len;
+
+				num_in = req->args->in_numargs - req->args->in_pages;
+				in_len = fuse_len_args(num_in,
+					(struct fuse_arg *)req->args->in_args);
+				memcpy(&req->out.h, req->argbuf + in_len,
+				       sizeof(req->out.h));
+			}
 			if (!virtio_fs_verify_response(req, len)) {
 				req->out.h.error = -EIO;
 				req->out.h.len = sizeof(struct fuse_out_header);
@@ -1368,10 +1384,11 @@ static unsigned int sg_count_fuse_req(struct fuse_req *req)
 	if (!test_bit(FR_ISREPLY, &req->flags))
 		return total_sgs;
 
-	total_sgs += 1 /* fuse_out_header */;
-
-	if (args->out_numargs - args->out_pages)
-		total_sgs += 1;
+	/*
+	 * Reply header and non-page out args are mapped together so they
+	 * cannot occupy two DMA_FROM_DEVICE mappings that share a cache line.
+	 */
+	total_sgs += 1;
 
 	if (args->out_pages) {
 		size = args->out_args[args->out_numargs - 1].size;
@@ -1409,13 +1426,14 @@ static unsigned int sg_init_fuse_args(struct scatterlist *sg,
 				      unsigned int numargs,
 				      bool argpages,
 				      void *argbuf,
+				      unsigned int hdr_len,
 				      unsigned int *len_used)
 {
 	struct fuse_args_pages *ap = container_of(req->args, typeof(*ap), args);
 	unsigned int total_sgs = 0;
 	unsigned int len;
 
-	len = fuse_len_args(numargs - argpages, args);
+	len = hdr_len + fuse_len_args(numargs - argpages, args);
 	if (len)
 		sg_init_one(&sg[total_sgs++], argbuf, len);
 
@@ -1477,16 +1495,15 @@ static int virtio_fs_enqueue_req(struct virtio_fs_vq *fsvq,
 	out_sgs += sg_init_fuse_args(&sg[out_sgs], req,
 				     (struct fuse_arg *)args->in_args,
 				     args->in_numargs, args->in_pages,
-				     req->argbuf, &argbuf_used);
+				     req->argbuf, 0, &argbuf_used);
 
 	/* Reply elements */
 	if (test_bit(FR_ISREPLY, &req->flags)) {
-		sg_init_one(&sg[out_sgs + in_sgs++],
-			    &req->out.h, sizeof(req->out.h));
 		in_sgs += sg_init_fuse_args(&sg[out_sgs + in_sgs], req,
 					    args->out_args, args->out_numargs,
 					    args->out_pages,
-					    req->argbuf + argbuf_used, NULL);
+					    req->argbuf + argbuf_used,
+					    sizeof(req->out.h), NULL);
 	}
 
 	WARN_ON(out_sgs + in_sgs != total_sgs);
