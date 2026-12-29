@@ -232,6 +232,7 @@ static int tiadc_start_dma(struct iio_dev *indio_dev)
 	struct tiadc_device *adc_dev = iio_priv(indio_dev);
 	struct tiadc_dma *dma = &adc_dev->dma;
 	struct dma_async_tx_descriptor *desc;
+	int ret;
 
 	dma->current_period = 0; /* We start to fill period 0 */
 
@@ -250,7 +251,9 @@ static int tiadc_start_dma(struct iio_dev *indio_dev)
 				     (dma->fifo_thresh + 1) * sizeof(u16));
 
 	dma->conf.src_maxburst = dma->fifo_thresh + 1;
-	dmaengine_slave_config(dma->chan, &dma->conf);
+	ret = dmaengine_slave_config(dma->chan, &dma->conf);
+	if (ret)
+		return ret;
 
 	desc = dmaengine_prep_dma_cyclic(dma->chan, dma->addr,
 					 dma->period_size * 2,
@@ -262,6 +265,9 @@ static int tiadc_start_dma(struct iio_dev *indio_dev)
 	dmaengine_desc_set_callback(desc, tiadc_dma_rx_complete, NULL, indio_dev);
 
 	dma->cookie = dmaengine_submit(desc);
+	ret = dma_submit_error(dma->cookie);
+	if (ret)
+		return ret;
 
 	dma_async_issue_pending(dma->chan);
 
@@ -301,6 +307,7 @@ static int tiadc_buffer_postenable(struct iio_dev *indio_dev)
 	unsigned int irq_enable;
 	unsigned int enb = 0;
 	u8 bit;
+	int ret;
 
 	tiadc_step_config(indio_dev);
 	for_each_set_bit(bit, indio_dev->active_scan_mask, adc_dev->channels) {
@@ -309,8 +316,14 @@ static int tiadc_buffer_postenable(struct iio_dev *indio_dev)
 	}
 	adc_dev->buffer_en_ch_steps = enb;
 
-	if (dma->chan)
-		tiadc_start_dma(indio_dev);
+	if (dma->chan) {
+		ret = tiadc_start_dma(indio_dev);
+		if (ret) {
+			adc_dev->buffer_en_ch_steps = 0;
+			adc_dev->total_ch_enabled = 0;
+			return ret;
+		}
+	}
 
 	am335x_tsc_se_set_cache(adc_dev->mfd_tscadc, enb);
 
