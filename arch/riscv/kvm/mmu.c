@@ -253,6 +253,14 @@ void kvm_arch_commit_memory_region(struct kvm *kvm,
 
 		if (READ_ONCE(eager_page_split))
 			mmu_split_memory_region(kvm, new->id);
+	} else if (!atomic_read(&kvm->nr_memslots_dirty_logging)) {
+		/*
+		 * Release any leftover pages in the eager split cache once no
+		 * memslot has dirty logging enabled, rather than keeping them
+		 * allocated until VM teardown. All users of
+		 * pgd_split_page_cache are serialized by kvm->slots_lock.
+		 */
+		kvm_mmu_free_memory_cache(&kvm->arch.pgd_split_page_cache);
 	}
 }
 
