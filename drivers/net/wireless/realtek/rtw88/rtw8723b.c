@@ -2492,6 +2492,7 @@ const struct rtw_chip_info rtw8723b_hw_spec = {
 	.hw_feature_report = false,
 	.c2h_ra_report_size = 4,
 	.old_datarate_fb_limit = true,
+	.rx_enc_flags = true,
 	.path_div_supported = false,
 	.ht_supported = true,
 	.vht_supported = false,
