@@ -4932,7 +4932,7 @@ rtl8xxxu_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 				sgi = 1;
 
 			highest_rate = fls(ramask) - 1;
-			if (sta->deflink.ht_cap.cap & IEEE80211_HT_CAP_SUP_WIDTH_20_40)
+			if (conf_is_ht40(&hw->conf))
 				bw = RATE_INFO_BW_40;
 			else
 				bw = RATE_INFO_BW_20;
