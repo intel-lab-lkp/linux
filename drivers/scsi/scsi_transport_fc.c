@@ -4309,19 +4309,27 @@ static blk_status_t fc_bsg_rport_prep(struct fc_rport *rport)
 static int fc_bsg_dispatch_prep(struct bsg_job *job)
 {
 	struct fc_rport *rport = fc_bsg_to_rport(job);
-	blk_status_t ret;
+	struct fc_bsg_reply *bsg_reply = job->reply;
+	int ret;
 
-	ret = fc_bsg_rport_prep(rport);
-	switch (ret) {
+	switch (fc_bsg_rport_prep(rport)) {
 	case BLK_STS_OK:
-		break;
+		return fc_bsg_dispatch(job);
 	case BLK_STS_RESOURCE:
-		return -EAGAIN;
+		ret = -EAGAIN;
+		break;
 	default:
-		return -EIO;
+		ret = -EIO;
+		break;
 	}
 
-	return fc_bsg_dispatch(job);
+	/* return the errno failure code as the only status */
+	bsg_reply->reply_payload_rcv_len = 0;
+	bsg_reply->result = ret;
+	job->reply_len = sizeof(uint32_t);
+	bsg_job_done(job, bsg_reply->result,
+		     bsg_reply->reply_payload_rcv_len);
+	return 0;
 }
 
 /**
