@@ -150,6 +150,7 @@ struct etnaviv_gpu {
 
 	void __iomem *mmio;
 	int irq;
+	bool unbinding;
 
 	struct etnaviv_iommu_context *mmu_context;
 	unsigned int flush_seq;
