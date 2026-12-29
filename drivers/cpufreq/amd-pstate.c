@@ -86,6 +86,7 @@ static struct cpufreq_driver amd_pstate_driver;
 static struct cpufreq_driver amd_pstate_epp_driver;
 static int cppc_state = AMD_PSTATE_UNDEFINED;
 static bool amd_pstate_prefcore = true;
+static bool amd_pstate_cpb_enabled;
 static struct quirk_entry *quirks;
 
 /*
@@ -928,36 +929,104 @@ static int amd_pstate_set_boost(struct cpufreq_policy *policy, int state)
 	return amd_pstate_cpu_boost_update(policy, state);
 }
 
+static bool amd_pstate_cpu_cpb_enabled(unsigned int cpu)
+{
+	u64 boost_val;
+
+	if (!cpu_feature_enabled(X86_FEATURE_CPB))
+		return false;
+
+	if (rdmsrq_safe_on_cpu(cpu, MSR_K7_HWCR, &boost_val))
+		return false;
+
+	return !(boost_val & MSR_K7_HWCR_CPB_DIS);
+}
+
+static void amd_pstate_clear_cpb_dis_on_cpu(void *info)
+{
+	int *ret = info;
+	u64 boost_val;
+
+	*ret = rdmsrq_safe(MSR_K7_HWCR, &boost_val);
+	if (*ret)
+		return;
+
+	if (!(boost_val & MSR_K7_HWCR_CPB_DIS))
+		return;
+
+	*ret = wrmsrq_safe(MSR_K7_HWCR, boost_val & ~MSR_K7_HWCR_CPB_DIS);
+	if (*ret)
+		return;
+
+	*ret = rdmsrq_safe(MSR_K7_HWCR, &boost_val);
+	if (*ret)
+		return;
+
+	if (boost_val & MSR_K7_HWCR_CPB_DIS)
+		*ret = -EIO;
+	else
+		*ret = 1;
+}
+
+static int amd_pstate_clear_cpb_dis(unsigned int cpu)
+{
+	int ret = 0, err;
+
+	err = smp_call_function_single(cpu, amd_pstate_clear_cpb_dis_on_cpu,
+				       &ret, 1);
+	if (err)
+		return err;
+
+	if (ret > 0) {
+		pr_warn_once(FW_WARN "Unexpected CPB disable bit set on CPU %u, clearing\n",
+			     cpu);
+		return 0;
+	}
+
+	if (ret < 0)
+		pr_warn_once("Failed to clear CPB disable bit on CPU %u (%d)\n",
+			     cpu, ret);
+
+	return ret;
+}
+
 static int amd_pstate_init_boost_support(struct amd_cpudata *cpudata)
 {
 	u64 boost_val;
-	int ret = -1;
+	int ret;
 
 	/*
-	 * If platform has no CPB support or disable it, initialize current driver
-	 * boost_enabled state to be false, it is not an error for cpufreq core to handle.
+	 * If the processor does not support CPB or firmware disabled it on the
+	 * boot CPU, leave boost_supported as false; this is not an error for
+	 * the cpufreq core to handle.
 	 */
 	if (!cpu_feature_enabled(X86_FEATURE_CPB)) {
 		pr_debug_once("Boost CPB capabilities not present in the processor\n");
-		ret = 0;
-		goto exit_err;
+		cpudata->boost_supported = false;
+		return 0;
 	}
 
-	ret = rdmsrq_on_cpu(cpudata->cpu, MSR_K7_HWCR, &boost_val);
+	ret = rdmsrq_safe_on_cpu(cpudata->cpu, MSR_K7_HWCR, &boost_val);
 	if (ret) {
 		pr_err_once("failed to read initial CPU boost state!\n");
-		ret = -EIO;
-		goto exit_err;
+		cpudata->boost_supported = false;
+		return -EIO;
 	}
 
-	if (!(boost_val & MSR_K7_HWCR_CPB_DIS))
-		cpudata->boost_supported = true;
+	if (!amd_pstate_cpb_enabled) {
+		cpudata->boost_supported = false;
+		return 0;
+	}
 
+	if (boost_val & MSR_K7_HWCR_CPB_DIS) {
+		if (amd_pstate_clear_cpb_dis(cpudata->cpu)) {
+			cpudata->boost_supported = false;
+			return 0;
+		}
+	}
+
+	cpudata->boost_supported = true;
 	return 0;
-
-exit_err:
-	cpudata->boost_supported = false;
-	return ret;
 }
 
 static void amd_perf_ctl_reset(unsigned int cpu)
@@ -1781,8 +1850,12 @@ static int amd_pstate_register_driver(int mode)
 
 	current_pstate_driver->attr = attr;
 
-	/* at least one CPU supports CPB */
-	current_pstate_driver->boost_enabled = cpu_feature_enabled(X86_FEATURE_CPB);
+	scoped_guard(cpus_read_lock) {
+		amd_pstate_cpb_enabled =
+			amd_pstate_cpu_cpb_enabled(cpumask_first(cpu_online_mask));
+	}
+
+	current_pstate_driver->boost_enabled = amd_pstate_cpb_enabled;
 
 	ret = cpufreq_register_driver(current_pstate_driver);
 	if (ret) {
@@ -2171,6 +2244,9 @@ static int amd_pstate_cpu_online(struct cpufreq_policy *policy)
 	u8 cached_floor_perf;
 	int ret;
 
+	if (cpudata->boost_supported)
+		amd_pstate_clear_cpb_dis(policy->cpu);
+
 	ret = amd_pstate_cppc_enable(policy);
 	if (ret)
 		return ret;
@@ -2238,6 +2314,9 @@ static int amd_pstate_resume(struct cpufreq_policy *policy)
 	u8 cached_floor_perf;
 	int ret;
 
+	if (cpudata->boost_supported)
+		amd_pstate_clear_cpb_dis(policy->cpu);
+
 	/* Set CPPC_REQ to last sane value until the governor updates it */
 	cur_perf = clamp(cur_perf, perf.min_limit_perf, perf.max_limit_perf);
 	ret = amd_pstate_update_perf(policy, perf.min_limit_perf, cur_perf, perf.max_limit_perf,
@@ -2254,6 +2333,9 @@ static int amd_pstate_epp_resume(struct cpufreq_policy *policy)
 	struct amd_cpudata *cpudata = policy->driver_data;
 	union perf_cached perf = READ_ONCE(cpudata->perf);
 	u8 cached_floor_perf;
+
+	if (cpudata->boost_supported)
+		amd_pstate_clear_cpb_dis(policy->cpu);
 
 	if (cpudata->suspended) {
 		int ret;
