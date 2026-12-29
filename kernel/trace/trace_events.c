@@ -4307,7 +4307,18 @@ struct event_probe_data {
 	unsigned long			count;
 	int				ref;
 	bool				enable;
+	struct list_head		list;
 };
+
+/*
+ * Probe data that has lost its last reference. The function probe code
+ * calls event_enable_free() with ftrace_lock held, and removing the soft
+ * mode can unregister the event, which takes ftrace_lock for a kprobe or
+ * fprobe event. So the data waits here for release_probe_data(), which is
+ * called once the function probe code has returned.
+ * Protected by event_mutex.
+ */
+static LIST_HEAD(event_probe_free_list);
 
 static void update_event_probe(struct event_probe_data *data)
 {
@@ -4420,14 +4431,27 @@ static int free_probe_data(void *data)
 {
 	struct event_probe_data *edata = data;
 
+	lockdep_assert_held(&event_mutex);
+
 	edata->ref--;
-	if (!edata->ref) {
+	if (!edata->ref)
+		list_add_tail(&edata->list, &event_probe_free_list);
+	return 0;
+}
+
+static void release_probe_data(void)
+{
+	struct event_probe_data *edata, *tmp;
+
+	lockdep_assert_held(&event_mutex);
+
+	list_for_each_entry_safe(edata, tmp, &event_probe_free_list, list) {
+		list_del(&edata->list);
 		/* Remove soft mode */
 		__ftrace_event_enable_disable(edata->file, 0, 1);
 		trace_event_put_ref(edata->file->event_call);
 		kfree(edata);
 	}
-	return 0;
 }
 
 static void
@@ -4523,8 +4547,11 @@ event_enable_func(struct trace_array *tr, struct ftrace_hash *hash,
 	else
 		ops = param ? &event_disable_count_probe_ops : &event_disable_probe_ops;
 
-	if (glob[0] == '!')
-		return unregister_ftrace_function_probe_func(glob+1, tr, ops);
+	if (glob[0] == '!') {
+		ret = unregister_ftrace_function_probe_func(glob + 1, tr, ops);
+		release_probe_data();
+		return ret;
+	}
 
 	if (param) {
 		number = strsep(&param, ":");
@@ -4567,6 +4594,9 @@ event_enable_func(struct trace_array *tr, struct ftrace_hash *hash,
 	 * Consider no functions a failure too.
 	 */
 
+	/* Its error paths call event_enable_free() as well */
+	release_probe_data();
+
 	/* Just return zero, not the number of enabled functions */
 	if (ret > 0) {
 		data->ref--;
@@ -4608,6 +4638,7 @@ static __init int register_event_cmds(void)
 }
 #else
 static inline int register_event_cmds(void) { return 0; }
+static inline void release_probe_data(void) { }
 #endif /* CONFIG_DYNAMIC_FTRACE */
 
 /*
@@ -4842,6 +4873,9 @@ early_event_add_tracer(struct dentry *parent, struct trace_array *tr)
 int event_trace_del_tracer(struct trace_array *tr)
 {
 	lockdep_assert_held(&event_mutex);
+
+	/* For the function probes that clear_ftrace_function_probes() removed */
+	release_probe_data();
 
 	/* Disable any event triggers and associated soft-disabled events */
 	clear_event_triggers(tr);
