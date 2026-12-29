@@ -402,6 +402,27 @@ nv50_outp_atomic_fix_depth(struct drm_encoder *encoder, struct drm_crtc_state *c
 	}
 }
 
+/* ->detect() replaces the EDID on every probe, which leaves display_info.bpc
+ * at 0 if the EDID doesn't give a colour depth, until ->get_modes() has
+ * nouveau_connector_detect_depth() fill in a default.  Fall back to the
+ * defaults it starts from.  On LVDS, 6 bpc leaves the choice between 18 and
+ * 24 bits to the VBIOS straps.
+ */
+static u8
+nv50_outp_bpc(struct drm_connector *connector)
+{
+	if (connector->display_info.bpc)
+		return connector->display_info.bpc;
+
+	switch (connector->connector_type) {
+	case DRM_MODE_CONNECTOR_eDP:
+	case DRM_MODE_CONNECTOR_LVDS:
+		return 6;
+	default:
+		return 8;
+	}
+}
+
 static int
 nv50_outp_atomic_check(struct drm_encoder *encoder,
 		       struct drm_crtc_state *crtc_state,
@@ -418,7 +439,7 @@ nv50_outp_atomic_check(struct drm_encoder *encoder,
 		return ret;
 
 	if (crtc_state->mode_changed || crtc_state->connectors_changed)
-		asyh->or.bpc = connector->display_info.bpc;
+		asyh->or.bpc = nv50_outp_bpc(connector);
 
 	/* We might have to reduce the bpc */
 	nv50_outp_atomic_fix_depth(encoder, crtc_state);
@@ -988,7 +1009,7 @@ nv50_msto_atomic_check(struct drm_encoder *encoder,
 	if (!state->duplicated) {
 		const int clock = crtc_state->adjusted_mode.clock;
 
-		asyh->or.bpc = connector->display_info.bpc;
+		asyh->or.bpc = nv50_outp_bpc(connector);
 		asyh->dp.pbn = drm_dp_calc_pbn_mode(clock, asyh->or.bpc * 3 << 4);
 	}
 
