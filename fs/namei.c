@@ -1291,7 +1291,7 @@ static inline int may_follow_link(struct nameidata *nd, const struct inode *inod
 	if (nd->flags & LOOKUP_RCU)
 		return -ECHILD;
 
-	audit_inode(nd->name, nd->stack[0].link.dentry, 0);
+	audit_inode(nd->name, nd->stack[nd->depth - 1].link.dentry, 0);
 	audit_log_path_denied(AUDIT_ANOM_LINK, "follow_link");
 	return -EACCES;
 }
@@ -2000,7 +2000,7 @@ static int reserve_stack(struct nameidata *nd, struct path *link)
 enum {WALK_TRAILING = 1, WALK_MORE = 2, WALK_NOFOLLOW = 4};
 
 static noinline const char *pick_link(struct nameidata *nd, struct path *link,
-		     struct inode *inode, int flags)
+		     struct inode *inode)
 {
 	struct saved *last;
 	const char *res;
@@ -2026,15 +2026,13 @@ static noinline const char *pick_link(struct nameidata *nd, struct path *link,
 	clear_delayed_call(&last->done);
 	last->seq = nd->next_seq;
 
-	if (flags & WALK_TRAILING) {
-		error = may_follow_link(nd, inode);
-		if (unlikely(error))
-			return ERR_PTR(error);
-	}
 
 	if (unlikely(nd->flags & LOOKUP_NO_SYMLINKS) ||
 			unlikely(link->mnt->mnt_flags & MNT_NOSYMFOLLOW))
 		return ERR_PTR(-ELOOP);
+	error = may_follow_link(nd, inode);
+	if (unlikely(error))
+		return ERR_PTR(error);
 
 	if (unlikely(atime_needs_update(&last->link, inode))) {
 		if (nd->flags & LOOKUP_RCU) {
@@ -2119,7 +2117,7 @@ static noinline const char *step_into_slowpath(struct nameidata *nd, int flags,
 		nd->seq = nd->next_seq;
 		return NULL;
 	}
-	return pick_link(nd, &path, inode, flags);
+	return pick_link(nd, &path, inode);
 }
 
 static __always_inline const char *step_into(struct nameidata *nd, int flags,
@@ -2600,6 +2598,8 @@ static int link_path_walk(const char *name, struct nameidata *nd)
 		if (unlikely(err))
 			return err;
 
+		nd->dir_vfsuid = i_uid_into_vfsuid(idmap, nd->inode);
+		nd->dir_mode = nd->inode->i_mode;
 		nd->last.name = name;
 		name = hash_name(nd, name, &lastword);
 
