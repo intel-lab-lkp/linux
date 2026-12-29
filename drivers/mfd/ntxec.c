@@ -199,6 +199,15 @@ static int ntxec_probe(struct i2c_client *client)
 	dev_info(ec->dev,
 		 "Netronix embedded controller version %04x detected.\n", version);
 
+	i2c_set_clientdata(client, ec);
+
+	res = devm_mfd_add_devices(ec->dev, PLATFORM_DEVID_NONE,
+				   subdevs, n_subdevs, NULL, 0, NULL);
+	if (res) {
+		dev_err(ec->dev, "Failed to add subdevices: %d\n", res);
+		return res;
+	}
+
 	if (of_device_is_system_power_controller(ec->dev->of_node)) {
 		/*
 		 * Set the 'powerkeep' bit. This is necessary on some boards
@@ -230,14 +239,7 @@ static int ntxec_probe(struct i2c_client *client)
 				"Failed to register restart handler: %d\n", res);
 	}
 
-	i2c_set_clientdata(client, ec);
-
-	res = devm_mfd_add_devices(ec->dev, PLATFORM_DEVID_NONE,
-				   subdevs, n_subdevs, NULL, 0, NULL);
-	if (res)
-		dev_err(ec->dev, "Failed to add subdevices: %d\n", res);
-
-	return res;
+	return 0;
 }
 
 static void ntxec_remove(struct i2c_client *client)
