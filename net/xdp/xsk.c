@@ -47,8 +47,19 @@
 #define TX_BATCH_SIZE 32
 #define MAX_PER_SOCKET_BUDGET 32
 
+/* On 64-bit, the address of a packet with one descriptor is stored in
+ * destructor_arg itself, together with these flags. An address that uses one
+ * of these bits is stored in struct xsk_addrs instead. Bit 47 is only used in
+ * a umem of more than 128 TB.
+ */
+#define XSK_DESTRUCTOR_ADDR		BIT_ULL(0)
+#define XSK_DESTRUCTOR_TX_TIMESTAMP	BIT_ULL(XSK_UNALIGNED_BUF_OFFSET_SHIFT - 1)
+#define XSK_DESTRUCTOR_FLAGS		(XSK_DESTRUCTOR_ADDR | \
+					 XSK_DESTRUCTOR_TX_TIMESTAMP)
+
 struct xsk_addrs {
 	u32 num_descs;
+	bool tx_timestamp;
 	u64 addrs[MAX_SKB_FRAGS + 1];
 };
 
@@ -800,15 +811,22 @@ static int xsk_cq_reserve_locked(struct xsk_buff_pool *pool)
 
 static bool xsk_skb_destructor_is_addr(struct sk_buff *skb)
 {
-	return (uintptr_t)skb_shinfo(skb)->destructor_arg & 0x1UL;
+	return (uintptr_t)skb_shinfo(skb)->destructor_arg & XSK_DESTRUCTOR_ADDR;
 }
 
 static u64 xsk_skb_destructor_get_addr(struct sk_buff *skb)
 {
-	return (u64)((uintptr_t)skb_shinfo(skb)->destructor_arg & ~0x1UL);
+	return (uintptr_t)skb_shinfo(skb)->destructor_arg & ~XSK_DESTRUCTOR_FLAGS;
 }
 
-static struct xsk_addrs *__xsk_addrs_alloc(struct sk_buff *skb, u64 addr)
+static bool xsk_skb_destructor_get_tx_timestamp(struct sk_buff *skb)
+{
+	return (uintptr_t)skb_shinfo(skb)->destructor_arg &
+	       XSK_DESTRUCTOR_TX_TIMESTAMP;
+}
+
+static struct xsk_addrs *__xsk_addrs_alloc(struct sk_buff *skb, u64 addr,
+					   bool tx_timestamp)
 {
 	struct xsk_addrs *xsk_addr;
 
@@ -817,6 +835,7 @@ static struct xsk_addrs *__xsk_addrs_alloc(struct sk_buff *skb, u64 addr)
 		return NULL;
 
 	xsk_addr->addrs[0] = addr;
+	xsk_addr->tx_timestamp = tx_timestamp;
 	skb_shinfo(skb)->destructor_arg = (void *)xsk_addr;
 	return xsk_addr;
 }
@@ -828,20 +847,25 @@ static struct xsk_addrs *xsk_addrs_alloc(struct sk_buff *skb)
 	if (!xsk_skb_destructor_is_addr(skb))
 		return (struct xsk_addrs *)skb_shinfo(skb)->destructor_arg;
 
-	xsk_addr = __xsk_addrs_alloc(skb, xsk_skb_destructor_get_addr(skb));
+	xsk_addr = __xsk_addrs_alloc(skb, xsk_skb_destructor_get_addr(skb),
+				     xsk_skb_destructor_get_tx_timestamp(skb));
 	if (likely(xsk_addr))
 		xsk_addr->num_descs = 1;
 	return xsk_addr;
 }
 
-static int xsk_skb_destructor_set_addr(struct sk_buff *skb, u64 addr)
+static int xsk_skb_destructor_set_addr(struct sk_buff *skb, u64 addr,
+				       bool tx_timestamp)
 {
-	if (IS_ENABLED(CONFIG_64BIT)) {
-		skb_shinfo(skb)->destructor_arg = (void *)((uintptr_t)addr | 0x1UL);
+	if (IS_ENABLED(CONFIG_64BIT) && likely(!(addr & XSK_DESTRUCTOR_FLAGS))) {
+		addr |= XSK_DESTRUCTOR_ADDR;
+		if (tx_timestamp)
+			addr |= XSK_DESTRUCTOR_TX_TIMESTAMP;
+		skb_shinfo(skb)->destructor_arg = (void *)(uintptr_t)addr;
 		return 0;
 	}
 
-	if (unlikely(!__xsk_addrs_alloc(skb, addr)))
+	if (unlikely(!__xsk_addrs_alloc(skb, addr, tx_timestamp)))
 		return -ENOMEM;
 	return 0;
 }
@@ -918,28 +942,49 @@ static void xsk_cq_cancel_locked(struct xsk_buff_pool *pool, u32 n)
 	spin_unlock(&pool->cq->cq_cached_prod_lock);
 }
 
+static void xsk_skb_complete_tx_timestamp(struct xsk_buff_pool *pool,
+					  struct sk_buff *skb)
+{
+	struct xsk_tx_metadata *meta;
+	struct xsk_addrs *xsk_addr;
+	bool tx_timestamp;
+	u64 addr;
+
+	if (likely(xsk_skb_destructor_is_addr(skb))) {
+		tx_timestamp = xsk_skb_destructor_get_tx_timestamp(skb);
+		addr = xsk_skb_destructor_get_addr(skb);
+	} else {
+		xsk_addr = (struct xsk_addrs *)skb_shinfo(skb)->destructor_arg;
+		tx_timestamp = xsk_addr->tx_timestamp;
+		addr = xsk_addr->addrs[0];
+	}
+
+	if (!tx_timestamp)
+		return;
+
+	meta = xsk_buff_raw_get_data(pool, addr) - pool->tx_metadata_len;
+	/* sw completion timestamp, not a real one */
+	meta->completion.tx_timestamp = ktime_get_tai_fast_ns();
+}
+
 INDIRECT_CALLABLE_SCOPE
 void xsk_destruct_skb(struct sk_buff *skb)
 {
-	struct xsk_tx_metadata_compl *compl = &skb_shinfo(skb)->xsk_meta;
+	struct xsk_buff_pool *pool = xdp_sk(skb->sk)->pool;
 
-	if (compl->tx_timestamp) {
-		/* sw completion timestamp, not a real one */
-		*compl->tx_timestamp = ktime_get_tai_fast_ns();
-	}
-
-	xsk_cq_submit_addr_locked(xdp_sk(skb->sk)->pool, skb);
+	xsk_skb_complete_tx_timestamp(pool, skb);
+	xsk_cq_submit_addr_locked(pool, skb);
 	sock_wfree(skb);
 }
 
 static int xsk_skb_init_misc(struct sk_buff *skb, struct xdp_sock *xs,
-			     u64 addr)
+			     u64 addr, bool tx_timestamp)
 {
 	int err;
 
 	skb_reset_network_header(skb);
 
-	err = xsk_skb_destructor_set_addr(skb, addr);
+	err = xsk_skb_destructor_set_addr(skb, addr, tx_timestamp);
 	if (unlikely(err))
 		return err;
 
@@ -962,7 +1007,7 @@ static void xsk_drop_skb(struct sk_buff *skb)
 
 static int xsk_skb_metadata(struct sk_buff *skb, void *buffer,
 			    struct xdp_desc *desc, struct xsk_buff_pool *pool,
-			    u32 hr)
+			    u32 hr, bool *tx_timestamp)
 {
 	struct xsk_tx_metadata *meta = NULL;
 	u16 csum_start, csum_offset;
@@ -991,9 +1036,7 @@ static int xsk_skb_metadata(struct sk_buff *skb, void *buffer,
 
 	if (flags & XDP_TXMD_FLAGS_LAUNCH_TIME)
 		skb->skb_mstamp_ns = READ_ONCE(meta->request.launch_time);
-	if (!(flags & XDP_TXMD_FLAGS_TIMESTAMP))
-		meta = NULL;
-	xsk_tx_metadata_to_compl(meta, &skb_shinfo(skb)->xsk_meta);
+	*tx_timestamp = flags & XDP_TXMD_FLAGS_TIMESTAMP;
 
 	return 0;
 }
@@ -1073,7 +1116,8 @@ static int xsk_skb_csum(struct sk_buff *skb, struct xsk_buff_pool *pool)
 }
 
 static struct sk_buff *xsk_build_skb_zerocopy(struct xdp_sock *xs,
-					      struct xdp_desc *desc)
+					      struct xdp_desc *desc,
+					      bool *tx_timestamp)
 {
 	struct xsk_buff_pool *pool = xs->pool;
 	u32 hr, len, ts, offset, copy, copied;
@@ -1095,7 +1139,8 @@ static struct sk_buff *xsk_build_skb_zerocopy(struct xdp_sock *xs,
 
 		skb_reserve(skb, hr);
 		if (desc->options & XDP_TX_METADATA) {
-			err = xsk_skb_metadata(skb, buffer, desc, pool, hr);
+			err = xsk_skb_metadata(skb, buffer, desc, pool, hr,
+					       tx_timestamp);
 			if (unlikely(err)) {
 				kfree_skb(skb);
 				return ERR_PTR(err);
@@ -1153,10 +1198,11 @@ static struct sk_buff *xsk_build_skb(struct xdp_sock *xs,
 {
 	struct net_device *dev = xs->dev;
 	struct sk_buff *skb = xs->skb;
+	bool tx_timestamp = false;
 	int err;
 
 	if (dev->priv_flags & IFF_TX_SKB_NO_LINEAR) {
-		skb = xsk_build_skb_zerocopy(xs, desc);
+		skb = xsk_build_skb_zerocopy(xs, desc, &tx_timestamp);
 		if (IS_ERR(skb)) {
 			err = PTR_ERR(skb);
 			skb = NULL;
@@ -1185,7 +1231,8 @@ static struct sk_buff *xsk_build_skb(struct xdp_sock *xs,
 
 			if (desc->options & XDP_TX_METADATA) {
 				err = xsk_skb_metadata(skb, buffer, desc,
-						       xs->pool, hr);
+						       xs->pool, hr,
+						       &tx_timestamp);
 				if (unlikely(err))
 					goto free_err;
 			}
@@ -1224,7 +1271,7 @@ static struct sk_buff *xsk_build_skb(struct xdp_sock *xs,
 	}
 
 	if (!xs->skb) {
-		err = xsk_skb_init_misc(skb, xs, desc->addr);
+		err = xsk_skb_init_misc(skb, xs, desc->addr, tx_timestamp);
 		if (unlikely(err))
 			goto free_err;
 	}
