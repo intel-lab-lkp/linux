@@ -10,6 +10,8 @@
 #include <asm/bitops.h>
 #include <asm/set_memory.h>
 
+#include "pgtable-internal.h"
+
 struct pageattr_masks {
 	pgprot_t set_mask;
 	pgprot_t clear_mask;
@@ -112,9 +114,11 @@ static int __split_linear_mapping_pmd(pud_t *pudp,
 			struct page *pte_page;
 			unsigned long pfn = _pmd_pfn(pmdp_get(pmdp));
 			pgprot_t prot = __pgprot(pmd_val(pmdp_get(pmdp)) & ~_PAGE_PFN_MASK);
+			pgprot_t table_prot;
 			pte_t *ptep_new;
 			int i;
 
+			table_prot = kernel_table_prot(KERNEL_MAP_LINEAR, vaddr, PMD_SIZE, prot);
 			pte_page = alloc_page(GFP_KERNEL);
 			if (!pte_page)
 				return -ENOMEM;
@@ -125,7 +129,7 @@ static int __split_linear_mapping_pmd(pud_t *pudp,
 
 			smp_wmb();
 
-			set_pmd(pmdp, pfn_pmd(page_to_pfn(pte_page), PAGE_TABLE));
+			set_pmd(pmdp, pfn_pmd(page_to_pfn(pte_page), table_prot));
 		}
 	} while (pmdp++, vaddr = next, vaddr != end);
 
@@ -152,9 +156,11 @@ static int __split_linear_mapping_pud(p4d_t *p4dp,
 			struct page *pmd_page;
 			unsigned long pfn = _pud_pfn(pudp_get(pudp));
 			pgprot_t prot = __pgprot(pud_val(pudp_get(pudp)) & ~_PAGE_PFN_MASK);
+			pgprot_t table_prot;
 			pmd_t *pmdp_new;
 			int i;
 
+			table_prot = kernel_table_prot(KERNEL_MAP_LINEAR, vaddr, PUD_SIZE, prot);
 			pmd_page = alloc_page(GFP_KERNEL);
 			if (!pmd_page)
 				return -ENOMEM;
@@ -166,7 +172,7 @@ static int __split_linear_mapping_pud(p4d_t *p4dp,
 
 			smp_wmb();
 
-			set_pud(pudp, pfn_pud(page_to_pfn(pmd_page), PAGE_TABLE));
+			set_pud(pudp, pfn_pud(page_to_pfn(pmd_page), table_prot));
 		}
 
 		ret = __split_linear_mapping_pmd(pudp, vaddr, next);

@@ -41,6 +41,7 @@
 #include <asm/tlbflush.h>
 
 #include "../kernel/head.h"
+#include "pgtable-internal.h"
 
 #if defined(CONFIG_64BIT) && defined(CONFIG_MMU)
 DECLARE_BITMAP(new_valid_map_cpus, NR_CPUS);
@@ -501,7 +502,8 @@ static phys_addr_t __meminit alloc_pmd_late(uintptr_t va)
 
 static void __meminit create_pmd_mapping(pmd_t *pmdp,
 					 uintptr_t va, phys_addr_t pa,
-					 phys_addr_t sz, pgprot_t prot)
+					 phys_addr_t sz, pgprot_t prot,
+					 enum kernel_map_type type)
 {
 	pte_t *ptep;
 	phys_addr_t pte_phys;
@@ -514,8 +516,10 @@ static void __meminit create_pmd_mapping(pmd_t *pmdp,
 	}
 
 	if (pmd_none(pmdp[pmd_idx])) {
+		pgprot_t table_prot = kernel_table_prot(type, va, PMD_SIZE, prot);
+
 		pte_phys = pt_ops.alloc_pte(va);
-		pmdp[pmd_idx] = pfn_pmd(PFN_DOWN(pte_phys), PAGE_TABLE);
+		pmdp[pmd_idx] = pfn_pmd(PFN_DOWN(pte_phys), table_prot);
 		ptep = pt_ops.get_pte_virt(pte_phys);
 		memset(ptep, 0, PAGE_SIZE);
 	} else {
@@ -603,7 +607,8 @@ static phys_addr_t __meminit alloc_p4d_late(uintptr_t va)
 }
 
 static void __meminit create_pud_mapping(pud_t *pudp, uintptr_t va, phys_addr_t pa, phys_addr_t sz,
-					 pgprot_t prot)
+					 pgprot_t prot,
+					 enum kernel_map_type type)
 {
 	pmd_t *nextp;
 	phys_addr_t next_phys;
@@ -616,8 +621,10 @@ static void __meminit create_pud_mapping(pud_t *pudp, uintptr_t va, phys_addr_t 
 	}
 
 	if (pud_val(pudp[pud_index]) == 0) {
+		pgprot_t table_prot = kernel_table_prot(type, va, PUD_SIZE, prot);
+
 		next_phys = pt_ops.alloc_pmd(va);
-		pudp[pud_index] = pfn_pud(PFN_DOWN(next_phys), PAGE_TABLE);
+		pudp[pud_index] = pfn_pud(PFN_DOWN(next_phys), table_prot);
 		nextp = pt_ops.get_pmd_virt(next_phys);
 		memset(nextp, 0, PAGE_SIZE);
 	} else {
@@ -625,11 +632,12 @@ static void __meminit create_pud_mapping(pud_t *pudp, uintptr_t va, phys_addr_t 
 		nextp = pt_ops.get_pmd_virt(next_phys);
 	}
 
-	create_pmd_mapping(nextp, va, pa, sz, prot);
+	create_pmd_mapping(nextp, va, pa, sz, prot, type);
 }
 
 static void __meminit create_p4d_mapping(p4d_t *p4dp, uintptr_t va, phys_addr_t pa, phys_addr_t sz,
-					 pgprot_t prot)
+					 pgprot_t prot,
+					 enum kernel_map_type type)
 {
 	pud_t *nextp;
 	phys_addr_t next_phys;
@@ -642,8 +650,10 @@ static void __meminit create_p4d_mapping(p4d_t *p4dp, uintptr_t va, phys_addr_t 
 	}
 
 	if (p4d_val(p4dp[p4d_index]) == 0) {
+		pgprot_t table_prot = kernel_table_prot(type, va, P4D_SIZE, prot);
+
 		next_phys = pt_ops.alloc_pud(va);
-		p4dp[p4d_index] = pfn_p4d(PFN_DOWN(next_phys), PAGE_TABLE);
+		p4dp[p4d_index] = pfn_p4d(PFN_DOWN(next_phys), table_prot);
 		nextp = pt_ops.get_pud_virt(next_phys);
 		memset(nextp, 0, PAGE_SIZE);
 	} else {
@@ -651,7 +661,7 @@ static void __meminit create_p4d_mapping(p4d_t *p4dp, uintptr_t va, phys_addr_t 
 		nextp = pt_ops.get_pud_virt(next_phys);
 	}
 
-	create_pud_mapping(nextp, va, pa, sz, prot);
+	create_pud_mapping(nextp, va, pa, sz, prot, type);
 }
 
 #define pgd_next_t		p4d_t
@@ -661,12 +671,6 @@ static void __meminit create_p4d_mapping(p4d_t *p4dp, uintptr_t va, phys_addr_t 
 #define get_pgd_next_virt(__pa)	(pgtable_l5_enabled() ?			\
 		pt_ops.get_p4d_virt(__pa) : (pgd_next_t *)(pgtable_l4_enabled() ? \
 		pt_ops.get_pud_virt(__pa) : (pud_t *)pt_ops.get_pmd_virt(__pa)))
-#define create_pgd_next_mapping(__nextp, __va, __pa, __sz, __prot)	\
-				(pgtable_l5_enabled() ?			\
-		create_p4d_mapping(__nextp, __va, __pa, __sz, __prot) : \
-				(pgtable_l4_enabled() ?			\
-		create_pud_mapping((pud_t *)__nextp, __va, __pa, __sz, __prot) :	\
-		create_pmd_mapping((pmd_t *)__nextp, __va, __pa, __sz, __prot)))
 #define fixmap_pgd_next		(pgtable_l5_enabled() ?			\
 		(uintptr_t)fixmap_p4d : (pgtable_l4_enabled() ?		\
 		(uintptr_t)fixmap_pud : (uintptr_t)fixmap_pmd))
@@ -677,16 +681,13 @@ static void __meminit create_p4d_mapping(p4d_t *p4dp, uintptr_t va, phys_addr_t 
 #define pgd_next_t		pte_t
 #define alloc_pgd_next(__va)	pt_ops.alloc_pte(__va)
 #define get_pgd_next_virt(__pa)	pt_ops.get_pte_virt(__pa)
-#define create_pgd_next_mapping(__nextp, __va, __pa, __sz, __prot)	\
-	create_pte_mapping(__nextp, __va, __pa, __sz, __prot)
 #define fixmap_pgd_next		((uintptr_t)fixmap_pte)
-#define create_p4d_mapping(__pmdp, __va, __pa, __sz, __prot) do {} while(0)
-#define create_pud_mapping(__pmdp, __va, __pa, __sz, __prot) do {} while(0)
-#define create_pmd_mapping(__pmdp, __va, __pa, __sz, __prot) do {} while(0)
+#define create_pmd_mapping(...) do { } while (0)
 #endif /* __PAGETABLE_PMD_FOLDED */
 
-void __meminit create_pgd_mapping(pgd_t *pgdp, uintptr_t va, phys_addr_t pa, phys_addr_t sz,
-				  pgprot_t prot)
+static void __meminit __create_pgd_mapping(pgd_t *pgdp, uintptr_t va, phys_addr_t pa,
+					   phys_addr_t sz, pgprot_t prot,
+					   enum kernel_map_type type)
 {
 	pgd_next_t *nextp;
 	phys_addr_t next_phys;
@@ -699,8 +700,10 @@ void __meminit create_pgd_mapping(pgd_t *pgdp, uintptr_t va, phys_addr_t pa, phy
 	}
 
 	if (pgd_val(pgdp[pgd_idx]) == 0) {
+		pgprot_t table_prot = kernel_table_prot(type, va, PGDIR_SIZE, prot);
+
 		next_phys = alloc_pgd_next(va);
-		pgdp[pgd_idx] = pfn_pgd(PFN_DOWN(next_phys), PAGE_TABLE);
+		pgdp[pgd_idx] = pfn_pgd(PFN_DOWN(next_phys), table_prot);
 		nextp = get_pgd_next_virt(next_phys);
 		memset(nextp, 0, PAGE_SIZE);
 	} else {
@@ -708,7 +711,22 @@ void __meminit create_pgd_mapping(pgd_t *pgdp, uintptr_t va, phys_addr_t pa, phy
 		nextp = get_pgd_next_virt(next_phys);
 	}
 
-	create_pgd_next_mapping(nextp, va, pa, sz, prot);
+#ifdef __PAGETABLE_PMD_FOLDED
+	create_pte_mapping(nextp, va, pa, sz, prot);
+#else
+	if (pgtable_l5_enabled())
+		create_p4d_mapping(nextp, va, pa, sz, prot, type);
+	else if (pgtable_l4_enabled())
+		create_pud_mapping((pud_t *)nextp, va, pa, sz, prot, type);
+	else
+		create_pmd_mapping((pmd_t *)nextp, va, pa, sz, prot, type);
+#endif
+}
+
+void __meminit create_pgd_mapping(pgd_t *pgdp, uintptr_t va, phys_addr_t pa, phys_addr_t sz,
+				  pgprot_t prot)
+{
+	__create_pgd_mapping(pgdp, va, pa, sz, prot, KERNEL_MAP_DEFAULT);
 }
 
 static uintptr_t __meminit best_map_size(phys_addr_t pa, uintptr_t va, phys_addr_t size)
@@ -860,18 +878,18 @@ static __init void set_satp_mode(uintptr_t dtb_pa)
 
 	create_p4d_mapping(early_p4d,
 			set_satp_mode_pmd, (uintptr_t)early_pud,
-			P4D_SIZE, PAGE_TABLE);
+			P4D_SIZE, PAGE_TABLE, KERNEL_MAP_DEFAULT);
 	create_pud_mapping(early_pud,
 			   set_satp_mode_pmd, (uintptr_t)early_pmd,
-			   PUD_SIZE, PAGE_TABLE);
+			   PUD_SIZE, PAGE_TABLE, KERNEL_MAP_DEFAULT);
 	/* Handle the case where set_satp_mode straddles 2 PMDs */
 	create_pmd_mapping(early_pmd,
 			   set_satp_mode_pmd, set_satp_mode_pmd,
-			   PMD_SIZE, PAGE_KERNEL_EXEC);
+			   PMD_SIZE, PAGE_KERNEL_EXEC, KERNEL_MAP_DEFAULT);
 	create_pmd_mapping(early_pmd,
 			   set_satp_mode_pmd + PMD_SIZE,
 			   set_satp_mode_pmd + PMD_SIZE,
-			   PMD_SIZE, PAGE_KERNEL_EXEC);
+			   PMD_SIZE, PAGE_KERNEL_EXEC, KERNEL_MAP_DEFAULT);
 retry:
 	if (!is_vaddr_valid(set_satp_mode_pmd))
 		goto out;
@@ -961,9 +979,9 @@ static void __init create_fdt_early_page_table(uintptr_t fix_fdt_va,
 				   pa, MAX_FDT_SIZE, PAGE_KERNEL);
 	} else {
 		create_pmd_mapping(fixmap_pmd, fix_fdt_va,
-				   pa, PMD_SIZE, PAGE_KERNEL);
+				   pa, PMD_SIZE, PAGE_KERNEL, KERNEL_MAP_DEFAULT);
 		create_pmd_mapping(fixmap_pmd, fix_fdt_va + PMD_SIZE,
-				   pa + PMD_SIZE, PMD_SIZE, PAGE_KERNEL);
+				   pa + PMD_SIZE, PMD_SIZE, PAGE_KERNEL, KERNEL_MAP_DEFAULT);
 	}
 
 	dtb_early_va = (void *)fix_fdt_va + (dtb_pa & (PMD_SIZE - 1));
@@ -1137,24 +1155,26 @@ asmlinkage void __init setup_vm(uintptr_t dtb_pa)
 	/* Setup fixmap P4D and PUD */
 	if (pgtable_l5_enabled())
 		create_p4d_mapping(fixmap_p4d, FIXADDR_START,
-				   (uintptr_t)fixmap_pud, P4D_SIZE, PAGE_TABLE);
+				   (uintptr_t)fixmap_pud, P4D_SIZE, PAGE_TABLE, KERNEL_MAP_DEFAULT);
 	/* Setup fixmap PUD and PMD */
 	if (pgtable_l4_enabled())
 		create_pud_mapping(fixmap_pud, FIXADDR_START,
-				   (uintptr_t)fixmap_pmd, PUD_SIZE, PAGE_TABLE);
+				   (uintptr_t)fixmap_pmd, PUD_SIZE, PAGE_TABLE, KERNEL_MAP_DEFAULT);
 	create_pmd_mapping(fixmap_pmd, FIXADDR_START,
-			   (uintptr_t)fixmap_pte, PMD_SIZE, PAGE_TABLE);
+			   (uintptr_t)fixmap_pte, PMD_SIZE, PAGE_TABLE, KERNEL_MAP_DEFAULT);
 	/* Setup trampoline PGD and PMD */
 	create_pgd_mapping(trampoline_pg_dir, kernel_map.virt_addr,
 			   trampoline_pgd_next, PGDIR_SIZE, PAGE_TABLE);
 	if (pgtable_l5_enabled())
 		create_p4d_mapping(trampoline_p4d, kernel_map.virt_addr,
-				   (uintptr_t)trampoline_pud, P4D_SIZE, PAGE_TABLE);
+				   (uintptr_t)trampoline_pud, P4D_SIZE,
+				   PAGE_TABLE, KERNEL_MAP_DEFAULT);
 	if (pgtable_l4_enabled())
 		create_pud_mapping(trampoline_pud, kernel_map.virt_addr,
-				   (uintptr_t)trampoline_pmd, PUD_SIZE, PAGE_TABLE);
+				   (uintptr_t)trampoline_pmd, PUD_SIZE,
+				   PAGE_TABLE, KERNEL_MAP_DEFAULT);
 	create_pmd_mapping(trampoline_pmd, kernel_map.virt_addr,
-			   kernel_map.phys_addr, PMD_SIZE, PAGE_KERNEL_EXEC);
+			   kernel_map.phys_addr, PMD_SIZE, PAGE_KERNEL_EXEC, KERNEL_MAP_DEFAULT);
 #else
 	/* Setup trampoline PGD */
 	create_pgd_mapping(trampoline_pg_dir, kernel_map.virt_addr,
@@ -1215,8 +1235,8 @@ static void __meminit create_linear_mapping_range(phys_addr_t start, phys_addr_t
 		map_size = fixed_map_size ? fixed_map_size :
 					    best_map_size(pa, va, end - pa);
 
-		create_pgd_mapping(swapper_pg_dir, va, pa, map_size,
-				   pgprot ? *pgprot : pgprot_from_va(va));
+		__create_pgd_mapping(swapper_pg_dir, va, pa, map_size,
+				     pgprot ? *pgprot : pgprot_from_va(va), KERNEL_MAP_LINEAR);
 	}
 }
 
