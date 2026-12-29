@@ -9,6 +9,7 @@
 enum kernel_map_type {
 	KERNEL_MAP_DEFAULT,
 	KERNEL_MAP_LINEAR,
+	KERNEL_MAP_IMAGE,
 };
 
 static inline pgprot_t kernel_table_prot(enum kernel_map_type type,
@@ -23,6 +24,14 @@ static inline pgprot_t kernel_table_prot(enum kernel_map_type type,
 	if (!(flags & _PAGE_PRESENT) || !(flags & _PAGE_GLOBAL) ||
 	    !(flags & _PAGE_LEAF) || (flags & _PAGE_USER))
 		return PAGE_TABLE;
+
+	/*
+	 * Only the 1 GiB slot containing the final kernel image is
+	 * eligible. Larger entries can also cover the KASAN shadow.
+	 */
+	if (type == KERNEL_MAP_IMAGE && size == PUD_SIZE &&
+	    start == (kernel_map.virt_addr & PUD_MASK))
+		return __pgprot(_PAGE_TABLE | _PAGE_GLOBAL);
 
 	/*
 	 * G applies to all descendants. Require the entire entry to lie

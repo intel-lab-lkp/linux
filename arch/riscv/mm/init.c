@@ -952,11 +952,10 @@ static void __init create_kernel_page_table(pgd_t *pgdir, bool early)
 
 	end_va = kernel_map.virt_addr + kernel_map.size;
 	for (va = kernel_map.virt_addr; va < end_va; va += PMD_SIZE)
-		create_pgd_mapping(pgdir, va,
-				   kernel_map.phys_addr + (va - kernel_map.virt_addr),
-				   PMD_SIZE,
-				   early ?
-					PAGE_KERNEL_EXEC : pgprot_from_va(va));
+		__create_pgd_mapping(pgdir, va,
+				     kernel_map.phys_addr + (va - kernel_map.virt_addr),
+				     PMD_SIZE, early ? PAGE_KERNEL_EXEC : pgprot_from_va(va),
+				     early ? KERNEL_MAP_DEFAULT : KERNEL_MAP_IMAGE);
 }
 
 /*
