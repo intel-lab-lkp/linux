@@ -789,15 +789,20 @@ xlog_wait_on_iclog(
 	struct xlog_in_core	*iclog)
 		__releases(log->l_icloglock)
 {
+	xfs_lsn_t		lsn = be64_to_cpu(iclog->ic_header->h_lsn);
+
 	trace_xlog_iclog_wait_on(iclog, _RET_IP_);
-	if (!xlog_is_shutdown(log) &&
-	    iclog->ic_state != XLOG_STATE_ACTIVE &&
-	    iclog->ic_state != XLOG_STATE_DIRTY) {
+
+	/* If the LSN changed, the iclog was written and reused. */
+	while (!xlog_is_shutdown(log) &&
+	       iclog->ic_state != XLOG_STATE_ACTIVE &&
+	       iclog->ic_state != XLOG_STATE_DIRTY &&
+	       be64_to_cpu(iclog->ic_header->h_lsn) == lsn) {
 		XFS_STATS_INC(log->l_mp, xs_log_force_sleep);
 		xlog_wait(&iclog->ic_force_wait, &log->l_icloglock);
-	} else {
-		spin_unlock(&log->l_icloglock);
+		spin_lock(&log->l_icloglock);
 	}
+	spin_unlock(&log->l_icloglock);
 
 	if (xlog_is_shutdown(log))
 		return -EIO;
