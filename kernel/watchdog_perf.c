@@ -12,6 +12,7 @@
 
 #define pr_fmt(fmt) "NMI watchdog: " fmt
 
+#include <linux/cpumask.h>
 #include <linux/panic.h>
 #include <linux/nmi.h>
 #include <linux/atomic.h>
@@ -22,8 +23,12 @@
 #include <linux/perf_event.h>
 
 static DEFINE_PER_CPU(struct perf_event *, watchdog_ev);
+static DEFINE_PER_CPU(bool, watchdog_ev_fallback);
+static DEFINE_PER_CPU(bool, watchdog_configured_cpu);
 
 static atomic_t watchdog_cpus = ATOMIC_INIT(0);
+static atomic_t watchdog_fallback_cpus = ATOMIC_INIT(0);
+static atomic_t watchdog_configured_cpus = ATOMIC_INIT(0);
 
 #ifdef CONFIG_HARDLOCKUP_CHECK_TIMESTAMP
 static DEFINE_PER_CPU(ktime_t, last_timestamp);
@@ -118,11 +123,97 @@ static void watchdog_overflow_callback(struct perf_event *event,
 	watchdog_hardlockup_check(smp_processor_id(), regs);
 }
 
-static struct perf_event *hardlockup_detector_event_create(unsigned int cpu)
+bool hardlockup_detector_perf_is_watchdog_event(const struct perf_event *event)
+{
+	return event && event->overflow_handler == watchdog_overflow_callback;
+}
+EXPORT_SYMBOL_GPL(hardlockup_detector_perf_is_watchdog_event);
+
+static bool wd_attr_is_cycles(const struct perf_event_attr *attr,
+			      u64 raw_mask, u64 raw_cycles)
+{
+	if (attr->type == PERF_TYPE_HARDWARE &&
+	    attr->config == PERF_COUNT_HW_CPU_CYCLES)
+		return true;
+
+	return raw_mask && attr->type == PERF_TYPE_RAW &&
+	       (attr->config & raw_mask) == raw_cycles;
+}
+
+void watchdog_hardlockup_start(void)
+{
+	bool active = (watchdog_enabled & WATCHDOG_HARDLOCKUP_ENABLED) &&
+		      watchdog_thresh > 0;
+	int cpu, count = 0;
+
+	for_each_possible_cpu(cpu) {
+		bool on = active && cpumask_test_cpu(cpu, &watchdog_cpumask);
+
+		WRITE_ONCE(per_cpu(watchdog_configured_cpu, cpu), on);
+		if (on)
+			count++;
+	}
+	atomic_set_release(&watchdog_configured_cpus, count);
+}
+
+bool hardlockup_detector_perf_uses_cycles(int cpu,
+					  const struct cpumask *pmu_cpus,
+					  u64 raw_mask, u64 raw_cycles)
+{
+	bool primary_uses_cycles = wd_attr_is_cycles(&wd_hw_attr, raw_mask,
+						     raw_cycles);
+	bool fallback_uses_cycles = wd_attr_is_cycles(&fallback_wd_hw_attr,
+						      raw_mask, raw_cycles);
+	unsigned int c;
+
+	if (cpu >= 0 && (unsigned int)cpu >= nr_cpu_ids)
+		return false;
+
+	if (cpu >= 0) {
+		if (primary_uses_cycles)
+			return READ_ONCE(per_cpu(watchdog_ev, cpu)) ||
+			       READ_ONCE(per_cpu(watchdog_configured_cpu, cpu));
+
+		return fallback_uses_cycles &&
+		       READ_ONCE(per_cpu(watchdog_ev_fallback, cpu));
+	}
+
+	if (primary_uses_cycles) {
+		if (!atomic_read_acquire(&watchdog_cpus) &&
+		    !atomic_read_acquire(&watchdog_configured_cpus))
+			return false;
+		if (!pmu_cpus)
+			return true;
+
+		for_each_cpu(c, pmu_cpus) {
+			if (READ_ONCE(per_cpu(watchdog_ev, c)) ||
+			    READ_ONCE(per_cpu(watchdog_configured_cpu, c)))
+				return true;
+		}
+		return false;
+	}
+
+	if (!fallback_uses_cycles ||
+	    !atomic_read_acquire(&watchdog_fallback_cpus))
+		return false;
+	if (!pmu_cpus)
+		return true;
+
+	for_each_cpu(c, pmu_cpus) {
+		if (READ_ONCE(per_cpu(watchdog_ev_fallback, c)))
+			return true;
+	}
+	return false;
+}
+EXPORT_SYMBOL_GPL(hardlockup_detector_perf_uses_cycles);
+
+static struct perf_event *hardlockup_detector_event_create(unsigned int cpu,
+							  bool *used_fallback)
 {
 	struct perf_event_attr *wd_attr;
 	struct perf_event *evt;
 
+	*used_fallback = false;
 	wd_attr = &wd_hw_attr;
 	wd_attr->sample_period = hw_nmi_get_sample_period(watchdog_thresh);
 
@@ -134,6 +225,8 @@ static struct perf_event *hardlockup_detector_event_create(unsigned int cpu)
 		wd_attr->sample_period = hw_nmi_get_sample_period(watchdog_thresh);
 		evt = perf_event_create_kernel_counter(wd_attr, cpu, NULL,
 						       watchdog_overflow_callback, NULL);
+		if (!IS_ERR(evt))
+			*used_fallback = true;
 	}
 
 	return evt;
@@ -146,22 +239,29 @@ static struct perf_event *hardlockup_detector_event_create(unsigned int cpu)
 void watchdog_hardlockup_enable(unsigned int cpu)
 {
 	struct perf_event *evt;
+	bool used_fallback;
 
 	WARN_ON_ONCE(cpu != smp_processor_id());
 
-	evt = hardlockup_detector_event_create(cpu);
+	evt = hardlockup_detector_event_create(cpu, &used_fallback);
 	if (IS_ERR(evt)) {
 		pr_debug("Perf event create on CPU %d failed with %ld\n", cpu,
 			 PTR_ERR(evt));
 		return;
 	}
 
+	WARN_ONCE(this_cpu_read(watchdog_ev), "unexpected watchdog_ev leak");
+	WRITE_ONCE(*this_cpu_ptr(&watchdog_ev), evt);
+	if (used_fallback) {
+		WRITE_ONCE(*this_cpu_ptr(&watchdog_ev_fallback), true);
+		atomic_inc_return_release(&watchdog_fallback_cpus);
+	} else {
+		WRITE_ONCE(*this_cpu_ptr(&watchdog_ev_fallback), false);
+	}
+
 	/* use original value for check */
 	if (!atomic_fetch_inc(&watchdog_cpus))
 		pr_info("Enabled. Permanently consumes one hw-PMU counter.\n");
-
-	WARN_ONCE(this_cpu_read(watchdog_ev), "unexpected watchdog_ev leak");
-	this_cpu_write(watchdog_ev, evt);
 
 	watchdog_init_timestamp();
 	perf_event_enable(evt);
@@ -180,7 +280,11 @@ void watchdog_hardlockup_disable(unsigned int cpu)
 	if (event) {
 		perf_event_disable(event);
 		perf_event_release_kernel(event);
-		this_cpu_write(watchdog_ev, NULL);
+		WRITE_ONCE(*this_cpu_ptr(&watchdog_ev), NULL);
+		if (this_cpu_read(watchdog_ev_fallback)) {
+			WRITE_ONCE(*this_cpu_ptr(&watchdog_ev_fallback), false);
+			atomic_dec(&watchdog_fallback_cpus);
+		}
 		atomic_dec(&watchdog_cpus);
 	}
 }
@@ -260,6 +364,7 @@ int __init watchdog_hardlockup_probe(void)
 {
 	struct perf_event *evt;
 	unsigned int cpu;
+	bool used_fallback;
 	int ret;
 
 	if (!arch_perf_nmi_is_available())
@@ -273,7 +378,7 @@ int __init watchdog_hardlockup_probe(void)
 	 * The event is released immediately.
 	 */
 	cpu = raw_smp_processor_id();
-	evt = hardlockup_detector_event_create(cpu);
+	evt = hardlockup_detector_event_create(cpu, &used_fallback);
 	if (IS_ERR(evt)) {
 		pr_info("Perf NMI watchdog permanently disabled\n");
 		ret = PTR_ERR(evt);
