@@ -619,6 +619,7 @@ static struct idxd_device *idxd_alloc(struct pci_dev *pdev, struct idxd_driver_d
 
 	spin_lock_init(&idxd->dev_lock);
 	spin_lock_init(&idxd->cmd_lock);
+	INIT_DELAYED_WORK(&idxd->flr_work, idxd_device_flr);
 
 	return idxd;
 
@@ -753,8 +754,10 @@ static int idxd_probe(struct idxd_device *idxd)
 
 static void idxd_cleanup(struct idxd_device *idxd)
 {
+	set_bit(IDXD_FLAG_SHUTTING_DOWN, &idxd->flags);
 	perfmon_pmu_remove(idxd);
 	idxd_cleanup_interrupts(idxd);
+	cancel_delayed_work_sync(&idxd->flr_work);
 	idxd_cleanup_internals(idxd);
 	if (device_pasid_enabled(idxd))
 		idxd_disable_system_pasid(idxd);
@@ -1253,6 +1256,7 @@ static void idxd_shutdown(struct pci_dev *pdev)
 	struct idxd_irq_entry *irq_entry;
 	int rc;
 
+	set_bit(IDXD_FLAG_SHUTTING_DOWN, &idxd->flags);
 	rc = idxd_device_disable(idxd);
 	if (rc)
 		dev_err(&pdev->dev, "Disabling device failed\n");
@@ -1260,6 +1264,7 @@ static void idxd_shutdown(struct pci_dev *pdev)
 	irq_entry = &idxd->ie;
 	synchronize_irq(irq_entry->vector);
 	idxd_mask_error_interrupts(idxd);
+	cancel_delayed_work_sync(&idxd->flr_work);
 	flush_workqueue(idxd->wq);
 }
 

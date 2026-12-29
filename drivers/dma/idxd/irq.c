@@ -383,16 +383,66 @@ static void process_evl_entries(struct idxd_device *idxd)
 	mutex_unlock(&evl->lock);
 }
 
-static void idxd_device_flr(struct work_struct *work)
+#define IDXD_FLR_RETRY_DELAY msecs_to_jiffies(10)
+
+static int idxd_try_reset_function(struct pci_dev *pdev)
 {
-	struct idxd_device *idxd = container_of(work, struct idxd_device, work);
+	struct pci_dev *bridge;
 	int rc;
+
+	bridge = (!(pdev->dev_flags & PCI_DEV_FLAGS_NO_BUS_RESET) &&
+		  !pdev->is_virtfn) ? pci_upstream_bridge(pdev) : NULL;
+	if (!bridge)
+		return pci_try_reset_function(pdev);
+
+	if (!device_trylock(&bridge->dev))
+		return -EAGAIN;
+	if (!device_trylock(&pdev->dev)) {
+		device_unlock(&bridge->dev);
+		return -EAGAIN;
+	}
+	if (!pci_cfg_access_trylock(bridge)) {
+		device_unlock(&pdev->dev);
+		device_unlock(&bridge->dev);
+		return -EAGAIN;
+	}
+	if (!pci_cfg_access_trylock(pdev)) {
+		pci_cfg_access_unlock(bridge);
+		device_unlock(&pdev->dev);
+		device_unlock(&bridge->dev);
+		return -EAGAIN;
+	}
+
+	rc = pci_reset_function_locked(pdev);
+
+	pci_cfg_access_unlock(pdev);
+	pci_cfg_access_unlock(bridge);
+	device_unlock(&pdev->dev);
+	device_unlock(&bridge->dev);
+	return rc;
+}
+
+void idxd_device_flr(struct work_struct *work)
+{
+	struct idxd_device *idxd = container_of(work, struct idxd_device,
+						flr_work.work);
+	int rc;
+
+	if (test_bit(IDXD_FLAG_SHUTTING_DOWN, &idxd->flags))
+		return;
 
 	/*
 	 * IDXD device requires a Function Level Reset (FLR).
-	 * pci_reset_function() will reset the device with FLR.
+	 * Use idxd_try_reset_function() so teardown holding device_lock() does
+	 * not deadlock while transient runtime contention retries the FLR.
 	 */
-	rc = pci_reset_function(idxd->pdev);
+	rc = idxd_try_reset_function(idxd->pdev);
+	if (rc == -EAGAIN) {
+		if (!test_bit(IDXD_FLAG_SHUTTING_DOWN, &idxd->flags))
+			queue_delayed_work(idxd->wq, &idxd->flr_work,
+					   IDXD_FLR_RETRY_DELAY);
+		return;
+	}
 	if (rc)
 		dev_err(&idxd->pdev->dev, "FLR failed\n");
 }
@@ -433,8 +483,8 @@ static irqreturn_t idxd_halt(struct idxd_device *idxd)
 			idxd_wqs_flush_descs(idxd);
 			dev_dbg(&idxd->pdev->dev,
 				"idxd halted, doing FLR. After FLR, configs are restored\n");
-			INIT_WORK(&idxd->work, idxd_device_flr);
-			queue_work(idxd->wq, &idxd->work);
+			if (!test_bit(IDXD_FLAG_SHUTTING_DOWN, &idxd->flags))
+				queue_delayed_work(idxd->wq, &idxd->flr_work, 0);
 
 		} else {
 			idxd->state = IDXD_DEV_HALTED;
