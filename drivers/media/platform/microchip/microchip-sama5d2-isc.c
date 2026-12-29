@@ -520,7 +520,7 @@ static int microchip_isc_probe(struct platform_device *pdev)
 	ret = v4l2_device_register(dev, &isc->v4l2_dev);
 	if (ret) {
 		dev_err(dev, "unable to register v4l2 device.\n");
-		goto unprepare_clk;
+		goto unprepare_hclk;
 	}
 
 	ret = isc_parse_dt(dev, isc);
