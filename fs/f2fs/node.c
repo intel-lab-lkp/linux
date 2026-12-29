@@ -1581,7 +1581,9 @@ int f2fs_sanity_check_node_footer(struct f2fs_sb_info *sbi,
 	default:
 		break;
 	}
-	if (time_to_inject(sbi, FAULT_INCONSISTENT_FOOTER))
+	if (!f2fs_cache_test_dirty(entry) &&
+	    !f2fs_cache_test_writeback(entry) &&
+	    time_to_inject(sbi, FAULT_INCONSISTENT_FOOTER))
 		goto out_err;
 	return 0;
 out_err:
@@ -1643,7 +1645,9 @@ entry_hit:
 	if (!err)
 		return entry;
 out_err:
-	f2fs_drop_cache_dirty(entry);
+	/* the entry can not be reread until it is persisted */
+	if (!f2fs_cache_test_dirty(entry) && !f2fs_cache_test_writeback(entry))
+		f2fs_cache_clear_uptodate(entry);
 out_put_err:
 	/* ENOENT comes from read_node_folio which is not an error. */
 	if (err != -ENOENT)
