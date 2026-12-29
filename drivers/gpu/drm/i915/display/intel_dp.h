@@ -216,8 +216,7 @@ bool intel_dp_has_connector(struct intel_dp *intel_dp,
 int intel_dp_dsc_max_src_input_bpc(struct intel_display *display);
 int intel_dp_dsc_min_src_input_bpc(void);
 int intel_dp_dsc_min_src_compressed_bpp(void);
-int intel_dp_compute_min_hblank(struct intel_crtc_state *crtc_state,
-				const struct drm_connector_state *conn_state);
+void intel_dp_compute_min_hblank(struct intel_crtc_state *crtc_state);
 
 int intel_dp_dsc_bpp_step_x16(const struct intel_connector *connector);
 void intel_dp_dpcd_set_probe(struct intel_dp *intel_dp, bool force_on_external);
