@@ -71,7 +71,8 @@ int tipc_skb_dump(struct sk_buff *skb, bool more, char *buf)
 	i += scnprintf(buf + i, sz - i, " %u", msg_hdr_sz(hdr));
 	i += scnprintf(buf + i, sz - i, " %u", msg_data_sz(hdr));
 	i += scnprintf(buf + i, sz - i, " %x", msg_orignode(hdr));
-	i += scnprintf(buf + i, sz - i, " %x", msg_destnode(hdr));
+	if (!msg_short(hdr))
+		i += scnprintf(buf + i, sz - i, " %x", msg_destnode(hdr));
 	i += scnprintf(buf + i, sz - i, " %u", msg_seqno(hdr));
 	i += scnprintf(buf + i, sz - i, " %u", msg_ack(hdr));
 	i += scnprintf(buf + i, sz - i, " %u", msg_bcast_ack(hdr));
