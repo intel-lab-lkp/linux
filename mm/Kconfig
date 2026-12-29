@@ -1507,6 +1507,22 @@ config PAGE_ALLOC_BENCH
 
 	  If unsure, say N.
 
+config SLAB_BENCH
+	tristate "KUnit benchmark for the slab allocator"
+	depends on KUNIT
+	help
+	  Enable this option to benchmark the performance of the slab
+	  allocator: allocating and freeing kmalloc objects of various
+	  sizes from a single thread, concurrently on all CPUs, and freeing
+	  objects on a different CPU than the one that allocated them.
+
+	  This is a benchmark rather than a correctness test: it allocates
+	  large amounts of memory on all CPUs and so is not enabled by
+	  KUNIT_ALL_TESTS.  For functional tests of the slab allocator, see
+	  SLUB_KUNIT_TEST.
+
+	  If unsure, say N.
+
 config ARCH_HAS_CHECK_WX
 	bool
 
