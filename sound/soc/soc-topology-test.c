@@ -22,6 +22,8 @@
  */
 static struct device *test_dev;
 
+SND_SOC_DAILINK_DEF(platform, DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
 static int snd_soc_tplg_test_init(struct kunit *test)
 {
 	struct device *dev;
@@ -32,6 +34,9 @@ static int snd_soc_tplg_test_init(struct kunit *test)
 	test_dev = get_device(dev);
 	if (!test_dev)
 		return -ENODEV;
+
+	/* KUnit puts the test name in front of the device name */
+	platform[0].name = dev_name(test_dev);
 
 	return 0;
 }
@@ -78,8 +83,6 @@ static void d_remove(struct snd_soc_component *component)
  * ASoC minimal boiler plate
  */
 SND_SOC_DAILINK_DEF(dummy, DAILINK_COMP_ARRAY(COMP_DUMMY()));
-
-SND_SOC_DAILINK_DEF(platform, DAILINK_COMP_ARRAY(COMP_PLATFORM("sound-soc-topology-test")));
 
 static struct snd_soc_dai_link kunit_dai_links[] = {
 	{
