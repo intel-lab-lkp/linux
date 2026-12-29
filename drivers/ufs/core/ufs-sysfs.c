@@ -878,8 +878,8 @@ static ssize_t read_req_latency_avg_show(struct device *dev,
 	if (!m->nr_req[READ])
 		return sysfs_emit(buf, "0\n");
 
-	return sysfs_emit(buf, "%llu\n", div_u64(ktime_to_us(m->lat_sum[READ]),
-						 m->nr_req[READ]));
+	return sysfs_emit(buf, "%llu\n", div64_ul(ktime_to_us(m->lat_sum[READ]),
+						  m->nr_req[READ]));
 }
 
 static ssize_t read_req_latency_max_show(struct device *dev,
@@ -948,8 +948,8 @@ static ssize_t write_req_latency_avg_show(struct device *dev,
 	if (!m->nr_req[WRITE])
 		return sysfs_emit(buf, "0\n");
 
-	return sysfs_emit(buf, "%llu\n", div_u64(ktime_to_us(m->lat_sum[WRITE]),
-						 m->nr_req[WRITE]));
+	return sysfs_emit(buf, "%llu\n", div64_ul(ktime_to_us(m->lat_sum[WRITE]),
+						  m->nr_req[WRITE]));
 }
 
 static ssize_t write_req_latency_max_show(struct device *dev,
