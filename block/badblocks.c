@@ -1462,8 +1462,8 @@ retry:
 	i = 0;
 
 	while (len < PAGE_SIZE && i < bb->count) {
-		sector_t s = BB_OFFSET(p[i]);
-		unsigned int length = BB_LEN(p[i]);
+		sector_t bb_start = BB_OFFSET(p[i]);
+		sector_t bb_length = BB_LEN(p[i]);
 		int ack = BB_ACK(p[i]);
 
 		i++;
@@ -1471,9 +1471,9 @@ retry:
 		if (unack && ack)
 			continue;
 
-		len += snprintf(page+len, PAGE_SIZE-len, "%llu %u\n",
-				(unsigned long long)s << bb->shift,
-				length << bb->shift);
+		len += snprintf(page + len, PAGE_SIZE - len, "%llu %llu\n",
+				(unsigned long long)bb_start << bb->shift,
+				(unsigned long long)bb_length << bb->shift);
 	}
 	if (unack && len == 0)
 		bb->unacked_exist = 0;
