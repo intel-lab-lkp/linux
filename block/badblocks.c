@@ -8,6 +8,7 @@
  */
 
 #include <linux/badblocks.h>
+#include <linux/bits.h>
 #include <linux/seqlock.h>
 #include <linux/device.h>
 #include <linux/kernel.h>
@@ -836,6 +837,11 @@ static bool try_adjacent_combine(struct badblocks *bb, int prev)
 	return false;
 }
 
+static bool badblocks_shift_valid(const struct badblocks *bb)
+{
+	return (bb->shift >= 0 && bb->shift < BITS_PER_TYPE(sector_t));
+}
+
 /* Do exact work to set bad block range into the bad block table */
 static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 			   int acknowledged)
@@ -848,8 +854,7 @@ static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 	sector_t end;
 	u64 *p;
 
-	if (bb->shift < 0)
-		/* badblocks are disabled */
+	if (!badblocks_shift_valid(bb))
 		return false;
 
 	if (sectors == 0)
@@ -1061,8 +1066,7 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 	int cleared = 0;
 	u64 *p;
 
-	if (bb->shift < 0)
-		/* badblocks are disabled */
+	if (!badblocks_shift_valid(bb))
 		return false;
 
 	if (sectors == 0)
@@ -1339,7 +1343,7 @@ int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 	unsigned int seq;
 	int rv;
 
-	if (WARN_ON(bb->shift < 0 || sectors == 0))
+	if (WARN_ON(!badblocks_shift_valid(bb) || sectors == 0))
 		return 0;
 
 	if (check_add_overflow(s, sectors, &end))
@@ -1465,7 +1469,7 @@ ssize_t badblocks_show(struct badblocks *bb, char *page, int unack)
 	u64 *p = bb->page;
 	unsigned seq;
 
-	if (bb->shift < 0)
+	if (!badblocks_shift_valid(bb))
 		return 0;
 
 retry:
