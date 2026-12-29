@@ -28,8 +28,13 @@ static void guest_code(void)
 	wrmsr(pmu_global_ctrl_msr(), 0);
 	wrmsr(pmu_global_status_clr_msr(), rdmsr(pmu_global_status_msr()));
 
-	/* Stage 0: stopped counter with a known guest-written value. */
-	wrmsr(pmc_msr, GUEST_PMC_MAGIC);
+	/*
+	 * Stage 0: stopped counter with a known guest-written value.  Bit 32 is
+	 * set to test full-width guest writes on MSR_IA32_PMC0 and AMD, while
+	 * legacy MSR_IA32_PERFCTR0 ignores bits 63:32 and sign-extends bit 31
+	 * (which is 0).
+	 */
+	wrmsr(pmc_msr, BIT_ULL(32) | GUEST_PMC_MAGIC);
 
 	/* Host verifies the stopped counter's guest-written value. */
 	GUEST_SYNC(0);
@@ -39,6 +44,9 @@ static void guest_code(void)
 	 * first counted instruction wraps the counter and sets PMC's overflow
 	 * bit in GLOBAL_STATUS without generating a PMI (EVENTSEL_INT is
 	 * clear), leaving the counter active across GUEST_SYNC(1).
+	 *
+	 * Writing pmu_counter_mask(PMC) works on legacy MSR_IA32_PERFCTR0
+	 * too because bit 31 is set and sign-extends back to all-ones.
 	 */
 	wrmsr(pmc_msr, pmu_counter_mask(PMC));
 	wrmsr(eventsel_msr, active_pmc_eventsel());
@@ -47,15 +55,15 @@ static void guest_code(void)
 
 	/*
 	 * Host verifies active overflow state, clears controls/status, and
-	 * writes HOST_PMC_MAGIC.
+	 * writes BIT_ULL(33) | HOST_PMC_MAGIC.
 	 */
 	GUEST_SYNC(1);
 
 	GUEST_ASSERT_EQ(rdmsr(pmu_global_ctrl_msr()), 0);
 	GUEST_ASSERT_EQ(rdmsr(pmu_global_status_msr()), 0);
 	GUEST_ASSERT_EQ(rdmsr(eventsel_msr), 0);
-	GUEST_ASSERT_EQ(rdmsr(pmc_msr), HOST_PMC_MAGIC);
-	GUEST_ASSERT_EQ(_rdpmc(PMC), HOST_PMC_MAGIC);
+	GUEST_ASSERT_EQ(rdmsr(pmc_msr), BIT_ULL(33) | HOST_PMC_MAGIC);
+	GUEST_ASSERT_EQ(_rdpmc(PMC), BIT_ULL(33) | HOST_PMC_MAGIC);
 
 	/*
 	 * Stage 2: host sets PMC's overflow bit in GLOBAL_STATUS via
@@ -75,11 +83,20 @@ static void handle_sync(struct kvm_vcpu *vcpu, int stage)
 {
 	u32 pmc_msr = vcpu_pmc_msr(vcpu, PMC);
 	u32 eventsel_msr = vcpu_eventsel_msr(vcpu, PMC);
-	u64 val;
+	u64 expected_guest_val, val;
 
 	switch (stage) {
 	case 0:
-		TEST_ASSERT_EQ(vcpu_get_msr(vcpu, pmc_msr), GUEST_PMC_MAGIC);
+		/*
+		 * Guest writes to legacy MSR_IA32_PERFCTR0 ignore bits 63:32
+		 * and sign-extend bit 31 (0 here), so bit 32 must be dropped.
+		 */
+		if (pmc_msr == MSR_IA32_PERFCTR0)
+			expected_guest_val = GUEST_PMC_MAGIC;
+		else
+			expected_guest_val = BIT_ULL(32) | GUEST_PMC_MAGIC;
+
+		TEST_ASSERT_EQ(vcpu_get_msr(vcpu, pmc_msr), expected_guest_val);
 		break;
 	case 1:
 		TEST_ASSERT_EQ(vcpu_get_msr(vcpu, eventsel_msr),
@@ -104,7 +121,12 @@ static void handle_sync(struct kvm_vcpu *vcpu, int stage)
 		vcpu_set_msr(vcpu, pmu_global_ctrl_msr(), 0);
 		vcpu_set_msr(vcpu, pmu_global_status_msr(), 0);
 		vcpu_set_msr(vcpu, eventsel_msr, 0);
-		vcpu_set_msr(vcpu, pmc_msr, HOST_PMC_MAGIC);
+
+		/*
+		 * Bit 33 verifies host-initiated KVM_SET_MSRS writes full-width
+		 * values even through legacy MSR_IA32_PERFCTR0.
+		 */
+		vcpu_set_msr(vcpu, pmc_msr, BIT_ULL(33) | HOST_PMC_MAGIC);
 		break;
 	case 2:
 		vcpu_set_msr(vcpu, pmu_global_status_msr(), BIT_ULL(PMC));
@@ -114,7 +136,7 @@ static void handle_sync(struct kvm_vcpu *vcpu, int stage)
 	}
 }
 
-static void test_live_pmu_state(void)
+static void test_live_pmu_state(bool fw_writes)
 {
 	struct kvm_vcpu *vcpu;
 	struct kvm_vm *vm;
@@ -122,6 +144,9 @@ static void test_live_pmu_state(void)
 	int stage = 0;
 
 	vm = vm_create_with_one_vcpu(&vcpu, guest_code);
+	if (kvm_cpu_has(X86_FEATURE_PDCM))
+		vcpu_set_msr(vcpu, MSR_IA32_PERF_CAPABILITIES,
+			     fw_writes ? PMU_CAP_FW_WRITES : 0);
 
 	for (;;) {
 		vcpu_run(vcpu);
@@ -153,7 +178,11 @@ int main(int argc, char *argv[])
 	TEST_REQUIRE(kvm_pmu_has_global_ctrl());
 	TEST_REQUIRE(kvm_pmu_nr_gp_counters() >= 1);
 	TEST_REQUIRE(kvm_pmu_has_insns_retired());
+	TEST_REQUIRE(pmu_info.GP_COUNTER_BITS > 33);
 
-	test_live_pmu_state();
+	test_live_pmu_state(false);
+	if (kvm_cpu_has(X86_FEATURE_PDCM))
+		test_live_pmu_state(true);
+
 	return 0;
 }
