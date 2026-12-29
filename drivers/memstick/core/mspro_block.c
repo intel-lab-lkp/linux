@@ -1103,10 +1103,9 @@ static int mspro_block_init_disk(struct memstick_dev *card)
 {
 	struct mspro_block_data *msb = memstick_get_drvdata(card);
 	struct queue_limits lim = {
-		.logical_block_size	= msb->page_size,
 		.max_hw_sectors		= MSPRO_BLOCK_MAX_PAGES,
 		.max_segments		= MSPRO_BLOCK_MAX_SEGS,
-		.max_segment_size	= MSPRO_BLOCK_MAX_PAGES * msb->page_size,
+		.max_segment_size	= MSPRO_BLOCK_MAX_PAGES * SECTOR_SIZE,
 	};
 	struct mspro_devinfo *dev_info = NULL;
 	struct mspro_sys_info *sys_info = NULL;
@@ -1131,6 +1130,9 @@ static int mspro_block_init_disk(struct memstick_dev *card)
 	msb->sectors_per_track = be16_to_cpu(dev_info->sectors_per_track);
 
 	msb->page_size = be16_to_cpu(sys_info->unit_size);
+	if (blk_validate_block_size(msb->page_size))
+		return -EINVAL;
+	lim.logical_block_size = msb->page_size;
 
 	mutex_lock(&mspro_block_disk_lock);
 	disk_id = idr_alloc(&mspro_block_disk_idr, card, 0, 256, GFP_KERNEL);
