@@ -1085,7 +1085,7 @@ int af_alg_sendmsg(struct socket *sock, struct msghdr *msg, size_t size,
 
 			plen = min_t(size_t, len, PAGE_SIZE);
 
-			pg = alloc_page(GFP_KERNEL);
+			pg = alloc_page(GFP_KERNEL_ACCOUNT);
 			if (!pg) {
 				err = -ENOMEM;
 				goto unlock;
