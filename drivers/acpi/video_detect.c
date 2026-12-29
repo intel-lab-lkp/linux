@@ -26,6 +26,8 @@
  * always return acpi_backlight_vendor.
  */
 
+#define pr_fmt(fmt) "ACPI: video: " fmt
+
 #include <linux/export.h>
 #include <linux/acpi.h>
 #include <linux/apple-gmux.h>
@@ -77,26 +79,41 @@ find_video(acpi_handle handle, u32 lvl, void *context, void **rv)
 	return AE_OK;
 }
 
-static bool nvidia_wmi_ec_supported(void)
+/*
+ * On some models the firmware's brightness source query is not side-effect
+ * free: it switches the EC to EC brightness control and reports EC control
+ * regardless of the GPU mode set in the BIOS. Instead of querying it, tell the
+ * firmware that the GPU controls the backlight, so the native GPU backlight
+ * (selected by the DMI quirk) controls the panel.
+ */
+static bool nvidia_wmi_ec_use_gpu;
+
+static void nvidia_wmi_ec_set_gpu_source(void)
 {
-	struct wmi_brightness_args args = {
-		.mode = WMI_BRIGHTNESS_MODE_GET,
-		.val = 0,
-		.ret = 0,
-	};
-	struct acpi_buffer buf = { (acpi_size)sizeof(args), &args };
 	acpi_status status;
 
-	status = wmi_evaluate_method(WMI_BRIGHTNESS_GUID, 0,
-				     WMI_BRIGHTNESS_METHOD_SOURCE, &buf, &buf);
+	status = nvidia_wmi_ec_brightness_call(WMI_BRIGHTNESS_METHOD_SOURCE,
+					       WMI_BRIGHTNESS_MODE_SET,
+					       WMI_BRIGHTNESS_SOURCE_GPU, NULL);
 	if (ACPI_FAILURE(status))
+		pr_warn("Failed to set the EC brightness source to GPU: %s\n",
+			acpi_format_exception(status));
+}
+
+static bool nvidia_wmi_ec_supported(void)
+{
+	u32 source;
+
+	if (ACPI_FAILURE(nvidia_wmi_ec_brightness_call(WMI_BRIGHTNESS_METHOD_SOURCE,
+						       WMI_BRIGHTNESS_MODE_GET,
+						       0, &source)))
 		return false;
 
 	/*
 	 * If brightness is handled by the EC then nvidia-wmi-ec-backlight
 	 * should be used, else the GPU driver(s) should be used.
 	 */
-	return args.ret == WMI_BRIGHTNESS_SOURCE_EC;
+	return source == WMI_BRIGHTNESS_SOURCE_EC;
 }
 
 /* Force to use vendor driver when the ACPI device is known to be
@@ -115,6 +132,13 @@ static int video_detect_force_video(const struct dmi_system_id *d)
 
 static int video_detect_force_native(const struct dmi_system_id *d)
 {
+	acpi_backlight_dmi = acpi_backlight_native;
+	return 0;
+}
+
+static int video_detect_nvidia_wmi_ec_use_gpu(const struct dmi_system_id *d)
+{
+	nvidia_wmi_ec_use_gpu = true;
 	acpi_backlight_dmi = acpi_backlight_native;
 	return 0;
 }
@@ -885,6 +909,20 @@ static const struct dmi_system_id video_detect_dmi_table[] = {
 	},
 
 	/*
+	 * Models where querying the nvidia-wmi-ec brightness source switches
+	 * the EC to EC brightness control, and reports EC control even when
+	 * the panel is driven by a GPU whose native backlight should be used.
+	 */
+	{
+	 .callback = video_detect_nvidia_wmi_ec_use_gpu,
+	 /* Razer Blade 15 (2022) */
+	 .matches = {
+		DMI_MATCH(DMI_SYS_VENDOR, "Razer"),
+		DMI_MATCH(DMI_PRODUCT_NAME, "RZ09-0421"),
+		},
+	},
+
+	/*
 	 * Models which have nvidia-ec-wmi support, but should not use it.
 	 * Note this indicates a likely firmware bug on these models and should
 	 * be revisited if/when Linux gets support for dynamic mux mode.
@@ -1026,7 +1064,11 @@ enum acpi_backlight_type __acpi_video_get_backlight_type(bool native, bool *auto
 		acpi_walk_namespace(ACPI_TYPE_DEVICE, ACPI_ROOT_OBJECT,
 				    ACPI_UINT32_MAX, find_video, NULL,
 				    &video_caps, NULL);
-		nvidia_wmi_ec_present = nvidia_wmi_ec_supported();
+		if (nvidia_wmi_ec_use_gpu &&
+		    acpi_backlight_cmdline != acpi_backlight_nvidia_wmi_ec)
+			nvidia_wmi_ec_set_gpu_source();
+		else
+			nvidia_wmi_ec_present = nvidia_wmi_ec_supported();
 		apple_gmux_present = apple_gmux_detect(NULL, NULL);
 		dell_uart_present = acpi_dev_present("DELL0501", NULL, -1);
 		init_done = true;

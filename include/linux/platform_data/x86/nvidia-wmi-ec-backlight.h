@@ -6,6 +6,9 @@
 #ifndef __PLATFORM_DATA_X86_NVIDIA_WMI_EC_BACKLIGHT_H
 #define __PLATFORM_DATA_X86_NVIDIA_WMI_EC_BACKLIGHT_H
 
+#include <linux/acpi.h>
+#include <linux/types.h>
+
 #define WMI_BRIGHTNESS_GUID "603E9613-EF25-4338-A3D0-C46177516DB7"
 
 /**
@@ -72,5 +75,35 @@ struct wmi_brightness_args {
 	u32 ret;
 	u32 ignored[3];
 };
+
+/**
+ * nvidia_wmi_ec_brightness_call() - evaluate a WMI brightness method
+ * @method: the WMI method to call
+ * @mode:   the operation to perform on the method
+ * @val:    the value to write, for set operations
+ * @ret:    where to store the returned value, may be NULL
+ *
+ * For callers without a struct wmi_device, such as the ACPI video backlight
+ * type detection code.
+ *
+ * Return: the ACPI status of the method evaluation.
+ */
+static inline acpi_status
+nvidia_wmi_ec_brightness_call(enum wmi_brightness_method method,
+			      enum wmi_brightness_mode mode, u32 val, u32 *ret)
+{
+	struct wmi_brightness_args args = {
+		.mode = mode,
+		.val = val,
+	};
+	struct acpi_buffer buf = { (acpi_size)sizeof(args), &args };
+	acpi_status status;
+
+	status = wmi_evaluate_method(WMI_BRIGHTNESS_GUID, 0, method, &buf, &buf);
+	if (ACPI_SUCCESS(status) && ret)
+		*ret = args.ret;
+
+	return status;
+}
 
 #endif
