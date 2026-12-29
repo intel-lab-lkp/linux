@@ -2289,8 +2289,8 @@ static int nvme_update_ns_info_generic(struct nvme_ns *ns,
 
 	memflags = blk_mq_freeze_queue(ns->disk->queue);
 	ret = queue_limits_commit_update(ns->disk->queue, &lim);
-	set_disk_ro(ns->disk, nvme_ns_is_readonly(ns, info));
 	blk_mq_unfreeze_queue(ns->disk->queue, memflags);
+	set_disk_ro(ns->disk, nvme_ns_is_readonly(ns, info));
 
 	/* Hide the block-interface for these devices */
 	if (!ret)
@@ -2452,6 +2452,7 @@ static int nvme_update_ns_info_block(struct nvme_ns *ns,
 	struct nvme_zone_info zi = {};
 	struct nvme_id_ns *id;
 	unsigned int memflags;
+	sector_t old_capacity;
 	sector_t capacity;
 	unsigned lbaf;
 	int ret;
@@ -2561,10 +2562,13 @@ static int nvme_update_ns_info_block(struct nvme_ns *ns,
 		goto out;
 	}
 
-	set_capacity_and_notify(ns->disk, capacity);
-	set_disk_ro(ns->disk, nvme_ns_is_readonly(ns, info));
+	old_capacity = get_capacity(ns->disk);
+	set_capacity(ns->disk, capacity);
 	set_bit(NVME_NS_READY, &ns->flags);
 	blk_mq_unfreeze_queue(ns->disk->queue, memflags);
+
+	disk_notify_capacity_change(ns->disk, old_capacity, capacity);
+	set_disk_ro(ns->disk, nvme_ns_is_readonly(ns, info));
 
 	if (blk_queue_is_zoned(ns->queue)) {
 		ret = blk_revalidate_disk_zones(ns->disk);
@@ -2629,6 +2633,8 @@ static int nvme_update_ns_info(struct nvme_ns *ns, struct nvme_ns_info *info)
 		struct queue_limits *ns_lim = &ns->disk->queue->limits;
 		struct queue_limits lim;
 		unsigned int memflags;
+		sector_t old_capacity = 0;
+		sector_t capacity = 0;
 
 		lim = queue_limits_start_update(ns->head->disk->queue);
 		memflags = blk_mq_freeze_queue(ns->head->disk->queue);
@@ -2665,22 +2671,29 @@ static int nvme_update_ns_info(struct nvme_ns *ns, struct nvme_ns_info *info)
 		if (ret)
 			goto unfreeze_head_queue;
 
-		set_capacity_and_notify(ns->head->disk, get_capacity(ns->disk));
-		set_disk_ro(ns->head->disk, nvme_ns_is_readonly(ns, info));
+		old_capacity = get_capacity(ns->head->disk);
+		capacity = get_capacity(ns->disk);
+		set_capacity(ns->head->disk, capacity);
 		nvme_mpath_revalidate_paths(ns->head);
 
 unfreeze_head_queue:
 		blk_mq_unfreeze_queue(ns->head->disk->queue, memflags);
 
 		/*
-		 * Wait until the head queue is unfrozen before revalidating
-		 * its zones. blk_revalidate_disk_zones() takes the queue limits
-		 * lock and then freezes the queue on its own, so it must not be
-		 * called with the queue already frozen. This is also what
-		 * nvme_update_ns_info_block() does for ns->disk.
+		 * Wait until the head queue is unfrozen before emitting
+		 * uevents or revalidating its zones.  kobject_uevent_env()
+		 * acquires uevent_sock_mutex (which can enter fs_reclaim),
+		 * and blk_revalidate_disk_zones() takes the queue limits lock
+		 * and then freezes the queue on its own, so neither may run
+		 * with the queue already frozen.
 		 */
-		if (!ret)
+		if (!ret) {
+			disk_notify_capacity_change(ns->head->disk,
+						    old_capacity, capacity);
+			set_disk_ro(ns->head->disk,
+				    nvme_ns_is_readonly(ns, info));
 			ret = nvme_mpath_revalidate_zones(ns->head);
+		}
 	}
 
 	return ret;
