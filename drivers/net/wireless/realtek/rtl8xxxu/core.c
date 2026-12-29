@@ -6657,6 +6657,12 @@ int rtl8xxxu_parse_rxdesc16(struct rtl8xxxu_priv *priv, struct sk_buff *skb)
 			rx_status->mactime = rx_desc->tsfl;
 			rx_status->flag |= RX_FLAG_MACTIME_START;
 
+			/* All the MPDUs of an A-MPDU have the same timestamp */
+			if (rx_desc->paggr) {
+				rx_status->flag |= RX_FLAG_AMPDU_DETAILS;
+				rx_status->ampdu_reference = rx_desc->tsfl;
+			}
+
 			if (!rx_desc->swdec &&
 			    rx_desc->security != RX_DESC_ENC_NONE)
 				rx_status->flag |= RX_FLAG_DECRYPTED;
@@ -6764,6 +6770,12 @@ int rtl8xxxu_parse_rxdesc24(struct rtl8xxxu_priv *priv, struct sk_buff *skb)
 
 			rx_status->mactime = rx_desc->tsfl;
 			rx_status->flag |= RX_FLAG_MACTIME_START;
+
+			/* All the MPDUs of an A-MPDU have the same timestamp */
+			if (rx_desc->paggr) {
+				rx_status->flag |= RX_FLAG_AMPDU_DETAILS;
+				rx_status->ampdu_reference = rx_desc->tsfl;
+			}
 
 			if (!rx_desc->swdec &&
 			    rx_desc->security != RX_DESC_ENC_NONE)
