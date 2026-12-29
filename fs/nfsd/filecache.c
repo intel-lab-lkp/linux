@@ -40,6 +40,7 @@
 #include <linux/seq_file.h>
 #include <linux/rhashtable.h>
 #include <linux/nfslocalio.h>
+#include <linux/security.h>
 
 #include "vfs.h"
 #include "nfsd.h"
@@ -98,7 +99,14 @@ static struct rhltable			nfsd_file_rhltable
 static bool
 nfsd_match_cred(const struct cred *c1, const struct cred *c2)
 {
+	struct lsm_prop p1 = { }, p2 = { };
 	int i;
+
+	/* The LSM would see one subject use a file another opened */
+	security_cred_getlsmprop(c1, &p1);
+	security_cred_getlsmprop(c2, &p2);
+	if (memcmp(&p1, &p2, sizeof(p1)))
+		return false;
 
 	if (!uid_eq(c1->fsuid, c2->fsuid))
 		return false;

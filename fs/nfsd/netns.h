@@ -260,6 +260,10 @@ struct nfsd_net {
 	struct shrinker		*nfsd_deleg_shrinker;
 	struct work_struct	nfsd_courtesy_work;
 	struct work_struct	nfsd_deleg_work;
+	/* recall delegations when the LSM policy changes */
+	struct notifier_block	nfsd_policy_nb;
+	struct work_struct	nfsd_policy_work;
+	atomic_t		nfsd_policy_seq;	/* policy changes seen */
 
 	/* courtesy scan requests the reaper has not retired yet */
 	atomic_long_t		nfsd_shrink_backlog;

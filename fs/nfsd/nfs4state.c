@@ -60,6 +60,7 @@
 #include "netns.h"
 #include "pnfs.h"
 #include "filecache.h"
+#include "auth.h"
 #include "nfs4xdr_gen.h"
 #include "trace.h"
 
@@ -1051,6 +1052,7 @@ static void nfsd4_free_async_copy_stid(struct nfs4_stid *stid)
 
 	if (copy->copy_task)
 		put_task_struct(copy->copy_task);
+	put_cred(copy->cp_cred);
 	kfree(copy->cp_copy.cp_src);
 	kmem_cache_free(async_copy_slab, copy);
 }
@@ -6547,14 +6549,16 @@ static const struct nfsd4_callback_ops nfsd4_cb_recall_ops = {
 	.opcode		= OP_CB_RECALL,
 };
 
-/* Called from break_lease() with flc_lock held. */
-static bool
-nfsd_break_deleg_cb(struct file_lease *fl)
+/*
+ * Recall @dp. Called with the flc_lock of the inode its lease is on
+ * held, which serializes recalls: a delegation is counted as in recall
+ * once, whether the VFS breaks its lease, a change of LSM policy
+ * recalls it, or both.
+ */
+static void nfsd_recall_deleg(struct nfs4_delegation *dp)
 {
-	struct nfs4_delegation *dp = (struct nfs4_delegation *) fl->c.flc_owner;
 	struct nfs4_file *fp = dp->dl_stid.sc_file;
 	struct nfs4_client *clp = dp->dl_stid.sc_client;
-	struct nfsd_net *nn;
 
 	trace_nfsd_cb_recall(&dp->dl_stid);
 
@@ -6567,11 +6571,24 @@ nfsd_break_deleg_cb(struct file_lease *fl)
 	if (!dp->dl_recalled) {
 		dp->dl_recalled = true;
 		atomic_inc(&clp->cl_delegs_in_recall);
-		if (try_to_expire_client(clp)) {
-			nn = net_generic(clp->net, nfsd_net_id);
-			mod_delayed_work(laundry_wq, &nn->laundromat_work, 0);
-		}
-		fp->fi_had_conflict = true;
+	}
+
+	fp->fi_had_conflict = true;
+	nfsd_break_one_deleg(dp);
+}
+
+/* Called from break_lease() with flc_lock held. */
+static bool
+nfsd_break_deleg_cb(struct file_lease *fl)
+{
+	struct nfs4_delegation *dp = (struct nfs4_delegation *) fl->c.flc_owner;
+	struct nfs4_client *clp = dp->dl_stid.sc_client;
+	struct nfsd_net *nn;
+
+	/* Only for a conflict: a policy change is no reason to drop a client */
+	if (try_to_expire_client(clp)) {
+		nn = net_generic(clp->net, nfsd_net_id);
+		mod_delayed_work(laundry_wq, &nn->laundromat_work, 0);
 	}
 
 	/*
@@ -6581,8 +6598,117 @@ nfsd_break_deleg_cb(struct file_lease *fl)
 	 */
 	fl->fl_break_time = 0;
 
-	nfsd_break_one_deleg(dp);
+	nfsd_recall_deleg(dp);
 	return false;
+}
+
+/*
+ * A delegation lets its client open the file for any of its processes,
+ * and answer from its caches, without asking the server, which only
+ * answers an ACCESS call per LSM subject that the client caches for as
+ * long as it holds the delegation. Once nfsd acts as the LSM subjects
+ * clients assert, a change of LSM policy would therefore not reach
+ * those accesses until the delegations were returned: recall them all
+ * when the LSM reports one.
+ */
+
+/* Find clp's next delegation from *id on, not in recall and older than seq */
+static struct nfs4_delegation *
+nfsd4_next_deleg_to_recall(struct nfs4_client *clp, int seq, unsigned long *id)
+{
+	struct nfs4_delegation *dp = NULL;
+	struct nfs4_stid *stid;
+
+	spin_lock(&clp->cl_lock);
+	while ((stid = idr_get_next_ul(&clp->cl_stateids, id)) != NULL) {
+		(*id)++;
+		if (!(stid->sc_type & SC_TYPE_DELEG) || stid->sc_status)
+			continue;
+		dp = delegstateid(stid);
+		/* Not hashed yet: its lease may not be set */
+		if (dp->dl_recalled || dp->dl_policy_seq - seq >= 0 ||
+		    !delegation_hashed(dp)) {
+			dp = NULL;
+			continue;
+		}
+		refcount_inc(&stid->sc_count);
+		break;
+	}
+	spin_unlock(&clp->cl_lock);
+	return dp;
+}
+
+static void nfsd4_policy_recall_one(struct nfs4_delegation *dp)
+{
+	struct file_lock_context *ctx;
+	struct nfsd_file *nf;
+
+	rcu_read_lock();
+	nf = nfsd_file_get(rcu_dereference(dp->dl_stid.sc_file->fi_deleg_file));
+	rcu_read_unlock();
+	if (!nf)
+		return;
+	ctx = locks_inode_context(file_inode(nf->nf_file));
+	if (ctx) {
+		spin_lock(&ctx->flc_lock);
+		/* Unhashed meanwhile: its client is done with it */
+		if (delegation_hashed(dp))
+			nfsd_recall_deleg(dp);
+		spin_unlock(&ctx->flc_lock);
+	}
+	nfsd_file_put(nf);
+}
+
+static void nfsd4_policy_recall_worker(struct work_struct *work)
+{
+	struct nfsd_net *nn = container_of(work, struct nfsd_net,
+					   nfsd_policy_work);
+	int seq = atomic_read(&nn->nfsd_policy_seq);
+	unsigned int idhashval;
+
+	spin_lock(&nn->client_lock);
+	for (idhashval = 0; idhashval < CLIENT_HASH_SIZE; idhashval++) {
+		struct list_head *head = &nn->conf_id_hashtbl[idhashval];
+		struct nfs4_client *clp;
+retry:
+		list_for_each_entry(clp, head, cl_idhash) {
+			struct nfs4_delegation *dp;
+			unsigned long id = 0;
+			bool expired;
+
+			if (is_client_expired(clp))
+				continue;
+			/* Pin clp as in nfsd4_revoke_states() */
+			atomic_inc(&clp->cl_rpc_users);
+			spin_unlock(&nn->client_lock);
+			while ((dp = nfsd4_next_deleg_to_recall(clp, seq, &id))) {
+				nfsd4_policy_recall_one(dp);
+				nfs4_put_stid(&dp->dl_stid);
+				cond_resched();
+			}
+			spin_lock(&nn->client_lock);
+			expired = is_client_expired(clp);
+			put_client_no_renew_locked(clp);
+			/* force_expire_client() unhashed it: there is no next client */
+			if (expired)
+				goto retry;
+		}
+	}
+	spin_unlock(&nn->client_lock);
+}
+
+static int nfsd4_policy_change(struct notifier_block *nb,
+			       unsigned long event, void *data)
+{
+	struct nfsd_net *nn = container_of(nb, struct nfsd_net,
+					   nfsd_policy_nb);
+
+	if (event != LSM_POLICY_CHANGE)
+		return NOTIFY_DONE;
+	atomic_inc(&nn->nfsd_policy_seq);
+	if (nfsd_labels_in_use())
+		queue_work(laundry_wq, &nn->nfsd_policy_work);
+	return NOTIFY_DONE;
 }
 
 /**
@@ -7285,6 +7411,7 @@ nfs4_set_delegation(struct nfsd4_open *open,
 	 * CB_RECALL to completion from that point on.
 	 */
 	nfs4_delegation_record_grant_slot(dp, cstate);
+	dp->dl_policy_seq = cstate->policy_seq;
 
 	dp->dl_stid.sc_export = nfs4_stid_get_export(&stp->st_stid);
 	if (!dp->dl_stid.sc_export)
@@ -7350,9 +7477,11 @@ nfs4_set_delegation(struct nfsd4_open *open,
 	 * has queued a recall whose prepare takes deleg_lock. The prepare
 	 * doesn't queue an unhashed delegation for revocation, so the
 	 * laundromat would never revoke a delegation granted after the
-	 * break.
+	 * break. Nor grant one if the LSM policy changed since the access
+	 * was checked.
 	 */
-	if (fp->fi_had_conflict)
+	if (fp->fi_had_conflict ||
+	    dp->dl_policy_seq != atomic_read(&nn->nfsd_policy_seq))
 		status = -EAGAIN;
 	else
 		status = hash_delegation_locked(dp, fp);
@@ -10522,6 +10651,9 @@ nfs4_state_start_net(struct net *net)
 	ret = nfs4_state_create_net(net);
 	if (ret)
 		return ret;
+	INIT_WORK(&nn->nfsd_policy_work, nfsd4_policy_recall_worker);
+	nn->nfsd_policy_nb.notifier_call = nfsd4_policy_change;
+	register_blocking_lsm_notifier(&nn->nfsd_policy_nb);
 	locks_start_grace(net, &nn->nfsd4_manager);
 	nfsd4_client_tracking_init(net);
 	/* safe for laundromat to run now */
@@ -10564,6 +10696,8 @@ nfs4_state_shutdown_net(struct net *net)
 	struct list_head *pos, *next, reaplist;
 	struct nfsd_net *nn = net_generic(net, nfsd_net_id);
 
+	unregister_blocking_lsm_notifier(&nn->nfsd_policy_nb);
+	cancel_work_sync(&nn->nfsd_policy_work);
 	shrinker_free(nn->nfsd_courtesy_shrinker);
 	shrinker_free(nn->nfsd_deleg_shrinker);
 	cancel_work_sync(&nn->nfsd_courtesy_work);
@@ -11119,6 +11253,7 @@ nfsd_get_dir_deleg(struct nfsd4_compound_state *cstate,
 	if (!dp)
 		goto out_delegees;
 	nfs4_delegation_record_grant_slot(dp, cstate);
+	dp->dl_policy_seq = cstate->policy_seq;
 	if (cstate->current_fh.fh_export)
 		dp->dl_stid.sc_export =
 			exp_get(cstate->current_fh.fh_export);
@@ -11152,7 +11287,11 @@ nfsd_get_dir_deleg(struct nfsd4_compound_state *cstate,
 	spin_lock(&nn->deleg_lock);
 	spin_lock(&clp->cl_lock);
 	spin_lock(&fp->fi_lock);
-	status = hash_delegation_locked(dp, fp);
+	/* The LSM policy changed since the access was checked: do not grant */
+	if (dp->dl_policy_seq != atomic_read(&nn->nfsd_policy_seq))
+		status = -EAGAIN;
+	else
+		status = hash_delegation_locked(dp, fp);
 	spin_unlock(&fp->fi_lock);
 	spin_unlock(&clp->cl_lock);
 	spin_unlock(&nn->deleg_lock);

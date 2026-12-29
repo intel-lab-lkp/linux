@@ -11,6 +11,7 @@
 #include <linux/lockd/bind.h>
 #include <linux/nfs_fh.h>
 #include "nfsd.h"
+#include "auth.h"
 #include "nfserr.h"
 #include "vfs.h"
 
@@ -55,6 +56,8 @@ static int nlm_fopen(struct svc_rqst *rqstp, struct nfs_fh *f,
 		access |= NFSD_MAY_BYPASS_GSS;
 	nfserr = nfsd_open(rqstp, &fh, S_IFREG, access, filp);
 	fh_put(&fh);
+	/* lockd's thread must not go on acting as this request's identity */
+	nfsd_reset_creds();
 
 	switch (nfserr) {
 	case nfs_ok:

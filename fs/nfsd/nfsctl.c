@@ -36,6 +36,7 @@
 #include "filecache.h"
 #include "trace.h"
 #include "netlink.h"
+#include "auth.h"
 
 /*
  *	We have a single directory with several nodes in it.
@@ -3147,6 +3148,7 @@ static int __init init_nfsd(void)
 {
 	int retval;
 
+	nfsd_lsm_init();
 	retval = nfsd4_init_slabs();
 	if (retval)
 		return retval;

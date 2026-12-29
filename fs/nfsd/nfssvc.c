@@ -28,6 +28,7 @@
 #include <net/net_namespace.h>
 
 #include "nfsd.h"
+#include "auth.h"
 #include "nfserr.h"
 #include "nfs4ctl.h"
 #include "cache.h"
@@ -1078,17 +1079,7 @@ static void nfsd_status_counter_set_idle(struct svc_rqst *rqstp)
 			  (rqstp->rq_status_counter | 1) + 1);
 }
 
-/**
- * nfsd_dispatch - Process an NFS or NFSACL or LOCALIO Request
- * @rqstp: incoming request
- *
- * This RPC dispatcher integrates the NFS server's duplicate reply cache.
- *
- * Return values:
- *  %0: Processing complete; do not send a Reply
- *  %1: Processing complete; send Reply in rqstp->rq_res
- */
-int nfsd_dispatch(struct svc_rqst *rqstp)
+static int __nfsd_dispatch(struct svc_rqst *rqstp)
 {
 	struct nfsd_thread_local_info *ntli = rqstp->rq_private;
 	const struct svc_procedure *proc = rqstp->rq_procinfo;
@@ -1162,6 +1153,25 @@ out_encode_err:
 	*statp = rpc_system_err;
 	nfsd_status_counter_set_idle(rqstp);
 	return 1;
+}
+
+/**
+ * nfsd_dispatch - Process an NFS or NFSACL or LOCALIO Request
+ * @rqstp: incoming request
+ *
+ * This RPC dispatcher integrates the NFS server's duplicate reply cache.
+ *
+ * Return values:
+ *  %0: Processing complete; do not send a Reply
+ *  %1: Processing complete; send Reply in rqstp->rq_res
+ */
+int nfsd_dispatch(struct svc_rqst *rqstp)
+{
+	int ret = __nfsd_dispatch(rqstp);
+
+	/* The reply is encoded: drop the identity the request acted as */
+	nfsd_reset_creds();
+	return ret;
 }
 
 /**

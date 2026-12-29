@@ -298,7 +298,11 @@ static __be32 nfsd_set_fh_dentry(struct svc_rqst *rqstp, struct net *net,
 		 * access control settings being in effect, we cannot
 		 * fix that case easily.
 		 */
-		struct cred *new = prepare_creds();
+		struct cred *new;
+
+		/* Nor as the LSM subject of the request's previous filehandle */
+		nfsd_reset_creds();
+		new = prepare_creds();
 		if (!new) {
 			error =  nfserrno(-ENOMEM);
 			goto out;

@@ -61,6 +61,7 @@ struct nfsd4_compound_state {
 	struct nfsd4_session	*session;
 	struct nfsd4_slot	*slot;
 	int			data_offset;
+	int			policy_seq;	/* nfsd_policy_seq at the start */
 	bool			slot_owned;
 	size_t			iovlen;
 	u32			minorversion;
@@ -665,6 +666,7 @@ struct nfsd4_async_copy {
 
 	struct list_head	copies;		/* nfs4_client.async_copies */
 	struct task_struct	*copy_task;
+	const struct cred	*cp_cred;	/* the COPY request's */
 	refcount_t		refcount;
 	unsigned int		cp_ttl;
 	struct nfsd4_cb_offload	cp_cb_offload;

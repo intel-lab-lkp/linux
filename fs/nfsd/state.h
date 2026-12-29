@@ -316,6 +316,7 @@ struct nfs4_delegation {
 	/* For recall: */
 	int			dl_retries;
 	struct nfsd4_callback	dl_recall;
+	int			dl_policy_seq;	/* of the compound it was granted in */
 	bool			dl_recalled;
 	bool			dl_recall_rejected;
 	bool			dl_written;

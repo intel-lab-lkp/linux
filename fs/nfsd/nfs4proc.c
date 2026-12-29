@@ -2418,8 +2418,10 @@ static int nfsd4_do_async_copy(void *data)
 	if (nfsd4_ssc_is_inter(copy)) {
 		struct file *filp;
 
-		filp = nfsd42_ssc_open(copy->ss_nsui->nsui_vfsmount,
-				       &copy->c_fh, &copy->stateid);
+		/* The LSM checks the reads against the subject that opened the file */
+		scoped_with_creds(async->cp_cred)
+			filp = nfsd42_ssc_open(copy->ss_nsui->nsui_vfsmount,
+					       &copy->c_fh, &copy->stateid);
 		if (IS_ERR(filp)) {
 			switch (PTR_ERR(filp)) {
 			case -EBADF:
@@ -2431,12 +2433,14 @@ static int nfsd4_do_async_copy(void *data)
 			/* ss_mnt will be unmounted by the laundromat */
 			goto do_callback;
 		}
-		nfserr = nfsd4_do_copy(copy, filp, copy->nf_dst->nf_file,
-				       false);
+		scoped_with_creds(async->cp_cred)
+			nfserr = nfsd4_do_copy(copy, filp,
+					       copy->nf_dst->nf_file, false);
 		nfsd4_cleanup_inter_ssc(copy->ss_nsui, filp, copy->nf_dst);
 	} else {
-		nfserr = nfsd4_do_copy(copy, copy->nf_src->nf_file,
-				       copy->nf_dst->nf_file, false);
+		scoped_with_creds(async->cp_cred)
+			nfserr = nfsd4_do_copy(copy, copy->nf_src->nf_file,
+					       copy->nf_dst->nf_file, false);
 	}
 
 do_callback:
@@ -2451,8 +2455,10 @@ do_callback:
 	set_bit(NFSD4_COPY_F_COMPLETED, &copy->cp_flags);
 	trace_nfsd_copy_async_done(async->cp_stid.sc_client, copy);
 	atomic_dec(&copy->cp_nn->pending_async_copies);
-	if (copy->cp_res.wr_bytes_written > 0 && copy->attr_update)
-		nfsd_update_cmtime_attr(copy->nf_dst->nf_file, 0);
+	if (copy->cp_res.wr_bytes_written > 0 && copy->attr_update) {
+		scoped_with_creds(async->cp_cred)
+			nfsd_update_cmtime_attr(copy->nf_dst->nf_file, 0);
+	}
 	nfsd4_send_cb_offload(async);
 	/* Drop the kthread's reference (taken in nfsd4_copy()); copy may be freed after this. */
 	nfs4_put_copy(async);
@@ -2540,6 +2546,8 @@ nfsd4_copy(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		       NFS4_MAX_SESSIONID_LEN);
 		async_copy->cp_cb_offload.co_referring_slotid = cstate->slot->sl_index;
 		async_copy->cp_cb_offload.co_referring_seqno = cstate->slot->sl_seqid;
+		/* The files may be open as the client's LSM subject: copy as it too */
+		async_copy->cp_cred = get_current_cred();
 		task = kthread_create(nfsd4_do_async_copy, async_copy,
 				      "%s", "copy thread");
 		if (IS_ERR(task))
@@ -3583,6 +3591,7 @@ nfsd4_proc_compound(struct svc_rqst *rqstp)
 	resp->tag = args->tag;
 	resp->rqstp = rqstp;
 	cstate->minorversion = args->minorversion;
+	cstate->policy_seq = atomic_read(&nn->nfsd_policy_seq);
 	fh_init(current_fh, NFS4_FHSIZE);
 	fh_init(save_fh, NFS4_FHSIZE);
 	/*
