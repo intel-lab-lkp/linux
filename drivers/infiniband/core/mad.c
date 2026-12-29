@@ -2081,7 +2081,8 @@ static void ib_mad_complete_recv(struct ib_mad_agent_private *mad_agent_priv,
 		}
 	}
 
-	if (ib_mad_kernel_rmpp_agent(&mad_agent_priv->agent)) {
+	if (ib_mad_kernel_rmpp_agent(&mad_agent_priv->agent) &&
+	    ib_is_mad_class_rmpp(mad_recv_wc->recv_buf.mad->mad_hdr.mgmt_class)) {
 		mad_recv_wc = ib_process_rmpp_recv_wc(mad_agent_priv,
 						      mad_recv_wc);
 		if (!mad_recv_wc) {
