@@ -534,4 +534,25 @@ void arch_cpuhp_offline_unlock(unsigned int cpu, bool dead);
 bool arch_cpuhp_online_lock(unsigned int cpu);
 void arch_cpuhp_online_unlock(unsigned int cpu);
 
+/*
+ * Optional architecture hooks for physical CPU hot-unplug. Both run in
+ * sleepable context under the device/firmware hotplug locks (without
+ * necessarily holding cpu_hotplug_lock), though arch_cpuhp_offline_clear()
+ * may also run under cpu_add_remove_lock and cpu_hotplug_lock (write), so
+ * any lock taken must nest below cpu_hotplug_lock.
+ *
+ * arch_cpuhp_offline_deferred() reports whether the architecture may hold
+ * deferred offline cache state, so callers can skip work such as AML _STA
+ * evaluation when inactive. arch_cpuhp_offline_flush() drains deferred
+ * offline cache state for @cpu before eject/power-off; it may flush other
+ * offline CPUs together under a single timeout (e.g., during container
+ * eject) and leaves timed-out mailboxes intact so a delayed CPU cannot
+ * lose its state. arch_cpuhp_offline_clear() discards stale deferred state
+ * for a CPU that is already gone or being unmapped without trying to wake
+ * it.
+ */
+bool arch_cpuhp_offline_deferred(void);
+void arch_cpuhp_offline_flush(unsigned int cpu);
+void arch_cpuhp_offline_clear(unsigned int cpu);
+
 #endif

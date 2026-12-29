@@ -465,6 +465,9 @@ bool __weak arch_cpuhp_offline_lock(unsigned int cpu) { return false; }
 void __weak arch_cpuhp_offline_unlock(unsigned int cpu, bool dead) { }
 bool __weak arch_cpuhp_online_lock(unsigned int cpu) { return false; }
 void __weak arch_cpuhp_online_unlock(unsigned int cpu) { }
+bool __weak arch_cpuhp_offline_deferred(void) { return false; }
+void __weak arch_cpuhp_offline_flush(unsigned int cpu) { }
+void __weak arch_cpuhp_offline_clear(unsigned int cpu) { }
 
 /*
  * The following two APIs (cpu_maps_update_begin/done) must be used when

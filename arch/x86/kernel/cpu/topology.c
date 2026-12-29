@@ -401,6 +401,7 @@ void topology_hotunplug_apic(unsigned int cpu)
 	if (apic_id == BAD_APICID)
 		return;
 
+	arch_cpuhp_offline_clear(cpu);
 	per_cpu(x86_cpu_to_apicid, cpu) = BAD_APICID;
 	clear_bit(apic_id, phys_cpu_present_map);
 	set_cpu_present(cpu, false);

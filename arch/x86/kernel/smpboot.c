@@ -1536,6 +1536,47 @@ static int __smp_wbinvd_mwait_play_dead(const struct cpumask *mask)
 	return mwait_dead_wait_wbinvd(mask);
 }
 
+bool arch_cpuhp_offline_deferred(void)
+{
+	return static_branch_unlikely(&mwait_wbinvd_supported);
+}
+
+void arch_cpuhp_offline_flush(unsigned int cpu)
+{
+	struct mwait_cpu_dead *md = per_cpu_ptr(&mwait_cpu_dead, cpu);
+
+	if (!static_branch_unlikely(&mwait_wbinvd_supported))
+		return;
+	down_read(&mwait_dead_rwsem);
+	if (cpu_present(cpu) && !cpu_online(cpu)) {
+		/*
+		 * Pairs with smp_store_release() in mwait_play_dead() so
+		 * WBINVD completes before _EJ0 when already WAIT. Flush all
+		 * deferred CPUs under one timeout so container eject does not
+		 * serialize wakeups or multiply the timeout.
+		 */
+		if (smp_load_acquire(&md->status) == CPUDEAD_MWAIT_DEFER &&
+		    !READ_ONCE(per_cpu(mwait_dead_stuck, cpu))) {
+			__smp_wbinvd_mwait_play_dead(NULL);
+		}
+	}
+	up_read(&mwait_dead_rwsem);
+}
+
+void arch_cpuhp_offline_clear(unsigned int cpu)
+{
+	struct mwait_cpu_dead *md = per_cpu_ptr(&mwait_cpu_dead, cpu);
+
+	if (!static_branch_unlikely(&mwait_wbinvd_supported))
+		return;
+	/* Exclude concurrent flushers and hotplug while zeroing the mailbox. */
+	down_write(&mwait_dead_rwsem);
+	WRITE_ONCE(md->status, 0);
+	WRITE_ONCE(md->control, 0);
+	WRITE_ONCE(per_cpu(mwait_dead_stuck, cpu), false);
+	up_write(&mwait_dead_rwsem);
+}
+
 void smp_call_with_mwait_wbinvd(const struct cpumask *mask,
 				void (*func)(void *), void *info)
 {

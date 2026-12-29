@@ -471,6 +471,42 @@ static int acpi_processor_add(struct acpi_device *device,
 	return result;
 }
 
+/* Flush deferred offline caches before _EJ0, or clear if already gone. */
+static void acpi_processor_detach(struct acpi_device *device)
+{
+	struct acpi_processor *pr;
+
+	if (!IS_ENABLED(CONFIG_HOTPLUG_CPU) ||
+	    !arch_cpuhp_offline_deferred() || !device ||
+	    !acpi_driver_data(device)) {
+		return;
+	}
+
+	pr = acpi_driver_data(device);
+	if (pr->id >= nr_cpu_ids)
+		return;
+
+	/*
+	 * Re-evaluate _STA unconditionally so an eject retry after a failed or
+	 * incomplete _EJ0 cannot act on stale cached status; treat AML errors
+	 * as potentially live rather than clearing the mailbox.
+	 */
+	if (acpi_bus_get_status(device) ||
+	    acpi_device_is_present(device) ||
+	    acpi_device_is_enabled(device)) {
+		/*
+		 * .detach() is void and runs mid-teardown without rollback, so
+		 * a flush timeout (already logged) cannot abort _EJ0;
+		 * leave the mailbox intact so a delayed AP cannot lose WAIT or
+		 * skip WBINVD (timed-out CPUs are marked stuck so later flushes
+		 * do not re-wait). post_eject clears the slot after _EJ0.
+		 */
+		arch_cpuhp_offline_flush(pr->id);
+	} else {
+		arch_cpuhp_offline_clear(pr->id);
+	}
+}
+
 #ifdef CONFIG_ACPI_HOTPLUG_CPU
 /* Removal */
 static void acpi_processor_post_eject(struct acpi_device *device)
@@ -514,6 +550,19 @@ static void acpi_processor_post_eject(struct acpi_device *device)
  out:
 	free_cpumask_var(pr->throttling.shared_cpu_map);
 	kfree(pr);
+}
+#else
+static void acpi_processor_post_eject(struct acpi_device *device)
+{
+	struct acpi_processor *pr;
+
+	if (!IS_ENABLED(CONFIG_HOTPLUG_CPU) || !device ||
+	    !acpi_driver_data(device))
+		return;
+
+	pr = acpi_driver_data(device);
+	if (pr->id < nr_cpu_ids)
+		arch_cpuhp_offline_clear(pr->id);
 }
 #endif /* CONFIG_ACPI_HOTPLUG_CPU */
 
@@ -640,9 +689,8 @@ static const struct acpi_device_id processor_device_ids[] = {
 static struct acpi_scan_handler processor_handler = {
 	.ids = processor_device_ids,
 	.attach = acpi_processor_add,
-#ifdef CONFIG_ACPI_HOTPLUG_CPU
+	.detach = acpi_processor_detach,
 	.post_eject = acpi_processor_post_eject,
-#endif
 	.hotplug = {
 		.enabled = true,
 	},
