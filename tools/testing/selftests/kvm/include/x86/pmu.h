@@ -121,8 +121,13 @@ enum pmu_errata {
 };
 
 struct x86_pmu_info {
+	u32 PERF_GLOBAL_CTRL;
 	u64 INSTRUCTIONS_RETIRED;
 	u64 BRANCHES_RETIRED;
+
+	bool counts_vmentry_in_guest;
+
+	struct kvm_x86_cpu_property nr_gp_counters_prop;
 
 	/* Guest-only callbacks querying the guest's CPUID and MSRs. */
 	u32 (*guest_gp_pmc_msr)(u8 idx);
@@ -130,6 +135,9 @@ struct x86_pmu_info {
 
 	/* Host-only callbacks; never call from guest. */
 	void (*init)(void);
+	bool (*kvm_has_global_ctrl)(void);
+	bool (*kvm_has_insns_retired)(void);
+	bool (*kvm_has_branches_retired)(void);
 };
 
 extern u64 pmu_errata_mask;
@@ -167,6 +175,38 @@ static inline u32 guest_eventsel_msr(u32 pmc)
 {
 	GUEST_ASSERT(!is_fixed_pmc(pmc));
 	return pmu_info.guest_eventsel_msr(pmc);
+}
+
+static inline u32 pmu_global_ctrl_msr(void)
+{
+	return pmu_info.PERF_GLOBAL_CTRL;
+}
+
+/*
+ * On AMD, leaf 0x80000022 only exists with PerfMonV2.  Pre-PerfMonV2 CPUs
+ * aren't supported here as no current tests need it (they also require
+ * PERF_GLOBAL_CTRL), so assert that the property is present.
+ */
+static inline u8 kvm_pmu_nr_gp_counters(void)
+{
+	TEST_ASSERT(kvm_cpu_has_p(pmu_info.nr_gp_counters_prop),
+		    "GP counter count CPUID property unavailable");
+	return kvm_cpu_property(pmu_info.nr_gp_counters_prop);
+}
+
+static inline bool kvm_pmu_has_global_ctrl(void)
+{
+	return pmu_info.kvm_has_global_ctrl();
+}
+
+static inline bool kvm_pmu_has_insns_retired(void)
+{
+	return pmu_info.kvm_has_insns_retired();
+}
+
+static inline bool kvm_pmu_has_branches_retired(void)
+{
+	return pmu_info.kvm_has_branches_retired();
 }
 
 #endif /* SELFTEST_KVM_PMU_H */

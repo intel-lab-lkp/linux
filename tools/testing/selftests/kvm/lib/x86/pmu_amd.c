@@ -33,6 +33,17 @@ static u32 amd_guest_eventsel_msr(u8 idx)
 		return MSR_K7_EVNTSEL0 + idx;
 }
 
+static bool amd_kvm_pmu_has_perfmon_v2(void)
+{
+	return kvm_cpu_has(X86_FEATURE_PERFMON_V2);
+}
+
+static bool amd_kvm_pmu_has_zen_events(void)
+{
+	return (host_cpu_is_amd && kvm_cpu_family() >= 0x17) ||
+	       host_cpu_is_hygon;
+}
+
 static void amd_init_pmu(void)
 {
 	/*
@@ -44,14 +55,22 @@ static void amd_init_pmu(void)
 	 */
 	if (this_cpu_family() >= 0x17)
 		pmu_errata_mask = BIT_ULL(INSTRUCTIONS_RETIRED_OVERCOUNT);
+
+	pmu_info.nr_gp_counters_prop = X86_PROPERTY_NR_PERFCTR_CORE;
 }
 
 const struct x86_pmu_info amd_pmu_info = {
+	.PERF_GLOBAL_CTRL = MSR_AMD64_PERF_CNTR_GLOBAL_CTL,
 	.INSTRUCTIONS_RETIRED = AMD_ZEN_INSTRUCTIONS_RETIRED,
 	.BRANCHES_RETIRED = AMD_ZEN_BRANCHES_RETIRED,
+
+	.counts_vmentry_in_guest = true,
 
 	.guest_gp_pmc_msr = amd_guest_gp_pmc_msr,
 	.guest_eventsel_msr = amd_guest_eventsel_msr,
 
 	.init = amd_init_pmu,
+	.kvm_has_global_ctrl = amd_kvm_pmu_has_perfmon_v2,
+	.kvm_has_insns_retired = amd_kvm_pmu_has_zen_events,
+	.kvm_has_branches_retired = amd_kvm_pmu_has_zen_events,
 };

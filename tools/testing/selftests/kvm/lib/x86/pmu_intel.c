@@ -76,17 +76,40 @@ static u32 intel_guest_eventsel_msr(u8 idx)
 	return MSR_P6_EVNTSEL0 + idx;
 }
 
+static bool intel_kvm_pmu_has_global_ctrl(void)
+{
+	return kvm_cpu_has_p(X86_PROPERTY_PMU_VERSION) &&
+	       kvm_cpu_property(X86_PROPERTY_PMU_VERSION) >= 2;
+}
+
+static bool intel_kvm_pmu_has_insns_retired(void)
+{
+	return kvm_pmu_has(X86_PMU_FEATURE_INSNS_RETIRED);
+}
+
+static bool intel_kvm_pmu_has_branches_retired(void)
+{
+	return kvm_pmu_has(X86_PMU_FEATURE_BRANCH_INSNS_RETIRED);
+}
+
 static void intel_init_pmu(void)
 {
 	pmu_errata_mask = intel_get_pmu_errata();
+	pmu_info.nr_gp_counters_prop = X86_PROPERTY_PMU_NR_GP_COUNTERS;
 }
 
 const struct x86_pmu_info intel_pmu_info = {
+	.PERF_GLOBAL_CTRL = MSR_CORE_PERF_GLOBAL_CTRL,
 	.INSTRUCTIONS_RETIRED = INTEL_ARCH_INSTRUCTIONS_RETIRED,
 	.BRANCHES_RETIRED = INTEL_ARCH_BRANCHES_RETIRED,
+
+	.counts_vmentry_in_guest = false,
 
 	.guest_gp_pmc_msr = intel_guest_gp_pmc_msr,
 	.guest_eventsel_msr = intel_guest_eventsel_msr,
 
 	.init = intel_init_pmu,
+	.kvm_has_global_ctrl = intel_kvm_pmu_has_global_ctrl,
+	.kvm_has_insns_retired = intel_kvm_pmu_has_insns_retired,
+	.kvm_has_branches_retired = intel_kvm_pmu_has_branches_retired,
 };
