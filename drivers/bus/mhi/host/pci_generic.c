@@ -8,12 +8,15 @@
  * Copyright (C) 2020 Linaro Ltd <loic.poulain@linaro.org>
  */
 
+#include <linux/acpi.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/mhi.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
+#include <linux/printk.h>
+#include <linux/slab.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
 
@@ -1180,6 +1183,60 @@ static bool mhi_pci_is_alive(struct mhi_controller *mhi_cntrl)
 	return true;
 }
 
+#ifdef CONFIG_ACPI
+/*
+ * Platform level reset first, function level reset as fallback: "MRST._RST"
+ * power cycles the module whether or not the device still answers, while
+ * "_RST" only works on a live device. Both are relative to the device handle.
+ */
+static const char * const mhi_pci_acpi_reset_methods[] = {
+	"MRST._RST",
+	"_RST",
+};
+
+static const char *mhi_pci_probe_acpi_reset_method(struct pci_dev *pdev)
+{
+	acpi_handle handle = ACPI_HANDLE(&pdev->dev);
+	unsigned int i;
+
+	if (!handle)
+		return NULL;
+
+	for (i = 0; i < ARRAY_SIZE(mhi_pci_acpi_reset_methods); i++) {
+		const char *method = mhi_pci_acpi_reset_methods[i];
+
+		if (!acpi_has_method(handle, (char *)method))
+			continue;
+
+		return method;
+	}
+
+	return NULL;
+}
+
+static void mhi_pci_acpi_reset(struct mhi_controller *mhi_cntrl)
+{
+	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
+	struct acpi_buffer buffer = { ACPI_ALLOCATE_BUFFER, NULL };
+	const char *method = mhi_pci_probe_acpi_reset_method(pdev);
+	acpi_handle handle = ACPI_HANDLE(&pdev->dev);
+	acpi_status status;
+
+	/* acpi_evaluate_object() allocates and takes ACPICA locks: unsafe here */
+	if (oops_in_progress || !method)
+		return;
+
+	status = acpi_evaluate_object(handle, method, NULL, &buffer);
+	if (ACPI_FAILURE(status)) {
+		dev_err(&pdev->dev, "failed to execute ACPI %s: %s\n", method,
+			acpi_format_exception(status));
+		return;
+	}
+
+	kfree(buffer.pointer);
+}
+#endif /* CONFIG_ACPI */
+
 static int mhi_pci_claim(struct mhi_controller *mhi_cntrl,
 			 unsigned int bar_num, u64 dma_mask)
 {
@@ -1434,6 +1491,11 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	if (info->edl_trigger)
 		mhi_cntrl->edl_trigger = mhi_pci_generic_edl_trigger;
+
+#ifdef CONFIG_ACPI
+	if (mhi_pci_probe_acpi_reset_method(pdev))
+		mhi_cntrl->reset = mhi_pci_acpi_reset;
+#endif
 
 	if (info->sideband_wake) {
 		mhi_cntrl->wake_get = mhi_pci_wake_get_nop;
