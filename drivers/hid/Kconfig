@@ -499,13 +499,15 @@ config HID_GT683R
 	  - MSI GT683R
 
 config HID_MSI
-	tristate "MSI Claw Gamepad Support"
+	tristate "MSI Claw gamepad and wireless keyboard support"
 	depends on USB_HID
 	select NEW_LEDS
 	select LEDS_CLASS
 	select LEDS_CLASS_MULTICOLOR
 	help
-	Support for the MSI Claw RGB and controller configuration
+	Support for the MSI Claw RGB and controller configuration, and for the
+	battery level of the MSI FORGE GK600 TKL WIRELESS keyboard. The latter
+	needs HID_BATTERY_STRENGTH.
 
 	Say Y here to include configuration interface support for the MSI Claw Line
 	of Handheld Console Controllers. Say M here to compile this driver as a

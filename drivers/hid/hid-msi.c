@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- *  HID driver for MSI Claw Handheld PC gamepads.
+ *  HID driver for MSI Claw Handheld PC gamepads and MSI keyboards.
  *
  *  Provides configuration support for the MSI Claw series of handheld PC
  *  gamepads. Multiple iterations of the device firmware has led to some
@@ -21,12 +21,14 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/hid.h>
+#include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/led-class-multicolor.h>
 #include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/pm.h>
+#include <linux/power_supply.h>
 #include <linux/spinlock.h>
 #include <linux/sysfs.h>
 #include <linux/types.h>
@@ -374,6 +376,12 @@ struct claw_drvdata {
 	u16 rgb_addr;
 };
 
+/* The endpoint addresses of the receiver overlap with those of the Claw. */
+static bool is_gk600(struct hid_device *hdev)
+{
+	return hdev->product == USB_DEVICE_ID_MSI_GK600_RECEIVER;
+}
+
 static int get_endpoint_address(struct hid_device *hdev)
 {
 	struct usb_host_endpoint *ep;
@@ -550,10 +558,159 @@ static int claw_raw_event(struct claw_drvdata *drvdata, struct hid_report *repor
 	return ret;
 }
 
+/* MSI FORGE GK600 TKL WIRELESS: battery level through the 2.4 GHz receiver */
+
+#define GK600_VENDOR_USAGE		0xff600061
+#define GK600_BATTERY_INTERVAL		(60 * HZ)
+#define GK600_BATTERY_EXPIRY		(30 * 60 * HZ)
+
+/* Report ID 0, command, padding and checksum. The reply is 20 01 00 <percent>. */
+static const u8 gk600_battery_request[] = { 0x00, 0x20, 0x01, 0x00, [32] = 0x21 };
+
+struct gk600_drvdata {
+	struct hid_device *hdev;
+	struct delayed_work battery_work;
+	unsigned long last_level; /* jiffies */
+	u8 *request;
+};
+
+static struct hid_battery *gk600_get_battery(struct hid_device *hdev)
+{
+#ifdef CONFIG_HID_BATTERY_STRENGTH
+	return hid_get_battery(hdev);
+#else
+	return NULL;
+#endif
+}
+
+static void gk600_battery_work_fn(struct work_struct *work)
+{
+	struct gk600_drvdata *drvdata = container_of(work, struct gk600_drvdata,
+						     battery_work.work);
+	struct hid_device *hdev = drvdata->hdev;
+	int ret;
+
+	/* The receiver may be runtime suspended. */
+	ret = hid_hw_power(hdev, PM_HINT_FULLON);
+	if (!ret) {
+		ret = hid_hw_output_report(hdev, drvdata->request,
+					   sizeof(gk600_battery_request));
+		hid_hw_power(hdev, PM_HINT_NORMAL);
+	}
+	if (ret < 0)
+		hid_dbg(hdev, "Failed to request the battery level: %d\n", ret);
+
+	queue_delayed_work(system_freezable_power_efficient_wq, &drvdata->battery_work,
+			   GK600_BATTERY_INTERVAL);
+}
+
+/*
+ * The vendor interface has no input device, so hid-input creates the battery but
+ * never processes its reports. Update the battery here.
+ */
+static int gk600_raw_event(struct hid_device *hdev, u8 *data, int size)
+{
+	struct gk600_drvdata *drvdata = hid_get_drvdata(hdev);
+	struct hid_battery *bat = gk600_get_battery(hdev);
+
+	if (!bat || size < 4 || memcmp(data, &gk600_battery_request[1], 3) ||
+	    data[3] > 100)
+		return 0;
+
+	/* The keyboard is offline. It may just be asleep, so keep the level for a while. */
+	if (!data[3]) {
+		if (bat->present &&
+		    time_after(jiffies, drvdata->last_level + GK600_BATTERY_EXPIRY)) {
+			bat->present = false;
+			power_supply_changed(bat->ps);
+		}
+		return 0;
+	}
+
+	drvdata->last_level = jiffies;
+	bat->present = true;
+	bat->capacity = data[3];
+	bat->status = HID_BATTERY_REPORTED;
+	power_supply_changed(bat->ps);
+
+	return 0;
+}
+
+static int gk600_probe(struct hid_device *hdev)
+{
+	unsigned int connect_mask = HID_CONNECT_DEFAULT;
+	struct gk600_drvdata *drvdata;
+	int ret;
+
+	drvdata = devm_kzalloc_obj(&hdev->dev, *drvdata);
+	if (!drvdata)
+		return -ENOMEM;
+
+	drvdata->request = devm_kmemdup(&hdev->dev, gk600_battery_request,
+					sizeof(gk600_battery_request), GFP_KERNEL);
+	if (!drvdata->request)
+		return -ENOMEM;
+
+	drvdata->hdev = hdev;
+	INIT_DELAYED_WORK(&drvdata->battery_work, gk600_battery_work_fn);
+	hid_set_drvdata(hdev, drvdata);
+
+	ret = hid_parse(hdev);
+	if (ret)
+		return ret;
+
+	/* Let hid-input look at the vendor collection, see msi_input_mapping() */
+	if (hdev->collection[0].usage == GK600_VENDOR_USAGE)
+		connect_mask |= HID_CONNECT_HIDINPUT_FORCE;
+
+	hdev->quirks |= HID_QUIRK_INPUT_PER_APP;
+	ret = hid_hw_start(hdev, connect_mask);
+	if (ret || !gk600_get_battery(hdev))
+		return ret;
+
+	ret = hid_hw_open(hdev);
+	if (ret) {
+		hid_hw_stop(hdev);
+		return ret;
+	}
+
+	queue_delayed_work(system_freezable_power_efficient_wq, &drvdata->battery_work, HZ);
+	return 0;
+}
+
+static void gk600_remove(struct hid_device *hdev)
+{
+	struct gk600_drvdata *drvdata = hid_get_drvdata(hdev);
+
+	if (gk600_get_battery(hdev)) {
+		cancel_delayed_work_sync(&drvdata->battery_work);
+		hid_hw_close(hdev);
+	}
+	hid_hw_stop(hdev);
+}
+
+static int msi_input_mapping(struct hid_device *hdev, struct hid_input *hi,
+			     struct hid_field *field, struct hid_usage *usage,
+			     unsigned long **bit, int *max)
+{
+	if (!is_gk600(hdev) || field->application != GK600_VENDOR_USAGE)
+		return 0;
+
+	/* hid-input creates the battery from this usage. */
+	if (field->report_type != HID_INPUT_REPORT || usage->usage_index != 3)
+		return -1;
+
+	usage->hid = HID_BAT_ABSOLUTESTATEOFCHARGE;
+	return 0;
+}
+
 static int msi_raw_event(struct hid_device *hdev, struct hid_report *report,
 			 u8 *data, int size)
 {
 	struct claw_drvdata *drvdata = hid_get_drvdata(hdev);
+
+	if (is_gk600(hdev))
+		return gk600_raw_event(hdev, data, size);
 
 	if (!drvdata || (drvdata->ep != CLAW_XINPUT_CFG_INTF_IN &&
 			 drvdata->ep != CLAW_DINPUT_CFG_INTF_IN))
@@ -1893,6 +2050,13 @@ static int msi_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		goto err_probe;
 	}
 
+	if (is_gk600(hdev)) {
+		ret = gk600_probe(hdev);
+		if (ret)
+			goto err_probe;
+		return 0;
+	}
+
 	ret = hid_parse(hdev);
 	if (ret)
 		goto err_probe;
@@ -1963,6 +2127,11 @@ static void msi_remove(struct hid_device *hdev)
 	int ret;
 	u8 ep;
 
+	if (is_gk600(hdev)) {
+		gk600_remove(hdev);
+		return;
+	}
+
 	/* Safe assumption. SET_INTERFACE ioctl can't be used while driver is bound */
 	ret = get_endpoint_address(hdev);
 	if (ret <= 0)
@@ -1992,6 +2161,9 @@ static int msi_resume(struct hid_device *hdev)
 {
 	int ret;
 	u8 ep;
+
+	if (is_gk600(hdev))
+		return 0;
 
 	/* Safe assumption. SET_INTERFACE ioctl can't be used while driver is bound */
 	ret = get_endpoint_address(hdev);
@@ -2024,6 +2196,9 @@ static int msi_suspend(struct hid_device *hdev, pm_message_t msg)
 	int ret;
 	u8 ep;
 
+	if (is_gk600(hdev))
+		return 0;
+
 	/* Safe assumption. SET_INTERFACE ioctl can't be used while driver is bound */
 	ret = get_endpoint_address(hdev);
 	if (ret <= 0)
@@ -2041,6 +2216,7 @@ static const struct hid_device_id msi_devices[] = {
 	{ HID_USB_DEVICE(USB_VENDOR_ID_MSI_2, USB_DEVICE_ID_MSI_CLAW_DINPUT) },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_MSI_2, USB_DEVICE_ID_MSI_CLAW_DESKTOP) },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_MSI_2, USB_DEVICE_ID_MSI_CLAW_BIOS) },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_MSI_2, USB_DEVICE_ID_MSI_GK600_RECEIVER) },
 	{ }
 };
 MODULE_DEVICE_TABLE(hid, msi_devices);
@@ -2048,6 +2224,7 @@ MODULE_DEVICE_TABLE(hid, msi_devices);
 static struct hid_driver msi_driver = {
 	.name		= "hid-msi",
 	.id_table	= msi_devices,
+	.input_mapping	= msi_input_mapping,
 	.raw_event	= msi_raw_event,
 	.probe		= msi_probe,
 	.remove		= msi_remove,
@@ -2060,4 +2237,4 @@ MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Denis Benato <denis.benato@linux.dev>");
 MODULE_AUTHOR("Zhouwang Huang <honjow311@gmail.com>");
 MODULE_AUTHOR("Derek J. Clark <derekjohn.clark@gmail.com>");
-MODULE_DESCRIPTION("HID driver for MSI Claw Handheld PC gamepads");
+MODULE_DESCRIPTION("HID driver for MSI Claw Handheld PC gamepads and MSI keyboards");
