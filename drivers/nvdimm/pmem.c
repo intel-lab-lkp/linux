@@ -278,17 +278,21 @@ __weak long __pmem_direct_access(struct pmem_device *pmem, pgoff_t pgoff,
 			return -EHWPOISON;
 
 		/*
-		 * Set the recovery stride is set to kernel page size because
-		 * the underlying driver and firmware clear poison functions
-		 * don't appear to handle large chunk(such as 2MiB) reliably.
+		 * Limit recovery to a kernel page. Firmware clear-poison paths
+		 * are not reliable for large chunks (e.g. 2MiB).
+		 * badblocks_check() reports the entire overlapping bad
+		 * range, which may start before @sector. In this case
+		 * the request already starts inside the bad range, so
+		 * recover one page.
 		 */
+		if (first_bad <= sector)
+			return 1;
+
 		actual_nr = PHYS_PFN(
 			PAGE_ALIGN((first_bad - sector) << SECTOR_SHIFT));
 		dev_dbg(pmem->bb.dev, "start sector(%llu), nr_pages(%ld), first_bad(%llu), actual_nr(%ld)\n",
 				sector, nr_pages, first_bad, actual_nr);
-		if (actual_nr)
-			return actual_nr;
-		return 1;
+		return actual_nr;
 	}
 
 	/*
