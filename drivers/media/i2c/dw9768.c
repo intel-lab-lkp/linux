@@ -356,11 +356,19 @@ static int dw9768_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct dw9768 *dw9768 = container_of(ctrl->handler,
 					     struct dw9768, ctrls);
+	struct i2c_client *client = v4l2_get_subdevdata(&dw9768->sd);
+	int ret;
 
-	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
-		return dw9768_set_dac(dw9768, ctrl->val);
+	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+		return 0;
 
-	return 0;
+	if (!pm_runtime_get_if_in_use(&client->dev))
+		return 0;
+
+	ret = dw9768_set_dac(dw9768, ctrl->val);
+	pm_runtime_put(&client->dev);
+
+	return ret;
 }
 
 static const struct v4l2_ctrl_ops dw9768_ctrl_ops = {
