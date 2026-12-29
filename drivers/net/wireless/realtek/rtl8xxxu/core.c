@@ -5197,6 +5197,45 @@ static bool rtl8xxxu_tx_report_release(struct rtl8xxxu_priv *priv,
 	return claimed;
 }
 
+static void rtl8xxxu_tx_status_rate(struct rtl8xxxu_priv *priv,
+				    struct sk_buff *skb, u8 count)
+{
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+	struct ieee80211_tx_info *tx_info = IEEE80211_SKB_CB(skb);
+	struct ieee80211_tx_rate *rate = &tx_info->status.rates[0];
+	struct rtl8xxxu_ra_report *rarpt = &priv->ra_report;
+	u8 desc_rate = rarpt->desc_rate;
+
+	if (tx_info->flags & IEEE80211_TX_CTL_INJECTED ||
+	    !ieee80211_is_data(hdr->frame_control) ||
+	    !ieee80211_has_tods(hdr->frame_control) ||
+	    ieee80211_has_fromds(hdr->frame_control) ||
+	    !rarpt->bit_rate)
+		return;
+
+	rate->flags = 0;
+	if (desc_rate >= DESC_RATE_MCS0) {
+		rate->idx = desc_rate - DESC_RATE_MCS0;
+		rate->flags |= IEEE80211_TX_RC_MCS;
+		if (rarpt->txrate.flags & RATE_INFO_FLAGS_SHORT_GI)
+			rate->flags |= IEEE80211_TX_RC_SHORT_GI;
+		if (rarpt->txrate.bw == RATE_INFO_BW_40)
+			rate->flags |= IEEE80211_TX_RC_40_MHZ_WIDTH;
+	} else {
+		/* rtl8xxxu_rates is in DESC_RATE order */
+		rate->idx = desc_rate;
+	}
+	rate->count = count;
+	tx_info->status.rates[1].idx = -1;
+
+	/* mac80211 ignores the rate of A-MPDU frames without these */
+	if (tx_info->flags & IEEE80211_TX_CTL_AMPDU) {
+		tx_info->flags |= IEEE80211_TX_STAT_AMPDU;
+		tx_info->status.ampdu_len = 1;
+		tx_info->status.ampdu_ack_len = 1;
+	}
+}
+
 static void rtl8xxxu_tx_report_poll_work(struct work_struct *work)
 {
 	struct rtl8xxxu_priv *priv = container_of(work, struct rtl8xxxu_priv,
@@ -5243,8 +5282,11 @@ static void rtl8xxxu_tx_report_poll_work(struct work_struct *work)
 		tx_info->status.rates[0].idx = -1;
 	tx_info->status.rates[0].count = min((retry & CCX_RETRY_CNT_MASK) + 1,
 					     IEEE80211_MAX_TX_RETRY);
-	if (status & CCX_PKT_OK)
+	if (status & CCX_PKT_OK) {
 		tx_info->flags |= IEEE80211_TX_STAT_ACK;
+		rtl8xxxu_tx_status_rate(priv, skb,
+					tx_info->status.rates[0].count);
+	}
 
 	ieee80211_tx_status_irqsafe(priv->hw, skb);
 }
@@ -5279,10 +5321,12 @@ static void rtl8xxxu_tx_complete(struct urb *urb)
 	tx_info->status.rates[0].count = 0;
 
 	if (!urb->status) {
-		if (tx_info->flags & IEEE80211_TX_CTL_NO_ACK)
+		if (tx_info->flags & IEEE80211_TX_CTL_NO_ACK) {
 			tx_info->flags |= IEEE80211_TX_STAT_NOACK_TRANSMITTED;
-		else
+		} else {
 			tx_info->flags |= IEEE80211_TX_STAT_ACK;
+			rtl8xxxu_tx_status_rate(priv, skb, 1);
+		}
 	}
 
 	ieee80211_tx_status_irqsafe(hw, skb);
