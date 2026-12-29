@@ -4755,6 +4755,19 @@ bool intel_dp_initial_fastset_check(struct intel_encoder *encoder,
 		fastset = false;
 	}
 
+	/*
+	 * The Early Count Scaling paired with the audio Hblank Early count is
+	 * not read out, so the BIOS state can't be trusted for a fastset. Set
+	 * connectors_changed, as the fastset check could clear mode_changed.
+	 */
+	if (crtc_state->dp_symbol_tg.enable) {
+		drm_dbg_kms(display->drm,
+			    "[ENCODER:%d:%s] Forcing full modeset due to the DP symbol TG being enabled\n",
+			    encoder->base.base.id, encoder->base.name);
+		crtc_state->uapi.connectors_changed = true;
+		fastset = false;
+	}
+
 	if (CAN_PANEL_REPLAY(intel_dp)) {
 		drm_dbg_kms(display->drm,
 			    "[ENCODER:%d:%s] Forcing full modeset to compute panel replay state\n",

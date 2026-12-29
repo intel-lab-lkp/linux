@@ -401,6 +401,24 @@ static void intel_audio_sdp_split_update(const struct intel_crtc_state *crtc_sta
 		     enable && crtc_state->sdp_split_enable ? AUD_ENABLE_SDP_SPLIT : 0);
 }
 
+static void disable_audio_dsc_wa(struct intel_display *display,
+				 enum transcoder cpu_transcoder)
+{
+	u32 clear = HBLANK_START_COUNT_MASK(cpu_transcoder) |
+		NUMBER_SAMPLES_PER_LINE_MASK(cpu_transcoder);
+
+	if (DISPLAY_VER(display) < 11)
+		return;
+
+	if (DISPLAY_VER(display) == 11)
+		clear |= HBLANK_EARLY_ENABLE_ICL(cpu_transcoder);
+	else
+		clear |= HBLANK_EARLY_ENABLE_TGL(cpu_transcoder);
+
+	/* Don't leave the per-transcoder state behind for the next mode */
+	intel_de_rmw(display, AUD_CONFIG_BE, clear, 0);
+}
+
 static void hsw_audio_codec_disable(struct intel_encoder *encoder,
 				    const struct intel_crtc_state *old_crtc_state,
 				    const struct drm_connector_state *old_conn_state)
@@ -437,6 +455,8 @@ static void hsw_audio_codec_disable(struct intel_encoder *encoder,
 	 */
 	if (intel_display_wa(display, INTEL_DISPLAY_WA_14020863754))
 		intel_de_rmw(display, AUD_CHICKENBIT_REG3, DACBE_DISABLE_MIN_HBLANK_FIX, 0);
+
+	disable_audio_dsc_wa(display, cpu_transcoder);
 
 	intel_audio_sdp_split_update(old_crtc_state, false);
 
@@ -493,17 +513,45 @@ static unsigned int calc_hblank_early_prog(struct intel_encoder *encoder,
 
 static unsigned int calc_samples_room(const struct intel_crtc_state *crtc_state)
 {
+	const struct drm_display_mode *adjusted_mode = &crtc_state->hw.adjusted_mode;
 	unsigned int h_active, h_total, pixel_clk;
-	unsigned int link_clk, lanes;
+	u64 link_clk, hblank_room;
+	unsigned int lanes;
 
-	h_active = crtc_state->hw.adjusted_mode.hdisplay;
-	h_total = crtc_state->hw.adjusted_mode.htotal;
-	pixel_clk = crtc_state->hw.adjusted_mode.clock;
-	link_clk = crtc_state->port_clock;
+	h_active = adjusted_mode->crtc_hdisplay;
+	h_total = adjusted_mode->crtc_htotal;
+	pixel_clk = adjusted_mode->crtc_clock;
 	lanes = crtc_state->lane_count;
 
-	return ((h_total - h_active) * link_clk - 12 * pixel_clk) /
-		(pixel_clk * (48 / lanes + 2));
+	/* The 128b/132b symbol clock is lower than the 8b/10b one for the same rate */
+	link_clk = intel_dp_link_symbol_clock(crtc_state->port_clock);
+
+	/* Do the math in 64 bit, the hblank * link_clk product can overflow 32 bit */
+	hblank_room = (u64)(h_total - h_active) * link_clk;
+	if (hblank_room <= 12ULL * pixel_clk)
+		return 1;
+
+	/*
+	 * 0 would mean "All Samples available in buffer", i.e. no throttling,
+	 * so keep the limit at 1 sample for a narrow Hblank.
+	 */
+	return max_t(u64, 1, div64_u64(hblank_room - 12ULL * pixel_clk,
+				       (u64)pixel_clk * (48 / lanes + 2)));
+}
+
+static int symbol_tg_hblank_start_count(const struct intel_dp_symbol_tg *tg)
+{
+	/* The Hblank Early count is rolled down to fit the Hactive LL symbol cycles */
+	if (tg->hactive >= 96)
+		return HBLANK_START_COUNT_96;
+	else if (tg->hactive >= 64)
+		return HBLANK_START_COUNT_64;
+	else if (tg->hactive >= 32)
+		return HBLANK_START_COUNT_32;
+	else if (tg->hactive >= 16)
+		return HBLANK_START_COUNT_16;
+	else
+		return HBLANK_START_COUNT_8;
 }
 
 static void enable_audio_dsc_wa(struct intel_encoder *encoder,
@@ -513,6 +561,7 @@ static void enable_audio_dsc_wa(struct intel_encoder *encoder,
 	enum transcoder cpu_transcoder = crtc_state->cpu_transcoder;
 	unsigned int hblank_early_prog, samples_room;
 	unsigned int val;
+	bool set_samples_per_line = false;
 
 	if (DISPLAY_VER(display) < 11)
 		return;
@@ -524,9 +573,22 @@ static void enable_audio_dsc_wa(struct intel_encoder *encoder,
 	else if (DISPLAY_VER(display) >= 12)
 		val |= HBLANK_EARLY_ENABLE_TGL(cpu_transcoder);
 
-	if (crtc_state->dsc.compression_enable &&
-	    crtc_state->hw.adjusted_mode.hdisplay >= 3840 &&
-	    crtc_state->hw.adjusted_mode.vdisplay >= 2160) {
+	/*
+	 * Whenever the audio SDP splitting is enabled, the Hblank Early count has
+	 * to be based on the Hactive LL symbol cycles.
+	 */
+	if (crtc_state->dp_symbol_tg.enable && crtc_state->sdp_split_enable) {
+		/*
+		 * The Hblank Early count and the Early Count Scaling (x1,
+		 * programmed in intel_enable_transcoder()) are a pair.
+		 */
+		val &= ~HBLANK_START_COUNT_MASK(cpu_transcoder);
+		val |= HBLANK_START_COUNT(cpu_transcoder,
+					  symbol_tg_hblank_start_count(&crtc_state->dp_symbol_tg));
+		set_samples_per_line = true;
+	} else if (crtc_state->dsc.compression_enable &&
+		   crtc_state->hw.adjusted_mode.hdisplay >= 3840 &&
+		   crtc_state->hw.adjusted_mode.vdisplay >= 2160) {
 		/* Get hblank early enable value required */
 		val &= ~HBLANK_START_COUNT_MASK(cpu_transcoder);
 		hblank_early_prog = calc_hblank_early_prog(encoder, crtc_state);
@@ -539,6 +601,10 @@ static void enable_audio_dsc_wa(struct intel_encoder *encoder,
 		else
 			val |= HBLANK_START_COUNT(cpu_transcoder, HBLANK_START_COUNT_128);
 
+		set_samples_per_line = true;
+	}
+
+	if (set_samples_per_line) {
 		/* Get samples room value required */
 		val &= ~NUMBER_SAMPLES_PER_LINE_MASK(cpu_transcoder);
 		samples_room = calc_samples_room(crtc_state);
@@ -562,7 +628,8 @@ static void hsw_audio_codec_enable(struct intel_encoder *encoder,
 	mutex_lock(&display->audio.mutex);
 
 	/* Enable Audio WA for 4k DSC usecases */
-	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DP))
+	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DP) ||
+	    crtc_state->dp_symbol_tg.enable)
 		enable_audio_dsc_wa(encoder, crtc_state);
 
 	intel_audio_sdp_split_update(crtc_state, true);
