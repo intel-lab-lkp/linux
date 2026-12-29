@@ -5376,6 +5376,12 @@ static void handle_stripe(struct stripe_head *sh)
 			if (!test_and_set_bit(STRIPE_PREREAD_ACTIVE,
 					      &sh_src->state))
 				atomic_inc(&conf->preread_active_stripes);
+			/* sh keeps this from an earlier delay, and would be
+			 * handled again and again instead of being delayed
+			 */
+			if (test_and_clear_bit(STRIPE_PREREAD_ACTIVE,
+					       &sh->state))
+				s.dec_preread_active = 1;
 			raid5_release_stripe(sh_src);
 			goto finish;
 		}
