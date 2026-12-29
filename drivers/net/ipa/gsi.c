@@ -1822,7 +1822,7 @@ static int gsi_modem_channel_alloc(struct gsi *gsi, u32 channel_id)
 				   GSI_GENERIC_ALLOCATE_CHANNEL, 0);
 }
 
-static void gsi_modem_channel_halt(struct gsi *gsi, u32 channel_id)
+void gsi_modem_channel_halt(struct gsi *gsi, u32 channel_id)
 {
 	u32 retries = GSI_CHANNEL_MODEM_HALT_RETRIES;
 	int ret;

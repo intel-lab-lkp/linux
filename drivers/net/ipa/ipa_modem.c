@@ -444,6 +444,12 @@ static void ipa_modem_crashed(struct ipa *ipa)
 	if (ret)
 		dev_err(dev, "error %d zeroing modem memory regions\n", ret);
 
+	/* Flow control is off again.  Drop what the IPA still has for the
+	 * modem, then halt the modem's channels, before it is shut off.
+	 */
+	ipa_endpoint_modem_hol_block_clear_all(ipa);
+	ipa_endpoint_modem_halt_all(ipa);
+
 out_power_put:
 	(void)pm_runtime_put_autosuspend(dev);
 }
