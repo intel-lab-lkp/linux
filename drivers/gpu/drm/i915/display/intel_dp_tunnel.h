@@ -39,7 +39,7 @@ intel_dp_tunnel_atomic_cleanup_inherited_state(struct intel_atomic_state *state)
 
 int intel_dp_tunnel_atomic_compute_stream_bw(struct intel_atomic_state *state,
 					     struct intel_dp *intel_dp,
-					     const struct intel_connector *connector,
+					     struct intel_connector *connector,
 					     struct intel_crtc_state *crtc_state);
 int intel_dp_tunnel_atomic_clear_stream_bw(struct intel_atomic_state *state,
 					   struct intel_crtc_state *crtc_state);
@@ -92,7 +92,7 @@ intel_dp_tunnel_atomic_cleanup_inherited_state(struct intel_atomic_state *state)
 static inline int
 intel_dp_tunnel_atomic_compute_stream_bw(struct intel_atomic_state *state,
 					 struct intel_dp *intel_dp,
-					 const struct intel_connector *connector,
+					 struct intel_connector *connector,
 					 struct intel_crtc_state *crtc_state)
 {
 	return 0;
