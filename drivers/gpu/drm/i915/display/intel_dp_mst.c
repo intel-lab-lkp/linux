@@ -1531,6 +1531,7 @@ mst_connector_mode_valid_ctx(struct drm_connector *_connector,
 	int min_link_bpp_x16 = fxp_q4_from_int(18);
 	struct intel_dp_link_config max_bw_config;
 	static bool supports_dsc;
+	bool min_link_bpp_is_compressed;
 	int ret;
 	bool dsc = false;
 	int target_clock = mode->clock;
@@ -1558,7 +1559,8 @@ mst_connector_mode_valid_ctx(struct drm_connector *_connector,
 	supports_dsc = intel_dp_has_dsc(connector) &&
 		       drm_dp_sink_supports_fec(connector->dp.fec_capability);
 
-	if (supports_dsc && connector->mst.port->passthrough_aux)
+	min_link_bpp_is_compressed = supports_dsc && connector->mst.port->passthrough_aux;
+	if (min_link_bpp_is_compressed)
 		min_link_bpp_x16 = intel_dp_compute_min_compressed_bpp_x16(connector,
 									   INTEL_OUTPUT_FORMAT_RGB);
 
@@ -1568,10 +1570,6 @@ mst_connector_mode_valid_ctx(struct drm_connector *_connector,
 
 	max_rate = intel_dp_max_link_data_rate(intel_dp,
 					       max_link_clock, max_lanes);
-	mode_rate = intel_dp_link_required(max_link_clock, max_lanes,
-					   mode->clock, mode->hdisplay,
-					   min_link_bpp_x16,
-					   bw_overhead_flags);
 
 	if (!intel_dp_can_support_m_n(display, NULL, mode->clock, max_link_clock)) {
 		*status = MODE_CLOCK_HIGH;
@@ -1601,8 +1599,7 @@ mst_connector_mode_valid_ctx(struct drm_connector *_connector,
 	if (ret)
 		return ret;
 
-	if (mode_rate > max_rate ||
-	    drm_dp_calc_pbn_mode(mode->clock, min_link_bpp_x16) > port->full_pbn) {
+	if (drm_dp_calc_pbn_mode(mode->clock, min_link_bpp_x16) > port->full_pbn) {
 		*status = MODE_CLOCK_HIGH;
 		return 0;
 	}
@@ -1610,6 +1607,7 @@ mst_connector_mode_valid_ctx(struct drm_connector *_connector,
 	*status = MODE_CLOCK_HIGH;
 	for_each_joiner_candidate(connector, mode, num_joined_pipes) {
 		int dsc_slice_count = 0;
+		int rate_slice_count, rate_bpp_x16;
 
 		if (supports_dsc) {
 			/*
@@ -1626,9 +1624,10 @@ mst_connector_mode_valid_ctx(struct drm_connector *_connector,
 			if (!drm_dp_is_uhbr_rate(max_link_clock))
 				bw_overhead_flags |= DRM_DP_BW_OVERHEAD_FEC;
 
-			dsc = intel_dp_mode_valid_with_dsc(connector,
+			dsc = intel_dp_mode_valid_with_dsc(connector, true,
 							   max_link_clock, max_lanes,
 							   target_clock, mode->hdisplay,
+							   mode->htotal,
 							   num_joined_pipes,
 							   INTEL_OUTPUT_FORMAT_RGB, pipe_bpp,
 							   bw_overhead_flags);
@@ -1639,7 +1638,28 @@ mst_connector_mode_valid_ctx(struct drm_connector *_connector,
 			continue;
 		}
 
-		if (mode_rate > max_rate && !dsc) {
+		/*
+		 * The compressed stream's slice count depends on the joiner
+		 * candidate, so calculate the required BW for each of them.
+		 * Without a usable slice count the stream can't be compressed.
+		 */
+		if (min_link_bpp_is_compressed && dsc_slice_count) {
+			rate_slice_count = dsc_slice_count;
+			rate_bpp_x16 = min_link_bpp_x16;
+		} else {
+			rate_slice_count = 0;
+			rate_bpp_x16 = fxp_q4_from_int(18);
+		}
+
+		mode_rate = intel_dp_stream_link_required(connector, true,
+							  max_link_clock, max_lanes,
+							  mode->clock, mode->hdisplay,
+							  mode->htotal,
+							  rate_slice_count,
+							  INTEL_OUTPUT_FORMAT_RGB,
+							  rate_bpp_x16,
+							  bw_overhead_flags);
+		if (mode_rate < 0 || mode_rate > max_rate) {
 			*status = MODE_CLOCK_HIGH;
 			continue;
 		}

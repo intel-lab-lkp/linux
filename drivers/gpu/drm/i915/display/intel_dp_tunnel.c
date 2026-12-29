@@ -136,6 +136,39 @@ static int update_tunnel_state(struct intel_dp *intel_dp)
 }
 
 /*
+ * Get the BW required by an already active stream. The stream may be an MST
+ * one, in which case the BW depends on the MST connector driving the stream,
+ * not the root connector of @intel_dp.
+ */
+static int get_initial_stream_bw(struct intel_dp *intel_dp,
+				 const struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+	struct drm_connector_list_iter connector_list_iter;
+	struct intel_connector *connector;
+	int stream_bw = -ENOENT;
+
+	drm_connector_list_iter_begin(display->drm, &connector_list_iter);
+	for_each_intel_connector_iter(connector, &connector_list_iter) {
+		if (!(crtc_state->uapi.connector_mask & drm_connector_mask(&connector->base)))
+			continue;
+
+		if (intel_attached_dp(connector) != intel_dp)
+			continue;
+
+		stream_bw = intel_dp_config_required_rate(connector, crtc_state);
+		break;
+	}
+	drm_connector_list_iter_end(&connector_list_iter);
+
+	if (stream_bw < 0)
+		stream_bw = intel_dp_config_required_rate(intel_dp->attached_connector,
+							  crtc_state);
+
+	return stream_bw;
+}
+
+/*
  * Allocate the BW for a tunnel on a DP connector/port if the connector/port
  * was already active when detecting the tunnel. The allocated BW must be
  * freed by the next atomic modeset, storing the BW in the
@@ -153,7 +186,7 @@ static int allocate_initial_tunnel_bw_for_pipes(struct intel_dp *intel_dp, u8 pi
 	for_each_intel_crtc_in_pipe_mask(display, crtc, pipe_mask) {
 		const struct intel_crtc_state *crtc_state =
 			to_intel_crtc_state(crtc->base.state);
-		int stream_bw = intel_dp_config_required_rate(crtc_state);
+		int stream_bw = get_initial_stream_bw(intel_dp, crtc_state);
 
 		tunnel_bw += stream_bw;
 
@@ -642,13 +675,13 @@ int intel_dp_tunnel_atomic_check_state(struct intel_atomic_state *state,
  */
 int intel_dp_tunnel_atomic_compute_stream_bw(struct intel_atomic_state *state,
 					     struct intel_dp *intel_dp,
-					     const struct intel_connector *connector,
+					     struct intel_connector *connector,
 					     struct intel_crtc_state *crtc_state)
 {
 	struct intel_display *display = to_intel_display(state);
 	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
 	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
-	int required_rate = intel_dp_config_required_rate(crtc_state);
+	int required_rate = intel_dp_config_required_rate(connector, crtc_state);
 	int ret;
 
 	if (!intel_dp_tunnel_bw_alloc_is_enabled(intel_dp))
