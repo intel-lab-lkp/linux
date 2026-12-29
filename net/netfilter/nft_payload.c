@@ -720,8 +720,8 @@ static int nft_payload_l4csum_update(const struct nft_pktinfo *pkt,
 				     struct sk_buff *skb,
 				     __wsum fsum, __wsum tsum)
 {
-	int l4csum_offset;
-	__sum16 sum;
+	unsigned int l4csum_offset;
+	__sum16 *sum;
 
 	/* If we cannot determine layer 4 checksum offset or this packet doesn't
 	 * require layer 4 checksum recalculation, skip this packet.
@@ -729,27 +729,32 @@ static int nft_payload_l4csum_update(const struct nft_pktinfo *pkt,
 	if (nft_payload_l4csum_offset(pkt, skb, &l4csum_offset) < 0)
 		return 0;
 
-	if (skb_copy_bits(skb, l4csum_offset, &sum, sizeof(sum)) < 0)
+	if (skb_ensure_writable(skb, l4csum_offset + sizeof(*sum)))
 		return -1;
 
-	/* Checksum mangling for an arbitrary amount of bytes, based on
-	 * inet_proto_csum_replace*() functions.
-	 */
+	sum = (__sum16 *)(skb->data + l4csum_offset);
 	if (skb->ip_summed != CHECKSUM_PARTIAL) {
-		nft_csum_replace(&sum, fsum, tsum);
+		nft_csum_replace(sum, fsum, tsum);
 		if (skb->ip_summed == CHECKSUM_COMPLETE) {
 			skb->csum = ~csum_add(csum_sub(~(skb->csum), fsum),
 					      tsum);
 		}
-	} else {
-		sum = ~csum_fold(csum_add(csum_sub(csum_unfold(sum), fsum),
-					  tsum));
+		return 0;
 	}
 
-	if (skb_ensure_writable(skb, l4csum_offset + sizeof(sum)) ||
-	    skb_store_bits(skb, l4csum_offset, &sum, sizeof(sum)) < 0)
-		return -1;
+	/* Only reached for a network header rewrite, i.e. a pseudo-header
+	 * change.  The helper updates the seed at the offload target as
+	 * a seed and any other field (LCO, fraglist GRO) as a complete
+	 * checksum, which the open-coded update did not.
+	 */
+	inet_proto_csum_replace_by_diff(sum, skb, csum_sub(tsum, fsum), true,
+					nft_pf(pkt) == NFPROTO_IPV6);
 
+	/* A complete checksum that folds to zero is stored as
+	 * CSUM_MANGLED_0, as nft_csum_replace() does on the other path.
+	 */
+	if (*sum == 0 && !skb_csum_is_seed(skb, sum))
+		*sum = CSUM_MANGLED_0;
 	return 0;
 }
 
