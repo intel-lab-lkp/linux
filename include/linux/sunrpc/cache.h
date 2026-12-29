@@ -251,6 +251,8 @@ extern int sunrpc_cache_register_pipefs(struct dentry *parent, const char *,
 					umode_t, struct cache_detail *);
 extern void sunrpc_cache_unregister_pipefs(struct cache_detail *);
 extern void sunrpc_cache_unhash(struct cache_detail *, struct cache_head *);
+extern void sunrpc_cache_unhash_matching(struct cache_detail *cd,
+		bool (*match)(struct cache_head *h, void *data), void *data);
 
 int sunrpc_cache_requests_count(struct cache_detail *cd);
 int sunrpc_cache_requests_snapshot(struct cache_detail *cd,

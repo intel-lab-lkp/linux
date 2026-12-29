@@ -1926,6 +1926,40 @@ void sunrpc_cache_unhash(struct cache_detail *cd, struct cache_head *h)
 EXPORT_SYMBOL_GPL(sunrpc_cache_unhash);
 
 /**
+ * sunrpc_cache_unhash_matching - remove the entries a test selects
+ * @cd: cache_detail to search
+ * @match: returns true for an entry to remove; called under the hash
+ *	lock, so it must not sleep
+ * @data: passed to @match
+ *
+ * Walks the whole cache, so is meant for rare events.
+ */
+void sunrpc_cache_unhash_matching(struct cache_detail *cd,
+				  bool (*match)(struct cache_head *h,
+						void *data),
+				  void *data)
+{
+	struct cache_head *ch;
+	int i;
+
+	spin_lock(&cd->hash_lock);
+	for (i = 0; i < cd->hash_size; i++) {
+restart:
+		hlist_for_each_entry(ch, &cd->hash_table[i], cache_list) {
+			if (!match(ch, data))
+				continue;
+			sunrpc_begin_cache_remove_entry(ch, cd);
+			spin_unlock(&cd->hash_lock);
+			sunrpc_end_cache_remove_entry(ch, cd);
+			spin_lock(&cd->hash_lock);
+			goto restart;
+		}
+	}
+	spin_unlock(&cd->hash_lock);
+}
+EXPORT_SYMBOL_GPL(sunrpc_cache_unhash_matching);
+
+/**
  * sunrpc_cache_requests_count - count pending upcall requests
  * @cd: cache_detail to query
  *

@@ -397,6 +397,7 @@ struct rsc {
 	struct rsc		*inner;		/* multi-principal child only */
 	atomic_t		nchildren;	/* for a parent: children alive */
 	bool			gss3;		/* set up with version 3 */
+	bool			has_children;	/* is a parent or inner */
 	struct rcu_head		rcu_head;
 };
 
@@ -476,6 +477,7 @@ rsc_init(struct cache_head *cnew, struct cache_head *ctmp)
 	new->inner = NULL;
 	atomic_set(&new->nchildren, 0);
 	new->gss3 = false;
+	new->has_children = false;
 	init_svc_cred(&new->cred);
 }
 
@@ -2014,6 +2016,27 @@ static int gss3_copy_cred(struct svc_cred *dst, const struct svc_cred *src)
 	return 0;
 }
 
+static bool gss3_is_child_of(struct cache_head *h, void *data)
+{
+	struct rsc *rsci = container_of(h, struct rsc, h);
+
+	return rsci->parent == data || rsci->inner == data;
+}
+
+/*
+ * RFC 7861, Section 2.7.1: child handles are destroyed with their
+ * parent. A child also dies with the inner context it acts for. One
+ * still in use is refused once either is gone (see rsc_gone()), but
+ * destroy them now, so they go, and what they hold is released, when
+ * the client destroys the context rather than when they expire. A
+ * child holds a reference on @rsci, so its pointer cannot be reused
+ * while one remains.
+ */
+static void gss3_destroy_children(struct cache_detail *cd, struct rsc *rsci)
+{
+	sunrpc_cache_unhash_matching(cd, gss3_is_child_of, rsci);
+}
+
 /*
  * Make a child of @parent for the subject @secid, and return its
  * handle in @handle, which has room for GSS3_CHILD_HANDLE_LEN bytes.
@@ -2045,6 +2068,10 @@ static int gss3_create_child(struct cache_detail *cd, struct rsc *parent,
 	memcpy(handle + 4, &counter, sizeof(counter));
 	if (dup_to_netobj(&rsci.handle, handle, GSS3_CHILD_HANDLE_LEN))
 		goto out;
+	/* Before hashing, and CACHE_CLEANED is tested after: a racing DESTROY misses neither */
+	WRITE_ONCE(parent->has_children, true);
+	if (inner)
+		WRITE_ONCE(inner->has_children, true);
 	rscp = rsc_lookup(cd, &rsci);
 	if (!rscp)
 		goto out;
@@ -2061,6 +2088,9 @@ static int gss3_create_child(struct cache_detail *cd, struct rsc *parent,
 
 	rscp = rsc_update(cd, &rsci, rscp);
 	status = 0;
+	if (rscp && (test_bit(CACHE_CLEANED, &parent->h.flags) ||
+		     (inner && test_bit(CACHE_CLEANED, &inner->h.flags))))
+		sunrpc_cache_unhash(cd, &rscp->h);
 out:
 	rsc_free(&rsci);
 	if (rscp)
@@ -2534,6 +2564,8 @@ svcauth_gss_accept(struct svc_rqst *rqstp)
 			goto auth_err;
 		/* Delete the entry from the cache_list and call cache_put */
 		sunrpc_cache_unhash(sn->rsc_cache, &rsci->h);
+		if (READ_ONCE(rsci->has_children))
+			gss3_destroy_children(sn->rsc_cache, rsci);
 		goto complete;
 	case RPC_GSS_PROC_DATA:
 		rqstp->rq_auth_stat = rpcsec_gsserr_ctxproblem;
