@@ -39,6 +39,10 @@ struct rtw_rx_desc {
 
 #define RTW_RX_DESC_W3_RX_RATE		GENMASK(6, 0)
 
+/* not all chips have these three */
+#define RTW_RX_DESC_W4_SPLCP		BIT(0)
+#define RTW_RX_DESC_W4_LDPC		BIT(1)
+#define RTW_RX_DESC_W4_STBC		BIT(2)
 #define RTW_RX_DESC_W4_BW		GENMASK(5, 4)
 
 #define RTW_RX_DESC_W5_TSFL		GENMASK(31, 0)

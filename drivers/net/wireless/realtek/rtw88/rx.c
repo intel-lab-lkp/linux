@@ -319,6 +319,18 @@ int rtw_rx_query_rx_desc(struct rtw_dev *rtwdev, void *rx_desc8,
 
 	pkt_stat->bw = le32_get_bits(rx_desc->w4, RTW_RX_DESC_W4_BW);
 
+	switch (rtwdev->chip->id) {
+	case RTW_CHIP_TYPE_8812A:
+	case RTW_CHIP_TYPE_8821A:
+		/* short preamble with the CCK rates */
+		pkt_stat->sgi = le32_get_bits(rx_desc->w4, RTW_RX_DESC_W4_SPLCP);
+		pkt_stat->ldpc = le32_get_bits(rx_desc->w4, RTW_RX_DESC_W4_LDPC);
+		pkt_stat->stbc = le32_get_bits(rx_desc->w4, RTW_RX_DESC_W4_STBC);
+		break;
+	default:
+		break;
+	}
+
 	pkt_stat->tsf_low = le32_get_bits(rx_desc->w5, RTW_RX_DESC_W5_TSFL);
 
 	if (unlikely(pkt_stat->rate >= DESC_RATE_MAX))

@@ -1196,6 +1196,7 @@ const struct rtw_chip_info rtw8821a_hw_spec = {
 	.hw_feature_report = false,
 	.c2h_ra_report_size = 4,
 	.old_datarate_fb_limit = true,
+	.rx_enc_flags = true,
 	.usb_tx_agg_desc_num = 6,
 	.iqk_threshold = 8,
 	.bfer_su_max_num = 2,
