@@ -360,12 +360,12 @@ static rx_handler_result_t net_failover_handle_frame(struct sk_buff **pskb)
 	struct sk_buff *skb = *pskb;
 	struct net_device *dev = rcu_dereference(skb->dev->rx_handler_data);
 	struct net_failover_info *nfo_info = netdev_priv(dev);
-	struct net_device *primary_dev, *standby_dev;
+	struct net_device *primary_dev;
 
 	primary_dev = rcu_dereference(nfo_info->primary_dev);
-	standby_dev = rcu_dereference(nfo_info->standby_dev);
 
-	if (primary_dev && skb->dev == standby_dev)
+	/* A standby can receive before slave_register() publishes it. */
+	if (primary_dev && skb->dev != primary_dev)
 		return RX_HANDLER_EXACT;
 
 	skb->dev = dev;
