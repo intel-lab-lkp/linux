@@ -203,9 +203,15 @@ static int kvm_ptw_leaf(kvm_pte_t *dir, phys_addr_t addr, phys_addr_t end, kvm_p
 	if (kvm_need_flush(ctx)) {
 		size = 0x1UL << (ctx->pgtable_shift + PAGE_SHIFT - 3);
 		if (start + size == end) {
-			list = (struct list_head *)child;
-			list_add_tail(list, &ctx->list);
+			/* Clear page pte entries before dir entry */
+			smp_wmb();
 			*dir = ctx->invalid_ptes[ctx->level + 1];
+
+			if (!kvm_flush_lockless(ctx)) {
+				list = (struct list_head *)child;
+				list_add_tail(list, &ctx->list);
+			} else
+				free_page((unsigned long)child);
 		}
 	}
 
@@ -247,9 +253,15 @@ static int kvm_ptw_dir(kvm_pte_t *dir, phys_addr_t addr, phys_addr_t end, kvm_pt
 	if (kvm_need_flush(ctx)) {
 		size = 0x1UL << (ctx->pgtable_shift + PAGE_SHIFT - 3);
 		if (start + size == end) {
-			list = (struct list_head *)child;
-			list_add_tail(list, &ctx->list);
+			/* Clear page sub-dir entries before dir entry */
+			smp_wmb();
 			*dir = ctx->invalid_ptes[ctx->level + 1];
+
+			if (!kvm_flush_lockless(ctx)) {
+				list = (struct list_head *)child;
+				list_add_tail(list, &ctx->list);
+			} else
+				free_page((unsigned long)child);
 		}
 	}
 
@@ -501,12 +513,10 @@ void kvm_arch_flush_shadow_all(struct kvm *kvm)
 {
 	kvm_pte_t *pgd;
 	kvm_ptw_ctx ctx;
-	struct list_head *pos, *temp;
 
 	ctx.ops = kvm_flush_pte;
-	ctx.flag = _KVM_FLUSH_PGTABLE;
+	ctx.flag = _KVM_FLUSH_PGTABLE | _KVM_FLUSH_LOCKLESS;
 	kvm_ptw_prepare(kvm, &ctx);
-	INIT_LIST_HEAD(&ctx.list);
 
 	spin_lock(&kvm->mmu_lock);
 	pgd = kvm->arch.pgd;
@@ -517,15 +527,6 @@ void kvm_arch_flush_shadow_all(struct kvm *kvm)
 	if (pgd) {
 		kvm_ptw_top(pgd, 0, kvm->arch.gpa_size, &ctx);
 		free_page((unsigned long)pgd);
-	}
-
-	/*
-	 * free pte table page after mmu_lock
-	 * the pte table page is linked together with ctx.list
-	 */
-	list_for_each_safe(pos, temp, &ctx.list) {
-		list_del(pos);
-		free_page((unsigned long)pos);
 	}
 }
 
