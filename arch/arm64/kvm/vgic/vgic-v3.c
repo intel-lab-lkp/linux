@@ -71,7 +71,7 @@ static bool lr_signals_eoi_mi(u64 lr_val)
 	       !(lr_val & ICH_LR_HW);
 }
 
-static void vgic_v3_fold_lr(struct kvm_vcpu *vcpu, u64 val)
+static void vgic_v3_fold_lr(struct kvm_vcpu *vcpu, u64 val, bool from_lr)
 {
 	struct vgic_irq *irq;
 	bool is_v2_sgi = false;
@@ -93,7 +93,13 @@ static void vgic_v3_fold_lr(struct kvm_vcpu *vcpu, u64 val)
 		/* Always preserve the active bit for !LPIs, note deactivation */
 		if (irq->intid >= VGIC_MIN_LPI)
 			val &= ~ICH_LR_ACTIVE_BIT;
-		deactivated = irq->active && !(val & ICH_LR_ACTIVE_BIT);
+
+		/*
+		 * The guest can ack and deactivate an IRQ between two folds, so
+		 * one that was in an LR may never have been seen active.
+		 */
+		deactivated = (irq->active && !(val & ICH_LR_ACTIVE_BIT)) ||
+			      (from_lr && lr_signals_eoi_mi(val));
 		irq->active = !!(val & ICH_LR_ACTIVE_BIT);
 
 		/* Edge is the only case where we preserve the pending bit */
@@ -153,7 +159,7 @@ void vgic_v3_fold_lr_state(struct kvm_vcpu *vcpu)
 	DEBUG_SPINLOCK_BUG_ON(!irqs_disabled());
 
 	for (int lr = 0; lr < cpuif->used_lrs; lr++)
-		vgic_v3_fold_lr(vcpu, cpuif->vgic_lr[lr]);
+		vgic_v3_fold_lr(vcpu, cpuif->vgic_lr[lr], true);
 
 	cpuif->used_lrs = 0;
 	if (!irq)
@@ -189,7 +195,7 @@ void vgic_v3_fold_lr_state(struct kvm_vcpu *vcpu)
 		if (lr & ICH_LR_HW)
 			vgic_v3_deactivate_phys(FIELD_GET(ICH_LR_PHYS_ID_MASK, lr));
 
-		vgic_v3_fold_lr(vcpu, lr);
+		vgic_v3_fold_lr(vcpu, lr, false);
 		eoicount--;
 	}
 }
@@ -286,7 +292,7 @@ void vgic_v3_deactivate(struct kvm_vcpu *vcpu, u64 val)
 	if ((lr & ICH_LR_HW) && !vgic_state_is_nested(vcpu))
 		vgic_v3_deactivate_phys(FIELD_GET(ICH_LR_PHYS_ID_MASK, lr));
 
-	vgic_v3_fold_lr(vcpu, lr);
+	vgic_v3_fold_lr(vcpu, lr, false);
 
 put:
 	vgic_put_irq(vcpu->kvm, irq);
