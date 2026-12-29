@@ -1669,6 +1669,15 @@ void btrfs_delete_unused_bgs(struct btrfs_fs_info *fs_info)
 			 * system_space_target() relies on to ensure head room for
 			 * mass deletion.
 			 */
+
+			/*
+			 * An empty block group can have pinned bytes until the
+			 * transaction commits, and nothing queues it again when
+			 * they are unpinned. Keep it on the list until then.
+			 */
+			if (block_group->used == 0 && block_group->pinned > 0)
+				btrfs_link_bg_list(block_group, &retry_list);
+
 			trace_btrfs_skip_unused_block_group(block_group);
 			spin_unlock(&block_group->lock);
 			spin_unlock(&space_info->lock);
