@@ -1679,7 +1679,9 @@ next:
 	if (uni->len != fname->name_len)
 		goto next;
 
-	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len, upcase,
+	/* 8.3 names ignore case, see cmp_fnames(). */
+	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len,
+			   fname->type == FILE_NAME_DOS ? sbi->upcase : upcase,
 			   false))
 		goto next;
 	return fname;

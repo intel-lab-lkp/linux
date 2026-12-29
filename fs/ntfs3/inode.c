@@ -220,13 +220,15 @@ next_attr:
 		if (rsize < fname_full_size(fname))
 			goto out;
 
-		if (fname->type == FILE_NAME_DOS)
-			goto next_attr;
+		if (fname->type != FILE_NAME_DOS)
+			links += 1;
 
-		links += 1;
+		/* 8.3 names ignore case, see cmp_fnames(). */
 		if (name && name->len == fname->name_len &&
 		    !ntfs_cmp_names_cpu(name, (struct le_str *)&fname->name_len,
-					upcase, false))
+					fname->type == FILE_NAME_DOS ?
+						sbi->upcase : upcase,
+					false))
 			is_match = true;
 
 		goto next_attr;
