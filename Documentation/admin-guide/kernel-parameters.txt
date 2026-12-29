@@ -630,11 +630,27 @@ Kernel parameters
 			the LSM subject its request is made for.
 			Format: <int>
 			0: refuse every label assertion (the default).
+			2: believe a label only with multi-principal
+			   authentication, from a client host listed in
+			   auth_rpcgss.gss3_trusted_hosts.
 			1: believe a label asserted by anyone. Any user who
 			   can get a Kerberos ticket can then claim any
 			   label, so it is for testing only: it needs
 			   CONFIG_SUNRPC_GSS3_LABEL_TESTING and can only be
 			   set at boot or when the module loads.
+
+	auth_rpcgss.gss3_trusted_hosts=
+			[NFS] The client hosts the NFS server trusts to
+			assert RPCSEC_GSSv3 labels, with
+			auth_rpcgss.gss3_label_policy=2.
+			Format: "<principal>[=<label>] ...", separated by
+			spaces or ';', each a glob(7) pattern matched
+			against the host's Kerberos principal (name@REALM)
+			and the label it asserts. Without "=<label>" the
+			host may assert any label. Principals are only
+			reported as name@REALM by gss-proxy, not by
+			rpc.svcgssd.
+			Example: "WEB?$@EXAMPLE.COM=*:*:httpd_t:*"
 
 	bdev_allow_write_mounted=
 			Format: <bool>

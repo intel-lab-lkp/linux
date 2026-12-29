@@ -6,16 +6,19 @@ config SUNRPC
 config SUNRPC_GSS
 	tristate
 	select OID_REGISTRY
+	select GLOB
 	depends on MULTIUSER
 
 config SUNRPC_GSS3_LABEL_TESTING
 	bool "RPCSEC_GSSv3: let any user assert any label (testing only)"
 	depends on SUNRPC_GSS
 	help
-	  An NFS server refuses RPCSEC_GSSv3 label assertions unless the
-	  auth_rpcgss module parameter gss3_label_policy says otherwise.
+	  An NFS server believes an RPCSEC_GSSv3 label assertion, and acts
+	  as the LSM subject it names, only from a client host trusted to
+	  enforce labels (the auth_rpcgss module parameters
+	  gss3_label_policy=2 and gss3_trusted_hosts).
 
-	  Say Y to allow gss3_label_policy=1, which believes a label
+	  Say Y to also allow gss3_label_policy=1, which believes a label
 	  asserted on any established context. Any user who can get a
 	  Kerberos ticket can then claim any label, so mandatory access
 	  control on the server is meaningless: it is for testing clients
