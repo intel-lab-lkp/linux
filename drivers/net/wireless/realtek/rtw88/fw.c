@@ -2493,10 +2493,9 @@ int rtw_hw_scan_offload(struct rtw_dev *rtwdev, struct ieee80211_vif *vif,
 	if (enable) {
 		ret = rtw_hw_scan_prehandle(rtwdev, rtwvif, &chan_list);
 		if (ret)
-			goto out;
+			return ret;
 	}
 	rtw_fw_set_scan_offload(rtwdev, &cs_option, rtwvif, &chan_list);
-out:
 	if (rtwdev->ap_active) {
 		ret = rtw_download_beacon(rtwdev, NULL);
 		if (ret)
