@@ -1089,7 +1089,6 @@ static const struct vm_operations_struct mmap_user_ops = {
 static int omapfb_mmap(struct fb_info *fbi, struct vm_area_struct *vma)
 {
 	struct omapfb_info *ofbi = FB2OFB(fbi);
-	struct fb_fix_screeninfo *fix = &fbi->fix;
 	struct omapfb2_mem_region *rg;
 	unsigned long start;
 	u32 len;
@@ -1099,12 +1098,21 @@ static int omapfb_mmap(struct fb_info *fbi, struct vm_area_struct *vma)
 
 	rg = omapfb_get_mem_region(ofbi->region);
 
-	if (ofbi->rotation_type == OMAP_DSS_ROT_VRFB)
+	/*
+	 * Take the length from rg as well: fix->smem_len can already
+	 * describe a different region if OMAPFB_SETUP_PLANE has run.
+	 */
+	if (ofbi->rotation_type == OMAP_DSS_ROT_VRFB) {
 		start = rg->vrfb.paddr[0];
-	else
+		/* the 0 angle view, as mapped by omap_vrfb_map_angle() */
+		len = 0;
+		if (rg->vrfb.vaddr[0])
+			len = rg->vrfb.yres * OMAP_VRFB_LINE_LEN *
+			      rg->vrfb.bytespp;
+	} else {
 		start = rg->paddr;
-
-	len = fix->smem_len;
+		len = rg->size;
+	}
 
 	DBG("user mmap region start %lx, len %d, off %lx\n", start, len,
 			vma->vm_pgoff << PAGE_SHIFT);
