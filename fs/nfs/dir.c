@@ -1908,7 +1908,16 @@ static int nfs_weak_revalidate(struct dentry *dentry, unsigned int flags)
 	error = nfs_lookup_verify_inode(inode, flags);
 	dfprintk(LOOKUPCACHE, "NFS: %s: inode %llu is %s\n",
 			__func__, inode->i_ino, error ? "invalid" : "valid");
-	return !error;
+	switch (error) {
+	case 0:
+		return 1;
+	case -ESTALE:
+	case -ENOENT:
+		return 0;
+	default:
+		/* Not shown to be stale, e.g. -EACCES: the VFS would turn 0 into -ESTALE */
+		return error;
+	}
 }
 
 /*
