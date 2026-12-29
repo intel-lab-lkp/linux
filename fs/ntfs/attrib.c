@@ -2370,7 +2370,9 @@ err_out:
 		ntfs_attr_put_search_ctx(ctx);
 	if (m)
 		unmap_mft_record(base_ni);
+	down_write(&ni->runlist.lock);
 	ni->runlist.rl = NULL;
+	up_write(&ni->runlist.lock);
 
 	if (err == -EINVAL)
 		err = -EIO;
