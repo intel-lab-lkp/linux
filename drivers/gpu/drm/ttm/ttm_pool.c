@@ -336,11 +336,11 @@ static void ttm_pool_type_give(struct ttm_pool_type *pt, struct page *p)
 	}
 
 	INIT_LIST_HEAD(&p->lru);
+	atomic_long_add(num_pages, &allocated_pages[nid]);
 	rcu_read_lock();
 	list_lru_add(&pt->pages, &p->lru, nid, NULL);
 	rcu_read_unlock();
 
-	atomic_long_add(num_pages, &allocated_pages[nid]);
 	mod_lruvec_page_state(p, NR_GPU_ACTIVE, -num_pages);
 	mod_lruvec_page_state(p, NR_GPU_RECLAIM, num_pages);
 }
@@ -405,7 +405,6 @@ static void ttm_pool_dispose_list(struct ttm_pool_type *pt,
 		struct page *p;
 		p = list_first_entry(dispose, struct page, lru);
 		list_del_init(&p->lru);
-		atomic_long_sub(1 << pt->order, &allocated_pages[page_to_nid(p)]);
 		ttm_pool_free_page(pt->pool, pt->caching, pt->order, p, true);
 	}
 }
@@ -414,12 +413,24 @@ static void ttm_pool_dispose_list(struct ttm_pool_type *pt,
 static void ttm_pool_type_fini(struct ttm_pool_type *pt)
 {
 	LIST_HEAD(dispose);
+	unsigned long num_to_free, num_pages;
+	int nid;
 
 	spin_lock(&shrinker_lock);
 	list_del(&pt->shrinker_list);
 	spin_unlock(&shrinker_lock);
 
-	list_lru_walk(&pt->pages, pool_move_to_dispose_list, &dispose, LONG_MAX);
+	for_each_node(nid) {
+		num_to_free = LONG_MAX;
+		num_pages = list_lru_walk_node(&pt->pages,
+					       nid,
+					       pool_move_to_dispose_list,
+					       &dispose,
+					       &num_to_free);
+		num_pages *= 1 << pt->order;
+		atomic_long_sub(num_pages, &allocated_pages[nid]);
+	}
+
 	ttm_pool_dispose_list(pt, &dispose);
 }
 
@@ -466,6 +477,7 @@ static unsigned int ttm_pool_shrink(int nid, unsigned long num_to_free)
 
 	num_pages = list_lru_walk_node(&pt->pages, nid, pool_move_to_dispose_list, &dispose, &num_to_free);
 	num_pages *= 1 << pt->order;
+	atomic_long_sub(num_pages, &allocated_pages[nid]);
 
 	ttm_pool_dispose_list(pt, &dispose);
 	up_read(&pool_shrink_rwsem);
