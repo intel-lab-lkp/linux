@@ -6800,7 +6800,7 @@
 		};
 
 		sram@14680000 {
-			compatible = "qcom,kaanapali-imem", "mmio-sram";
+			compatible = "qcom,kaanapali-imem", "mmio-sram", "simple-mfd";
 			reg = <0x0 0x14680000 0x0 0x1000>;
 			ranges = <0x0 0x0 0x14680000 0x1000>;
 
@@ -6811,6 +6811,12 @@
 
 			minidump_config: minidump-sram@1c {
 				reg = <0x1c 0x4>;
+			};
+
+			tz-log@720 {
+				compatible = "qcom,tz-log";
+				reg = <0x720 0x8>;
+				qcom,tz-log-size = <0x3000>;
 			};
 
 			pil-sram@94c {
