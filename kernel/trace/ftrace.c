@@ -5587,11 +5587,8 @@ register_ftrace_function_probe(char *glob, struct trace_array *tr,
 						      entry->ip, data,
 						      &probe->data);
 				if (ret < 0) {
-					if (probe_ops->free && count)
-						probe_ops->free(probe_ops, tr,
-								0, probe->data);
-					probe->data = NULL;
-					goto out;
+					mutex_lock(&ftrace_lock);
+					goto err_unlock;
 				}
 			}
 			count++;
@@ -5634,12 +5631,17 @@ register_ftrace_function_probe(char *glob, struct trace_array *tr,
 	if (!probe_ops->free || !count)
 		goto out_unlock;
 
-	/* Failed to do the move, need to call the free functions */
+	/*
+	 * Call the free functions for the @count new functions that were
+	 * initialized. The other functions of the probe still use its data.
+	 */
 	for (i = 0; i < size; i++) {
 		hlist_for_each_entry(entry, &hash->buckets[i], hlist) {
 			if (ftrace_lookup_ip(old_hash, entry->ip))
 				continue;
 			probe_ops->free(probe_ops, tr, entry->ip, probe->data);
+			if (!--count)
+				goto out_unlock;
 		}
 	}
 	goto out_unlock;
