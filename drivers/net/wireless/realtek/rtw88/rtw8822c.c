@@ -405,10 +405,10 @@ static void rtw8822c_dac_cal_adc(struct rtw_dev *rtwdev,
 	base_addr = rtw8822c_get_path_write_addr(path);
 	switch (path) {
 	case RF_PATH_A:
-		path_sel = 0xa0000;
+		path_sel = 0x80000;
 		break;
 	case RF_PATH_B:
-		path_sel = 0x80000;
+		path_sel = 0xa0000;
 		break;
 	default:
 		WARN_ON(1);
@@ -519,18 +519,31 @@ static void rtw8822c_dac_cal_step2(struct rtw_dev *rtwdev,
 {
 	u32 base_addr;
 	u32 ic, qc, ic_in, qc_in;
+	u32 path_sel;
 
 	base_addr = rtw8822c_get_path_write_addr(path);
+	switch (path) {
+	case RF_PATH_A:
+		path_sel = 0x80000;
+		break;
+	case RF_PATH_B:
+		path_sel = 0xa0000;
+		break;
+	default:
+		WARN_ON(1);
+		return;
+	}
+
 	rtw_write32_mask(rtwdev, base_addr + 0xbc, 0xf0000000, 0x0);
 	rtw_write32_mask(rtwdev, base_addr + 0xc0, 0xf, 0x8);
 	rtw_write32_mask(rtwdev, base_addr + 0xd8, 0xf0000000, 0x0);
 	rtw_write32_mask(rtwdev, base_addr + 0xdc, 0xf, 0x8);
 
-	rtw_write32(rtwdev, 0x1b00, 0x00000008);
+	rtw_write32(rtwdev, 0x1b00, path_sel >> 16);
 	rtw_write8(rtwdev, 0x1bcc, 0x03f);
 	rtw_write32(rtwdev, base_addr + 0x0c, 0xdff00220);
 	rtw_write32(rtwdev, base_addr + 0x10, 0x02d508c5);
-	rtw_write32(rtwdev, 0x1c3c, 0x00088103);
+	rtw_write32(rtwdev, 0x1c3c, path_sel + 0x8103);
 
 	rtw8822c_dac_cal_rf_mode(rtwdev, &ic_in, &qc_in);
 	ic = ic_in;
