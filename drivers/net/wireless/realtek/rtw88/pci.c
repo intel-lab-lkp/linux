@@ -1526,8 +1526,9 @@ static void rtw_pci_phy_cfg(struct rtw_dev *rtwdev)
 
 	rtw_pci_link_cfg(rtwdev);
 
-	/* Disable 8821ce completion timeout by default */
-	if (chip->id == RTW_CHIP_TYPE_8821C) {
+	/* Disable 8821ce/8822ce completion timeout by default */
+	if (chip->id == RTW_CHIP_TYPE_8821C ||
+	    chip->id == RTW_CHIP_TYPE_8822C) {
 		ret = pcie_capability_set_word(pdev, PCI_EXP_DEVCTL2,
 					       PCI_EXP_DEVCTL2_COMP_TMOUT_DIS);
 		if (ret)
