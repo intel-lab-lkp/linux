@@ -3575,10 +3575,21 @@ static int f2fs_quota_sync(struct super_block *sb, int type)
 	return ret;
 }
 
+static void f2fs_update_quota_file_flags(struct inode *inode,
+					 unsigned int flags)
+{
+	struct f2fs_inode_info *fi = F2FS_I(inode);
+
+	fi->i_flags = (fi->i_flags & ~F2FS_QUOTA_DEFAULT_FL) | flags;
+	f2fs_set_inode_flags(inode);
+	f2fs_mark_inode_dirty_sync(inode, false);
+}
+
 static int f2fs_quota_on(struct super_block *sb, int type, int format_id,
 							const struct path *path)
 {
 	struct inode *inode;
+	unsigned int old_flags;
 	int err = 0;
 
 	/* if quota sysfile exists, deny enabling quota with specific file */
@@ -3598,27 +3609,51 @@ static int f2fs_quota_on(struct super_block *sb, int type, int format_id,
 
 	inode = d_inode(path->dentry);
 
+	/*
+	 * Make the file immutable before flushing dirty pages, so that no one can
+	 * dirty it while S_NOQUOTA is being changed.
+	 */
+	inode_lock(inode);
+
+	/* do not disturb existing writer, e.g. mmap write gets SIGBUS */
+	if (atomic_read(&inode->i_writecount)) {
+		inode_unlock(inode);
+		err = -ETXTBSY;
+		goto out;
+	}
+
+	old_flags = F2FS_I(inode)->i_flags & F2FS_QUOTA_DEFAULT_FL;
+	f2fs_update_quota_file_flags(inode, F2FS_QUOTA_DEFAULT_FL);
+
+	/* either we see the racing writer, or it sees the immutable flag */
+	smp_mb();
+	if (atomic_read(&inode->i_writecount)) {
+		f2fs_update_quota_file_flags(inode, old_flags);
+		inode_unlock(inode);
+		err = -ETXTBSY;
+		goto out;
+	}
+	inode_unlock(inode);
+
 	err = f2fs_quota_convert_inline(inode);
 	if (err)
-		goto out;
+		goto out_restore;
 
 	err = filemap_fdatawrite(inode->i_mapping);
 	if (err)
-		goto out;
+		goto out_restore;
 
 	err = filemap_fdatawait(inode->i_mapping);
 	if (err)
-		goto out;
+		goto out_restore;
 
 	err = dquot_quota_on(sb, type, format_id, path);
-	if (err)
-		goto out;
-
+out_restore:
+	/* it may be changed by chattr before S_NOQUOTA is set */
 	inode_lock(inode);
-	F2FS_I(inode)->i_flags |= F2FS_QUOTA_DEFAULT_FL;
-	f2fs_set_inode_flags(inode);
+	f2fs_update_quota_file_flags(inode, err ? old_flags :
+						F2FS_QUOTA_DEFAULT_FL);
 	inode_unlock(inode);
-	f2fs_mark_inode_dirty_sync(inode, false);
 out:
 	F2FS_SB(sb)->umount_lock_holder = NULL;
 	return err;
@@ -3641,10 +3676,8 @@ static int __f2fs_quota_off(struct super_block *sb, int type)
 		goto out_put;
 
 	inode_lock(inode);
-	F2FS_I(inode)->i_flags &= ~F2FS_QUOTA_DEFAULT_FL;
-	f2fs_set_inode_flags(inode);
+	f2fs_update_quota_file_flags(inode, 0);
 	inode_unlock(inode);
-	f2fs_mark_inode_dirty_sync(inode, false);
 out_put:
 	iput(inode);
 	return err;
