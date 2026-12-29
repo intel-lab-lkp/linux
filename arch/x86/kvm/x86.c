@@ -10731,14 +10731,24 @@ static void kvm_noncoherent_dma_assignment_start_or_stop(struct kvm *kvm)
 
 void kvm_arch_register_noncoherent_dma(struct kvm *kvm)
 {
+	if (!kvm_x86_call(has_wbinvd_exit)())
+		smp_mwait_wbinvd_disable();
 	if (atomic_inc_return(&kvm->arch.noncoherent_dma_count) == 1)
 		kvm_noncoherent_dma_assignment_start_or_stop(kvm);
 }
 
 void kvm_arch_unregister_noncoherent_dma(struct kvm *kvm)
 {
-	if (!atomic_dec_return(&kvm->arch.noncoherent_dma_count))
+	bool inhibit = !kvm_x86_call(has_wbinvd_exit)();
+
+	if (!atomic_dec_return(&kvm->arch.noncoherent_dma_count)) {
 		kvm_noncoherent_dma_assignment_start_or_stop(kvm);
+		/* Drain per-VM; lockless global 1->0 grace periods race ABA. */
+		if (inhibit && smp_mwait_wbinvd_active())
+			synchronize_rcu();
+	}
+	if (inhibit)
+		smp_mwait_wbinvd_enable();
 }
 
 bool kvm_arch_has_noncoherent_dma(struct kvm *kvm)
