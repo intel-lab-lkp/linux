@@ -32,6 +32,8 @@ struct svc_cred {
 	char			*cr_principal;
 	char			*cr_targ_princ;
 	struct gss_api_mech	*cr_gss_mech;
+	/* LSM subject the client asserted with RPCSEC_GSSv3, or 0: */
+	u32			cr_label_secid;
 };
 
 static inline void init_svc_cred(struct svc_cred *cred)
@@ -41,6 +43,7 @@ static inline void init_svc_cred(struct svc_cred *cred)
 	cred->cr_principal = NULL;
 	cred->cr_targ_princ = NULL;
 	cred->cr_gss_mech = NULL;
+	cred->cr_label_secid = 0;
 }
 
 static inline void free_svc_cred(struct svc_cred *cred)

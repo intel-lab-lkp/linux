@@ -624,6 +624,18 @@ Kernel parameters
 			Format: <int> (must be >=0)
 			Default: 64
 
+	auth_rpcgss.gss3_label_policy=
+			[NFS] Whether the NFS server believes the label an
+			RPCSEC_GSSv3 client asserts (RFC 7861), which names
+			the LSM subject its request is made for.
+			Format: <int>
+			0: refuse every label assertion (the default).
+			1: believe a label asserted by anyone. Any user who
+			   can get a Kerberos ticket can then claim any
+			   label, so it is for testing only: it needs
+			   CONFIG_SUNRPC_GSS3_LABEL_TESTING and can only be
+			   set at boot or when the module loads.
+
 	bdev_allow_write_mounted=
 			Format: <bool>
 			Control the ability to open a mounted block device

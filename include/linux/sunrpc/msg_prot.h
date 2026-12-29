@@ -79,7 +79,12 @@ enum rpc_auth_stat {
 	RPC_AUTH_FAILED = 7,		/* reason unknown */
 	/* RPCSEC_GSS errors */
 	RPCSEC_GSS_CREDPROBLEM = 13,	/* no credentials for user */
-	RPCSEC_GSS_CTXPROBLEM = 14	/* problem with context */
+	RPCSEC_GSS_CTXPROBLEM = 14,	/* problem with context */
+	/* RPCSEC_GSSv3 errors, RFC 7861 */
+	RPCSEC_GSS_INNER_CREDPROBLEM = 15,
+	RPCSEC_GSS_LABEL_PROBLEM = 16,
+	RPCSEC_GSS_PRIVILEGE_PROBLEM = 17,
+	RPCSEC_GSS_UNKNOWN_MESSAGE = 18
 };
 
 #define RPC_MAXNETNAMELEN	256

@@ -124,6 +124,10 @@ xdr_buf_init(struct xdr_buf *buf, void *start, size_t len)
 #define	rpc_autherr_failed	cpu_to_be32(RPC_AUTH_FAILED)
 #define	rpcsec_gsserr_credproblem	cpu_to_be32(RPCSEC_GSS_CREDPROBLEM)
 #define	rpcsec_gsserr_ctxproblem	cpu_to_be32(RPCSEC_GSS_CTXPROBLEM)
+#define	rpcsec_gsserr_inner_credproblem	cpu_to_be32(RPCSEC_GSS_INNER_CREDPROBLEM)
+#define	rpcsec_gsserr_label_problem	cpu_to_be32(RPCSEC_GSS_LABEL_PROBLEM)
+#define	rpcsec_gsserr_privilege_problem	cpu_to_be32(RPCSEC_GSS_PRIVILEGE_PROBLEM)
+#define	rpcsec_gsserr_unknown_message	cpu_to_be32(RPCSEC_GSS_UNKNOWN_MESSAGE)
 
 /*
  * Miscellaneous XDR helper functions

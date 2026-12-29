@@ -7,7 +7,7 @@
  *
  * RPCSEC_GSS server authentication.
  * This implements RPCSEC_GSS as defined in rfc2203 (rpcsec_gss) and rfc2078
- * (gssapi)
+ * (gssapi), and the label assertions of RPCSEC_GSSv3 (rfc7861).
  *
  * The RPCSEC_GSS involves three stages:
  *  1/ context creation
@@ -44,6 +44,7 @@
 #include <linux/pagemap.h>
 #include <linux/user_namespace.h>
 #include <kunit/visibility.h>
+#include <linux/security.h>
 
 #include <linux/sunrpc/auth_gss.h>
 #include <linux/sunrpc/gss_err.h>
@@ -69,11 +70,18 @@
  */
 #define GSS_SCRATCH_SIZE GSS_MAX_CKSUMSIZE
 
+/* XID through credential: six words, cred flavor and length, cred body */
+#define GSS_MAX_RPCHDR_SIZE	(XDR_UNIT * 8 + RPC_MAX_AUTH_SIZE)
+
 struct gss_svc_data {
 	/* decoded gss client cred: */
 	struct rpc_gss_wire_cred	clcred;
 	u32				gsd_databody_offset;
 	struct rsc			*rsci;
+
+	/* v3 Reply verifiers cover the Call's header: a copy to change the type in */
+	u32				gsd_rpchdr_len;
+	__be32				gsd_rpchdr[GSS_MAX_RPCHDR_SIZE / XDR_UNIT];
 
 	/* for temporary results */
 	__be32				gsd_seq_num;
@@ -366,23 +374,46 @@ struct gss_svc_seq_data {
 	spinlock_t		sd_lock;
 };
 
+/*
+ * An RPCSEC_GSSv3 child handle (RFC 7861, Section 2) is an rsc of its
+ * own, with its own sequence window and credential, that borrows the
+ * GSS context of the parent it was created from. It holds a reference
+ * on the parent, and it stops working when the parent is destroyed or
+ * expires.
+ */
 struct rsc {
 	struct cache_head	h;
 	struct xdr_netobj	handle;
 	struct svc_cred		cred;
 	struct gss_svc_seq_data	seqdata;
-	struct gss_ctx		*mechctx;
+	struct gss_ctx		*mechctx;	/* the parent's, for a child */
+	struct rsc		*parent;	/* NULL unless a v3 child */
+	atomic_t		nchildren;	/* for a parent: children alive */
 	struct rcu_head		rcu_head;
 };
 
 static struct rsc *rsc_update(struct cache_detail *cd, struct rsc *new, struct rsc *old);
 static struct rsc *rsc_lookup(struct cache_detail *cd, struct rsc *item);
 
+static void rsc_put(struct kref *ref);
+
+/* Drop what an rsc owns: a child does not own its mechctx. */
+static void rsc_release_ctx(struct rsc *rsci)
+{
+	if (rsci->parent) {
+		rsci->mechctx = NULL;
+		atomic_dec(&rsci->parent->nchildren);
+		kref_put(&rsci->parent->h.ref, rsc_put);
+		rsci->parent = NULL;
+	} else if (rsci->mechctx) {
+		gss_delete_sec_context(&rsci->mechctx);
+	}
+}
+
 static void rsc_free(struct rsc *rsci)
 {
 	kfree(rsci->handle.data);
-	if (rsci->mechctx)
-		gss_delete_sec_context(&rsci->mechctx);
+	rsc_release_ctx(rsci);
 	free_svc_cred(&rsci->cred);
 }
 
@@ -398,8 +429,7 @@ static void rsc_put(struct kref *ref)
 {
 	struct rsc *rsci = container_of(ref, struct rsc, h.ref);
 
-	if (rsci->mechctx)
-		gss_delete_sec_context(&rsci->mechctx);
+	rsc_release_ctx(rsci);
 	free_svc_cred(&rsci->cred);
 	call_rcu(&rsci->rcu_head, rsc_free_rcu);
 }
@@ -430,6 +460,8 @@ rsc_init(struct cache_head *cnew, struct cache_head *ctmp)
 	new->handle.data = tmp->handle.data;
 	tmp->handle.data = NULL;
 	new->mechctx = NULL;
+	new->parent = NULL;
+	atomic_set(&new->nchildren, 0);
 	init_svc_cred(&new->cred);
 }
 
@@ -441,6 +473,8 @@ update_rsc(struct cache_head *cnew, struct cache_head *ctmp)
 
 	new->mechctx = tmp->mechctx;
 	tmp->mechctx = NULL;
+	new->parent = tmp->parent;
+	tmp->parent = NULL;
 	memset(&new->seqdata, 0, sizeof(new->seqdata));
 	spin_lock_init(&new->seqdata.sd_lock);
 	new->cred = tmp->cred;
@@ -638,6 +672,14 @@ gss_svc_searchbyctx(struct cache_detail *cd, struct xdr_netobj *handle)
 		return NULL;
 	if (cache_check(cd, &found->h, NULL))
 		return NULL;
+	/* RFC 7861: a child handle dies with its parent. */
+	if (found->parent &&
+	    (test_bit(CACHE_CLEANED, &found->parent->h.flags) ||
+	     cache_is_expired(cd, &found->parent->h))) {
+		sunrpc_cache_unhash(cd, &found->h);
+		cache_put(&found->h, cd);
+		return NULL;
+	}
 	return found;
 }
 
@@ -780,6 +822,65 @@ svcauth_gss_encode_verf(struct svc_rqst *rqstp, struct gss_ctx *ctx_id, u32 seq)
 bad_mic:
 	trace_rpcgss_svc_get_mic(rqstp, maj_stat);
 	return false;
+}
+
+/*
+ * Keep a copy of an RPCSEC_GSSv3 Call's header, from the XID through
+ * the credential, with the message type already changed to REPLY.
+ */
+static bool
+svcauth_gss3_save_rpchdr(struct svc_rqst *rqstp, __be32 *rpcstart)
+{
+	struct gss_svc_data *gsd = rqstp->rq_auth_data;
+	size_t len = (u8 *)rqstp->rq_arg_stream.p - (u8 *)rpcstart;
+
+	if (len > sizeof(gsd->gsd_rpchdr))
+		return false;
+	memcpy(gsd->gsd_rpchdr, rpcstart, len);
+	gsd->gsd_rpchdr[1] = rpc_reply;
+	gsd->gsd_rpchdr_len = len;
+	return true;
+}
+
+/*
+ * RFC 7861, Section 2.3: the verifier of an RPCSEC_GSSv3 Reply is a MIC
+ * over the Call's header with the message type changed to REPLY, rather
+ * than over the sequence number. A child handle and its parent share a
+ * GSS context and may use the same sequence numbers, so a MIC over the
+ * sequence number alone would let one's Reply pass for the other's.
+ */
+static bool
+svcauth_gss3_encode_verf(struct svc_rqst *rqstp, struct gss_ctx *ctx_id)
+{
+	struct gss_svc_data	*gsd = rqstp->rq_auth_data;
+	u32			maj_stat;
+	struct xdr_buf		verf_data;
+	struct xdr_netobj	checksum;
+	struct kvec		iov;
+
+	iov.iov_base = gsd->gsd_rpchdr;
+	iov.iov_len = gsd->gsd_rpchdr_len;
+	xdr_buf_from_iov(&iov, &verf_data);
+
+	checksum.data = gsd->gsd_scratch;
+	maj_stat = gss_get_mic(ctx_id, &verf_data, &checksum);
+	if (maj_stat != GSS_S_COMPLETE) {
+		trace_rpcgss_svc_get_mic(rqstp, maj_stat);
+		return false;
+	}
+
+	return xdr_stream_encode_opaque_auth(&rqstp->rq_res_stream, RPC_AUTH_GSS,
+					     checksum.data, checksum.len) > 0;
+}
+
+/* The Reply verifier for a Call made on an established context. */
+static bool
+svcauth_gss_encode_reply_verf(struct svc_rqst *rqstp, struct gss_ctx *ctx_id,
+			      struct rpc_gss_wire_cred *gc)
+{
+	if (gc->gc_v == RPC_GSS_VERSION_3)
+		return svcauth_gss3_encode_verf(rqstp, ctx_id);
+	return svcauth_gss_encode_verf(rqstp, ctx_id, gc->gc_seq);
 }
 
 struct gss_domain {
@@ -1634,6 +1735,441 @@ svcauth_gss_decode_credbody(struct xdr_stream *xdr,
 }
 EXPORT_SYMBOL_IF_KUNIT(svcauth_gss_decode_credbody);
 
+/*
+ * RPCSEC_GSSv3 (RFC 7861)
+ *
+ * A client that holds an established context (the parent) can ask for
+ * a child handle bound to assertions about the caller. The only
+ * assertion supported here is a label: the LSM subject label of the
+ * client process a request is made for. Requests made on the child
+ * carry that label to the upper layer protocol in svc_cred, so that it
+ * can act as that subject ("Full Mode" Labeled NFS).
+ *
+ * Whether to believe a client's label is server policy:
+ *   0: refuse every label assertion (the default)
+ *   1: accept a label from any established context. Any user who can
+ *      get a ticket can then claim any label, so this is for testing
+ *      only: it needs CONFIG_SUNRPC_GSS3_LABEL_TESTING, and can only be
+ *      set when the module loads.
+ */
+#define GSS3_LABEL_POLICY_REFUSE	0
+#define GSS3_LABEL_POLICY_ANY		1
+
+static unsigned int gss3_label_policy;
+/* Set once the module has loaded: policy 1 can no longer be chosen */
+static bool gss3_label_policy_locked;
+
+static int gss3_label_policy_set(const char *val,
+				 const struct kernel_param *kp)
+{
+	unsigned int policy;
+	int ret;
+
+	ret = kstrtouint(val, 0, &policy);
+	if (ret)
+		return ret;
+	switch (policy) {
+	case GSS3_LABEL_POLICY_REFUSE:
+		break;
+	case GSS3_LABEL_POLICY_ANY:
+		if (!IS_ENABLED(CONFIG_SUNRPC_GSS3_LABEL_TESTING))
+			return -EINVAL;
+		if (READ_ONCE(gss3_label_policy_locked))
+			return -EPERM;
+		break;
+	default:
+		return -EINVAL;
+	}
+	WRITE_ONCE(gss3_label_policy, policy);
+	return 0;
+}
+
+static const struct kernel_param_ops gss3_label_policy_ops = {
+	.set	= gss3_label_policy_set,
+	.get	= param_get_uint,
+};
+module_param_cb(gss3_label_policy, &gss3_label_policy_ops,
+		&gss3_label_policy, 0644);
+#if IS_ENABLED(CONFIG_SUNRPC_GSS3_LABEL_TESTING)
+#define GSS3_LABEL_POLICY_1_DESC \
+	", 1 accept from any context (testing only, at load only)"
+#else
+#define GSS3_LABEL_POLICY_1_DESC ""
+#endif
+MODULE_PARM_DESC(gss3_label_policy,
+		 "RPCSEC_GSSv3 label assertions: 0 refuse"
+		 GSS3_LABEL_POLICY_1_DESC);
+
+/* The same bound as NFSv4.2 puts on a sec_label attribute */
+#define GSS3_MAX_LABEL_LEN	2048
+#define GSS3_MAX_ASSERTIONS	16
+#define GSS3_MAX_LIST_ITEMS	16
+
+/* The LSM's own context string, as in the NFSv4.2 sec_label attribute */
+#define GSS3_LFS_LINUX		0
+
+/* "GSS3" and a counter: no collision with handles from gss-proxy (8 bytes) */
+#define GSS3_CHILD_HANDLE_LEN	12
+/* Not in RFC 7861: bounds the memory one context set-up can cost */
+#define GSS3_MAX_CHILDREN	1024
+static atomic64_t gss3_child_counter;
+
+struct gss3_label {
+	u32	lfs;
+	u32	pi;
+	u32	len;
+	void	*data;
+};
+
+static int gss3_copy_cred(struct svc_cred *dst, const struct svc_cred *src)
+{
+	dst->cr_uid = src->cr_uid;
+	dst->cr_gid = src->cr_gid;
+	dst->cr_flavor = src->cr_flavor;
+	if (src->cr_group_info)
+		dst->cr_group_info = get_group_info(src->cr_group_info);
+	if (src->cr_gss_mech)
+		dst->cr_gss_mech = gss_mech_get(src->cr_gss_mech);
+	dst->cr_raw_principal = kstrdup(src->cr_raw_principal, GFP_KERNEL);
+	dst->cr_principal = kstrdup(src->cr_principal, GFP_KERNEL);
+	dst->cr_targ_princ = kstrdup(src->cr_targ_princ, GFP_KERNEL);
+	if ((src->cr_raw_principal && !dst->cr_raw_principal) ||
+	    (src->cr_principal && !dst->cr_principal) ||
+	    (src->cr_targ_princ && !dst->cr_targ_princ))
+		return -ENOMEM;
+	dst->cr_label_secid = src->cr_label_secid;
+	return 0;
+}
+
+/*
+ * Make a child of @parent for the subject @secid, and return its
+ * handle in @handle, which has room for GSS3_CHILD_HANDLE_LEN bytes.
+ */
+static int gss3_create_child(struct cache_detail *cd, struct rsc *parent,
+			     u32 secid, u8 *handle)
+{
+	struct rsc rsci, *rscp = NULL;
+	u64 counter;
+	int status;
+
+	if (atomic_inc_return(&parent->nchildren) > GSS3_MAX_CHILDREN) {
+		atomic_dec(&parent->nchildren);
+		return -ENOSPC;
+	}
+
+	/* From here on, rsc_free() drops the count with the reference */
+	memset(&rsci, 0, sizeof(rsci));
+	cache_get(&parent->h);
+	rsci.parent = parent;
+	rsci.mechctx = parent->mechctx;
+
+	status = -ENOMEM;
+	counter = atomic64_inc_return(&gss3_child_counter);
+	memcpy(handle, "GSS3", 4);
+	memcpy(handle + 4, &counter, sizeof(counter));
+	if (dup_to_netobj(&rsci.handle, handle, GSS3_CHILD_HANDLE_LEN))
+		goto out;
+	rscp = rsc_lookup(cd, &rsci);
+	if (!rscp)
+		goto out;
+	if (gss3_copy_cred(&rsci.cred, &parent->cred))
+		goto out;
+	rsci.cred.cr_label_secid = secid;
+	rsci.h.expiry_time = parent->h.expiry_time;
+
+	rscp = rsc_update(cd, &rsci, rscp);
+	status = 0;
+out:
+	rsc_free(&rsci);
+	if (rscp)
+		cache_put(&rscp->h, cd);
+	else
+		status = -ENOMEM;
+	return status;
+}
+
+/*
+ *	struct rgss3_label {
+ *		rgss3_lfs	rl_lfs;
+ *		opaque		rl_label<>;
+ *	};
+ *
+ *	struct rgss3_lfs {
+ *		unsigned int	rlf_lfs_id;
+ *		unsigned int	rlf_pi_id;
+ *	};
+ */
+static bool gss3_decode_label(struct xdr_stream *xdr, struct gss3_label *label)
+{
+	ssize_t len;
+
+	if (xdr_stream_decode_u32(xdr, &label->lfs) < 0)
+		return false;
+	if (xdr_stream_decode_u32(xdr, &label->pi) < 0)
+		return false;
+	len = xdr_stream_decode_opaque_inline(xdr, &label->data,
+					      GSS3_MAX_LABEL_LEN);
+	if (len < 0)
+		return false;
+	label->len = len;
+	return true;
+}
+
+static bool gss3_encode_label(struct xdr_stream *xdr,
+			      const struct gss3_label *label)
+{
+	if (xdr_stream_encode_u32(xdr, label->lfs) < 0)
+		return false;
+	if (xdr_stream_encode_u32(xdr, label->pi) < 0)
+		return false;
+	return xdr_stream_encode_opaque(xdr, label->data, label->len) >= 0;
+}
+
+/* Turn an asserted label into an LSM secid, or return false. */
+static bool gss3_accept_label(const struct gss3_label *label, u32 *secid)
+{
+	char *ctx;
+	int err;
+
+	if (READ_ONCE(gss3_label_policy) != GSS3_LABEL_POLICY_ANY)
+		return false;
+	if (label->lfs != GSS3_LFS_LINUX || !label->len)
+		return false;
+	/* Smack ignores the length: pass a terminated copy, and refuse embedded NULs */
+	if (memchr(label->data, '\0', label->len))
+		return false;
+	ctx = kmemdup_nul(label->data, label->len, GFP_KERNEL);
+	if (!ctx)
+		return false;
+	err = security_secctx_to_secid(ctx, label->len, secid);
+	kfree(ctx);
+	return !err && *secid != 0;
+}
+
+/*
+ * RFC 7861, Section 2.7.1
+ *
+ *	struct rgss3_create_args {
+ *		rgss3_gss_mp_auth    *rca_mp_auth;
+ *		rgss3_chan_binding   *rca_chan_bind_mic;
+ *		rgss3_assertion_u    rca_assertions<>;
+ *	};
+ *
+ *	struct rgss3_create_res {
+ *		opaque               rcr_handle<>;
+ *		rgss3_gss_mp_auth    *rcr_mp_auth;
+ *		rgss3_chan_binding   *rcr_chan_bind_mic;
+ *		rgss3_assertion_u    rcr_assertions<>;
+ *	};
+ *
+ *	union rgss3_assertion_u switch (rgss3_assertion_type atype) {
+ *	case LABEL:
+ *		rgss3_label  rau_label;
+ *	case PRIVS:
+ *		rgss3_privs  rau_privs;
+ *	default:
+ *		opaque       rau_ext<>;
+ *	};
+ *
+ * Multi-principal authentication is not supported yet. Channel binding
+ * is not supported, which the server shows by leaving it out of the
+ * result. At most one label may be asserted, and other assertions, such
+ * as structured privileges, are refused.
+ */
+static enum svc_auth_status
+svcauth_gss3_proc_create(struct svc_rqst *rqstp, struct rsc *parent)
+{
+	struct sunrpc_net *sn = net_generic(SVC_NET(rqstp), sunrpc_net_id);
+	struct xdr_stream *xdr = &rqstp->rq_arg_stream;
+	struct xdr_stream *res = &rqstp->rq_res_stream;
+	struct gss3_label label = { };
+	u8 handle[GSS3_CHILD_HANDLE_LEN];
+	bool have_label = false;
+	u32 present, count, atype, i;
+	u32 secid = 0;
+	void *opaque;
+
+	/* rca_mp_auth */
+	if (xdr_stream_decode_bool(xdr, &present) < 0)
+		return SVC_GARBAGE;
+	if (present) {
+		rqstp->rq_auth_stat = rpcsec_gsserr_inner_credproblem;
+		return SVC_DENIED;
+	}
+
+	/* rca_chan_bind_mic: ignored, so left out of the result */
+	if (xdr_stream_decode_bool(xdr, &present) < 0)
+		return SVC_GARBAGE;
+	if (present &&
+	    xdr_stream_decode_opaque_inline(xdr, &opaque, RPC_MAX_AUTH_SIZE) < 0)
+		return SVC_GARBAGE;
+
+	/* rca_assertions */
+	if (xdr_stream_decode_u32(xdr, &count) < 0)
+		return SVC_GARBAGE;
+	if (count > GSS3_MAX_ASSERTIONS)
+		return SVC_GARBAGE;
+	for (i = 0; i < count; i++) {
+		if (xdr_stream_decode_u32(xdr, &atype) < 0)
+			return SVC_GARBAGE;
+		switch (atype) {
+		case RGSS3_ASSERTION_LABEL:
+			if (have_label) {
+				rqstp->rq_auth_stat = rpcsec_gsserr_label_problem;
+				return SVC_DENIED;
+			}
+			if (!gss3_decode_label(xdr, &label))
+				return SVC_GARBAGE;
+			have_label = true;
+			break;
+		default:
+			rqstp->rq_auth_stat = rpcsec_gsserr_unknown_message;
+			return SVC_DENIED;
+		}
+	}
+
+	if (have_label && !gss3_accept_label(&label, &secid)) {
+		rqstp->rq_auth_stat = rpcsec_gsserr_label_problem;
+		return SVC_DENIED;
+	}
+
+	if (gss3_create_child(sn->rsc_cache, parent, secid, handle)) {
+		rqstp->rq_auth_stat = rpc_autherr_failed;
+		return SVC_DENIED;
+	}
+
+	if (xdr_stream_encode_opaque(res, handle, sizeof(handle)) < 0)
+		return SVC_GARBAGE;
+	if (xdr_stream_encode_bool(res, false) < 0)	/* rcr_mp_auth */
+		return SVC_GARBAGE;
+	if (xdr_stream_encode_bool(res, false) < 0)	/* rcr_chan_bind_mic */
+		return SVC_GARBAGE;
+	if (xdr_stream_encode_u32(res, have_label ? 1 : 0) < 0)
+		return SVC_GARBAGE;
+	if (have_label) {
+		if (xdr_stream_encode_u32(res, RGSS3_ASSERTION_LABEL) < 0)
+			return SVC_GARBAGE;
+		if (!gss3_encode_label(res, &label))
+			return SVC_GARBAGE;
+	}
+	return SVC_COMPLETE;
+}
+
+/*
+ * RFC 7861, Section 2.7.2
+ *
+ *	struct rgss3_list_args {
+ *		rgss3_list_item      rla_list_what<>;
+ *	};
+ *
+ *	union rgss3_list_item_u switch (rgss3_list_item itype) {
+ *	case LABEL:
+ *		rgss3_label          rli_labels<>;
+ *	case PRIVS:
+ *		rgss3_privs          rli_privs<>;
+ *	default:
+ *		opaque               rli_ext<>;
+ *	};
+ *
+ *	typedef rgss3_list_item_u rgss3_list_res<>;
+ *
+ * The labels listed are the label format specifiers the server accepts,
+ * with an empty label.
+ */
+static enum svc_auth_status
+svcauth_gss3_proc_list(struct svc_rqst *rqstp)
+{
+	struct xdr_stream *xdr = &rqstp->rq_arg_stream;
+	struct xdr_stream *res = &rqstp->rq_res_stream;
+	const struct gss3_label lfs = { .lfs = GSS3_LFS_LINUX };
+	u32 count, itype, i;
+
+	if (xdr_stream_decode_u32(xdr, &count) < 0)
+		return SVC_GARBAGE;
+	if (count > GSS3_MAX_LIST_ITEMS)
+		return SVC_GARBAGE;
+	if (xdr_stream_encode_u32(res, count) < 0)
+		return SVC_GARBAGE;
+	for (i = 0; i < count; i++) {
+		if (xdr_stream_decode_u32(xdr, &itype) < 0)
+			return SVC_GARBAGE;
+		if (xdr_stream_encode_u32(res, itype) < 0)
+			return SVC_GARBAGE;
+		switch (itype) {
+		case RGSS3_ASSERTION_LABEL:
+			if (READ_ONCE(gss3_label_policy) != GSS3_LABEL_POLICY_ANY) {
+				if (xdr_stream_encode_u32(res, 0) < 0)
+					return SVC_GARBAGE;
+				break;
+			}
+			if (xdr_stream_encode_u32(res, 1) < 0)
+				return SVC_GARBAGE;
+			if (!gss3_encode_label(res, &lfs))
+				return SVC_GARBAGE;
+			break;
+		default:
+			/* No privileges; an empty rli_ext for anything else */
+			if (xdr_stream_encode_u32(res, 0) < 0)
+				return SVC_GARBAGE;
+		}
+	}
+	return SVC_COMPLETE;
+}
+
+/*
+ * RPCSEC_GSS_CREATE and RPCSEC_GSS_LIST are made on an established
+ * context like a DESTROY, but carry call data that is protected like
+ * the body of a DATA request, and so is their reply.
+ */
+static enum svc_auth_status
+svcauth_gss3_proc_control(struct svc_rqst *rqstp, struct rsc *rsci,
+			  struct rpc_gss_wire_cred *gc)
+{
+	struct gss_svc_data *svcdata = rqstp->rq_auth_data;
+	struct xdr_stream *res = &rqstp->rq_res_stream;
+
+	/* RFC 7861, Section 2.7: never with rpc_gss_svc_none */
+	if (gc->gc_svc != RPC_GSS_SVC_INTEGRITY &&
+	    gc->gc_svc != RPC_GSS_SVC_PRIVACY) {
+		rqstp->rq_auth_stat = rpc_autherr_tooweak;
+		return SVC_DENIED;
+	}
+	/* RFC 7861, Section 2: a child cannot be a parent */
+	if (gc->gc_proc == RPC_GSS_PROC_CREATE && rsci->parent) {
+		rqstp->rq_auth_stat = rpcsec_gsserr_credproblem;
+		return SVC_DENIED;
+	}
+
+	rqstp->rq_auth_stat = rpcsec_gsserr_ctxproblem;
+	if (!svcauth_gss3_encode_verf(rqstp, rsci->mechctx))
+		return SVC_DENIED;
+	if (!svcxdr_set_accept_stat(rqstp))
+		return SVC_DENIED;
+
+	svcdata->gsd_databody_offset = xdr_stream_pos(res);
+	/* placeholders for body length and seq. number: */
+	xdr_reserve_space(res, XDR_UNIT * 2);
+	rqstp->rq_auth_stat = rpc_autherr_badcred;
+	if (gc->gc_svc == RPC_GSS_SVC_INTEGRITY) {
+		if (svcauth_gss_unwrap_integ(rqstp, gc->gc_seq, rsci->mechctx))
+			return SVC_GARBAGE;
+		svcxdr_set_auth_slack(rqstp, RPC_MAX_AUTH_SIZE);
+	} else {
+		if (svcauth_gss_unwrap_priv(rqstp, gc->gc_seq, rsci->mechctx))
+			return SVC_GARBAGE;
+		svcxdr_set_auth_slack(rqstp, RPC_MAX_AUTH_SIZE * 2);
+	}
+
+	/* svcauth_gss_release() wraps the result with this context */
+	svcdata->rsci = rsci;
+	cache_get(&rsci->h);
+
+	rqstp->rq_auth_stat = rpc_auth_ok;
+	if (gc->gc_proc == RPC_GSS_PROC_CREATE)
+		return svcauth_gss3_proc_create(rqstp, rsci);
+	return svcauth_gss3_proc_list(rqstp);
+}
+
 /**
  * svcauth_gss_accept - Decode and validate incoming RPC_AUTH_GSS credential
  * @rqstp: RPC transaction
@@ -1670,8 +2206,16 @@ svcauth_gss_accept(struct svc_rqst *rqstp)
 	rqstp->rq_auth_stat = rpc_autherr_badcred;
 	if (!svcauth_gss_decode_credbody(&rqstp->rq_arg_stream, gc, &rpcstart))
 		goto auth_err;
-	if (gc->gc_v != RPC_GSS_VERSION)
+	switch (gc->gc_v) {
+	case RPC_GSS_VERSION:
+		break;
+	case RPC_GSS_VERSION_3:
+		if (!svcauth_gss3_save_rpchdr(rqstp, rpcstart))
+			goto auth_err;
+		break;
+	default:
 		goto auth_err;
+	}
 
 	switch (gc->gc_proc) {
 	case RPC_GSS_PROC_INIT:
@@ -1679,6 +2223,12 @@ svcauth_gss_accept(struct svc_rqst *rqstp)
 		if (rqstp->rq_proc != 0)
 			goto auth_err;
 		return svcauth_gss_proc_init(rqstp, gc);
+	case RPC_GSS_PROC_BIND_CHANNEL:
+	case RPC_GSS_PROC_CREATE:
+	case RPC_GSS_PROC_LIST:
+		if (gc->gc_v != RPC_GSS_VERSION_3)
+			goto unknown_proc;
+		fallthrough;
 	case RPC_GSS_PROC_DESTROY:
 		if (rqstp->rq_proc != 0)
 			goto auth_err;
@@ -1687,6 +2237,9 @@ svcauth_gss_accept(struct svc_rqst *rqstp)
 		rqstp->rq_auth_stat = rpcsec_gsserr_credproblem;
 		rsci = gss_svc_searchbyctx(sn->rsc_cache, &gc->gc_ctx);
 		if (!rsci)
+			goto auth_err;
+		/* A v3 child handle is not valid with an older version. */
+		if (rsci->parent && gc->gc_v != RPC_GSS_VERSION_3)
 			goto auth_err;
 		switch (svcauth_gss_verify_header(rqstp, rsci, rpcstart, gc)) {
 		case SVC_OK:
@@ -1698,16 +2251,32 @@ svcauth_gss_accept(struct svc_rqst *rqstp)
 		}
 		break;
 	default:
-		if (rqstp->rq_proc != 0)
-			goto auth_err;
-		rqstp->rq_auth_stat = rpc_autherr_rejectedcred;
-		goto auth_err;
+		goto unknown_proc;
 	}
 
 	/* now act upon the command: */
 	switch (gc->gc_proc) {
+	case RPC_GSS_PROC_BIND_CHANNEL:
+		/* RFC 7861, Section 2.5 */
+		rqstp->rq_auth_stat = rpcsec_gsserr_ctxproblem;
+		if (!svcauth_gss3_encode_verf(rqstp, rsci->mechctx))
+			goto auth_err;
+		if (!svcxdr_set_accept_stat(rqstp))
+			goto auth_err;
+		*rqstp->rq_accept_statp = rpc_proc_unavail;
+		goto complete;
+	case RPC_GSS_PROC_CREATE:
+	case RPC_GSS_PROC_LIST:
+		switch (svcauth_gss3_proc_control(rqstp, rsci, gc)) {
+		case SVC_COMPLETE:
+			goto complete;
+		case SVC_GARBAGE:
+			goto garbage_args;
+		default:
+			goto auth_err;
+		}
 	case RPC_GSS_PROC_DESTROY:
-		if (!svcauth_gss_encode_verf(rqstp, rsci->mechctx, gc->gc_seq))
+		if (!svcauth_gss_encode_reply_verf(rqstp, rsci->mechctx, gc))
 			goto auth_err;
 		if (!svcxdr_set_accept_stat(rqstp))
 			goto auth_err;
@@ -1716,7 +2285,7 @@ svcauth_gss_accept(struct svc_rqst *rqstp)
 		goto complete;
 	case RPC_GSS_PROC_DATA:
 		rqstp->rq_auth_stat = rpcsec_gsserr_ctxproblem;
-		if (!svcauth_gss_encode_verf(rqstp, rsci->mechctx, gc->gc_seq))
+		if (!svcauth_gss_encode_reply_verf(rqstp, rsci->mechctx, gc))
 			goto auth_err;
 		if (!svcxdr_set_accept_stat(rqstp))
 			goto auth_err;
@@ -1756,6 +2325,11 @@ svcauth_gss_accept(struct svc_rqst *rqstp)
 		trace_rpcgss_svc_authenticate(rqstp, gc);
 		goto out;
 	}
+unknown_proc:
+	if (rqstp->rq_proc != 0)
+		goto auth_err;
+	rqstp->rq_auth_stat = rpc_autherr_rejectedcred;
+	goto auth_err;
 garbage_args:
 	ret = SVC_GARBAGE;
 	goto out;
@@ -1977,8 +2551,14 @@ svcauth_gss_release(struct svc_rqst *rqstp)
 	if (rqstp->rq_auth_stat != rpc_auth_ok)
 		goto out;
 	gc = &gsd->clcred;
-	if (gc->gc_proc != RPC_GSS_PROC_DATA)
+	switch (gc->gc_proc) {
+	case RPC_GSS_PROC_DATA:
+	case RPC_GSS_PROC_CREATE:
+	case RPC_GSS_PROC_LIST:
+		break;
+	default:
 		goto out;
+	}
 
 	switch (gc->gc_svc) {
 	case RPC_GSS_SVC_NONE:
@@ -2156,6 +2736,9 @@ gss_svc_shutdown_net(struct net *net)
 int
 gss_svc_init(void)
 {
+	WRITE_ONCE(gss3_label_policy_locked, true);
+	if (READ_ONCE(gss3_label_policy) == GSS3_LABEL_POLICY_ANY)
+		pr_warn("auth_rpcgss: gss3_label_policy=1: RPCSEC_GSSv3 labels are accepted from any user, who can claim any label: for testing only\n");
 	return svc_auth_register(RPC_AUTH_GSS, &svcauthops_gss);
 }
 
