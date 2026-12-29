@@ -74,13 +74,15 @@ static int hi6220_clkdiv_set_rate(struct clk_hw *hw, unsigned long rate,
 
 	value = divider_get_val(rate, parent_rate, dclk->table,
 				dclk->width, CLK_DIVIDER_ROUND_CLOSEST);
+	if (value < 0)
+		return value;
 
 	if (dclk->lock)
 		spin_lock_irqsave(dclk->lock, flags);
 
 	data = readl_relaxed(dclk->reg);
 	data &= ~(div_mask(dclk->width) << dclk->shift);
-	data |= value << dclk->shift;
+	data |= (u32)value << dclk->shift;
 	data |= dclk->mask;
 
 	writel_relaxed(data, dclk->reg);
