@@ -1522,10 +1522,11 @@ EXPORT_SYMBOL(key_unlink);
  * some of the user's key data quota to hold the link on @to_keyring.
  *
  * Returns 0 if successful, -ENOTDIR if either keyring isn't a keyring,
- * -EKEYREVOKED if either keyring has been revoked, -EDQUOT if there is
- * insufficient key data quota remaining to add another link or -ENOMEM if
- * there's insufficient memory.  If KEYCTL_MOVE_EXCL is set, then -EEXIST will
- * be returned if there's already a matching key in @to_keyring.
+ * -EKEYREVOKED if either keyring has been revoked, -EPERM if this would remove
+ * a protected key from a protected keyring, -EDQUOT if there is insufficient
+ * key data quota remaining to add another link or -ENOMEM if there's
+ * insufficient memory.  If KEYCTL_MOVE_EXCL is set, then -EEXIST will be
+ * returned if there's already a matching key in @to_keyring.
  *
  * It is assumed that the caller has checked that it is permitted for a link to
  * be made (the keyring should have Write permission and the key Link
@@ -1552,6 +1553,12 @@ int key_move(struct key *key,
 	ret = __key_move_lock(from_keyring, to_keyring, &key->index_key);
 	if (ret < 0)
 		goto out;
+
+	ret = -EPERM;
+	if (test_bit(KEY_FLAG_KEEP, &from_keyring->flags) &&
+	    test_bit(KEY_FLAG_KEEP, &key->flags))
+		goto error;
+
 	ret = __key_unlink_begin(from_keyring, key, &from_edit);
 	if (ret < 0)
 		goto error;
