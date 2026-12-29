@@ -559,6 +559,7 @@ int radeon_vce_cs_parse(struct radeon_cs_parser *p)
 	int session_idx = -1;
 	bool destroyed = false, created = false, allocated = false;
 	uint32_t tmp = 0, handle = 0;
+	uint32_t luma_pitch, chroma_pitch, height;
 	uint32_t *size = &tmp;
 	int i, r = 0;
 
@@ -599,9 +600,19 @@ int radeon_vce_cs_parse(struct radeon_cs_parser *p)
 				goto out;
 			}
 
-			*size = radeon_get_ib_value(p, p->idx + 8) *
-				radeon_get_ib_value(p, p->idx + 10) *
-				8 * 3 / 2;
+			luma_pitch = radeon_get_ib_value(p, p->idx + 8);
+			chroma_pitch = radeon_get_ib_value(p, p->idx + 9);
+			height = radeon_get_ib_value(p, p->idx + 10); /* encRefYHeightInQw */
+
+			if (luma_pitch == 0 || chroma_pitch == 0 || height == 0 ||
+			    luma_pitch > 4096 || chroma_pitch > 4096 || height > 2304 / 8) {
+				DRM_ERROR("invalid VCE ref image size: (%u %u)x%u\n",
+					  luma_pitch, chroma_pitch, height * 8);
+				r = -EINVAL;
+				goto out;
+			}
+
+			*size = luma_pitch * height * 8 + chroma_pitch * height * 8 / 2;
 			break;
 
 		case 0x04000001: // config extension
@@ -613,13 +624,25 @@ int radeon_vce_cs_parse(struct radeon_cs_parser *p)
 			break;
 
 		case 0x03000001: // encode
+			height = radeon_get_ib_value(p, p->idx + 13);
+			luma_pitch = radeon_get_ib_value(p, p->idx + 14);
+			chroma_pitch = radeon_get_ib_value(p, p->idx + 15);
+
+			if (luma_pitch == 0 || chroma_pitch == 0 || height == 0 ||
+			    luma_pitch > 4096 || chroma_pitch > 4096 || height > 2304) {
+				DRM_ERROR("invalid VCE image size: (%u %u)x%u\n",
+					  luma_pitch, chroma_pitch, height);
+				r = -EINVAL;
+				goto out;
+			}
+
 			r = radeon_vce_cs_reloc(p, p->idx + 10, p->idx + 9,
-						*size);
+						luma_pitch * height);
 			if (r)
 				goto out;
 
 			r = radeon_vce_cs_reloc(p, p->idx + 12, p->idx + 11,
-						*size / 3);
+						chroma_pitch * height / 2);
 			if (r)
 				goto out;
 			break;
