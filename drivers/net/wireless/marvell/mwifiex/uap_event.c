@@ -170,7 +170,7 @@ int mwifiex_process_uap_event(struct mwifiex_private *priv)
 				       sinfo->assoc_req_ies_len, node);
 
 		for (i = 0; i < MAX_NUM_TID; i++) {
-			if (node->is_11n_enabled)
+			if (node->is_11n_enabled && i != MWIFIEX_UAP_GROUP_TID)
 				node->ampdu_sta[i] =
 					      priv->aggr_prio_tbl[i].ampdu_user;
 			else

@@ -479,8 +479,11 @@ void mwifiex_process_uap_txpd(struct mwifiex_private *priv,
 	int pad;
 	u16 pkt_type, pkt_offset;
 	int hroom = adapter->intf_hdr_len;
+	bool group;
 
 	pkt_type = mwifiex_is_skb_mgmt_frame(skb) ? PKT_TYPE_MGMT : 0;
+	group = pkt_type != PKT_TYPE_MGMT &&
+		is_multicast_ether_addr(((struct ethhdr *)skb->data)->h_dest);
 
 	pad = ((uintptr_t)skb->data - (sizeof(*txpd) + hroom)) &
 	       (MWIFIEX_DMA_ALIGN_SZ - 1);
@@ -493,7 +496,16 @@ void mwifiex_process_uap_txpd(struct mwifiex_private *priv,
 	txpd->bss_type = priv->bss_type;
 	txpd->tx_pkt_length = cpu_to_le16((u16)(skb->len - (sizeof(*txpd) +
 						pad)));
-	txpd->priority = (u8)skb->priority;
+	/*
+	 * The firmware sends group-addressed frames as QoS data, numbered from
+	 * the sequence counter of one of the stations. Some stations apply them
+	 * to the block ack window of the same TID and then drop unicast frames
+	 * as old. Use a TID that never has a block ack agreement.
+	 */
+	if (group)
+		txpd->priority = MWIFIEX_UAP_GROUP_TID;
+	else
+		txpd->priority = (u8)skb->priority;
 
 	txpd->pkt_delay_2ms = mwifiex_wmm_compute_drv_pkt_delay(priv, skb);
 

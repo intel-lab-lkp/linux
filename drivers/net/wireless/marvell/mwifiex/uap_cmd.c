@@ -910,7 +910,7 @@ static int mwifiex_cmd_uap_add_station(struct mwifiex_private *priv,
 	}
 
 	for (i = 0; i < MAX_NUM_TID; i++) {
-		if (sta_ptr->is_11n_enabled)
+		if (sta_ptr->is_11n_enabled && i != MWIFIEX_UAP_GROUP_TID)
 			sta_ptr->ampdu_sta[i] =
 				      priv->aggr_prio_tbl[i].ampdu_user;
 		else
