@@ -514,6 +514,10 @@ static int rtw_ops_start_ap(struct ieee80211_hw *hw,
 	const struct rtw_chip_info *chip = rtwdev->chip;
 
 	mutex_lock(&rtwdev->mutex);
+	if (test_bit(RTW_FLAG_SCANNING, rtwdev->flags)) {
+		rtw_hw_scan_abort(rtwdev);
+		rtw_set_channel(rtwdev);
+	}
 	rtw_write32_set(rtwdev, REG_TCR, BIT_TCR_UPDATE_HGQMD);
 	rtw_write16(rtwdev, REG_ATIMWND, ATIMWND_AP);
 	rtwdev->ap_active = true;
