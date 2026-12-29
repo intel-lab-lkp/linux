@@ -6,17 +6,20 @@
  * Author: Andi Kleen
  */
 
+#include <linux/bitmap.h>
 #include <linux/gfp.h>
 #include <linux/interrupt.h>
 #include <linux/percpu.h>
 #include <linux/sched.h>
 #include <linux/cpumask.h>
+#include <linux/topology.h>
 #include <asm/apic.h>
 #include <asm/cpufeature.h>
 #include <asm/cpu_device_id.h>
 #include <asm/processor.h>
 #include <asm/msr.h>
 #include <asm/mce.h>
+#include <asm/smp.h>
 
 #include "internal.h"
 
@@ -40,6 +43,11 @@
  * owned by the offlined cpu.
  */
 static DEFINE_PER_CPU(mce_banks_t, mce_banks_owned);
+/* Protected by cmci_discover_lock below. */
+static DEFINE_PER_CPU(bool, cmci_cleared);
+static mce_banks_t cmci_orphaned_banks;
+static unsigned int cmci_orphaned_target, cmci_orphaned_seq, cmci_reenable_seq;
+static bool cmci_rediscover_all, cmci_owned_stale;
 
 /*
  * cmci_discover_lock protects against parallel discovery attempts
@@ -274,13 +282,29 @@ static void cmci_claim_bank(int bank, u64 val, int bios_zero_thresh, int *bios_w
  * banks. Called during initial bootstrap, and also for hotplug CPU operations
  * to rediscover/reassign machine check banks.
  */
-static void cmci_discover(int banks)
+static void cmci_discover(int banks, bool reenable, bool init)
 {
 	int bios_wrong_thresh = 0;
 	unsigned long flags;
 	int i;
 
 	raw_spin_lock_irqsave(&cmci_discover_lock, flags);
+	if (!reenable && !init && __this_cpu_read(cmci_cleared)) {
+		raw_spin_unlock_irqrestore(&cmci_discover_lock, flags);
+		return;
+	}
+	if (reenable)
+		cmci_reenable_seq++;
+	/*
+	 * S1/S3/S4 suspend skips cmci_clear() under cpuhp_tasks_frozen, so
+	 * non-empty ownership on init means bitmaps may no longer match
+	 * hardware. Stay latched because cmci_skip_bank() keeps stale bits.
+	 */
+	if (init && !bitmap_empty((void *)this_cpu_ptr(&mce_banks_owned),
+				  MAX_NR_BANKS))
+		cmci_owned_stale = true;
+	if (reenable || init)
+		__this_cpu_write(cmci_cleared, false);
 	for (i = 0; i < banks; i++) {
 		u64 val;
 		int bios_zero_thresh = 0;
@@ -339,15 +363,99 @@ static void __cmci_disable_bank(int bank)
  */
 void cmci_clear(void)
 {
+	unsigned long *owned = (void *)this_cpu_ptr(&mce_banks_owned);
+	unsigned int cpu = smp_processor_id();
 	unsigned long flags;
-	int i;
-	int banks;
+	mce_banks_t cleared;
+	bool had_orphans;
+	int i, banks;
 
 	if (!cmci_supported(&banks))
 		return;
+	bitmap_zero(cleared, MAX_NR_BANKS);
 	raw_spin_lock_irqsave(&cmci_discover_lock, flags);
-	for (i = 0; i < banks; i++)
-		__cmci_disable_bank(i);
+	__this_cpu_write(cmci_cleared, true);
+	had_orphans = cmci_rediscover_all ||
+		      !bitmap_empty(cmci_orphaned_banks, MAX_NR_BANKS);
+	for (i = 0; i < banks; i++) {
+		if (test_bit(i, owned)) {
+			__set_bit(i, cleared);
+			__cmci_disable_bank(i);
+		}
+	}
+	if (!bitmap_empty(cleared, MAX_NR_BANKS) &&
+	    (had_orphans || cmci_owned_stale)) {
+		cmci_rediscover_all = true;
+	} else if (!bitmap_empty(cleared, MAX_NR_BANKS)) {
+		const struct cpumask *siblings = topology_sibling_cpumask(cpu);
+		const struct cpumask *pkg = topology_core_cpumask(cpu);
+		const struct cpumask *masks[] = {
+			siblings,
+			topology_cluster_cpumask(cpu),
+			cpu_llc_shared_mask(cpu),
+			topology_die_cpumask(cpu),
+			pkg,
+		};
+		unsigned int target = nr_cpu_ids;
+
+		for (i = 0; i < ARRAY_SIZE(masks) && target >= nr_cpu_ids; i++) {
+			unsigned int c;
+
+			if (!masks[i])
+				continue;
+			for_each_cpu(c, masks[i]) {
+				if (c != cpu && !per_cpu(cmci_cleared, c)) {
+					target = c;
+					break;
+				}
+			}
+		}
+		if (target < nr_cpu_ids && siblings &&
+		    cpumask_test_cpu(target, siblings)) {
+			bitmap_andnot(cmci_orphaned_banks, cleared,
+				      per_cpu(mce_banks_owned, target), MAX_NR_BANKS);
+		} else if (target < nr_cpu_ids && pkg) {
+			unsigned int c, s;
+
+			/* Check which cleared banks another core still lacks. */
+			for_each_cpu(c, pkg) {
+				const struct cpumask *sibs;
+				mce_banks_t core_owned;
+				unsigned int nb;
+
+				if (c == cpu)
+					continue;
+				sibs = topology_sibling_cpumask(c);
+				if (sibs && cpumask_first(sibs) != c)
+					continue;
+				nb = min_t(unsigned int,
+					   per_cpu(mce_num_banks, c),
+					   MAX_NR_BANKS);
+				bitmap_copy(core_owned, per_cpu(mce_banks_owned, c), MAX_NR_BANKS);
+				if (sibs) {
+					for_each_cpu(s, sibs)
+						bitmap_or(core_owned, core_owned,
+							  per_cpu(mce_banks_owned, s),
+							  MAX_NR_BANKS);
+				}
+				bitmap_andnot(core_owned, cleared, core_owned, MAX_NR_BANKS);
+				if (nb < MAX_NR_BANKS)
+					bitmap_clear(core_owned, nb, MAX_NR_BANKS - nb);
+				bitmap_or(cmci_orphaned_banks, cmci_orphaned_banks,
+					  core_owned, MAX_NR_BANKS);
+				if (bitmap_equal(cmci_orphaned_banks, cleared,
+						 MAX_NR_BANKS)) {
+					break;
+				}
+			}
+		} else if (target < nr_cpu_ids) {
+			cmci_rediscover_all = true;
+		}
+		if (!bitmap_empty(cmci_orphaned_banks, MAX_NR_BANKS)) {
+			cmci_orphaned_target = target;
+			cmci_orphaned_seq = cmci_reenable_seq;
+		}
+	}
 	raw_spin_unlock_irqrestore(&cmci_discover_lock, flags);
 }
 
@@ -357,18 +465,62 @@ static void cmci_rediscover_work_func(void *arg)
 
 	/* Recheck banks in case CPUs don't all have the same */
 	if (cmci_supported(&banks))
-		cmci_discover(banks);
+		cmci_discover(banks, false, false);
 }
 
-/* After a CPU went down cycle through all the others and rediscover */
+/*
+ * Probe the innermost online topology peer selected in cmci_clear() first.
+ * Fall back to on_each_cpu() if any orphaned bank remains unclaimed (e.g.
+ * non-nested scopes, heterogeneous bank layouts, or when the last online CPU
+ * of a cluster/LLC/die domain exits with a domain-scoped bank), if multiple
+ * clears overlapped, or if CMCI was concurrently re-enabled.
+ */
 void cmci_rediscover(void)
 {
+	mce_banks_t orphaned, before, claimed;
+	unsigned int target, seq;
+	unsigned long flags;
+	bool all, empty;
 	int banks;
 
 	if (!cmci_supported(&banks))
 		return;
 
-	on_each_cpu(cmci_rediscover_work_func, NULL, 1);
+	raw_spin_lock_irqsave(&cmci_discover_lock, flags);
+	bitmap_copy(orphaned, cmci_orphaned_banks, MAX_NR_BANKS);
+	empty = bitmap_empty(orphaned, MAX_NR_BANKS);
+	all = cmci_rediscover_all ||
+	      (!empty && cmci_reenable_seq != cmci_orphaned_seq);
+	target = cmci_orphaned_target;
+	seq = cmci_reenable_seq;
+	cmci_rediscover_all = false;
+	bitmap_zero(cmci_orphaned_banks, MAX_NR_BANKS);
+	if (!all && !empty && target < nr_cpu_ids && cpu_online(target) &&
+	    !per_cpu(cmci_cleared, target))
+		bitmap_copy(before, per_cpu(mce_banks_owned, target), MAX_NR_BANKS);
+	else
+		target = nr_cpu_ids;
+	raw_spin_unlock_irqrestore(&cmci_discover_lock, flags);
+
+	if (!all && empty)
+		return;
+
+	if (!all && target < nr_cpu_ids &&
+	    !bitmap_subset(orphaned, before, MAX_NR_BANKS)) {
+		smp_call_function_single(target, cmci_rediscover_work_func, NULL, 1);
+		raw_spin_lock_irqsave(&cmci_discover_lock, flags);
+		if (cmci_reenable_seq == seq) {
+			bitmap_andnot(claimed, per_cpu(mce_banks_owned, target),
+				      before, MAX_NR_BANKS);
+			bitmap_andnot(orphaned, orphaned, claimed, MAX_NR_BANKS);
+		} else {
+			all = true;
+		}
+		raw_spin_unlock_irqrestore(&cmci_discover_lock, flags);
+	}
+
+	if (all || !bitmap_empty(orphaned, MAX_NR_BANKS))
+		on_each_cpu(cmci_rediscover_work_func, NULL, 1);
 }
 
 /*
@@ -377,8 +529,9 @@ void cmci_rediscover(void)
 void cmci_reenable(void)
 {
 	int banks;
+
 	if (cmci_supported(&banks))
-		cmci_discover(banks);
+		cmci_discover(banks, true, false);
 }
 
 void cmci_disable_bank(int bank)
@@ -412,7 +565,7 @@ void intel_init_cmci(void)
 	}
 
 	mce_threshold_vector = intel_threshold_interrupt;
-	cmci_discover(banks);
+	cmci_discover(banks, false, true);
 	/*
 	 * For CPU #0 this runs with still disabled APIC, but that's
 	 * ok because only the vector is set up. We still do another
