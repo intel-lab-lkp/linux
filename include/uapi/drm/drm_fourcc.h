@@ -487,6 +487,7 @@ extern "C" {
 #define DRM_FORMAT_MOD_VENDOR_AMLOGIC 0x0a
 #define DRM_FORMAT_MOD_VENDOR_MTK     0x0b
 #define DRM_FORMAT_MOD_VENDOR_APPLE   0x0c
+#define DRM_FORMAT_MOD_VENDOR_ROCKCHIP 0x0d
 
 /* add more to the end as needed */
 
@@ -2027,6 +2028,29 @@ drm_fourcc_canonicalize_nvidia_format_mod(__u64 modifier)
 	(((value) >> AMD_FMT_MOD_##field##_SHIFT) & AMD_FMT_MOD_##field##_MASK)
 #define AMD_FMT_MOD_CLEAR(field) \
 	(~((__u64)AMD_FMT_MOD_##field##_MASK << AMD_FMT_MOD_##field##_SHIFT))
+
+/*
+ * Rockchip Framebuffer Compression (RFBC) modifiers
+ *
+ * Rockchip uses a proprietary image compression format for hardware
+ * video decoders and display controllers.
+ *
+ * It reduces memory bandwidth while writing and reading frames in memory.
+ *
+ * The underlying storage is 3 components, 8-bit or 10-bit per component YCbCr
+ * 4:2:0, 4:2:2 or 4:2:4, single plane:
+ * - DRM_FORMAT_YUV420_8BIT
+ * - DRM_FORMAT_YUV420_10BIT
+ * - DRM_FORMAT_YUYV
+ * - DRM_FORMAT_Y210
+ * - DRM_FORMAT_VUY888
+ * - DRM_FORMAT_VUY101010
+ *
+ * Data is compressed in 64x4 pixel superblocks.
+ *
+ */
+#define DRM_FORMAT_MOD_ROCKCHIP_RFBC \
+	fourcc_mod_code(ROCKCHIP, (1ULL << 52) | 0x1)
 
 #if defined(__cplusplus)
 }
