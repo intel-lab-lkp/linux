@@ -1883,6 +1883,13 @@ static int __init octeon_pcie_setup(void)
 	if (pcie_disable)
 		return 0;
 
+	/* no root complex support; MIO_RST_CTL does not exist here */
+	if (OCTEON_IS_MODEL(OCTEON_CN73XX) || OCTEON_IS_MODEL(OCTEON_CN78XX) ||
+	    OCTEON_IS_MODEL(OCTEON_CNF75XX)) {
+		pr_notice("PCIe: not supported on this chip, skipping\n");
+		return 0;
+	}
+
 	/* Point pcibios_map_irq() to the PCIe version of it */
 	octeon_pcibios_map_irq = octeon_pcie_pcibios_map_irq;
 
