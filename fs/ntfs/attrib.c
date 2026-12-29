@@ -209,7 +209,7 @@ int ntfs_map_runlist_nolock(struct ntfs_inode *ni, s64 vcn, struct ntfs_attr_sea
 	if (IS_ERR(rl))
 		err = PTR_ERR(rl);
 	else {
-		ntfs_runlist_install(&ni->runlist, rl);
+		ntfs_runlist_install_mapped(&ni->runlist, rl);
 		ni->runlist.count = new_rl_count;
 	}
 err_out:
@@ -3505,7 +3505,7 @@ int ntfs_attr_map_whole_runlist(struct ntfs_inode *ni)
 				err = PTR_ERR(rl);
 				goto err_out;
 			}
-			ntfs_runlist_install(&ni->runlist, rl);
+			ntfs_runlist_install_mapped(&ni->runlist, rl);
 			ni->runlist.count = new_rl_count;
 		}
 
