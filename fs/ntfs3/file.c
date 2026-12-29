@@ -1486,6 +1486,7 @@ int ntfs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 		__u64 start, __u64 len)
 {
 	int err;
+	bool compressed;
 	struct ntfs_inode *ni = ntfs_i(inode);
 
 	/* Avoid any operation if inode is bad. */
@@ -1506,6 +1507,7 @@ int ntfs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 
 	inode_lock_shared(inode);
 
+	compressed = is_compressed(ni);
 	err = iomap_fiemap(inode, fieinfo, start, len, ntfs_iomap_next);
 
 	inode_unlock_shared(inode);
@@ -1514,17 +1516,30 @@ int ntfs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 	 * iomap_fiemap does not process FIEMAP_EXTENT_ENCODED.
 	 * Correct extents for compressed files after iomap_fiemap.
 	 */
-	if (!err && fieinfo->fi_extents_mapped && is_compressed(ni)) {
-		u64 lbo;
-		u32 k, fe_flags;
+	if (!err && compressed) {
+		unsigned int k;
+		unsigned int count = min(fieinfo->fi_extents_mapped,
+					 fieinfo->fi_extents_max);
 		struct fiemap_extent __user *fe = fieinfo->fi_extents_start;
 
-		for (k = 0; k < fieinfo->fi_extents_mapped; k++, fe++) {
-			get_user(lbo, &fe->fe_physical);
+		for (k = 0; k < count; k++, fe++) {
+			u64 lbo;
+			u32 fe_flags;
+
+			if (get_user(lbo, &fe->fe_physical)) {
+				err = -EFAULT;
+				break;
+			}
 			if (lbo == COMPRESSED_LBO) {
-				get_user(fe_flags, &fe->fe_flags);
+				if (get_user(fe_flags, &fe->fe_flags)) {
+					err = -EFAULT;
+					break;
+				}
 				fe_flags |= FIEMAP_EXTENT_ENCODED;
-				put_user(fe_flags, &fe->fe_flags);
+				if (put_user(fe_flags, &fe->fe_flags)) {
+					err = -EFAULT;
+					break;
+				}
 			}
 		}
 	}
