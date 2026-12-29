@@ -114,6 +114,13 @@ pub trait DriverObject: Sync + Send + Sized + 'static {
 
     /// Close a handle to an existing object, associated with a File.
     fn close(_obj: &DriverAllocImpl<Self>, _file: &DriverFile<Self>) {}
+
+    /// Called before a GEM object is mapped into userspace.
+    ///
+    /// If this returns an error, the `mmap` system call fails with that error.
+    fn mmap(_obj: &DriverAllocImpl<Self>) -> Result {
+        Ok(())
+    }
 }
 
 /// Trait that represents a GEM object subtype
