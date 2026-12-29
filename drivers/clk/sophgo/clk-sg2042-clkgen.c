@@ -205,10 +205,13 @@ static int sg2042_clk_divider_set_rate(struct clk_hw *hw,
 {
 	struct sg2042_divider_clock *divider = to_sg2042_clk_divider(hw);
 	unsigned long flags = 0;
-	u32 val, val2, value;
+	u32 val, val2;
+	int value;
 
 	value = divider_get_val(rate, parent_rate, NULL,
 				divider->width, divider->div_flags);
+	if (value < 0)
+		return value;
 
 	if (divider->lock)
 		spin_lock_irqsave(divider->lock, flags);
@@ -233,7 +236,7 @@ static int sg2042_clk_divider_set_rate(struct clk_hw *hw,
 		val = readl(divider->reg);
 		val &= ~(clk_div_mask(divider->width) << divider->shift);
 	}
-	val |= value << divider->shift;
+	val |= (u32)value << divider->shift;
 	val |= BIT(SHIFT_DIV_FACTOR_SEL);
 	writel(val, divider->reg);
 	val2 = val;
