@@ -435,6 +435,11 @@ static inline int get_rx_desc_rxmcs(__le32 *__pdesc)
 	return le32_get_bits(*(__pdesc + 3), GENMASK(6, 0));
 }
 
+static inline int get_rx_desc_bw(__le32 *__pdesc)
+{
+	return le32_get_bits(*(__pdesc + 4), GENMASK(5, 4));
+}
+
 static inline int get_rx_status_desc_pattern_match(__le32 *__pdesc)
 {
 	return le32_get_bits(*(__pdesc + 3), BIT(29));

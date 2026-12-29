@@ -352,6 +352,9 @@ bool rtl92ee_rx_query_desc(struct ieee80211_hw *hw,
 	status->isampdu = (bool)(get_rx_desc_paggr(pdesc) == 1);
 	status->timestamp_low = get_rx_desc_tsfl(pdesc);
 	status->is_cck = RTL92EE_RX_HAL_IS_CCK_RATE(status->rate);
+	status->is_ht = status->rate >= DESC_RATEMCS0 &&
+			status->rate <= DESC_RATEMCS15;
+	status->rx_is40mhzpacket = status->is_ht && get_rx_desc_bw(pdesc) == 1;
 
 	status->macid = get_rx_desc_macid(pdesc);
 	if (get_rx_status_desc_pattern_match(pdesc))
