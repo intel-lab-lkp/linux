@@ -532,13 +532,15 @@ static int vc3_div_set_rate(struct clk_hw *hw, unsigned long rate,
 {
 	struct vc3_hw_data *vc3 = container_of(hw, struct vc3_hw_data, hw);
 	const struct vc3_div_data *div_data = vc3->data;
-	unsigned int value;
+	int value;
 
 	value = divider_get_val(rate, parent_rate, div_data->table,
 				div_data->width, div_data->flags);
+	if (value < 0)
+		return value;
 	return regmap_update_bits(vc3->regmap, div_data->offs,
 				  VC3_DIV_MASK(div_data->width) << div_data->shift,
-				  value << div_data->shift);
+				  (unsigned int)value << div_data->shift);
 }
 
 static const struct clk_ops vc3_div_ops = {
