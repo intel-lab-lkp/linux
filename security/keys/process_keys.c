@@ -25,8 +25,9 @@ static DEFINE_MUTEX(key_session_mutex);
 /* BPF keyring reachable through KEY_SPEC_BPF_KEYRING */
 static struct key *bpf_keyring __ro_after_init;
 
-/* dm-verity keyring reachable through KEY_SPEC_DM_VERITY_KEYRING */
+/* Only publish the dm-verity keyring while the target is registered. */
 static struct key *dm_verity_keyring;
+static bool dm_verity_keyring_registered;
 static DEFINE_SPINLOCK(dm_verity_keyring_lock);
 
 /* fs-verity keyring reachable through KEY_SPEC_FS_VERITY_KEYRING */
@@ -614,22 +615,70 @@ void key_register_bpf_keyring(struct key *keyring)
 }
 
 /**
- * key_register_dm_verity_keyring - Publish the keyring for KEY_SPEC_DM_VERITY_KEYRING
- * @keyring: The keyring to publish, or NULL to withdraw it
+ * key_register_dm_verity_keyring - Get and publish the dm-verity keyring
+ * @unsealed: Leave a newly allocated keyring open for provisioning.
  *
- * Make @keyring reachable by userspace through the KEY_SPEC_DM_VERITY_KEYRING
- * special key ID, so that provisioning it does not require scraping its
- * serial out of /proc/keys first. dm-verity can be unloaded as a module
- * and the keyring deregistered, as such serialize access with
- * dm_verity_keyring_lock.
+ * Module init and exit serialize registration and withdrawal. A restricted
+ * keyring survives module unload and must not be replaced on reload, otherwise
+ * the sealing can be reset at will and is no longer one-way.
+ *
+ * Return: A borrowed pointer valid until key_unregister_dm_verity_keyring(),
+ * or an ERR_PTR() on failure.
  */
-void key_register_dm_verity_keyring(struct key *keyring)
+struct key *key_register_dm_verity_keyring(bool unsealed)
 {
-	spin_lock(&dm_verity_keyring_lock);
+	struct key *keyring = dm_verity_keyring;
+	int ret;
+
+	if (!keyring) {
+		keyring = keyring_alloc(".dm-verity", GLOBAL_ROOT_UID, GLOBAL_ROOT_GID,
+					current_cred(), KEY_POS_SEARCH |
+					KEY_USR_VIEW | KEY_USR_READ | KEY_USR_WRITE |
+					KEY_USR_SEARCH | KEY_USR_SETATTR,
+					KEY_ALLOC_NOT_IN_QUOTA, NULL, NULL);
+		if (IS_ERR(keyring))
+			return keyring;
+
+		if (!unsealed) {
+			ret = keyring_restrict(make_key_ref(keyring, true), NULL, NULL);
+			if (ret) {
+				key_revoke(keyring);
+				key_put(keyring);
+				return ERR_PTR(ret);
+			}
+		}
+	}
+
+	guard(spinlock)(&dm_verity_keyring_lock);
 	dm_verity_keyring = keyring;
-	spin_unlock(&dm_verity_keyring_lock);
+	dm_verity_keyring_registered = true;
+	return keyring;
 }
 EXPORT_SYMBOL_GPL(key_register_dm_verity_keyring);
+
+/**
+ * key_unregister_dm_verity_keyring - Withdraw KEY_SPEC_DM_VERITY_KEYRING
+ *
+ * Keep the reference to a restricted ring for the next module load.
+ */
+void key_unregister_dm_verity_keyring(void)
+{
+	struct key *keyring = dm_verity_keyring;
+
+	/* Don't let keyring_restrict() succeed between the check and revocation. */
+	scoped_guard(rwsem_write, &keyring->sem) {
+		scoped_guard(spinlock, &dm_verity_keyring_lock) {
+			dm_verity_keyring_registered = false;
+			if (keyring->restrict_link)
+				return;
+			dm_verity_keyring = NULL;
+		}
+		key_revoke_locked(keyring);
+	}
+
+	key_put(keyring);
+}
+EXPORT_SYMBOL_GPL(key_unregister_dm_verity_keyring);
 
 /**
  * key_register_fs_verity_keyring - Publish the keyring for KEY_SPEC_FS_VERITY_KEYRING
@@ -806,9 +855,7 @@ try_again:
 
 	case KEY_SPEC_DM_VERITY_KEYRING:
 		spin_lock(&dm_verity_keyring_lock);
-		key = dm_verity_keyring;
-		if (key)
-			__key_get(key);
+		key = dm_verity_keyring_registered ? key_get(dm_verity_keyring) : NULL;
 		spin_unlock(&dm_verity_keyring_lock);
 		if (!key)
 			goto error;

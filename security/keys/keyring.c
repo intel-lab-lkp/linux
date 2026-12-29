@@ -1036,7 +1036,8 @@ static bool keyring_detect_restriction_cycle(const struct key *dest_keyring,
  *
  * Look up a keyring and apply a restriction to it.  The restriction is managed
  * by the specific key type, but can be configured by the options specified in
- * the restriction string.
+ * the restriction string. If the keyring was revoked before the restriction
+ * could be installed, return -EKEYREVOKED.
  */
 int keyring_restrict(key_ref_t keyring_ref, const char *type,
 		     const char *restriction)
@@ -1076,7 +1077,9 @@ int keyring_restrict(key_ref_t keyring_ref, const char *type,
 	down_write(&keyring->sem);
 	down_write(&keyring_serialise_restrict_sem);
 
-	if (keyring->restrict_link) {
+	if (test_bit(KEY_FLAG_REVOKED, &keyring->flags)) {
+		ret = -EKEYREVOKED;
+	} else if (keyring->restrict_link) {
 		ret = -EEXIST;
 	} else if (keyring_detect_restriction_cycle(keyring, restrict_link)) {
 		ret = -EDEADLK;

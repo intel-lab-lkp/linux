@@ -19,7 +19,7 @@ static struct key *dm_verity_keyring;
 
 static bool dm_verity_keyring_unsealed __ro_after_init;
 module_param_named(keyring_unsealed, dm_verity_keyring_unsealed, bool, 0444);
-MODULE_PARM_DESC(keyring_unsealed, "Leave the dm-verity keyring unsealed");
+MODULE_PARM_DESC(keyring_unsealed, "Leave a newly created dm-verity keyring unsealed");
 
 static bool require_signatures = IS_ENABLED(CONFIG_DM_VERITY_VERIFY_ROOTHASH_SIG_FORCE);
 module_param(require_signatures, bool_enable_only, 0444);
@@ -173,30 +173,14 @@ void verity_verify_sig_opts_cleanup(struct dm_verity_sig_opts *sig_opts)
 
 int __init dm_verity_verify_sig_init(void)
 {
-	dm_verity_keyring = keyring_alloc(".dm-verity",
-					  GLOBAL_ROOT_UID, GLOBAL_ROOT_GID,
-					  current_cred(),
-					  KEY_POS_SEARCH |
-					  KEY_USR_VIEW | KEY_USR_READ |
-					  KEY_USR_WRITE | KEY_USR_SEARCH |
-					  KEY_USR_SETATTR,
-					  KEY_ALLOC_NOT_IN_QUOTA,
-					  NULL, NULL);
+	dm_verity_keyring = key_register_dm_verity_keyring(dm_verity_keyring_unsealed);
 	if (IS_ERR(dm_verity_keyring))
-		panic("dm-verity can't allocate keyring\n");
-
-	if (!dm_verity_keyring_unsealed &&
-	    keyring_restrict(make_key_ref(dm_verity_keyring, true), NULL, NULL))
-		panic("dm-verity can't seal keyring\n");
-
-	key_register_dm_verity_keyring(dm_verity_keyring);
+		panic("dm-verity can't initialize keyring: %pe\n", dm_verity_keyring);
 
 	return 0;
 }
 
 void dm_verity_verify_sig_exit(void)
 {
-	key_register_dm_verity_keyring(NULL);
-	key_revoke(dm_verity_keyring);
-	key_put(dm_verity_keyring);
+	key_unregister_dm_verity_keyring();
 }
