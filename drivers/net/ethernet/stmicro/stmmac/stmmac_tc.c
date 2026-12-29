@@ -335,9 +335,16 @@ static int tc_setup_cbs(struct stmmac_priv *priv,
 	s64 port_transmit_rate_kbps;
 	u32 queue = qopt->queue;
 	u32 mode_to_use;
+	bool hw_ok;
 	u64 value;
 	u32 ptr;
 	int ret;
+
+	/* Called with priv->lock held. If the device is closed or suspended
+	 * its registers are gated, so only the cached config is updated here
+	 * and stmmac_hw_setup() applies it on the next open/resume.
+	 */
+	hw_ok = stmmac_hw_accessible(priv);
 
 	/* Queue 0 is not AVB capable */
 	if (queue <= 0 || queue >= tx_queues_count)
@@ -373,16 +380,20 @@ static int tc_setup_cbs(struct stmmac_priv *priv,
 
 	mode_to_use = priv->plat->tx_queues_cfg[queue].mode_to_use;
 	if (mode_to_use == MTL_QUEUE_DCB && qopt->enable) {
-		ret = stmmac_dma_qmode(priv, priv->ioaddr, queue, MTL_QUEUE_AVB);
-		if (ret)
-			return ret;
+		if (hw_ok) {
+			ret = stmmac_dma_qmode(priv, priv->ioaddr, queue, MTL_QUEUE_AVB);
+			if (ret)
+				return ret;
+		}
 
 		priv->plat->tx_queues_cfg[queue].mode_to_use = MTL_QUEUE_AVB;
 	} else if (!qopt->enable) {
-		ret = stmmac_dma_qmode(priv, priv->ioaddr, queue,
-				       MTL_QUEUE_DCB);
-		if (ret)
-			return ret;
+		if (hw_ok && mode_to_use != MTL_QUEUE_DCB) {
+			ret = stmmac_dma_qmode(priv, priv->ioaddr, queue,
+					       MTL_QUEUE_DCB);
+			if (ret)
+				return ret;
+		}
 
 		priv->plat->tx_queues_cfg[queue].mode_to_use = MTL_QUEUE_DCB;
 		return 0;
@@ -401,14 +412,16 @@ static int tc_setup_cbs(struct stmmac_priv *priv,
 	value = qopt->locredit * 1024ll * 8;
 	priv->plat->tx_queues_cfg[queue].low_credit = value & GENMASK(31, 0);
 
-	ret = stmmac_config_cbs(priv, priv->hw,
-				priv->plat->tx_queues_cfg[queue].send_slope,
-				priv->plat->tx_queues_cfg[queue].idle_slope,
-				priv->plat->tx_queues_cfg[queue].high_credit,
-				priv->plat->tx_queues_cfg[queue].low_credit,
-				queue);
-	if (ret)
-		return ret;
+	if (hw_ok) {
+		ret = stmmac_config_cbs(priv, priv->hw,
+					priv->plat->tx_queues_cfg[queue].send_slope,
+					priv->plat->tx_queues_cfg[queue].idle_slope,
+					priv->plat->tx_queues_cfg[queue].high_credit,
+					priv->plat->tx_queues_cfg[queue].low_credit,
+					queue);
+		if (ret)
+			return ret;
+	}
 
 	dev_info(priv->device, "CBS queue %d: send %d, idle %d, hi %d, lo %d\n",
 			queue, qopt->sendslope, qopt->idleslope,
@@ -1018,6 +1031,7 @@ static int tc_taprio_configure(struct stmmac_priv *priv,
 	ktime_t current_time_ns;
 	int err, i, ret = 0;
 	u32 *gcl = NULL;
+	bool hw_ok;
 	u64 ctr;
 
 	if (qopt->base_time < 0)
@@ -1062,8 +1076,21 @@ static int tc_taprio_configure(struct stmmac_priv *priv,
 
 	mutex_lock(&priv->est_lock);
 
+	/* Called with priv->lock held. If the device is closed or suspended
+	 * its registers are gated: a new schedule cannot be programmed, but
+	 * a DESTROY must still drop the software state, otherwise the TX path
+	 * keeps enforcing the stale max_sdu[] after the next open. The EST
+	 * and FPE registers are reset by stmmac_hw_setup() on open/resume.
+	 */
+	hw_ok = stmmac_hw_accessible(priv);
+
 	if (qopt->cmd == TAPRIO_CMD_DESTROY)
 		goto disable;
+
+	if (!hw_ok) {
+		ret = -ENETDOWN;
+		goto error_unlock;
+	}
 
 	if (qopt->num_entries > dep) {
 		ret = -EINVAL;
@@ -1175,8 +1202,9 @@ static int tc_taprio_configure(struct stmmac_priv *priv,
 disable:
 	if (priv->est) {
 		priv->est->enable = false;
-		stmmac_est_configure(priv, priv, priv->est,
-				     priv->plat->clk_ptp_rate, false);
+		if (hw_ok)
+			stmmac_est_configure(priv, priv, priv->est,
+					     priv->plat->clk_ptp_rate, false);
 		/* Reset taprio status */
 		for (i = 0; i < priv->plat->tx_queues_to_use; i++) {
 			priv->xstats.max_sdu_txq_drop[i] = 0;
@@ -1185,7 +1213,10 @@ disable:
 		}
 	}
 
-	err = stmmac_fpe_map_preemption_class(priv, priv->dev, extack, 0);
+	if (hw_ok)
+		err = stmmac_fpe_map_preemption_class(priv, priv->dev, extack, 0);
+	else
+		err = 0;
 error_unlock:
 	mutex_unlock(&priv->est_lock);
 	kfree(gcl);
