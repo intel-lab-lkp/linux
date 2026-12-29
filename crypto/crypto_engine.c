@@ -37,25 +37,27 @@ struct crypto_engine_alg {
 static void crypto_finalize_request(struct crypto_engine *engine,
 				    struct crypto_async_request *req, int err)
 {
+	bool wake = engine->retry_support;
 	unsigned long flags;
-
-	/*
-	 * If hardware cannot enqueue more requests
-	 * and retry mechanism is not supported
-	 * make sure we are completing the current request
-	 */
-	if (!engine->retry_support) {
-		spin_lock_irqsave(&engine->queue_lock, flags);
-		if (engine->cur_req == req) {
-			engine->cur_req = NULL;
-		}
-		spin_unlock_irqrestore(&engine->queue_lock, flags);
-	}
 
 	lockdep_assert_in_softirq();
 	crypto_request_complete(req, err);
 
-	kthread_queue_work(engine->kworker, &engine->pump_requests);
+	if (!engine->retry_support) {
+		spin_lock_irqsave(&engine->queue_lock, flags);
+		/* The completion may have freed req, only compare the pointer */
+		if (engine->cur_req == req) {
+			engine->cur_req = NULL;
+			/* Nothing queued: go idle here, do not wake the pump for it */
+			wake = crypto_queue_len(&engine->queue);
+			if (!wake)
+				engine->busy = false;
+		}
+		spin_unlock_irqrestore(&engine->queue_lock, flags);
+	}
+
+	if (wake)
+		kthread_queue_work(engine->kworker, &engine->pump_requests);
 }
 
 /**
