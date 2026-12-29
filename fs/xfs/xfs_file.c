@@ -1802,7 +1802,7 @@ xfs_file_remap_range(
 	trace_xfs_reflink_remap_range(src, pos_in, len, dest, pos_out);
 
 	ret = xfs_reflink_remap_blocks(src, pos_in, dest, pos_out, len,
-			&remapped);
+			&remapped, remap_flags);
 	if (ret)
 		goto out_unlock;
 

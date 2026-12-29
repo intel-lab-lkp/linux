@@ -58,7 +58,8 @@ extern int xfs_reflink_remap_prep(struct file *file_in, loff_t pos_in,
 		unsigned int remap_flags);
 extern int xfs_reflink_remap_blocks(struct xfs_inode *src, loff_t pos_in,
 		struct xfs_inode *dest, loff_t pos_out, loff_t remap_len,
-		loff_t *remapped);
+		loff_t *remapped,
+		unsigned int remap_flags);
 extern int xfs_reflink_update_dest(struct xfs_inode *dest, xfs_off_t newlen,
 		xfs_extlen_t cowextsize, unsigned int remap_flags);
 
