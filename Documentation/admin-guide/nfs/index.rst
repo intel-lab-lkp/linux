@@ -10,6 +10,7 @@ NFS
     nfs-rdma
     nfsd-admin-interfaces
     nfs-labeled-nfs
+    nfsd-labeled-nfs
     nfs-idmapper
     pnfs-block-server
     pnfs-scsi-server

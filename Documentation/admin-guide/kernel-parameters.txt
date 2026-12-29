@@ -638,6 +638,7 @@ Kernel parameters
 			   label, so it is for testing only: it needs
 			   CONFIG_SUNRPC_GSS3_LABEL_TESTING and can only be
 			   set at boot or when the module loads.
+			See Documentation/admin-guide/nfs/nfsd-labeled-nfs.rst.
 
 	auth_rpcgss.gss3_trusted_hosts=
 			[NFS] The client hosts the NFS server trusts to
@@ -4443,6 +4444,7 @@ Kernel parameters
 			module, loaded after the LSM's policy.
 			Format: <string>, an LSM context, such as
 			system_u:system_r:nfsd_unlabeled_t:s0 for SELinux
+			See Documentation/admin-guide/nfs/nfsd-labeled-nfs.rst.
 
 	nfsd.inter_copy_offload_enable=
 			[NFSv4.2] When set to 1, the server will support

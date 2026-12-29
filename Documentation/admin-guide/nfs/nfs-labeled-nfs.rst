@@ -8,7 +8,7 @@ In Full Mode Labeled NFS (RFC 7204) the NFS server enforces mandatory
 access control (MAC) on each request with its own LSM policy, applied
 to the LSM subject label of the client process the request is made for.
 The client tells the server that label with an RPCSEC_GSSv3 (RFC 7861)
-label assertion.
+label assertion. See nfsd-labeled-nfs.rst for the server side.
 
 
 Mount option
