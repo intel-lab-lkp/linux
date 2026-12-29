@@ -1271,11 +1271,22 @@ xfs_dquot_read_buf(
 {
 	struct xfs_mount	*mp = dqp->q_mount;
 	struct xfs_buf		*bp = NULL;
+	unsigned int		nofs_flags;
 	int			error;
 
+	/*
+	 * The caller holds dqp->q_qlock. Unlike transactional callers where
+	 * xfs_trans_alloc() has already entered PF_MEMALLOC_NOFS context,
+	 * tp can be NULL here (e.g. during quotacheck or uncached dquot
+	 * lookup), leaving allocations with __GFP_FS enabled. Use a NOFS
+	 * scope to prevent xfs_buf allocation from recursing into filesystem
+	 * reclaim and deadlocking on q_qlock.
+	 */
+	nofs_flags = memalloc_nofs_save();
 	error = xfs_trans_read_buf(mp, tp, mp->m_ddev_targp, dqp->q_blkno,
 				   mp->m_quotainfo->qi_dqchunklen, 0,
 				   &bp, &xfs_dquot_buf_ops);
+	memalloc_nofs_restore(nofs_flags);
 	if (xfs_metadata_is_sick(error))
 		xfs_dquot_mark_sick(dqp);
 	if (error)
