@@ -296,33 +296,49 @@ enum flag_bits {
 	Nonrot,			/* non-rotational device (SSD) */
 };
 
-static inline int is_badblock(struct md_rdev *rdev, sector_t s, sector_t sectors,
-			      sector_t *first_bad, sector_t *bad_sectors)
+static inline int is_badblock_at(struct md_rdev *rdev, sector_t s,
+				 sector_t sectors, int is_new,
+				 sector_t *first_bad, sector_t *bad_sectors)
 {
+	sector_t offset = is_new ? rdev->new_data_offset : rdev->data_offset;
+
 	if (unlikely(rdev->badblocks.count)) {
-		int rv = badblocks_check(&rdev->badblocks, rdev->data_offset + s,
+		int rv = badblocks_check(&rdev->badblocks, offset + s,
 					sectors,
 					first_bad, bad_sectors);
 		if (rv) {
-			/* The bad range can start before data_offset */
-			if (*first_bad < rdev->data_offset) {
-				*bad_sectors -= rdev->data_offset - *first_bad;
-				*first_bad = rdev->data_offset;
+			/* The bad range can start before offset */
+			if (*first_bad < offset) {
+				*bad_sectors -= offset - *first_bad;
+				*first_bad = offset;
 			}
-			*first_bad -= rdev->data_offset;
+			*first_bad -= offset;
 		}
 		return rv;
 	}
 	return 0;
 }
 
-static inline int rdev_has_badblock(struct md_rdev *rdev, sector_t s,
-				    sector_t sectors)
+static inline int is_badblock(struct md_rdev *rdev, sector_t s, sector_t sectors,
+			      sector_t *first_bad, sector_t *bad_sectors)
+{
+	return is_badblock_at(rdev, s, sectors, 0, first_bad, bad_sectors);
+}
+
+static inline int rdev_has_badblock_at(struct md_rdev *rdev, sector_t s,
+				       sector_t sectors, int is_new)
 {
 	sector_t first_bad;
 	sector_t bad_sectors;
 
-	return is_badblock(rdev, s, sectors, &first_bad, &bad_sectors);
+	return is_badblock_at(rdev, s, sectors, is_new, &first_bad,
+			      &bad_sectors);
+}
+
+static inline int rdev_has_badblock(struct md_rdev *rdev, sector_t s,
+				    sector_t sectors)
+{
+	return rdev_has_badblock_at(rdev, s, sectors, 0);
 }
 
 extern bool rdev_set_badblocks(struct md_rdev *rdev, sector_t s, sector_t sectors,
