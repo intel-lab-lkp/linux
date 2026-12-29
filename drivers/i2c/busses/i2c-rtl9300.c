@@ -648,15 +648,15 @@ static const struct rtl9300_i2c_drv_data rtl9607_i2c_drv_data = {
 };
 
 static const struct of_device_id i2c_rtl9300_dt_ids[] = {
-	{ .compatible = "realtek,rtl9301-i2c", .data = (void *) &rtl9300_i2c_drv_data },
-	{ .compatible = "realtek,rtl9302b-i2c", .data = (void *) &rtl9300_i2c_drv_data },
-	{ .compatible = "realtek,rtl9302c-i2c", .data = (void *) &rtl9300_i2c_drv_data },
-	{ .compatible = "realtek,rtl9303-i2c", .data = (void *) &rtl9300_i2c_drv_data },
-	{ .compatible = "realtek,rtl9310-i2c", .data = (void *) &rtl9310_i2c_drv_data },
-	{ .compatible = "realtek,rtl9311-i2c", .data = (void *) &rtl9310_i2c_drv_data },
-	{ .compatible = "realtek,rtl9312-i2c", .data = (void *) &rtl9310_i2c_drv_data },
-	{ .compatible = "realtek,rtl9313-i2c", .data = (void *) &rtl9310_i2c_drv_data },
-	{ .compatible = "realtek,rtl9607-i2c", .data = (void *) &rtl9607_i2c_drv_data },
+	{ .compatible = "realtek,rtl9301-i2c", .data = &rtl9300_i2c_drv_data },
+	{ .compatible = "realtek,rtl9302b-i2c", .data = &rtl9300_i2c_drv_data },
+	{ .compatible = "realtek,rtl9302c-i2c", .data = &rtl9300_i2c_drv_data },
+	{ .compatible = "realtek,rtl9303-i2c", .data = &rtl9300_i2c_drv_data },
+	{ .compatible = "realtek,rtl9310-i2c", .data = &rtl9310_i2c_drv_data },
+	{ .compatible = "realtek,rtl9311-i2c", .data = &rtl9310_i2c_drv_data },
+	{ .compatible = "realtek,rtl9312-i2c", .data = &rtl9310_i2c_drv_data },
+	{ .compatible = "realtek,rtl9313-i2c", .data = &rtl9310_i2c_drv_data },
+	{ .compatible = "realtek,rtl9607-i2c", .data = &rtl9607_i2c_drv_data },
 	{}
 };
 MODULE_DEVICE_TABLE(of, i2c_rtl9300_dt_ids);
