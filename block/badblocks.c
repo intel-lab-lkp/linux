@@ -1586,6 +1586,8 @@ static int __badblocks_init(struct device *dev, struct badblocks *bb,
 {
 	bb->dev = dev;
 	bb->count = 0;
+	bb->unacked_exist = 0;
+	bb->changed = 0;
 	if (enable)
 		bb->shift = 0;
 	else
