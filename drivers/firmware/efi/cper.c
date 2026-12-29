@@ -793,6 +793,9 @@ int cper_estatus_check(const struct acpi_hest_generic_status *estatus)
 	apei_estatus_for_each_section(estatus, gdata) {
 		int record_size;
 
+		if (data_len < sizeof(*gdata))
+			return -EINVAL;
+
 		/*
 		 * The <acpi/ghes.h> helpers sum these as a signed int, so a
 		 * huge error_data_length wraps small rather than large and the
