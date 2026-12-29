@@ -54,6 +54,7 @@
 #include <linux/percpu.h>
 #include <linux/net_tstamp.h>
 #include <net/net_namespace.h>
+#include <net/netfilter/nf_conntrack.h>
 #include <net/netdev_lock.h>
 #include <linux/u64_stats_sync.h>
 
@@ -63,6 +64,20 @@
  */
 struct net_device *blackhole_netdev;
 EXPORT_SYMBOL(blackhole_netdev);
+
+/* Copies and segments of a packet share its conntrack entry.  That is only
+ * safe once the entry is confirmed: they can be received on several CPUs.
+ */
+static void loopback_drop_unconfirmed_ct(struct sk_buff *skb)
+{
+#if IS_ENABLED(CONFIG_NF_CONNTRACK)
+	enum ip_conntrack_info ctinfo;
+	const struct nf_conn *ct = nf_ct_get(skb, &ctinfo);
+
+	if (ct && !nf_ct_is_confirmed(ct))
+		nf_reset_ct(skb);
+#endif
+}
 
 /* The higher levels take care of making this non-reentrant (it's
  * called with bh's disabled).
@@ -84,6 +99,8 @@ static netdev_tx_t loopback_xmit(struct sk_buff *skb,
 	 * make sure dst is refcounted.
 	 */
 	skb_dst_force(skb);
+
+	loopback_drop_unconfirmed_ct(skb);
 
 	reason = eth_type_trans_careful(skb, dev);
 	if (unlikely(reason)) {
