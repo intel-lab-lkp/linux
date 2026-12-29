@@ -410,6 +410,38 @@ static bool __qcom_scm_is_call_available(struct device *dev, u32 svc_id,
 	return ret ? false : !!res.result[0];
 }
 
+/**
+ * qcom_scm_get_feat_version() - Query a secure firmware feature version
+ * @feature_id: Firmware feature identifier
+ * @version: Destination for the firmware's encoded feature version
+ *
+ * The returned value is feature data, not a firmware status code. Its
+ * interpretation depends on the feature being queried. The destination
+ * is updated only when the SCM call succeeds.
+ *
+ * Return: 0 on success, -EINVAL for a NULL destination, -ENODEV if SCM
+ * is not initialized, or a negative error from the SCM call.
+ */
+int qcom_scm_get_feat_version(u32 feature_id, u64 *version)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_INFO,
+		.cmd = QCOM_SCM_INFO_GET_FEAT_VERSION_CMD,
+		.owner = ARM_SMCCC_OWNER_SIP,
+		.arginfo = QCOM_SCM_ARGS(1, QCOM_SCM_VAL),
+		.args[0] = feature_id,
+	};
+	struct qcom_scm_res res = {};
+	int ret;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+	if (!ret)
+		*version = res.result[0];
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_get_feat_version);
+
 static int qcom_scm_set_boot_addr(void *entry, const u8 *cpu_bits)
 {
 	int cpu;
@@ -1127,6 +1159,83 @@ bool qcom_scm_restore_sec_cfg_available(void)
 					    QCOM_SCM_MP_RESTORE_SEC_CFG);
 }
 EXPORT_SYMBOL_GPL(qcom_scm_restore_sec_cfg_available);
+
+/**
+ * qcom_scm_query_encrypted_log_feature() - Query secure log encryption state
+ * @enabled: Destination for the firmware's log encryption state
+ *
+ * This legacy query does not report plaintext availability or QSEE buffer
+ * access requirements. A zero result does not establish HLOS log access.
+ *
+ * Return: 0 on success or a negative errno. The output is unchanged on error.
+ */
+int qcom_scm_query_encrypted_log_feature(u64 *enabled)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_QSEELOG,
+		.cmd = QCOM_SCM_QUERY_ENCR_LOG_FEAT_ID,
+		.owner = ARM_SMCCC_OWNER_TRUSTED_OS,
+	};
+	struct qcom_scm_res res = {};
+	int ret;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+	if (!ret)
+		*enabled = res.result[0];
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_query_encrypted_log_feature);
+
+/**
+ * qcom_scm_query_secure_log_status() - Query TZ and QSEE log access policy
+ * @status: Destination for encryption, plaintext and HLOS-unmapping flags
+ *
+ * Return: 0 on success or a negative errno. The output is unchanged on error.
+ */
+int qcom_scm_query_secure_log_status(u32 *status)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_QSEELOG,
+		.cmd = QCOM_SCM_QUERY_SECURE_LOG_STATUS,
+		.owner = ARM_SMCCC_OWNER_TRUSTED_OS,
+	};
+	struct qcom_scm_res res = {};
+	int ret;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+	if (!ret)
+		*status = res.result[0];
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_query_secure_log_status);
+
+/**
+ * qcom_scm_register_qsee_log_buf() - Register an HLOS-owned QSEE log buffer
+ * @buf: Physical address of the buffer
+ * @len: Buffer size in bytes
+ *
+ * Return: 0 on success, a negative errno on call or validation failure, or
+ * a nonzero firmware status if registration is rejected.
+ */
+int qcom_scm_register_qsee_log_buf(phys_addr_t buf, size_t len)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_QSEELOG,
+		.cmd = QCOM_SCM_QSEELOG_REGISTER,
+		.owner = ARM_SMCCC_OWNER_TRUSTED_OS,
+		.args[0] = buf,
+		.args[1] = len,
+		.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_RW, QCOM_SCM_VAL),
+	};
+	struct qcom_scm_res res = {};
+	int ret;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+	return ret ?: (int)res.result[0];
+}
+EXPORT_SYMBOL_GPL(qcom_scm_register_qsee_log_buf);
 
 int qcom_scm_restore_sec_cfg(u32 device_id, u32 spare)
 {

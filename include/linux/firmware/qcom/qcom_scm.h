@@ -61,6 +61,12 @@ enum qcom_scm_ice_cipher {
 
 bool qcom_scm_is_available(void);
 
+int qcom_scm_query_encrypted_log_feature(u64 *enabled);
+int qcom_scm_query_secure_log_status(u32 *status);
+int qcom_scm_register_qsee_log_buf(phys_addr_t buf, size_t len);
+
+int qcom_scm_get_feat_version(u32 feature_id, u64 *version);
+
 int qcom_scm_set_cold_boot_addr(void *entry);
 int qcom_scm_set_warm_boot_addr(void *entry);
 void qcom_scm_cpu_power_down(u32 flags);
