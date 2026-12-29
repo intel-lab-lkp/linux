@@ -91,7 +91,6 @@ struct pch_dma_chan {
 	struct dma_chan		chan;
 	void __iomem *membase;
 	enum dma_transfer_direction dir;
-	struct tasklet_struct	tasklet;
 	unsigned long		err_status;
 
 	spinlock_t		lock;
@@ -660,9 +659,10 @@ static int pd_device_terminate_all(struct dma_chan *chan)
 	return 0;
 }
 
-static void pdc_tasklet(struct tasklet_struct *t)
+static void pdc_tasklet(struct dma_chan *c)
 {
-	struct pch_dma_chan *pd_chan = from_tasklet(pd_chan, t, tasklet);
+	struct pch_dma_chan *pd_chan = container_of(c, struct pch_dma_chan,
+						    chan);
 	unsigned long flags;
 
 	if (!pdc_is_idle(pd_chan)) {
@@ -685,6 +685,7 @@ static irqreturn_t pd_irq(int irq, void *devid)
 	struct pch_dma_chan *pd_chan;
 	u32 sts0;
 	u32 sts2;
+	u32 pending = 0;
 	int i;
 	int ret0 = IRQ_NONE;
 	int ret2 = IRQ_NONE;
@@ -702,7 +703,7 @@ static irqreturn_t pd_irq(int irq, void *devid)
 				if (sts0 & DMA_STATUS0_ERR(i))
 					set_bit(0, &pd_chan->err_status);
 
-				tasklet_schedule(&pd_chan->tasklet);
+				pending |= BIT(i);
 				ret0 = IRQ_HANDLED;
 			}
 		} else {
@@ -710,7 +711,7 @@ static irqreturn_t pd_irq(int irq, void *devid)
 				if (sts2 & DMA_STATUS2_ERR(i))
 					set_bit(0, &pd_chan->err_status);
 
-				tasklet_schedule(&pd_chan->tasklet);
+				pending |= BIT(i);
 				ret2 = IRQ_HANDLED;
 			}
 		}
@@ -721,6 +722,17 @@ static irqreturn_t pd_irq(int irq, void *devid)
 		dma_writel(pd, STS0, sts0);
 	if (ret2)
 		dma_writel(pd, STS2, sts2);
+
+	/*
+	 * Schedule the channel BHs only after the status bits they handle
+	 * are cleared: a BH that is already running on another CPU runs
+	 * again there as soon as it is queued, and could start the next
+	 * transfer and see it complete before the stale status is written
+	 * back above.
+	 */
+	for (i = 0; i < pd->dma.chancnt; i++)
+		if (pending & BIT(i))
+			dmaengine_schedule_bh(&pd->channels[i].chan);
 
 	return ret0 | ret2;
 }
@@ -872,7 +884,7 @@ static int pch_dma_probe(struct pci_dev *pdev,
 		INIT_LIST_HEAD(&pd_chan->queue);
 		INIT_LIST_HEAD(&pd_chan->free_list);
 
-		tasklet_setup(&pd_chan->tasklet, pdc_tasklet);
+		dmaengine_init_bh(&pd_chan->chan, pdc_tasklet);
 		list_add_tail(&pd_chan->chan.device_node, &pd->dma.channels);
 	}
 
@@ -925,7 +937,7 @@ static void pch_dma_remove(struct pci_dev *pdev)
 					 device_node) {
 			pd_chan = to_pd_chan(chan);
 
-			tasklet_kill(&pd_chan->tasklet);
+			dmaengine_kill_bh(&pd_chan->chan);
 		}
 
 		dma_pool_destroy(pd->pool);
