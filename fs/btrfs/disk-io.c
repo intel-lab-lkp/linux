@@ -4294,6 +4294,13 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 		btrfs_err(fs_info, "%d errors while writing supers", total_errors);
 		return -EIO;
 	}
+	/*
+	 * A log sync doesn't change the generation, so the next mount could use
+	 * a device that has the old log root.
+	 */
+	if (unlikely(total_errors) &&
+	    trans->transaction->state < TRANS_STATE_UNBLOCKED)
+		return BTRFS_LOG_FORCE_COMMIT;
 	return 0;
 }
 
