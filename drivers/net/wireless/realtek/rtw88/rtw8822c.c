@@ -2632,6 +2632,8 @@ static void query_phy_status_page1(struct rtw_dev *rtwdev, u8 *phy_status,
 	pkt_stat->rx_power[RF_PATH_B] = GET_PHY_STAT_P1_PWDB_B(phy_status) - 110;
 	pkt_stat->rssi = rtw_phy_rf_power_2_rssi(pkt_stat->rx_power, 2);
 	pkt_stat->bw = bw;
+	pkt_stat->ldpc = GET_PHY_STAT_P1_LDPC(phy_status);
+	pkt_stat->stbc = GET_PHY_STAT_P1_STBC(phy_status);
 	pkt_stat->signal_power = max3(pkt_stat->rx_power[RF_PATH_A],
 				      pkt_stat->rx_power[RF_PATH_B],
 				      min_rx_power);
@@ -5277,6 +5279,7 @@ const struct rtw_chip_info rtw8822c_hw_spec = {
 	.hw_feature_report = true,
 	.c2h_ra_report_size = 7,
 	.old_datarate_fb_limit = false,
+	.rx_enc_flags = true,
 	.default_1ss_tx_path = BB_PATH_A,
 	.path_div_supported = true,
 	.ht_supported = true,

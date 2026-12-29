@@ -136,6 +136,10 @@ _rtw_write32s_mask(struct rtw_dev *rtwdev, u32 addr, u32 mask, u32 data)
 	le32_get_bits(*((__le32 *)(phy_stat) + 0x01), GENMASK(11, 8))
 #define GET_PHY_STAT_P1_HT_RXSC(phy_stat)                                      \
 	le32_get_bits(*((__le32 *)(phy_stat) + 0x01), GENMASK(15, 12))
+#define GET_PHY_STAT_P1_LDPC(phy_stat)                                         \
+	le32_get_bits(*((__le32 *)(phy_stat) + 0x01), BIT(29))
+#define GET_PHY_STAT_P1_STBC(phy_stat)                                         \
+	le32_get_bits(*((__le32 *)(phy_stat) + 0x01), BIT(30))
 #define GET_PHY_STAT_P1_RXEVM_A(phy_stat)                                      \
 	le32_get_bits(*((__le32 *)(phy_stat) + 0x04), GENMASK(7, 0))
 #define GET_PHY_STAT_P1_RXEVM_B(phy_stat)                                      \
