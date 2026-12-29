@@ -757,6 +757,12 @@ static void cxl_memdev_unregister(void *_cxlmd)
 	put_device(dev);
 }
 
+static bool cxl_memdev_registered(struct cxl_memdev *cxlmd)
+{
+	guard(device)(cxlmd->dev.parent);
+	return cxlmd->cxlds;
+}
+
 static void detach_memdev(struct work_struct *work)
 {
 	struct cxl_memdev *cxlmd;
@@ -766,12 +772,12 @@ static void detach_memdev(struct work_struct *work)
 	/*
 	 * When the creator of @cxlmd sets ->attach it indicates CXL operation
 	 * is required. In that case, @cxlmd detach escalates to parent device
-	 * detach.
+	 * detach, unless the creator already removed @cxlmd.
 	 */
-	if (cxlmd->attach)
-		device_release_driver(cxlmd->dev.parent);
-	else
+	if (!cxlmd->attach)
 		device_release_driver(&cxlmd->dev);
+	else if (cxl_memdev_registered(cxlmd))
+		device_release_driver(cxlmd->dev.parent);
 	put_device(&cxlmd->dev);
 }
 
