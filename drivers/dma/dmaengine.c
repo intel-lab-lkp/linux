@@ -64,6 +64,7 @@ static DEFINE_IDA(dma_ida);
 static LIST_HEAD(dma_device_list);
 static long dmaengine_ref_count;
 static struct workqueue_struct *dmaengine_bh_wq;
+static struct workqueue_struct *dmaengine_bh_hi_wq;
 
 /* --- debugfs implementation --- */
 #ifdef CONFIG_DEBUG_FS
@@ -1472,19 +1473,24 @@ static void dmaengine_destroy_unmap_pool(void)
 
 static void dmaengine_destroy_bh_wq(void)
 {
-	if (!dmaengine_bh_wq)
-		return;
+	if (dmaengine_bh_hi_wq) {
+		destroy_workqueue(dmaengine_bh_hi_wq);
+		dmaengine_bh_hi_wq = NULL;
+	}
 
-	destroy_workqueue(dmaengine_bh_wq);
-	dmaengine_bh_wq = NULL;
+	if (dmaengine_bh_wq) {
+		destroy_workqueue(dmaengine_bh_wq);
+		dmaengine_bh_wq = NULL;
+	}
 }
 
-static bool dmaengine_queue_bh_work(struct work_struct *work)
+static bool dmaengine_queue_bh_work(struct workqueue_struct *wq,
+				    struct work_struct *work)
 {
-	if (WARN_ON(!dmaengine_bh_wq))
+	if (WARN_ON(!wq))
 		return false;
 
-	return queue_work(dmaengine_bh_wq, work);
+	return queue_work(wq, work);
 }
 
 static void dma_chan_bh_run(struct dma_chan *chan)
@@ -1500,6 +1506,22 @@ static void dma_chan_bh_entry(struct work_struct *work)
 	dma_chan_bh_run(container_of(work, struct dma_chan, bh_work));
 }
 
+static void __dmaengine_init_bh(struct dma_chan *chan,
+				dmaengine_bh_work_fn fn, bool hi)
+{
+	if (WARN_ON(!fn))
+		return;
+
+	if (WARN_ON(chan->bh_work_initialized))
+		return;
+
+	chan->bh_work_fn = fn;
+	chan->bh_work_hi = hi;
+	mutex_init(&chan->bh_kill_lock);
+	INIT_WORK(&chan->bh_work, dma_chan_bh_entry);
+	chan->bh_work_initialized = true;
+}
+
 /**
  * dmaengine_init_bh - set up the bottom half of a channel
  * @chan: channel to set up, zero-initialized
@@ -1511,18 +1533,29 @@ static void dma_chan_bh_entry(struct work_struct *work)
  */
 void dmaengine_init_bh(struct dma_chan *chan, dmaengine_bh_work_fn fn)
 {
-	if (WARN_ON(!fn))
-		return;
-
-	if (WARN_ON(chan->bh_work_initialized))
-		return;
-
-	chan->bh_work_fn = fn;
-	mutex_init(&chan->bh_kill_lock);
-	INIT_WORK(&chan->bh_work, dma_chan_bh_entry);
-	chan->bh_work_initialized = true;
+	__dmaengine_init_bh(chan, fn, false);
 }
 EXPORT_SYMBOL_GPL(dmaengine_init_bh);
+
+/**
+ * dmaengine_init_bh_hi - set up a high-priority bottom half of a channel
+ * @chan: channel to set up, zero-initialized
+ * @fn: callback to run from the bottom half
+ *
+ * Like dmaengine_init_bh(), but dmaengine_schedule_bh() makes @fn run
+ * from HI_SOFTIRQ, ahead of other softirq work. This is the counterpart
+ * of tasklet_hi_schedule() for timing critical completion paths.
+ *
+ * The priority is chosen here, for the life of the channel BH, so that
+ * the work item is always queued on the same workqueue: the workqueue
+ * only keeps a work item from running concurrently with itself while it
+ * stays on one workqueue.
+ */
+void dmaengine_init_bh_hi(struct dma_chan *chan, dmaengine_bh_work_fn fn)
+{
+	__dmaengine_init_bh(chan, fn, true);
+}
+EXPORT_SYMBOL_GPL(dmaengine_init_bh_hi);
 
 /**
  * dmaengine_schedule_bh - schedule the bottom half of a channel
@@ -1537,10 +1570,13 @@ EXPORT_SYMBOL_GPL(dmaengine_init_bh);
  */
 bool dmaengine_schedule_bh(struct dma_chan *chan)
 {
+	struct workqueue_struct *wq;
+
 	if (WARN_ON(!chan->bh_work_initialized))
 		return false;
 
-	return dmaengine_queue_bh_work(&chan->bh_work);
+	wq = chan->bh_work_hi ? dmaengine_bh_hi_wq : dmaengine_bh_wq;
+	return dmaengine_queue_bh_work(wq, &chan->bh_work);
 }
 EXPORT_SYMBOL_GPL(dmaengine_schedule_bh);
 
@@ -1790,6 +1826,13 @@ static int __init dma_bus_init(void)
 					  WQ_BH | WQ_PERCPU, 0);
 	if (!dmaengine_bh_wq)
 		return -ENOMEM;
+
+	dmaengine_bh_hi_wq = alloc_workqueue("dmaengine_bh_hi",
+					     WQ_BH | WQ_HIGHPRI | WQ_PERCPU, 0);
+	if (!dmaengine_bh_hi_wq) {
+		err = -ENOMEM;
+		goto err_destroy_wq;
+	}
 
 	err = dmaengine_init_unmap_pool();
 	if (err)

@@ -346,6 +346,7 @@ struct dma_router {
  * @bh_work: bottom-half work item stored per-channel
  * @bh_work_fn: callback executed when @bh_work runs
  * @bh_work_initialized: indicates whether @bh_work has been initialized
+ * @bh_work_hi: @bh_work runs from HI_SOFTIRQ, set by dmaengine_init_bh_hi()
  * @bh_kill_lock: serializes dmaengine_kill_bh() callers
  */
 struct dma_chan {
@@ -388,6 +389,7 @@ struct dma_chan {
 	struct work_struct bh_work;
 	dmaengine_bh_work_fn bh_work_fn;
 	bool bh_work_initialized;
+	bool bh_work_hi;
 	struct mutex bh_kill_lock;	/* serializes dmaengine_kill_bh() */
 };
 
@@ -1987,6 +1989,7 @@ struct dma_chan *devm_dma_request_chan(struct device *dev, const char *name);
 void dma_release_channel(struct dma_chan *chan);
 int dma_get_slave_caps(struct dma_chan *chan, struct dma_slave_caps *caps);
 void dmaengine_init_bh(struct dma_chan *chan, dmaengine_bh_work_fn fn);
+void dmaengine_init_bh_hi(struct dma_chan *chan, dmaengine_bh_work_fn fn);
 bool dmaengine_schedule_bh(struct dma_chan *chan);
 void dmaengine_kill_bh(struct dma_chan *chan);
 #else
@@ -2039,6 +2042,11 @@ static inline int dma_get_slave_caps(struct dma_chan *chan,
 
 static inline void dmaengine_init_bh(struct dma_chan *chan,
 				     dmaengine_bh_work_fn fn)
+{
+}
+
+static inline void dmaengine_init_bh_hi(struct dma_chan *chan,
+					dmaengine_bh_work_fn fn)
 {
 }
 
