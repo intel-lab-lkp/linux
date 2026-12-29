@@ -537,6 +537,8 @@ void __init luo_session_setup_outgoing(u64 *sessions_pa)
 int __init luo_session_setup_incoming(u64 sessions_pa)
 {
 	struct luo_session_header *sh = &luo_session_global.incoming;
+	struct luo_session_ser *ser;
+	struct kho_block_set_it it;
 	int err;
 
 	if (!sessions_pa)
@@ -545,6 +547,12 @@ int __init luo_session_setup_incoming(u64 sessions_pa)
 	err = kho_block_set_restore(&sh->block_set, sessions_pa);
 	if (err)
 		return err;
+
+	kho_block_set_it_init(&it, &sh->block_set);
+	while ((ser = kho_block_set_it_read_entry(&it))) {
+		luo_incoming.sessions.count++;
+		luo_incoming.files.count += ser->file_set_ser.count;
+	}
 
 	sh->active = true;
 	luo_incoming.state = LUO_INCOMING_PENDING;
