@@ -389,11 +389,13 @@ static int rzg3s_div_clk_set_rate(struct clk_hw *hw, unsigned long rate,
 	u32 off = GET_REG_OFFSET(clk_hw_data->conf);
 	u32 shift = GET_SHIFT(clk_hw_data->conf);
 	unsigned long flags;
-	u32 val;
+	int val;
 	int ret;
 
 	val = divider_get_val(rate, parent_rate, div_hw_data->dtable, div_hw_data->width,
 			      CLK_DIVIDER_ROUND_CLOSEST);
+	if (val < 0)
+		return val;
 
 	spin_lock_irqsave(&priv->rmw_lock, flags);
 	writel((CPG_WEN_BIT | val) << shift, priv->base + off);
