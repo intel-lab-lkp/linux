@@ -481,6 +481,10 @@ static int ionic_poll_vcq_cq(struct ionic_ibdev *dev,
 	if (nwc < 1)
 		return 0;
 
+	/* User CQs are not mapped into the kernel. */
+	if (!cq->q.ptr)
+		return -EOPNOTSUPP;
+
 	spin_lock_irqsave(&cq->lock, irqflags);
 
 	/* poll already indicated work completions for send queue */
