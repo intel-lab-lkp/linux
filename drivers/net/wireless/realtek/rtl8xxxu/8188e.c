@@ -1778,8 +1778,8 @@ static void rtl8188e_arfb_refresh(struct rtl8xxxu_ra_info *ra)
 
 static void
 rtl8188e_update_rate_mask(struct rtl8xxxu_priv *priv,
-			  u32 ramask, u8 rateid, int sgi, int txbw_40mhz,
-			  u8 macid)
+			  struct ieee80211_sta *sta, u32 ramask, u8 rateid,
+			  int sgi, int txbw_40mhz)
 {
 	struct rtl8xxxu_ra_info *ra = &priv->ra_info;
 
@@ -1790,7 +1790,8 @@ rtl8188e_update_rate_mask(struct rtl8xxxu_priv *priv,
 	rtl8188e_arfb_refresh(ra);
 }
 
-static void rtl8188e_ra_set_rssi(struct rtl8xxxu_priv *priv, u8 macid, u8 rssi)
+static void rtl8188e_ra_set_rssi(struct rtl8xxxu_priv *priv,
+				 struct ieee80211_sta *sta, u8 rssi)
 {
 	priv->ra_info.rssi_sta_ra = rssi;
 }
