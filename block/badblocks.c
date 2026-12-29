@@ -1175,6 +1175,7 @@ re_clear:
 			if ((bb->count + 1) <= MAX_BADBLOCKS) {
 				len = front_splitting_clear(bb, prev, &bad);
 				bb->count += 1;
+				set_changed(bb);
 				cleared++;
 			} else {
 				/* No space to split, give up */
@@ -1185,6 +1186,7 @@ re_clear:
 
 			len = front_clear(bb, prev, &bad, &deleted);
 			bb->count -= deleted;
+			set_changed(bb);
 			cleared++;
 			hint = prev;
 		}
@@ -1213,10 +1215,8 @@ update_sectors:
 	if (bb_length > 0)
 		goto re_clear;
 
-	if (cleared) {
+	if (cleared)
 		badblocks_update_unacked(bb);
-		set_changed(bb);
-	}
 
 	write_sequnlock_irq(&bb->lock);
 
