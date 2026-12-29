@@ -14,6 +14,7 @@
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_flip_work.h>
 #include <drm/drm_framebuffer.h>
@@ -41,8 +42,10 @@
 /* timeout in ms waiting for frame done */
 #define DPU_CRTC_FRAME_DONE_TIMEOUT_MS	60
 
-#define	CONVERT_S3_15(val) \
-	(((((u64)val) & ~BIT_ULL(63)) >> 17) & GENMASK_ULL(17, 0))
+static u32 dpu_crtc_convert_s3_15(u64 val)
+{
+	return drm_color_ctm_s31_32_to_qm_n(val, 3, 15) & GENMASK(17, 0);
+}
 
 static struct dpu_kms *_dpu_crtc_get_kms(struct drm_crtc *crtc)
 {
@@ -802,17 +805,17 @@ static void _dpu_crtc_get_pcc_coeff(struct drm_crtc_state *state,
 	if (!ctm)
 		return;
 
-	cfg->r.r = CONVERT_S3_15(ctm->matrix[0]);
-	cfg->g.r = CONVERT_S3_15(ctm->matrix[1]);
-	cfg->b.r = CONVERT_S3_15(ctm->matrix[2]);
+	cfg->r.r = dpu_crtc_convert_s3_15(ctm->matrix[0]);
+	cfg->g.r = dpu_crtc_convert_s3_15(ctm->matrix[1]);
+	cfg->b.r = dpu_crtc_convert_s3_15(ctm->matrix[2]);
 
-	cfg->r.g = CONVERT_S3_15(ctm->matrix[3]);
-	cfg->g.g = CONVERT_S3_15(ctm->matrix[4]);
-	cfg->b.g = CONVERT_S3_15(ctm->matrix[5]);
+	cfg->r.g = dpu_crtc_convert_s3_15(ctm->matrix[3]);
+	cfg->g.g = dpu_crtc_convert_s3_15(ctm->matrix[4]);
+	cfg->b.g = dpu_crtc_convert_s3_15(ctm->matrix[5]);
 
-	cfg->r.b = CONVERT_S3_15(ctm->matrix[6]);
-	cfg->g.b = CONVERT_S3_15(ctm->matrix[7]);
-	cfg->b.b = CONVERT_S3_15(ctm->matrix[8]);
+	cfg->r.b = dpu_crtc_convert_s3_15(ctm->matrix[6]);
+	cfg->g.b = dpu_crtc_convert_s3_15(ctm->matrix[7]);
+	cfg->b.b = dpu_crtc_convert_s3_15(ctm->matrix[8]);
 }
 
 static void _dpu_crtc_get_gc_lut(struct drm_crtc_state *state,
