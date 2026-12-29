@@ -792,7 +792,13 @@ static int insert_at(struct badblocks *bb, int at, struct badblocks_context *bad
 	return len;
 }
 
-static void badblocks_update_acked(struct badblocks *bb)
+/*
+ * If bb->unacked_exist is set, scan the badblocks table. If no
+ * unacknowledged bad block record remains anymore, clear
+ * bb->unacked_exist. bb->lock write seqlock must be held when
+ * call this function.
+ */
+static void badblocks_update_unacked(struct badblocks *bb)
 {
 	bool unacked = false;
 	u64 *p = bb->page;
@@ -982,7 +988,7 @@ out:
 		if (!acknowledged)
 			bb->unacked_exist = 1;
 		else
-			badblocks_update_acked(bb);
+			badblocks_update_unacked(bb);
 	}
 
 	write_sequnlock_irqrestore(&bb->lock, flags);
@@ -1208,7 +1214,7 @@ update_sectors:
 		goto re_clear;
 
 	if (cleared) {
-		badblocks_update_acked(bb);
+		badblocks_update_unacked(bb);
 		set_changed(bb);
 	}
 
