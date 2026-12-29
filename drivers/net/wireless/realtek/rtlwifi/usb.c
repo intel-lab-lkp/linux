@@ -384,7 +384,7 @@ static void _rtl_usb_rx_process(struct ieee80211_hw *hw, struct sk_buff *skb)
 	skb_pull(skb, (stats.rx_drvinfo_size + stats.rx_bufshift));
 	hdr = rtl_get_hdr(skb);
 	fc = hdr->frame_control;
-	if (!stats.crc) {
+	if (!stats.crc && (skb->len > FCS_LEN)) {
 		memcpy(IEEE80211_SKB_RXCB(skb), &rx_status, sizeof(rx_status));
 
 		if (is_broadcast_ether_addr(hdr->addr1)) {
