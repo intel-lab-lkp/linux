@@ -6002,6 +6002,8 @@ static void rtl_shutdown(struct pci_dev *pdev)
 	struct rtl8169_private *tp = pci_get_drvdata(pdev);
 
 	rtnl_lock();
+	if (netif_running(tp->dev))
+		phylink_stop(tp->phylink);
 	rtl8169_net_suspend(tp);
 	rtnl_unlock();
 
