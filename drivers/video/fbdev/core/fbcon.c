@@ -2157,6 +2157,15 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
 				FB_ACTIVATE_FORCE;
 			fb_set_var(info, &var);
 		}
+		/*
+		 * The mode is only changed for a visible text console, and
+		 * fb_set_var() may fail. Never let the text grid outgrow the
+		 * mode that is actually set: the putcs/clear/bmove helpers
+		 * (in particular the rotated ones) do not clip to it.
+		 */
+		if (virt_w > info->var.xres / virt_fw ||
+		    virt_h > info->var.yres / virt_fh)
+			return -EINVAL;
 		var_to_display(p, &info->var, info);
 		par->var = info->var;
 	}
