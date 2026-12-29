@@ -126,6 +126,8 @@ struct cros_ec_sensors_ts_batch_state {
  * @fifo_timestamp: Array for event timestamp and spreading.
  * @fifo_info: Copy of FIFO information coming from the EC.
  * @fifo_size: Size of the ring.
+ * @fifo_enabled: True when FIFO interrupts should be enabled (tracks active
+ *		  state across suspend/resume).
  * @batch_state: Per sensor information of the last batches received.
  * @overflow_b: For handling timestamp overflow for b time (ec interrupts)
  * @filter: Medium fileter structure.
@@ -160,6 +162,7 @@ struct cros_ec_sensorhub {
 	ktime_t fifo_timestamp[CROS_EC_SENSOR_ALL_TS];
 	struct ec_response_motion_sense_fifo_info *fifo_info;
 	int fifo_size;
+	bool fifo_enabled;
 
 	struct cros_ec_sensors_ts_batch_state *batch_state;
 

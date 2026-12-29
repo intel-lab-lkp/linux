@@ -9,6 +9,7 @@
 #include <linux/device.h>
 #include <linux/iio/iio.h>
 #include <linux/kernel.h>
+#include <linux/lockdep.h>
 #include <linux/module.h>
 #include <linux/overflow.h>
 #include <linux/platform_data/cros_ec_commands.h>
@@ -117,22 +118,14 @@ void cros_ec_sensorhub_unregister_push_data(struct cros_ec_sensorhub *sensorhub,
 }
 EXPORT_SYMBOL_GPL(cros_ec_sensorhub_unregister_push_data);
 
-/**
- * cros_ec_sensorhub_ring_fifo_enable() - Enable or disable interrupt generation
- *					  for FIFO events.
- * @sensorhub: Sensor Hub object
- * @on: true when events are requested.
- *
- * To be called before sleeping or when no one is listening.
- * Return: 0 on success, or an error when we can not communicate with the EC.
- *
- */
-int cros_ec_sensorhub_ring_fifo_enable(struct cros_ec_sensorhub *sensorhub,
-				       bool on)
+static int
+cros_ec_sensorhub_ring_fifo_enable_locked(struct cros_ec_sensorhub *sensorhub,
+					  bool on)
 {
 	int ret, i;
 
-	mutex_lock(&sensorhub->cmd_lock);
+	lockdep_assert_held(&sensorhub->cmd_lock);
+
 	if (sensorhub->tight_timestamps)
 		for (i = 0; i < sensorhub->sensor_num; i++)
 			sensorhub->batch_state[i].last_len = 0;
@@ -144,7 +137,6 @@ int cros_ec_sensorhub_ring_fifo_enable(struct cros_ec_sensorhub *sensorhub,
 	sensorhub->msg->insize = sizeof(struct ec_response_motion_sense);
 
 	ret = cros_ec_cmd_xfer_status(sensorhub->ec->ec_dev, sensorhub->msg);
-	mutex_unlock(&sensorhub->cmd_lock);
 
 	/* We expect to receive a payload of 4 bytes, ignore. */
 	if (ret > 0)
@@ -160,6 +152,30 @@ int cros_ec_sensorhub_ring_fifo_enable(struct cros_ec_sensorhub *sensorhub,
 	 */
 	else if (ret == -EINVAL)
 		ret = 0;
+
+	return ret;
+}
+
+/**
+ * cros_ec_sensorhub_ring_fifo_enable() - Enable or disable interrupt generation
+ *					  for FIFO events.
+ * @sensorhub: Sensor Hub object
+ * @on: true when events are requested.
+ *
+ * To be called before sleeping or when no one is listening.
+ * Return: 0 on success, or an error when we can not communicate with the EC.
+ *
+ */
+int cros_ec_sensorhub_ring_fifo_enable(struct cros_ec_sensorhub *sensorhub,
+				       bool on)
+{
+	int ret;
+
+	mutex_lock(&sensorhub->cmd_lock);
+	ret = cros_ec_sensorhub_ring_fifo_enable_locked(sensorhub, on);
+	if (on || !ret)
+		sensorhub->fifo_enabled = on;
+	mutex_unlock(&sensorhub->cmd_lock);
 
 	return ret;
 }
@@ -297,10 +313,32 @@ cros_ec_sensor_ring_ts_filter_update(struct cros_ec_sensors_ts_filter_state
 	/* y is the offset between AP and EC times, in ns */
 	y = c - b * 1000;
 
+	if (state->history_len == 0) {
+		dx = 0;
+		dy = 0;
+		m = 0;
+		goto seed_history;
+	}
+
 	dx = (state->x_history[0] + state->x_offset) - x;
 	if (dx == 0)
 		return; /* we already have this irq in the history */
 	dy = (state->y_history[0] + state->y_offset) - y;
+
+	/*
+	 * Empty filter if we haven't seen any action in a while or if the EC
+	 * and the AP disagree on the elapsed time (dy, in ns), for instance
+	 * when b was unwrapped to the wrong overflow period after a long gap
+	 * without events. Check before computing dy * M_PRECISION to avoid
+	 * signed 64-bit overflow when dy is large.
+	 */
+	if (-dx > TS_HISTORY_BORED_US ||
+	    abs(dy) > TS_HISTORY_BORED_US * NSEC_PER_USEC) {
+		state->history_len = 0;
+		m = 0;
+		goto seed_history;
+	}
+
 	m = div64_s64(dy * M_PRECISION, dx);
 	/*
 	 * Clamp the slope to the maximum expected clock drift. Interrupt
@@ -323,18 +361,7 @@ cros_ec_sensor_ring_ts_filter_update(struct cros_ec_sensors_ts_filter_state
 			state->history_len = 0;
 	}
 
-	/* Empty filter if we haven't seen any action in a while. */
-	if (-dx > TS_HISTORY_BORED_US)
-		state->history_len = 0;
-
-	/*
-	 * Also empty it if the EC and the AP disagree on the elapsed time
-	 * (dy, in ns), for instance when b was unwrapped to the wrong
-	 * overflow period after a long gap without events.
-	 */
-	if (abs(dy) > TS_HISTORY_BORED_US * NSEC_PER_USEC)
-		state->history_len = 0;
-
+seed_history:
 	/* Move everything over, also update offset to all absolute coords .*/
 	start = min_t(int, state->history_len,
 		      CROS_EC_SENSORHUB_TS_HISTORY_SIZE - 1);
@@ -882,10 +909,15 @@ cros_ec_sensor_ring_spread_add_legacy(struct cros_ec_sensorhub *sensorhub,
  * cros_ec_sensorhub_ring_handler() - The trigger handler function
  *
  * @sensorhub: Sensor Hub object.
+ * @info: FIFO info snapshot from the MKBP sensor FIFO event.
+ * @new_ts: AP timestamp when the FIFO event arrived.
  *
  * Called by the notifier, process the EC sensor FIFO queue.
  */
-static void cros_ec_sensorhub_ring_handler(struct cros_ec_sensorhub *sensorhub)
+static void
+cros_ec_sensorhub_ring_handler(struct cros_ec_sensorhub *sensorhub,
+			       const struct ec_response_motion_sense_fifo_info *info,
+			       ktime_t new_ts)
 {
 	struct ec_response_motion_sense_fifo_info *fifo_info =
 		sensorhub->fifo_info;
@@ -897,6 +929,9 @@ static void cros_ec_sensorhub_ring_handler(struct cros_ec_sensorhub *sensorhub)
 	struct cros_ec_sensors_ring_sample *out, *last_out;
 
 	mutex_lock(&sensorhub->cmd_lock);
+
+	memcpy(fifo_info, info, sizeof(*fifo_info));
+	sensorhub->fifo_timestamp[CROS_EC_SENSOR_NEW_TS] = new_ts;
 
 	/* Get FIFO information if there are lost vectors. */
 	if (fifo_info->total_lost) {
@@ -998,7 +1033,6 @@ static void cros_ec_sensorhub_ring_handler(struct cros_ec_sensorhub *sensorhub)
 			}
 		}
 	}
-	mutex_unlock(&sensorhub->cmd_lock);
 	last_out = out;
 
 	if (out == sensorhub->ring)
@@ -1042,8 +1076,6 @@ static void cros_ec_sensorhub_ring_handler(struct cros_ec_sensorhub *sensorhub)
 
 ring_handler_end:
 	sensorhub->fifo_timestamp[CROS_EC_SENSOR_LAST_TS] = current_timestamp;
-	return;
-
 error:
 	mutex_unlock(&sensorhub->cmd_lock);
 }
@@ -1052,11 +1084,53 @@ static int cros_ec_sensorhub_event(struct notifier_block *nb,
 				   unsigned long queued_during_suspend,
 				   void *_notify)
 {
+	struct ec_response_motion_sense_fifo_info fifo_info;
 	struct cros_ec_sensorhub *sensorhub;
 	struct cros_ec_device *ec_dev;
+	ktime_t new_ts;
 
 	sensorhub = container_of(nb, struct cros_ec_sensorhub, notifier);
 	ec_dev = sensorhub->ec->ec_dev;
+
+	/*
+	 * Reset FIFO timestamp tracking and re-enable FIFO interrupts after an
+	 * in-place sensor hub reset.
+	 */
+	if (cros_ec_get_host_event(ec_dev) &
+	    EC_HOST_EVENT_MASK(EC_HOST_EVENT_INTERFACE_READY)) {
+		int i, ret = 0;
+
+		mutex_lock(&sensorhub->cmd_lock);
+		memset(&sensorhub->overflow_b, 0, sizeof(sensorhub->overflow_b));
+		memset(&sensorhub->filter, 0, sizeof(sensorhub->filter));
+		if (sensorhub->tight_timestamps) {
+			/*
+			 * Reset batch spreading state while preserving
+			 * newest_sensor_event so AP timestamp monotonicity is
+			 * maintained across the reset.
+			 */
+			for (i = 0; i < sensorhub->sensor_num; i++) {
+				sensorhub->batch_state[i].penul_ts = 0;
+				sensorhub->batch_state[i].penul_len = 0;
+				sensorhub->batch_state[i].last_ts = 0;
+				sensorhub->batch_state[i].last_len = 0;
+			}
+		}
+		sensorhub->fifo_timestamp[CROS_EC_SENSOR_LAST_TS] =
+			cros_ec_get_time_ns();
+		sensorhub->future_timestamp_count = 0;
+		sensorhub->future_timestamp_total_ns = 0;
+		if (sensorhub->fifo_enabled)
+			ret = cros_ec_sensorhub_ring_fifo_enable_locked(sensorhub,
+									true);
+		mutex_unlock(&sensorhub->cmd_lock);
+
+		if (ret)
+			dev_warn(sensorhub->dev,
+				 "Failed to re-enable FIFO after reset: %d\n",
+				 ret);
+		return NOTIFY_OK;
+	}
 
 	if (ec_dev->event_data.event_type != EC_MKBP_EVENT_SENSOR_FIFO)
 		return NOTIFY_DONE;
@@ -1069,11 +1143,9 @@ static int cros_ec_sensorhub_event(struct notifier_block *nb,
 	if (queued_during_suspend)
 		return NOTIFY_OK;
 
-	memcpy(sensorhub->fifo_info, &ec_dev->event_data.data.sensor_fifo.info,
-	       sizeof(*sensorhub->fifo_info));
-	sensorhub->fifo_timestamp[CROS_EC_SENSOR_NEW_TS] =
-		ec_dev->last_event_time;
-	cros_ec_sensorhub_ring_handler(sensorhub);
+	fifo_info = ec_dev->event_data.data.sensor_fifo.info;
+	new_ts = ec_dev->last_event_time;
+	cros_ec_sensorhub_ring_handler(sensorhub, &fifo_info, new_ts);
 
 	return NOTIFY_OK;
 }
@@ -1162,15 +1234,27 @@ int cros_ec_sensorhub_ring_add(struct cros_ec_sensorhub *sensorhub)
 	sensorhub->fifo_timestamp[CROS_EC_SENSOR_LAST_TS] =
 		cros_ec_get_time_ns();
 
-	/* Register the notifier that will act as a top half interrupt. */
+	/*
+	 * Register the notifier that will act as a top half interrupt.
+	 * Use priority -1 so cros_ec_ready_event() (priority 0) refreshes EC
+	 * protocol state before this handler resets and re-enables the FIFO.
+	 */
 	sensorhub->notifier.notifier_call = cros_ec_sensorhub_event;
+	sensorhub->notifier.priority = -1;
 	ret = blocking_notifier_chain_register(&ec->ec_dev->event_notifier,
 					       &sensorhub->notifier);
 	if (ret < 0)
 		return ret;
 
 	/* Start collection samples. */
-	return cros_ec_sensorhub_ring_fifo_enable(sensorhub, true);
+	ret = cros_ec_sensorhub_ring_fifo_enable(sensorhub, true);
+	if (ret < 0) {
+		blocking_notifier_chain_unregister(&ec->ec_dev->event_notifier,
+						   &sensorhub->notifier);
+		return ret;
+	}
+
+	return 0;
 }
 
 void cros_ec_sensorhub_ring_remove(void *arg)
@@ -1178,8 +1262,12 @@ void cros_ec_sensorhub_ring_remove(void *arg)
 	struct cros_ec_sensorhub *sensorhub = arg;
 	struct cros_ec_device *ec_dev = sensorhub->ec->ec_dev;
 
-	/* Disable the ring, prevent EC interrupt to the AP for nothing. */
-	cros_ec_sensorhub_ring_fifo_enable(sensorhub, false);
+	/*
+	 * Unregister the notifier first so no in-flight reset event can
+	 * re-enable FIFO interrupts after we disable them.
+	 */
 	blocking_notifier_chain_unregister(&ec_dev->event_notifier,
 					   &sensorhub->notifier);
+	/* Disable the ring, prevent EC interrupt to the AP for nothing. */
+	cros_ec_sensorhub_ring_fifo_enable(sensorhub, false);
 }
