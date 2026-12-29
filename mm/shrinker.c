@@ -649,7 +649,7 @@ unsigned long shrink_slab(gfp_t gfp_mask, int nid, struct mem_cgroup *memcg,
 	/*
 	 * lockless algorithm of global shrink.
 	 *
-	 * In the unregistration setp, the shrinker will be freed asynchronously
+	 * In the unregistration step, the shrinker will be freed asynchronously
 	 * via RCU after its refcount reaches 0. So both rcu_read_lock() and
 	 * shrinker_try_get() can be used to ensure the existence of the shrinker.
 	 *
