@@ -1698,8 +1698,10 @@ static int safexcel_probe_generic(void *pdev,
 
 err_cleanup_rings:
 	for (i = 0; i < priv->config.rings; i++) {
-		if (priv->ring[i].irq)
+		if (priv->ring[i].irq) {
+			disable_irq(priv->ring[i].irq);
 			irq_set_affinity_hint(priv->ring[i].irq, NULL);
+		}
 		if (priv->ring[i].workqueue)
 			destroy_workqueue(priv->ring[i].workqueue);
 	}
@@ -1803,13 +1805,14 @@ static void safexcel_remove(struct platform_device *pdev)
 	safexcel_unregister_algorithms(priv);
 	safexcel_hw_reset_rings(priv);
 
-	clk_disable_unprepare(priv->reg_clk);
-	clk_disable_unprepare(priv->clk);
-
 	for (i = 0; i < priv->config.rings; i++) {
+		disable_irq(priv->ring[i].irq);
 		irq_set_affinity_hint(priv->ring[i].irq, NULL);
 		destroy_workqueue(priv->ring[i].workqueue);
 	}
+
+	clk_disable_unprepare(priv->reg_clk);
+	clk_disable_unprepare(priv->clk);
 }
 
 static const struct safexcel_priv_data eip97ies_mrvl_data = {
@@ -1969,11 +1972,13 @@ static void safexcel_pci_remove(struct pci_dev *pdev)
 	int i;
 
 	safexcel_unregister_algorithms(priv);
-
-	for (i = 0; i < priv->config.rings; i++)
-		destroy_workqueue(priv->ring[i].workqueue);
-
 	safexcel_hw_reset_rings(priv);
+
+	for (i = 0; i < priv->config.rings; i++) {
+		disable_irq(priv->ring[i].irq);
+		irq_set_affinity_hint(priv->ring[i].irq, NULL);
+		destroy_workqueue(priv->ring[i].workqueue);
+	}
 }
 
 static const struct pci_device_id safexcel_pci_ids[] = {
