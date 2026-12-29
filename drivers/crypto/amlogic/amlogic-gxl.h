@@ -26,6 +26,7 @@
 
 #define MAXDESC 64
 
+#define DESC_LEN GENMASK(16, 0)
 #define DESC_LAST BIT(18)
 #define DESC_ENCRYPTION BIT(28)
 #define DESC_OWN BIT(31)

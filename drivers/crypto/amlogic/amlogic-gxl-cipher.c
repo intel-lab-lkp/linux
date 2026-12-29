@@ -8,6 +8,7 @@
  * CBC and ECB mode.
  */
 
+#include <linux/bitfield.h>
 #include <linux/crypto.h>
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -43,6 +44,9 @@ static bool meson_cipher_need_fallback(struct skcipher_request *areq)
 		if ((dst_sg->length % 16) != 0)
 			return true;
 		if (src_sg->length != dst_sg->length)
+			return true;
+		/* The descriptor holds the length on 17 bits */
+		if (!FIELD_FIT(DESC_LEN, src_sg->length))
 			return true;
 		if (!IS_ALIGNED(src_sg->offset, sizeof(u32)))
 			return true;
