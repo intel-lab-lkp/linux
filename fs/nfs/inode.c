@@ -1609,6 +1609,16 @@ int nfs_clear_invalid_mapping(struct address_space *mapping)
 	trace_nfs_invalidate_mapping_enter(inode);
 	ret = nfs_invalidate_mapping(inode, mapping);
 	trace_nfs_invalidate_mapping_exit(inode, ret);
+	if (ret == -EBUSY) {
+		/*
+		 * A folio was busy.  That is transient, so do not fail the
+		 * caller; set the flag again so the next caller retries.
+		 */
+		spin_lock(&inode->i_lock);
+		nfs_set_cache_invalid(inode, NFS_INO_INVALID_DATA);
+		spin_unlock(&inode->i_lock);
+		ret = 0;
+	}
 
 	clear_and_wake_up_bit(NFS_INO_INVALIDATING, bitlock);
 out:
