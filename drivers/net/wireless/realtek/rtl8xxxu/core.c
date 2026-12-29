@@ -7557,6 +7557,28 @@ static void rtl8xxxu_track_cfo(struct rtl8xxxu_priv *priv)
 	rtl8xxxu_set_atc_status(priv, abs(cfo_average) >= CFO_TH_ATC);
 }
 
+static void rtl8xxxu_gen1_read_tx_rate(struct rtl8xxxu_priv *priv,
+				       struct ieee80211_sta *sta)
+{
+	u8 macid = rtl8xxxu_get_macid(priv, sta);
+	u8 rate, bw;
+	int sgi = 0;
+
+	rate = rtl8xxxu_read8(priv, REG_INIDATA_RATE_SEL + macid);
+	rate = u8_get_bits(rate, INIDATA_RATE_SEL_RATE);
+
+	if (sta->deflink.ht_cap.cap &
+	    (IEEE80211_HT_CAP_SGI_40 | IEEE80211_HT_CAP_SGI_20))
+		sgi = 1;
+
+	if (conf_is_ht40(&priv->hw->conf))
+		bw = RATE_INFO_BW_40;
+	else
+		bw = RATE_INFO_BW_20;
+
+	rtl8xxxu_update_ra_report(&priv->ra_report, rate, sgi, bw);
+}
+
 static void rtl8xxxu_ra_iter(void *data, struct ieee80211_sta *sta)
 {
 	struct rtl8xxxu_sta_info *sta_info = (struct rtl8xxxu_sta_info *)sta->drv_priv;
@@ -7566,6 +7588,9 @@ static void rtl8xxxu_ra_iter(void *data, struct ieee80211_sta *sta)
 	priv->fops->report_rssi(priv, rtl8xxxu_get_macid(priv, sta),
 				rtl8xxxu_signal_to_snr(signal));
 	rtl8xxxu_refresh_rate_mask(priv, signal, sta, false);
+
+	if (priv->fops->has_inidata_rate)
+		rtl8xxxu_gen1_read_tx_rate(priv, sta);
 }
 
 struct rtl8xxxu_stas_entry {

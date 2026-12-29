@@ -723,6 +723,7 @@ struct rtl8xxxu_fileops rtl8192cu_fops = {
 	.tx_desc_size = sizeof(struct rtl8xxxu_txdesc32),
 	.rx_desc_size = sizeof(struct rtl8xxxu_rxdesc16),
 	.has_c2hevt_tx_report = 1,
+	.has_inidata_rate = 1,
 	.supports_ap = 1,
 	.hw_feature_report = 0,
 	.max_macid_num = 32,
