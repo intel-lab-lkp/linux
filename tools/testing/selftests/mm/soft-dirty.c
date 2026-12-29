@@ -312,6 +312,54 @@ static void test_merge(int pagemap_fd, int pagesize)
 	munmap(map, 2 * pagesize);
 }
 
+/*
+ * When source and destination are both PMD-aligned, mremap() can move a whole
+ * page table without walking its PTEs. The moved pages must still be reported
+ * soft-dirty, just like when the PTEs are moved one by one.
+ */
+static void test_mremap(int pagemap_fd, int pagesize, int flags, int offset,
+			const char *name)
+{
+	const size_t len = pmd_psize();
+	char *area, *src, *dst;
+	size_t i, nr_dirty = 0;
+
+	if (!len) {
+		ksft_test_result_skip("Test %s %s\n", __func__, name);
+		return;
+	}
+
+	/* Leave room to align src, and a gap between src and dst. */
+	area = mmap(NULL, 4 * len, PROT_READ | PROT_WRITE,
+		    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (area == MAP_FAILED)
+		ksft_exit_fail_msg("mmap failed\n");
+	src = (char *)(((uintptr_t)area + len - 1) & ~(len - 1));
+	dst = src + 2 * len + offset;
+
+	/* A PMD-mapped THP is moved differently, so use base pages. */
+	if (madvise(src, len, MADV_NOHUGEPAGE))
+		ksft_exit_fail_msg("madvise failed\n");
+	memset(src, 1, len);
+
+	/* This will clear VM_SOFTDIRTY too. */
+	clear_softdirty();
+
+	if (mremap(src, len, len, MREMAP_FIXED | MREMAP_MAYMOVE | flags,
+		   dst) == MAP_FAILED)
+		ksft_exit_fail_msg("mremap failed\n");
+
+	for (i = 0; i < len; i += pagesize)
+		nr_dirty += pagemap_is_softdirty(pagemap_fd, dst + i);
+
+	ksft_print_msg("%zu of %zu moved pages are soft-dirty\n",
+		       nr_dirty, len / pagesize);
+	ksft_test_result(nr_dirty == len / pagesize, "Test %s %s\n",
+			 __func__, name);
+
+	munmap(area, 4 * len);
+}
+
 static void test_mprotect_anon(int pagemap_fd, int pagesize)
 {
 	test_mprotect(pagemap_fd, pagesize, true);
@@ -332,7 +380,7 @@ int main(int argc, char **argv)
 	if (!softdirty_supported())
 		ksft_exit_skip("soft-dirty is not support\n");
 
-	ksft_set_plan(19);
+	ksft_set_plan(22);
 	pagemap_fd = open(PAGEMAP_FILE_PATH, O_RDONLY);
 	if (pagemap_fd < 0)
 		ksft_exit_fail_msg("Failed to open %s\n", PAGEMAP_FILE_PATH);
@@ -345,6 +393,10 @@ int main(int argc, char **argv)
 	test_mprotect_anon(pagemap_fd, pagesize);
 	test_mprotect_file(pagemap_fd, pagesize);
 	test_merge(pagemap_fd, pagesize);
+	test_mremap(pagemap_fd, pagesize, 0, 0, "PMD-aligned");
+	test_mremap(pagemap_fd, pagesize, MREMAP_DONTUNMAP, 0,
+		    "PMD-aligned, MREMAP_DONTUNMAP");
+	test_mremap(pagemap_fd, pagesize, 0, pagesize, "not PMD-aligned");
 
 	close(pagemap_fd);
 
