@@ -62,11 +62,22 @@ static u64 intel_get_pmu_errata(void)
 	}
 }
 
+static u32 intel_guest_gp_pmc_msr(u8 idx)
+{
+	if (this_cpu_has(X86_FEATURE_PDCM) &&
+	    (rdmsr(MSR_IA32_PERF_CAPABILITIES) & PMU_CAP_FW_WRITES))
+		return MSR_IA32_PMC0 + idx;
+	else
+		return MSR_IA32_PERFCTR0 + idx;
+}
+
 static void intel_init_pmu(void)
 {
 	pmu_errata_mask = intel_get_pmu_errata();
 }
 
 const struct x86_pmu_info intel_pmu_info = {
+	.guest_gp_pmc_msr = intel_guest_gp_pmc_msr,
+
 	.init = intel_init_pmu,
 };

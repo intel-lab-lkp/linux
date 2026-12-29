@@ -284,18 +284,11 @@ static void guest_test_arch_event(u8 idx)
 	/* PERF_GLOBAL_CTRL exists only for Architectural PMU Version 2+. */
 	bool guest_has_perf_global_ctrl = pmu_version >= 2;
 	struct kvm_x86_pmu_feature gp_event, fixed_event;
-	u32 base_pmc_msr;
 	unsigned int i;
 	u64 eventsel;
 
 	/* The host side shouldn't invoke this without a guest PMU. */
 	GUEST_ASSERT(pmu_version);
-
-	if (this_cpu_has(X86_FEATURE_PDCM) &&
-	    rdmsr(MSR_IA32_PERF_CAPABILITIES) & PMU_CAP_FW_WRITES)
-		base_pmc_msr = MSR_IA32_PMC0;
-	else
-		base_pmc_msr = MSR_IA32_PERFCTR0;
 
 	gp_event = intel_event_to_feature(idx).gp_event;
 	GUEST_ASSERT_EQ(idx, gp_event.f.bit);
@@ -310,7 +303,7 @@ static void guest_test_arch_event(u8 idx)
 	if (guest_has_perf_global_ctrl)
 		wrmsr(MSR_CORE_PERF_GLOBAL_CTRL, BIT_ULL(i));
 
-	__guest_test_arch_event(idx, i, base_pmc_msr + i, MSR_P6_EVNTSEL0 + i, eventsel);
+	__guest_test_arch_event(idx, i, guest_pmc_msr(i), MSR_P6_EVNTSEL0 + i, eventsel);
 
 	if (!guest_has_perf_global_ctrl)
 		return;
@@ -324,7 +317,7 @@ static void guest_test_arch_event(u8 idx)
 	wrmsr(MSR_CORE_PERF_FIXED_CTR_CTRL, FIXED_PMC_CTRL(i, FIXED_PMC_KERNEL));
 
 	__guest_test_arch_event(idx, i | INTEL_RDPMC_FIXED,
-				MSR_CORE_PERF_FIXED_CTR0 + i,
+				guest_pmc_msr(PMU_FIXED_PMC(i)),
 				MSR_CORE_PERF_GLOBAL_CTRL,
 				FIXED_PMC_GLOBAL_CTRL_ENABLE(i));
 }
@@ -514,7 +507,6 @@ static void guest_test_gp_counters(void)
 {
 	u8 pmu_version = guest_get_pmu_version();
 	u8 nr_gp_counters = 0;
-	u32 base_msr;
 
 	if (pmu_version)
 		nr_gp_counters = this_cpu_property(X86_PROPERTY_PMU_NR_GP_COUNTERS);
@@ -536,13 +528,7 @@ static void guest_test_gp_counters(void)
 			GUEST_ASSERT_EQ(global_ctrl, 0);
 	}
 
-	if (this_cpu_has(X86_FEATURE_PDCM) &&
-	    rdmsr(MSR_IA32_PERF_CAPABILITIES) & PMU_CAP_FW_WRITES)
-		base_msr = MSR_IA32_PMC0;
-	else
-		base_msr = MSR_IA32_PERFCTR0;
-
-	guest_rd_wr_counters(base_msr, MAX_NR_GP_COUNTERS, nr_gp_counters, 0);
+	guest_rd_wr_counters(guest_pmc_msr(0), MAX_NR_GP_COUNTERS, nr_gp_counters, 0);
 	GUEST_DONE();
 }
 
@@ -605,12 +591,12 @@ static void guest_test_fixed_counters(void)
 			continue;
 		}
 
-		wrmsr(MSR_CORE_PERF_FIXED_CTR0 + i, 0);
+		wrmsr(guest_pmc_msr(PMU_FIXED_PMC(i)), 0);
 		wrmsr(MSR_CORE_PERF_FIXED_CTR_CTRL, FIXED_PMC_CTRL(i, FIXED_PMC_KERNEL));
 		wrmsr(MSR_CORE_PERF_GLOBAL_CTRL, FIXED_PMC_GLOBAL_CTRL_ENABLE(i));
 		__asm__ __volatile__("loop ." : "+c"((int){NUM_LOOPS}));
 		wrmsr(MSR_CORE_PERF_GLOBAL_CTRL, 0);
-		val = rdmsr(MSR_CORE_PERF_FIXED_CTR0 + i);
+		val = rdmsr(guest_pmc_msr(PMU_FIXED_PMC(i)));
 
 		GUEST_ASSERT_NE(val, 0);
 	}

@@ -17,4 +17,14 @@ const u64 amd_pmu_zen_events[] = {
 };
 kvm_static_assert(ARRAY_SIZE(amd_pmu_zen_events) == NR_AMD_ZEN_EVENTS);
 
-const struct x86_pmu_info amd_pmu_info = {};
+static u32 amd_guest_gp_pmc_msr(u8 idx)
+{
+	if (this_cpu_has(X86_FEATURE_PERFCTR_CORE))
+		return MSR_F15H_PERF_CTR0 + 2 * idx;
+	else
+		return MSR_K7_PERFCTR0 + idx;
+}
+
+const struct x86_pmu_info amd_pmu_info = {
+	.guest_gp_pmc_msr = amd_guest_gp_pmc_msr,
+};

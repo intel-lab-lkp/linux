@@ -10,6 +10,8 @@
 #include <linux/types.h>
 #include <linux/bits.h>
 
+#include "processor.h"
+
 #define KVM_PMU_EVENT_FILTER_MAX_EVENTS			300
 
 /*
@@ -119,6 +121,9 @@ enum pmu_errata {
 };
 
 struct x86_pmu_info {
+	/* Guest-only callbacks querying the guest's CPUID and MSRs. */
+	u32 (*guest_gp_pmc_msr)(u8 idx);
+
 	/* Host-only callbacks; never call from guest. */
 	void (*init)(void);
 };
@@ -133,6 +138,25 @@ void kvm_init_pmu(void);
 static inline bool this_pmu_has_errata(enum pmu_errata errata)
 {
 	return pmu_errata_mask & BIT_ULL(errata);
+}
+
+/*
+ * Unified counter index: GP counters use 0..N-1, and Intel fixed counters
+ * start at 32 (matching PERF_GLOBAL_CTRL/STATUS bit layout).
+ */
+#define PMU_FIXED_PMC_BASE		32
+#define PMU_FIXED_PMC(_idx)		(PMU_FIXED_PMC_BASE + (_idx))
+
+static inline bool is_fixed_pmc(u32 pmc)
+{
+	return pmc >= PMU_FIXED_PMC_BASE;
+}
+
+static inline u32 guest_pmc_msr(u32 pmc)
+{
+	if (is_fixed_pmc(pmc))
+		return MSR_CORE_PERF_FIXED_CTR0 + pmc - PMU_FIXED_PMC_BASE;
+	return pmu_info.guest_gp_pmc_msr(pmc);
 }
 
 #endif /* SELFTEST_KVM_PMU_H */

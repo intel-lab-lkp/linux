@@ -735,7 +735,7 @@ static void intel_run_fixed_counter_guest_code(u8 idx)
 
 	for (;;) {
 		wrmsr(MSR_CORE_PERF_GLOBAL_CTRL, 0);
-		wrmsr(MSR_CORE_PERF_FIXED_CTR0 + idx, 0);
+		wrmsr(guest_pmc_msr(PMU_FIXED_PMC(idx)), 0);
 
 		/* Only OS_EN bit is enabled for fixed counter[idx]. */
 		wrmsr(MSR_CORE_PERF_FIXED_CTR_CTRL, FIXED_PMC_CTRL(idx, FIXED_PMC_KERNEL));
@@ -747,7 +747,7 @@ static void intel_run_fixed_counter_guest_code(u8 idx)
 		__asm__ __volatile__("loop ." : "+c"((int){NUM_BRANCHES}));
 		wrmsr(MSR_CORE_PERF_GLOBAL_CTRL, 0);
 
-		GUEST_SYNC(rdmsr(MSR_CORE_PERF_FIXED_CTR0 + idx));
+		GUEST_SYNC(rdmsr(guest_pmc_msr(PMU_FIXED_PMC(idx))));
 	}
 }
 
