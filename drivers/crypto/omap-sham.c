@@ -2062,19 +2062,19 @@ static int omap_sham_probe(struct platform_device *pdev)
 		(rev & dd->pdata->major_mask) >> dd->pdata->major_shift,
 		(rev & dd->pdata->minor_mask) >> dd->pdata->minor_shift);
 
-	spin_lock_bh(&sham.lock);
-	list_add_tail(&dd->list, &sham.dev_list);
-	spin_unlock_bh(&sham.lock);
-
 	dd->engine = crypto_engine_alloc_init(dev, 1);
 	if (!dd->engine) {
 		err = -ENOMEM;
-		goto err_engine;
+		goto err_pm;
 	}
 
 	err = crypto_engine_start(dd->engine);
 	if (err)
 		goto err_engine_start;
+
+	spin_lock_bh(&sham.lock);
+	list_add_tail(&dd->list, &sham.dev_list);
+	spin_unlock_bh(&sham.lock);
 
 	for (i = 0; i < dd->pdata->algs_info_size; i++) {
 		if (dd->pdata->algs_info[i].registered)
@@ -2101,12 +2101,11 @@ static int omap_sham_probe(struct platform_device *pdev)
 
 err_algs:
 	omap_sham_unregister_algs(dd->pdata);
-err_engine_start:
-	crypto_engine_exit(dd->engine);
-err_engine:
 	spin_lock_bh(&sham.lock);
 	list_del(&dd->list);
 	spin_unlock_bh(&sham.lock);
+err_engine_start:
+	crypto_engine_exit(dd->engine);
 err_pm:
 	pm_runtime_dont_use_autosuspend(dev);
 	pm_runtime_disable(dev);
