@@ -540,6 +540,7 @@ static int amdgpu_xgmi_sysfs_add_dev_info(struct amdgpu_device *adev,
 	ret = device_create_file(adev->dev, &dev_attr_xgmi_physical_id);
 	if (ret) {
 		dev_err(adev->dev, "XGMI: Failed to create device file xgmi_physical_id\n");
+		device_remove_file(adev->dev, &dev_attr_xgmi_device_id);
 		return ret;
 	}
 
@@ -587,7 +588,8 @@ static int amdgpu_xgmi_sysfs_add_dev_info(struct amdgpu_device *adev,
 
 
 remove_link:
-	sysfs_remove_link(&adev->dev->kobj, adev_to_drm(adev)->unique);
+	if (hive->kobj.parent != &adev->dev->kobj)
+		sysfs_remove_link(&adev->dev->kobj, "xgmi_hive_info");
 
 remove_file:
 	device_remove_file(adev->dev, &dev_attr_xgmi_device_id);
