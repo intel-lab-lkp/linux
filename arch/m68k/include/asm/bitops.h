@@ -549,8 +549,10 @@ static inline __attribute_const__ int fls(unsigned int x)
 	return 32 - cnt;
 }
 
-static inline __attribute_const__ unsigned long __fls(unsigned long x)
+static __always_inline __attribute_const__ unsigned long __fls(unsigned long x)
 {
+	if (__builtin_constant_p(x))
+		return __builtin_clzl(x) ^ 31;
 	return fls(x) - 1;
 }
 
