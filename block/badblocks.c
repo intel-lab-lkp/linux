@@ -1499,16 +1499,18 @@ ssize_t badblocks_store(struct badblocks *bb, const char *page, size_t len,
 			int unack)
 {
 	unsigned long long sector;
-	int length;
+	sector_t length;
 	char newline;
+	int fields;
 
-	switch (sscanf(page, "%llu %d%c", &sector, &length, &newline)) {
+	fields = sscanf(page, "%llu %llu%c", &sector, &length, &newline);
+	switch (fields) {
 	case 3:
 		if (newline != '\n')
 			return -EINVAL;
 		fallthrough;
 	case 2:
-		if (length <= 0)
+		if (length == 0)
 			return -EINVAL;
 		break;
 	default:
