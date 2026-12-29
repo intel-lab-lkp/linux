@@ -51,7 +51,7 @@
 
 	backlight: backlight {
 		compatible = "pwm-backlight";
-		pwms = <&pmk8550_pwm 0 5000000>;
+		pwms = <&pmk8550_pwm 0 4266537>;
 		enable-gpios = <&pmc8380_3_gpios 4 GPIO_ACTIVE_HIGH>;
 		/* TODO: power-supply? */
 
