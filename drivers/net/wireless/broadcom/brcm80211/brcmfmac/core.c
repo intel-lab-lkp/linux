@@ -115,6 +115,10 @@ void brcmf_configure_arp_nd_offload(struct brcmf_if *ifp, bool enable)
 	s32 err;
 	u32 mode;
 
+	if (ifp->bsscfgidx &&
+	    ifp->drvr->bus_if->chip == BRCM_CC_43752_CHIP_ID)
+		return;
+
 	if (enable && brcmf_is_apmode_operating(ifp->drvr->wiphy)) {
 		brcmf_dbg(TRACE, "Skip ARP/ND offload enable when soft AP is running\n");
 		return;
