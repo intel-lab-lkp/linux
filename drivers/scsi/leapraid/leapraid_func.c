@@ -972,6 +972,7 @@ void leapraid_build_ieee_sg(struct leapraid_adapter *adapter, void *sge,
 struct leapraid_sas_dev *leapraid_hold_lock_get_sas_dev_from_tgt(
 		struct leapraid_adapter *adapter,
 		struct leapraid_starget_priv *tgt_priv)
+	__must_hold(&adapter->dev_topo.sas_dev_lock)
 {
 	assert_spin_locked(&adapter->dev_topo.sas_dev_lock);
 	if (tgt_priv->sas_dev)
@@ -1053,6 +1054,7 @@ struct leapraid_sas_dev *leapraid_hold_lock_get_sas_dev_by_addr_and_rphy(
 		struct leapraid_adapter *adapter,
 		u64 sas_address,
 		struct sas_rphy *rphy)
+	__must_hold(&adapter->dev_topo.sas_dev_lock)
 {
 	struct leapraid_sas_dev *sas_dev;
 
@@ -1078,6 +1080,7 @@ struct leapraid_sas_dev *leapraid_hold_lock_get_sas_dev_by_addr_and_rphy(
 struct leapraid_sas_dev *leapraid_hold_lock_get_sas_dev_by_addr(
 		struct leapraid_adapter *adapter,
 		u64 sas_address, struct leapraid_card_port *port)
+	__must_hold(&adapter->dev_topo.sas_dev_lock)
 {
 	struct leapraid_sas_dev *sas_dev;
 
@@ -1126,6 +1129,7 @@ struct leapraid_sas_dev *leapraid_get_sas_dev_by_addr(
 
 struct leapraid_sas_dev *leapraid_hold_lock_get_sas_dev_by_hdl(
 		struct leapraid_adapter *adapter, u16 hdl)
+	__must_hold(&adapter->dev_topo.sas_dev_lock)
 {
 	struct leapraid_sas_dev *sas_dev;
 

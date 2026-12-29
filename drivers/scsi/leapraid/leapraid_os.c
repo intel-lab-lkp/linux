@@ -172,6 +172,7 @@ static void leapraid_build_tm_req(struct leapraid_scsi_tm_req *scsi_tm_req,
 int leapraid_issue_tm(struct leapraid_adapter *adapter, u16 hdl, uint channel,
 		      uint id, uint lun, u8 type,
 		      u16 target_taskid, u8 tr_method)
+	__must_hold(&adapter->driver_cmds.tm_cmd.mutex)
 {
 	struct leapraid_scsi_tm_req *scsi_tm_req;
 	struct leapraid_scsiio_req *scsiio_req;

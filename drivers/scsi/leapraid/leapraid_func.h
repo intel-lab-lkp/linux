@@ -1351,7 +1351,8 @@ int leapraid_issue_locked_tm(struct leapraid_adapter *adapter, u16 handle,
 			     u16 taskid_task, u8 tr_method);
 int leapraid_issue_tm(struct leapraid_adapter *adapter, u16 handle,
 		      uint channel, uint id, uint lun, u8 type,
-		      u16 taskid_task, u8 tr_method);
+		      u16 taskid_task, u8 tr_method)
+	__must_hold(&adapter->driver_cmds.tm_cmd.mutex);
 bool leapraid_scsiio_done(struct leapraid_adapter *adapter, u16 taskid,
 			  u8 msix_index, u32 rep);
 int leapraid_get_volume_cap(struct leapraid_adapter *adapter,
@@ -1378,7 +1379,8 @@ struct leapraid_topo_node *leapraid_exp_find_by_sas_address(
 		struct leapraid_card_port *port);
 struct leapraid_sas_dev *leapraid_hold_lock_get_sas_dev_by_addr_and_rphy(
 		struct leapraid_adapter *adapter,
-		u64 sas_address, struct sas_rphy *rphy);
+		u64 sas_address, struct sas_rphy *rphy)
+	__must_hold(&adapter->dev_topo.sas_dev_lock);
 struct leapraid_sas_dev *leapraid_get_sas_dev_by_addr(
 		struct leapraid_adapter *adapter, u64 sas_address,
 		struct leapraid_card_port *port);
@@ -1389,12 +1391,15 @@ struct leapraid_sas_dev *leapraid_get_sas_dev_from_tgt(
 		struct leapraid_starget_priv *tgt_priv);
 struct leapraid_sas_dev *leapraid_hold_lock_get_sas_dev_from_tgt(
 		struct leapraid_adapter *adapter,
-		 struct leapraid_starget_priv *tgt_priv);
+		struct leapraid_starget_priv *tgt_priv)
+	__must_hold(&adapter->dev_topo.sas_dev_lock);
 struct leapraid_sas_dev *leapraid_hold_lock_get_sas_dev_by_hdl(
-		struct leapraid_adapter *adapter, u16 handle);
+		struct leapraid_adapter *adapter, u16 handle)
+	__must_hold(&adapter->dev_topo.sas_dev_lock);
 struct leapraid_sas_dev *leapraid_hold_lock_get_sas_dev_by_addr(
 		struct leapraid_adapter *adapter, u64 sas_address,
-		struct leapraid_card_port *port);
+		struct leapraid_card_port *port)
+	__must_hold(&adapter->dev_topo.sas_dev_lock);
 struct leapraid_sas_dev *leapraid_get_next_sas_dev_from_init_list(
 		struct leapraid_adapter *adapter);
 void leapraid_sas_dev_remove_by_sas_address(

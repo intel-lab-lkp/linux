@@ -3,6 +3,8 @@
 # Makefile for the LEAPRAID drivers.
 #
 
+CONTEXT_ANALYSIS := y
+
 obj-$(CONFIG_SCSI_LEAPRAID) += leapraid.o
 leapraid-objs += leapraid_func.o \
 		leapraid_os.o \
