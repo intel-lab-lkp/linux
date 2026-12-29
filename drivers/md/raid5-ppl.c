@@ -905,10 +905,10 @@ static int ppl_recover_entry(struct ppl_log *log, struct ppl_header_entry *e,
 			pr_debug("%s:%*s reading pp disk sector %llu\n",
 				 __func__, indent, "",
 				 (unsigned long long)(ppl_sector + i));
-			if (!sync_page_io(log->rdev,
-					ppl_sector - log->rdev->data_offset + i,
-					block_size, page2, REQ_OP_READ,
-					false)) {
+			if (!sync_page_io_at(log->rdev,
+					     ppl_sector - log->rdev->data_offset + i,
+					     block_size, page2, REQ_OP_READ,
+					     log->rdev->data_offset)) {
 				pr_debug("%s:%*s read failed!\n", __func__,
 					 indent, "");
 				md_error(mddev, log->rdev);
@@ -983,8 +983,9 @@ static int ppl_recover(struct ppl_log *log, struct ppl_header *pplhdr,
 		while (pp_size) {
 			int s = pp_size > PAGE_SIZE ? PAGE_SIZE : pp_size;
 
-			if (!sync_page_io(rdev, sector - rdev->data_offset,
-					s, page, REQ_OP_READ, false)) {
+			if (!sync_page_io_at(rdev, sector - rdev->data_offset, s,
+					     page, REQ_OP_READ,
+					     rdev->data_offset)) {
 				md_error(mddev, rdev);
 				ret = -EIO;
 				goto out;
@@ -1046,9 +1047,9 @@ static int ppl_write_empty_header(struct ppl_log *log)
 	pplhdr->signature = cpu_to_le32(log->ppl_conf->signature);
 	pplhdr->checksum = cpu_to_le32(~crc32c(~0, pplhdr, PAGE_SIZE));
 
-	if (!sync_page_io(rdev, rdev->ppl.sector - rdev->data_offset,
-			  PPL_HEADER_SIZE, page, REQ_OP_WRITE | REQ_SYNC |
-			  REQ_FUA, false)) {
+	if (!sync_page_io_at(rdev, rdev->ppl.sector - rdev->data_offset,
+			      PPL_HEADER_SIZE, page, REQ_OP_WRITE | REQ_SYNC |
+			      REQ_FUA, rdev->data_offset)) {
 		md_error(rdev->mddev, rdev);
 		ret = -EIO;
 	}
@@ -1083,10 +1084,10 @@ static int ppl_load_distributed(struct ppl_log *log)
 
 	/* searching ppl area for latest ppl */
 	while (pplhdr_offset < rdev->ppl.size - (PPL_HEADER_SIZE >> 9)) {
-		if (!sync_page_io(rdev,
-				  rdev->ppl.sector - rdev->data_offset +
-				  pplhdr_offset, PAGE_SIZE, page, REQ_OP_READ,
-				  false)) {
+		if (!sync_page_io_at(rdev,
+				     rdev->ppl.sector - rdev->data_offset +
+				     pplhdr_offset, PAGE_SIZE, page, REQ_OP_READ,
+				     rdev->data_offset)) {
 			md_error(mddev, rdev);
 			ret = -EIO;
 			/* if not able to read - don't recover any PPL */
