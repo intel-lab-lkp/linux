@@ -1160,34 +1160,29 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
 		if (vcn != vcn0 || clen < to_alloc)
 			zero = true;
 
-		/* Check if 'vcn' and 'vcn0' in different attribute segments. */
-		if (vcn < svcn || evcn1 <= vcn) {
-			struct ATTRIB *attr2;
-			/* Load runs for truncated vcn. */
-			attr2 = ni_find_attr(ni, attr_b, &le_b, ATTR_DATA,
-					     ni->file.ads.name,
-					     ni->file.ads.len, &vcn, &mi);
-			if (!attr2) {
-				err = -EINVAL;
-				goto out;
-			}
-			evcn1 = le64_to_cpu(attr2->nres.evcn) + 1;
-			err = attr_load_runs(attr2, ni, run, NULL);
-			if (err)
-				goto out;
+		/* The segment that was looked up has to be the one with 'vcn0'. */
+		if (vcn0 < svcn || evcn1 <= vcn0) {
+			err = -EINVAL;
+			goto out;
 		}
 
-		if (vcn0 < svcn || evcn1 <= vcn0) {
-			struct ATTRIB *attr2;
-
-			attr2 = ni_find_attr(ni, attr_b, &le_b, ATTR_DATA,
-					     ni->file.ads.name,
-					     ni->file.ads.len, &vcn0, &mi);
-			if (!attr2) {
+		/*
+		 * If the frame starts in a segment before the one with 'vcn0',
+		 * update that one. The code below extends it over the start of
+		 * the next one. The runs of the next one are loaded already.
+		 */
+		if (vcn < svcn) {
+			le = NULL;
+			attr = ni_find_attr(ni, NULL, &le, ATTR_DATA,
+					    ni->file.ads.name,
+					    ni->file.ads.len, &vcn, &mi);
+			if (!attr) {
 				err = -EINVAL;
 				goto out;
 			}
-			err = attr_load_runs(attr2, ni, run, NULL);
+			svcn = le64_to_cpu(attr->nres.svcn);
+			evcn1 = le64_to_cpu(attr->nres.evcn) + 1;
+			err = attr_load_runs(attr, ni, run, NULL);
 			if (err)
 				goto out;
 		}
