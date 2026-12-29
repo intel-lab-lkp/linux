@@ -1653,12 +1653,14 @@ void netdev_notify_lock_push(struct netdev_notify_lock *nl,
 	nl->outer = netdev_notify_locks;
 	netdev_notify_locks = nl;
 }
+EXPORT_SYMBOL_NS_GPL(netdev_notify_lock_push, "NETDEV_INTERNAL");
 
 void netdev_notify_lock_pop(struct netdev_notify_lock *nl)
 {
 	WARN_ON_ONCE(netdev_notify_locks != nl);
 	netdev_notify_locks = nl->outer;
 }
+EXPORT_SYMBOL_NS_GPL(netdev_notify_lock_pop, "NETDEV_INTERNAL");
 
 static bool netdev_notify_locked(const struct net_device *dev)
 {
@@ -11802,6 +11804,7 @@ static int netdev_check_ops(struct net_device *dev)
  */
 int register_netdevice(struct net_device *dev)
 {
+	struct netdev_notify_lock nl;
 	int ret;
 	struct net *net = dev_net(dev);
 
@@ -11947,7 +11950,9 @@ int register_netdevice(struct net_device *dev)
 
 	/* Notify protocols, that a new device appeared. */
 	netdev_lock_ops(dev);
+	netdev_notify_lock_push(&nl, dev);
 	ret = call_netdevice_notifiers(NETDEV_REGISTER, dev);
+	netdev_notify_lock_pop(&nl);
 	netdev_unlock_ops(dev);
 	ret = notifier_to_errno(ret);
 	if (ret) {
@@ -13129,6 +13134,7 @@ int __dev_change_net_namespace(struct net_device *dev, struct net *net,
 {
 	struct netdev_name_node *name_node, *tmp;
 	struct net *net_old = dev_net(dev);
+	struct netdev_notify_lock nl;
 	char new_name[IFNAMSIZ] = {};
 	int err, new_nsid;
 
@@ -13301,7 +13307,9 @@ int __dev_change_net_namespace(struct net_device *dev, struct net *net,
 	/* Add the device back in the hashes */
 	list_netdevice(dev);
 	/* Notify protocols, that a new device appeared. */
+	netdev_notify_lock_push(&nl, dev);
 	call_netdevice_notifiers(NETDEV_REGISTER, dev);
+	netdev_notify_lock_pop(&nl);
 	netdev_unlock_ops(dev);
 
 	/*

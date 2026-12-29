@@ -15,6 +15,8 @@
 #include <net/netdev_lock.h>
 #include <net/failover.h>
 
+#include "dev.h"
+
 static LIST_HEAD(failover_list);
 static DEFINE_SPINLOCK(failover_lock);
 
@@ -216,6 +218,7 @@ static void
 failover_existing_slave_register(struct net_device *failover_dev)
 {
 	struct net *net = dev_net(failover_dev);
+	struct netdev_notify_lock nl;
 	struct net_device *dev;
 
 	rtnl_lock();
@@ -224,7 +227,9 @@ failover_existing_slave_register(struct net_device *failover_dev)
 			continue;
 		if (ether_addr_equal(failover_dev->perm_addr, dev->perm_addr)) {
 			netdev_lock_ops(dev);
+			netdev_notify_lock_push(&nl, dev);
 			failover_slave_register(dev);
+			netdev_notify_lock_pop(&nl);
 			netdev_unlock_ops(dev);
 		}
 	}
@@ -315,3 +320,4 @@ module_exit(failover_exit);
 
 MODULE_DESCRIPTION("Generic failover infrastructure/interface");
 MODULE_LICENSE("GPL v2");
+MODULE_IMPORT_NS("NETDEV_INTERNAL");
