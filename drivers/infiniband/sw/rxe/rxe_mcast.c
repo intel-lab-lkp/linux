@@ -30,13 +30,18 @@
  */
 static int rxe_mcast_add(struct rxe_dev *rxe, union ib_gid *mgid)
 {
-	unsigned char ll_addr[ETH_ALEN];
+	unsigned char ll_addr[MAX_ADDR_LEN] = {};
 	struct net_device *ndev;
 	int ret;
 
 	ndev = ib_device_get_netdev(&rxe->ib_dev, 1);
 	if (!ndev)
 		return -ENODEV;
+
+	if (READ_ONCE(ndev->addr_len) != ETH_ALEN) {
+		dev_put(ndev);
+		return -EOPNOTSUPP;
+	}
 
 	ipv6_eth_mc_map((struct in6_addr *)mgid->raw, ll_addr);
 
@@ -55,13 +60,18 @@ static int rxe_mcast_add(struct rxe_dev *rxe, union ib_gid *mgid)
  */
 static int rxe_mcast_del(struct rxe_dev *rxe, union ib_gid *mgid)
 {
-	unsigned char ll_addr[ETH_ALEN];
+	unsigned char ll_addr[MAX_ADDR_LEN] = {};
 	struct net_device *ndev;
 	int ret;
 
 	ndev = ib_device_get_netdev(&rxe->ib_dev, 1);
 	if (!ndev)
 		return -ENODEV;
+
+	if (READ_ONCE(ndev->addr_len) != ETH_ALEN) {
+		dev_put(ndev);
+		return -EOPNOTSUPP;
+	}
 
 	ipv6_eth_mc_map((struct in6_addr *)mgid->raw, ll_addr);
 
