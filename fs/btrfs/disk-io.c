@@ -3764,6 +3764,9 @@ int __cold open_ctree(struct super_block *sb, struct btrfs_fs_devices *fs_device
 		goto fail_sysfs;
 	}
 
+	if (fs_info->fs_devices->missing_devices)
+		set_bit(BTRFS_FS_NEW_MISSING_DEVICE, &fs_info->flags);
+
 	fs_info->cleaner_kthread = kthread_run(cleaner_kthread, fs_info,
 					       "btrfs-cleaner");
 	if (IS_ERR(fs_info->cleaner_kthread)) {
@@ -4206,6 +4209,7 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 	} else {
 		/* We are called from transaction commit. */
 		max_mirrors = BTRFS_SUPER_MIRROR_MAX;
+		clear_bit(BTRFS_FS_NEW_MISSING_DEVICE, &fs_info->flags);
 		ret = backup_super_roots(fs_info);
 		if (ret < 0)
 			return ret;
@@ -4298,7 +4302,8 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 	 * A log sync doesn't change the generation, so the next mount could use
 	 * a device that has the old log root.
 	 */
-	if (unlikely(total_errors) &&
+	if (unlikely(total_errors ||
+		     test_bit(BTRFS_FS_NEW_MISSING_DEVICE, &fs_info->flags)) &&
 	    trans->transaction->state < TRANS_STATE_UNBLOCKED)
 		return BTRFS_LOG_FORCE_COMMIT;
 	return 0;

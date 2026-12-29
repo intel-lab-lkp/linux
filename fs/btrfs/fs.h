@@ -213,6 +213,9 @@ enum {
 	/* Indicate that we want to commit the transaction. */
 	BTRFS_FS_NEED_TRANS_COMMIT,
 
+	/* A device went missing and no transaction was committed since. */
+	BTRFS_FS_NEW_MISSING_DEVICE,
+
 	/* This is set when active zone tracking is needed. */
 	BTRFS_FS_ACTIVE_ZONE_TRACKING,
 
