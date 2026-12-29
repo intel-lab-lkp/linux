@@ -1013,8 +1013,9 @@ static bool pci_preserve_config(struct pci_host_bridge *host_bridge)
  *
  * Return: 0 on success, with @bridge->bus pointing to the root bus.  On
  * failure, a negative error code (e.g. -EEXIST if the bus number is already
- * in use in the domain); @bridge is not registered and can be released as
- * usual with pci_free_host_bridge().
+ * in use in the domain); @bridge is not registered, @bridge->bus is NULL,
+ * @bridge->windows is preserved, and @bridge can be released as usual with
+ * pci_free_host_bridge().
  */
 int pci_register_host_bridge(struct pci_host_bridge *bridge)
 {
@@ -1174,10 +1175,12 @@ int pci_register_host_bridge(struct pci_host_bridge *bridge)
 unregister:
 	device_del(&bridge->dev);
 free:
+	list_splice_init(&resources, &bridge->windows);
 #ifdef CONFIG_PCI_DOMAINS_GENERIC
 	if (bridge->domain_nr == PCI_DOMAIN_NR_NOT_SET)
 		pci_bus_release_domain_nr(parent, bus->domain_nr);
 #endif
+	bridge->bus = NULL;
 	if (bus_registered)
 		put_device(&bus->dev);
 	else
