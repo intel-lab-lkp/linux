@@ -7,6 +7,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <x86intrin.h>
 
 #include "apic.h"
 #include "kvm_syscalls.h"
@@ -406,6 +407,84 @@ static void test_host_events_async(void)
 	__test_host_events(cpus[0], cpus[1]);
 }
 
+/*
+ * Bit 31 is clear so legacy 32-bit PERFCTR writes do not sign-extend when
+ * poisoning guest counters.
+ */
+#define PMC_POISON_VAL		0x12345678ul
+
+static void guest_poison_pmcs_code(void)
+{
+	u8 nr_fixed_counters = this_cpu_property(X86_PROPERTY_PMU_NR_FIXED_COUNTERS);
+	u8 nr_gp_counters = this_pmu_nr_gp_counters();
+	u8 i;
+
+	/*
+	 * KVM must zero non-zero guest counters when putting the guest PMU,
+	 * even if they're disabled.
+	 */
+	wrmsr(pmu_global_ctrl_msr(), 0);
+	for (i = 0; i < nr_gp_counters; i++)
+		wrmsr(guest_pmc_msr(i), PMC_POISON_VAL);
+	for (i = 0; i < nr_fixed_counters; i++)
+		wrmsr(guest_pmc_msr(PMU_FIXED_PMC(i)), PMC_POISON_VAL);
+
+	GUEST_DONE();
+}
+
+/*
+ * Verify that guest PMC values are scrubbed after VM-Exit so host userspace
+ * cannot read them via RDPMC.  Assumes no other host-wide perf user is active
+ * on this CPU.
+ */
+static void test_guest_pmc_scrub_on_exit(void)
+{
+	u8 nr_fixed_counters = kvm_cpu_property(X86_PROPERTY_PMU_NR_FIXED_COUNTERS);
+	u8 nr_gp_counters = kvm_pmu_nr_gp_counters();
+	struct perf_event_attr attr = {
+		.type = PERF_TYPE_HARDWARE,
+		.size = sizeof(attr),
+		.config = PERF_COUNT_HW_CPU_CYCLES,
+		.disabled = 1,
+		.exclude_guest = 1,
+		.exclude_kernel = 1,
+	};
+	struct perf_event_mmap_page *pc;
+	struct kvm_vcpu *vcpu;
+	struct kvm_vm *vm;
+	cpu_set_t orig_mask;
+	int task_fd;
+	u8 i;
+
+	kvm_sched_getaffinity(0, sizeof(orig_mask), &orig_mask);
+	pin_self_to_cpu(sched_getcpu());
+
+	/*
+	 * Open disabled so mmap() enables userspace RDPMC without scheduling a
+	 * host counter, leaving every hardware PMC expected to read back zero.
+	 */
+	task_fd = kvm_perf_event_open(&attr, 0, -1, -1, 0);
+	pc = kvm_mmap(PAGE_SIZE, PROT_READ, MAP_SHARED, task_fd);
+	if (!pc->cap_user_rdpmc) {
+		pr_info("Skipping %s: user RDPMC not supported\n", __func__);
+		goto out;
+	}
+
+	vm = vm_create_with_one_vcpu(&vcpu, guest_poison_pmcs_code);
+	TEST_ASSERT_EQ(run_vcpu(vcpu), UCALL_DONE);
+
+	for (i = 0; i < nr_gp_counters; i++)
+		TEST_ASSERT_EQ(_rdpmc(i), 0);
+	for (i = 0; i < nr_fixed_counters; i++)
+		TEST_ASSERT_EQ(_rdpmc(INTEL_RDPMC_FIXED | i), 0);
+
+	kvm_vm_free(vm);
+out:
+	kvm_munmap(pc, PAGE_SIZE);
+	kvm_close(task_fd);
+	kvm_sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
+}
+
 int main(int argc, char *argv[])
 {
 	TEST_REQUIRE(kvm_is_pmu_enabled());
@@ -417,6 +496,7 @@ int main(int argc, char *argv[])
 
 	test_host_events();
 	test_host_events_async();
+	test_guest_pmc_scrub_on_exit();
 
 	return 0;
 }
