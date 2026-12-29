@@ -647,6 +647,7 @@ static int ioapic_mmio_read(struct kvm_vcpu *vcpu, struct kvm_io_device *this,
 		memcpy(val, (char *)&result, len);
 		break;
 	default:
+		memset(val, 0, len);
 		pr_warn_ratelimited("ioapic: wrong length %d\n", len);
 	}
 	return 0;
