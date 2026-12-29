@@ -398,13 +398,9 @@ start_find_entry:
 	if (nblocks == 0)
 		goto out;
 
-	max_depth = F2FS_I(dir)->i_current_depth;
-	if (unlikely(max_depth > MAX_DIR_HASH_DEPTH)) {
-		f2fs_warn(F2FS_I_SB(dir), "Corrupted max_depth of %llu: %u",
-			  dir->i_ino, max_depth);
-		max_depth = MAX_DIR_HASH_DEPTH;
-		f2fs_i_depth_write(dir, max_depth);
-	}
+	/* do not trust i_current_depth, it shares space w/ i_gc_failures */
+	max_depth = min_t(unsigned int, F2FS_I(dir)->i_current_depth,
+						MAX_DIR_HASH_DEPTH);
 
 	for (level = 0; level < max_depth; level++) {
 		de = find_in_level(dir, level, fname, dentry_block, use_hash);
@@ -746,7 +742,7 @@ start:
 	if (time_to_inject(F2FS_I_SB(dir), FAULT_DIR_DEPTH))
 		return -ENOSPC;
 
-	if (unlikely(current_depth == MAX_DIR_HASH_DEPTH))
+	if (unlikely(current_depth >= MAX_DIR_HASH_DEPTH))
 		return -ENOSPC;
 
 	/* Increase the depth, if required */
