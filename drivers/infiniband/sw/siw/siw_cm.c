@@ -1483,15 +1483,22 @@ int siw_connect(struct iw_cm_id *id, struct iw_cm_conn_param *params)
 	}
 	siw_cep_set_inuse(cep);
 
-	/* Associate QP with CEP */
-	siw_cep_get(cep);
-	qp->cep = cep;
-
 	/* siw_qp_get(qp) already done by QP lookup */
 	cep->qp = qp;
 
 	id->add_ref(id);
 	cep->cm_id = id;
+
+	/* Associate QP with CEP */
+	down_write(&qp->state_lock);
+	if (qp->attrs.state > SIW_QP_STATE_RTR) {
+		up_write(&qp->state_lock);
+		rv = -EINVAL;
+		goto error;
+	}
+	siw_cep_get(cep);
+	qp->cep = cep;
+	up_write(&qp->state_lock);
 
 	/*
 	 * 4: Allocate a sufficient number of work elements
@@ -1578,7 +1585,9 @@ error:
 	siw_dbg(id->device, "failed: %d\n", rv);
 
 	if (cep) {
-		siw_socket_disassoc(s);
+		/* Not yet associated if we failed before siw_cep_socket_assoc(). */
+		if (cep->sock)
+			siw_socket_disassoc(s);
 		sock_release(s);
 
 		cep->qp = NULL;
@@ -1586,8 +1595,16 @@ error:
 		cep->cm_id = NULL;
 		id->rem_ref(id);
 
-		qp->cep = NULL;
-		siw_cep_put(cep);
+		/*
+		 * A concurrent QP state change may already have dropped
+		 * the association.
+		 */
+		down_write(&qp->state_lock);
+		if (qp->cep == cep) {
+			qp->cep = NULL;
+			siw_cep_put(cep);
+		}
+		up_write(&qp->state_lock);
 
 		cep->state = SIW_EPSTATE_CLOSED;
 
