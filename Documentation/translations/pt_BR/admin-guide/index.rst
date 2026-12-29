@@ -104,12 +104,16 @@ Estes documentos descrevem interfaces de administração dos subsistemas
 centrais do kernel, que provavelmente são de interesse em quase qualquer
 sistema.
 
+.. toctree::
+   :maxdepth: 1
+
+   cpu-load
+
 Todolist:
 
 *   cgroup-v2
 *   cgroup-v1/index
 *   cpu-isolation
-*   cpu-load
 *   mm/index
 *   module-signing
 *   namespaces/index
