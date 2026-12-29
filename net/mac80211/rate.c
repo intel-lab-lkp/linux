@@ -290,6 +290,30 @@ static void rate_control_free(struct ieee80211_local *local,
 	kfree(ctrl_ref);
 }
 
+/* Check a proposed mask, or the configured one if mask is NULL. */
+bool ieee80211_rate_mask_usable(struct ieee80211_sub_if_data *sdata,
+				const struct ieee80211_channel *chan,
+				u32 basic_rates,
+				const struct cfg80211_bitrate_mask *mask)
+{
+	enum nl80211_band band = chan->band;
+	struct ieee80211_supported_band *sband;
+	u32 legacy;
+
+	if (band == NL80211_BAND_S1GHZ)
+		return true;
+
+	sband = sdata->local->hw.wiphy->bands[band];
+	if (WARN_ON_ONCE(!sband || !sband->n_bitrates))
+		return false;
+
+	legacy = mask ? mask->control[band].legacy : sdata->rc_rateidx_mask[band];
+	if (!basic_rates)
+		basic_rates = BIT_ULL(sband->n_bitrates) - 1;
+
+	return legacy & basic_rates;
+}
+
 void ieee80211_check_rate_mask(struct ieee80211_link_data *link)
 {
 	struct ieee80211_sub_if_data *sdata = link->sdata;

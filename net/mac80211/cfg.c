@@ -1803,6 +1803,9 @@ static int ieee80211_start_ap(struct wiphy *wiphy, struct net_device *dev,
 	if (old)
 		return -EALREADY;
 
+	if (!ieee80211_rate_mask_usable(sdata, params->chandef.chan, 0, NULL))
+		return -EINVAL;
+
 	link->smps_mode = IEEE80211_SMPS_OFF;
 
 	link->needed_rx_chains = sdata->local->rx_chains;
@@ -1976,6 +1979,8 @@ static int ieee80211_start_ap(struct wiphy *wiphy, struct net_device *dev,
 			params->crypto.control_port_no_preauth;
 	}
 
+	/* SET_BSS supplies the basic rates for the new BSS. */
+	link_conf->basic_rates = 0;
 	link_conf->dtim_period = params->dtim_period;
 	link_conf->enable_beacon = true;
 	link_conf->allow_p2p_go_ps = sdata->vif.p2p;
@@ -3632,6 +3637,10 @@ static int ieee80211_join_mesh(struct wiphy *wiphy, struct net_device *dev,
 
 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
 
+	if (!ieee80211_rate_mask_usable(sdata, setup->chandef.chan,
+					setup->basic_rates, NULL))
+		return -EINVAL;
+
 	memcpy(&ifmsh->mshcfg, conf, sizeof(struct mesh_config));
 	err = copy_mesh_setup(ifmsh, setup);
 	if (err)
@@ -4440,6 +4449,7 @@ static int ieee80211_set_bitrate_mask(struct wiphy *wiphy,
 {
 	struct ieee80211_sub_if_data *sdata = IEEE80211_DEV_TO_SUB_IF(dev);
 	struct ieee80211_local *local = wdev_priv(dev->ieee80211_ptr);
+	struct ieee80211_link_data *link;
 	int i, ret;
 
 	if (!ieee80211_sdata_running(sdata))
@@ -4448,22 +4458,25 @@ static int ieee80211_set_bitrate_mask(struct wiphy *wiphy,
 	if (!(sdata->flags & IEEE80211_SDATA_IN_DRIVER))
 		return -ENETDOWN;
 
-	/*
-	 * If active validate the setting and reject it if it doesn't leave
-	 * at least one basic rate usable, since we really have to be able
-	 * to send something, and if we're an AP we have to be able to do
-	 * so at a basic rate so that all clients can receive it.
-	 */
-	if (rcu_access_pointer(sdata->vif.bss_conf.chanctx_conf) &&
-	    sdata->vif.bss_conf.chanreq.oper.chan) {
-		u32 basic_rates = sdata->vif.bss_conf.basic_rates;
-		enum nl80211_band band;
+	/* The per-band masks are shared by all links. */
+	for_each_link_data(sdata, link) {
+		struct ieee80211_bss_conf *conf = link->conf;
 
-		band = sdata->vif.bss_conf.chanreq.oper.chan->band;
+		if (!rcu_access_pointer(conf->chanctx_conf) ||
+		    !conf->chanreq.oper.chan)
+			continue;
 
-		if (!(mask->control[band].legacy & basic_rates))
+		if (!ieee80211_rate_mask_usable(sdata, conf->chanreq.oper.chan,
+						conf->basic_rates, mask))
 			return -EINVAL;
 	}
+
+	/* IBSS creation is asynchronous and may not have a chanctx yet. */
+	if (sdata->vif.type == NL80211_IFTYPE_ADHOC && sdata->u.ibss.ssid_len &&
+	    sdata->u.ibss.chandef.chan &&
+	    !ieee80211_rate_mask_usable(sdata, sdata->u.ibss.chandef.chan,
+					sdata->u.ibss.basic_rates, mask))
+		return -EINVAL;
 
 	if (ieee80211_hw_check(&local->hw, HAS_RATE_CONTROL)) {
 		ret = drv_set_bitrate_mask(local, sdata, mask);

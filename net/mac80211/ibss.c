@@ -375,7 +375,7 @@ static void __ieee80211_sta_join_ibss(struct ieee80211_sub_if_data *sdata,
 	cfg80211_ibss_joined(sdata->dev, ifibss->bssid, chan, GFP_KERNEL);
 }
 
-static void ieee80211_sta_join_ibss(struct ieee80211_sub_if_data *sdata,
+static bool ieee80211_sta_join_ibss(struct ieee80211_sub_if_data *sdata,
 				    struct ieee80211_bss *bss)
 {
 	struct cfg80211_bss *cbss =
@@ -434,6 +434,10 @@ static void ieee80211_sta_join_ibss(struct ieee80211_sub_if_data *sdata,
 		}
 	}
 
+	/* A discovered IBSS can use a different band or basic rate set. */
+	if (!ieee80211_rate_mask_usable(sdata, cbss->channel, basic_rates, NULL))
+		return false;
+
 	rcu_read_lock();
 	ies = rcu_dereference(cbss->ies);
 	tsf = ies->tsf;
@@ -445,6 +449,7 @@ static void ieee80211_sta_join_ibss(struct ieee80211_sub_if_data *sdata,
 				  basic_rates,
 				  cbss->capability,
 				  tsf, false);
+	return true;
 }
 
 int ieee80211_ibss_csa_beacon(struct ieee80211_sub_if_data *sdata,
@@ -1131,7 +1136,9 @@ static void ieee80211_rx_bss_info(struct ieee80211_sub_if_data *sdata,
 		ibss_dbg(sdata,
 			 "beacon TSF higher than local TSF - IBSS merge with BSSID %pM\n",
 			 mgmt->bssid);
-		ieee80211_sta_join_ibss(sdata, bss);
+		if (!ieee80211_sta_join_ibss(sdata, bss))
+			goto put_bss;
+
 		supp_rates = ieee80211_sta_get_rates(sdata, elems, band, NULL);
 		ieee80211_ibss_add_sta(sdata, mgmt->bssid, mgmt->sa,
 				       supp_rates);
@@ -1407,6 +1414,7 @@ static void ieee80211_sta_find_ibss(struct ieee80211_sub_if_data *sdata)
 
 	if (cbss) {
 		struct ieee80211_bss *bss;
+		bool joining;
 
 		bss = (void *)cbss->priv;
 		ibss_dbg(sdata,
@@ -1416,9 +1424,10 @@ static void ieee80211_sta_find_ibss(struct ieee80211_sub_if_data *sdata)
 			   "Selected IBSS BSSID %pM based on configured SSID\n",
 			   cbss->bssid);
 
-		ieee80211_sta_join_ibss(sdata, bss);
+		joining = ieee80211_sta_join_ibss(sdata, bss);
 		ieee80211_rx_bss_put(local, bss);
-		return;
+		if (joining)
+			return;
 	}
 
 	/* if a fixed bssid and a fixed freq have been provided create the IBSS
@@ -1734,6 +1743,10 @@ int ieee80211_ibss_join(struct ieee80211_sub_if_data *sdata,
 					   radar_detect_width, -1);
 	if (ret < 0)
 		return ret;
+
+	if (!ieee80211_rate_mask_usable(sdata, params->chandef.chan,
+					params->basic_rates, NULL))
+		return -EINVAL;
 
 	if (params->bssid) {
 		memcpy(sdata->u.ibss.bssid, params->bssid, ETH_ALEN);

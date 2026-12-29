@@ -199,6 +199,9 @@ int ieee80211_ocb_join(struct ieee80211_sub_if_data *sdata,
 	if (ifocb->joined == true)
 		return -EINVAL;
 
+	if (!ieee80211_rate_mask_usable(sdata, setup->chandef.chan, 0, NULL))
+		return -EINVAL;
+
 	sdata->deflink.operating_11g_mode = true;
 	sdata->deflink.smps_mode = IEEE80211_SMPS_OFF;
 	sdata->deflink.needed_rx_chains = sdata->local->rx_chains;
@@ -208,6 +211,7 @@ int ieee80211_ocb_join(struct ieee80211_sub_if_data *sdata,
 	if (err)
 		return err;
 
+	sdata->vif.bss_conf.basic_rates = 0;
 	ieee80211_bss_info_change_notify(sdata, changed);
 
 	ifocb->joined = true;
