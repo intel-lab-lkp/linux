@@ -932,8 +932,15 @@ static void module_kobj_release(struct kobject *kobj)
 {
 	struct module_kobject *mk = to_module_kobject(kobj);
 
+	/*
+	 * Loadable modules embed the module_kobject in struct module, so signal
+	 * mod_kobject_put() that the module can now be freed. Built-in modules
+	 * allocate it separately, so free it directly.
+	 */
 	if (mk->kobj_completion)
 		complete(mk->kobj_completion);
+	else
+		kfree(mk);
 }
 
 const struct kobj_type module_ktype = {
