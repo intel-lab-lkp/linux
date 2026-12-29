@@ -281,10 +281,12 @@ static int div_set_rate(struct clk_hw *hw, unsigned long rate,
 			 unsigned long parent_rate)
 {
 	struct cv1800_clk_div *div = hw_to_cv1800_clk_div(hw);
-	unsigned long val;
+	int val;
 
 	val = divider_get_val(rate, parent_rate, NULL,
 			      div->div.width, div->div.flags);
+	if (val < 0)
+		return val;
 
 	return div_helper_set_rate(&div->common, &div->div, val);
 }
@@ -458,10 +460,12 @@ static int mux_set_rate(struct clk_hw *hw, unsigned long rate,
 			unsigned long parent_rate)
 {
 	struct cv1800_clk_mux *mux = hw_to_cv1800_clk_mux(hw);
-	unsigned long val;
+	int val;
 
 	val = divider_get_val(rate, parent_rate, NULL,
 			      mux->div.width, mux->div.flags);
+	if (val < 0)
+		return val;
 
 	return div_helper_set_rate(&mux->common, &mux->div, val);
 }
@@ -715,7 +719,7 @@ static int mmux_set_rate(struct clk_hw *hw, unsigned long rate,
 {
 	struct cv1800_clk_mmux *mmux = hw_to_cv1800_clk_mmux(hw);
 	struct cv1800_clk_regfield *div;
-	unsigned long val;
+	int val;
 
 	if (cv1800_clk_checkbit(&mmux->common, &mmux->bypass))
 		return parent_rate;
@@ -727,6 +731,8 @@ static int mmux_set_rate(struct clk_hw *hw, unsigned long rate,
 
 	val = divider_get_val(rate, parent_rate, NULL,
 			      div->width, div->flags);
+	if (val < 0)
+		return val;
 
 	return div_helper_set_rate(&mmux->common, div, val);
 }
