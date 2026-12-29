@@ -20,6 +20,7 @@ int nfsd_setuser(struct svc_cred *cred, struct svc_export *exp);
 void nfsd_reset_creds(void);
 void nfsd_lsm_init(void);
 bool nfsd_labels_in_use(void);
+int nfsd_label_init(void);
 
 struct user_namespace *nfsd_user_namespace(const struct svc_rqst *rqstp);
 

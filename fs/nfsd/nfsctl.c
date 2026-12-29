@@ -3149,6 +3149,9 @@ static int __init init_nfsd(void)
 	int retval;
 
 	nfsd_lsm_init();
+	retval = nfsd_label_init();
+	if (retval)
+		return retval;
 	retval = nfsd4_init_slabs();
 	if (retval)
 		return retval;

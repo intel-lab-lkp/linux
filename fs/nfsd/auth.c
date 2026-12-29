@@ -2,6 +2,8 @@
 /* Copyright (C) 1995, 1996 Olaf Kirch <okir@monad.swb.de> */
 
 #include <linux/sched.h>
+#include <linux/sched/task.h>
+#include <linux/moduleparam.h>
 #include <linux/security.h>
 #include "nfsd.h"
 #include "export.h"
@@ -9,6 +11,58 @@
 
 /* Smack exempts kernel threads, and AppArmor cannot change their subject */
 static bool nfsd_lsm_enforces __ro_after_init;
+
+/* The LSM subject of requests without a label, on every export and NFS version */
+static char nfsd_default_label[256];
+module_param_string(default_label, nfsd_default_label,
+		    sizeof(nfsd_default_label), 0444);
+MODULE_PARM_DESC(default_label,
+		 "Enforce labels on all exports: the LSM subject (e.g. SELinux context) requests without an RPCSEC_GSSv3 label assertion act as");
+static u32 nfsd_default_secid;
+
+/**
+ * nfsd_label_init - resolve the default_label module parameter
+ *
+ * nfsd does not load with a default_label the LSM does not recognize,
+ * or cannot enforce, rather than serve with labels unenforced, nor with
+ * its own subject, which it would refuse every request for. Before a
+ * policy is loaded, SELinux takes any label for that one.
+ *
+ * Return: 0, or a negative errno.
+ */
+int __init nfsd_label_init(void)
+{
+	const struct cred *own;
+	u32 own_secid;
+	int err;
+
+	if (!nfsd_default_label[0])
+		return 0;
+	if (nfsd_lsm_enforces)
+		err = security_secctx_to_secid(nfsd_default_label,
+					       strlen(nfsd_default_label),
+					       &nfsd_default_secid);
+	else
+		err = -EOPNOTSUPP;
+	if (err) {
+		pr_err("nfsd: default_label \"%s\" is not an LSM subject (%d), so labels cannot be enforced: not loading\n",
+		       nfsd_default_label, err);
+		return err;
+	}
+	own = prepare_kernel_cred(&init_task);
+	if (!own)
+		return -ENOMEM;
+	security_cred_getsecid(own, &own_secid);
+	put_cred(own);
+	if (nfsd_default_secid == own_secid) {
+		pr_err("nfsd: default_label \"%s\" is nfsd's own LSM subject, or no LSM policy is loaded yet: not loading\n",
+		       nfsd_default_label);
+		return -EINVAL;
+	}
+	pr_info("nfsd: labels enforced on all exports: requests without an RPCSEC_GSSv3 label assertion act as %s\n",
+		nfsd_default_label);
+	return 0;
+}
 
 int nfsexp_flags(struct svc_cred *cred, struct svc_export *exp)
 {
@@ -103,6 +157,7 @@ int nfsd_setuser(struct svc_cred *cred, struct svc_export *exp)
 	struct group_info *rqgi;
 	struct group_info *gi;
 	struct cred *new;
+	u32 secid;
 	int i;
 	int flags = nfsexp_flags(cred, exp);
 
@@ -160,9 +215,10 @@ int nfsd_setuser(struct svc_cred *cred, struct svc_export *exp)
 		new->cap_effective = cap_raise_nfsd_set(new->cap_effective,
 							new->cap_permitted);
 
-	/* Act as the asserted subject; the LSM decides whether nfsd may */
-	if (cred->cr_label_secid) {
-		int err = nfsd_act_as(new, cred->cr_label_secid);
+	/* Act as the asserted or default subject; the LSM decides whether nfsd may */
+	secid = cred->cr_label_secid ?: nfsd_default_secid;
+	if (secid) {
+		int err = nfsd_act_as(new, secid);
 
 		if (err) {
 			abort_creds(new);

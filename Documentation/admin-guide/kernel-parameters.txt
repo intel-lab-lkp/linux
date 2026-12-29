@@ -4417,6 +4417,17 @@ Kernel parameters
 			driver. A non-zero value sets the minimum interval
 			in seconds between layoutstats transmissions.
 
+	nfsd.default_label=
+			[NFS] Enforce labels on all exports: requests whose
+			client asserts no RPCSEC_GSSv3 label act as this
+			LSM subject, rather than as the kernel's own, on
+			every export and for every flavor and NFS version.
+			If the LSM does not recognize it, or it is the
+			kernel's own, nfsd does not load. nfsd has to be a
+			module, loaded after the LSM's policy.
+			Format: <string>, an LSM context, such as
+			system_u:system_r:nfsd_unlabeled_t:s0 for SELinux
+
 	nfsd.inter_copy_offload_enable=
 			[NFSv4.2] When set to 1, the server will support
 			server-to-server copies for which this server is
