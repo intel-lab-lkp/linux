@@ -11,7 +11,6 @@
 #define _DPU_6_1_SM7250_H
 
 static const struct dpu_caps sm7250_dpu_caps = {
-	.max_mixer_width = DEFAULT_DPU_OUTPUT_LINE_WIDTH,
 	.max_mixer_blendstages = 0x9,
 	.has_src_split = true,
 	.has_dim_layer = true,
