@@ -35,8 +35,20 @@
 static bool any_cpu_has_zicboz;
 static bool any_cpu_has_zicbop;
 static bool any_cpu_has_zicbom;
+static bool zicbom_unusable;
 
 unsigned long elf_hwcap __read_mostly;
+
+/*
+ * Called by the errata code, also with the MMU off, when the Zicbom
+ * operations of the CPU are not enough to make DMA coherent. The kernel
+ * then uses vendor cache operations, and user space and guests must not
+ * see Zicbom either.
+ */
+void riscv_isa_disable_zicbom(void)
+{
+	zicbom_unusable = true;
+}
 
 /* Host ISA bitmap */
 DECLARE_BITMAP(riscv_isa, RISCV_ISA_EXT_MAX) __read_mostly;
@@ -1253,6 +1265,16 @@ void __init riscv_fill_hwcap(void)
 			pr_info("Falling back to deprecated \"riscv,isa\"\n");
 			riscv_fill_hwcap_from_isa_string(isa2hwcap);
 		}
+	}
+
+	if (zicbom_unusable && any_cpu_has_zicbom) {
+		unsigned int cpu;
+
+		for_each_possible_cpu(cpu)
+			clear_bit(RISCV_ISA_EXT_ZICBOM, hart_isa[cpu].isa);
+		clear_bit(RISCV_ISA_EXT_ZICBOM, riscv_isa);
+		any_cpu_has_zicbom = false;
+		pr_info("Zicbom disabled, vendor cache operations are used instead\n");
 	}
 
 	/*

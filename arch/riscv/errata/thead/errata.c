@@ -24,6 +24,10 @@
 #define CSR_TH_SXSTATUS		0x5c0
 #define SXSTATUS_MAEE		_AC(0x200000, UL)
 
+/* the C908 of the Siflower SF21H8898 */
+#define THEAD_C908_ARCH_ID	(BIT(BITS_PER_LONG - 1) | 0x09140d00)
+#define SIFLOWER_SF21_IMPID	0x8a000
+
 static bool errata_probe_mae(unsigned int stage,
 			     unsigned long arch_id, unsigned long impid)
 {
@@ -112,11 +116,20 @@ static bool errata_probe_cmo(unsigned int stage,
 	if (!IS_ENABLED(CONFIG_ERRATA_THEAD_CMO))
 		return false;
 
-	if (arch_id != 0 || impid != 0)
+	/*
+	 * The C908 has Zicbom, but in the SF21H8898 a fence does not wait
+	 * until the data of a cache clean has reached the memory. th.sync.s
+	 * does. The C908 of the Zhihe A210 (impid 0x100d000) is not affected.
+	 */
+	if ((arch_id != THEAD_C908_ARCH_ID || impid != SIFLOWER_SF21_IMPID) &&
+	    (arch_id != 0 || impid != 0))
 		return false;
 
-	if (stage == RISCV_ALTERNATIVES_EARLY_BOOT)
+	if (stage == RISCV_ALTERNATIVES_EARLY_BOOT) {
+		/* a fence after cbo.* is not enough, so hide Zicbom completely */
+		riscv_isa_disable_zicbom();
 		return false;
+	}
 
 	if (stage == RISCV_ALTERNATIVES_BOOT) {
 		riscv_cbom_block_size = L1_CACHE_BYTES;
