@@ -1666,6 +1666,96 @@ static __init int register_trigger_stacktrace_cmd(void)
 static __init int register_trigger_stacktrace_cmd(void) { return 0; }
 #endif /* CONFIG_STACKTRACE */
 
+static void
+panic_trigger(struct event_trigger_data *data,
+	      struct trace_buffer *buffer, void *rec,
+	      struct ring_buffer_event *event)
+{
+	/*
+	 * Avoid recursing into panic() if the triggering event fired again
+	 * from within the panic path on this same CPU (e.g. the console
+	 * tracepoint hit by panic()'s own pr_emerg() calls) - vpanic() only
+	 * guards against *other* CPUs, not a reentrant call on the panicking
+	 * CPU itself. Also, if we got here from NMI context use nmi_panic()
+	 * instead so that path is handled correctly.
+	 */
+	if (panic_on_this_cpu())
+		return;
+
+	if (in_nmi())
+		nmi_panic(NULL, "event trigger\n");
+	else
+		panic("event trigger\n");
+}
+
+static int
+panic_trigger_print(struct seq_file *m, struct event_trigger_data *data)
+{
+	/*
+	 * panic() never returns, so a :count is meaningless here (and would
+	 * misleadingly suggest the trigger can fire more than once); print
+	 * the command with no count suffix.
+	 */
+	seq_puts(m, "panic");
+
+	if (data->filter_str)
+		seq_printf(m, " if %s\n", data->filter_str);
+	else
+		seq_putc(m, '\n');
+
+	return 0;
+}
+
+static int
+panic_trigger_reg(char *glob, struct event_trigger_data *data,
+		  struct trace_event_file *file)
+{
+	/*
+	 * Reject an explicit :count - see panic_trigger_print() above.
+	 * The function trigger_data_alloc() leaves data->count at its
+	 * "unlimited" default, so any other value here means :count was
+	 * given.
+	 */
+	if (data->count != -1)
+		return -EINVAL;
+
+	/*
+	 * Unlike every other trigger command, panic brings the whole
+	 * host down immediately. Given that tracefs supports delegating
+	 * eventfs files to non-root users, let's require the same
+	 * capability reboot(2)/kexec_load(2) do, otherwise unprivileged
+	 * tracing users could crash the machine.
+	 */
+	if (!capable(CAP_SYS_BOOT))
+		return -EPERM;
+
+	return register_trigger(glob, data, file);
+}
+
+static struct event_command trigger_panic_cmd = {
+	.name			= "panic",
+	.trigger_type		= ETT_PANIC,
+	.flags			= EVENT_CMD_FL_POST_TRIGGER,
+	.parse			= event_trigger_parse,
+	.reg			= panic_trigger_reg,
+	.unreg			= unregister_trigger,
+	.set_filter		= set_trigger_filter,
+	.trigger		= panic_trigger,
+	.print			= panic_trigger_print,
+	.init			= event_trigger_init,
+	.free			= event_trigger_free,
+};
+
+static __init int register_trigger_panic_cmd(void)
+{
+	int ret;
+
+	ret = register_event_command(&trigger_panic_cmd);
+	WARN_ON(ret < 0);
+
+	return ret;
+}
+
 static __init void unregister_trigger_traceon_traceoff_cmds(void)
 {
 	unregister_event_command(&trigger_traceon_cmd);
@@ -1998,6 +2088,7 @@ __init int register_trigger_cmds(void)
 	register_trigger_traceon_traceoff_cmds();
 	register_trigger_snapshot_cmd();
 	register_trigger_stacktrace_cmd();
+	register_trigger_panic_cmd();
 	register_trigger_enable_disable_cmds();
 	register_trigger_hist_enable_disable_cmds();
 	register_trigger_hist_cmd();
