@@ -478,6 +478,12 @@ bool acpi_quirk_skip_i2c_client_enumeration(struct acpi_device *adev)
 	const struct dmi_system_id *dmi_id;
 	long quirks;
 
+	/* x86-android-tablets supplies the missing actuator properties. */
+	if (acpi_dev_hid_match(adev, "DRV2604") &&
+	    (dmi_match(DMI_PRODUCT_NAME, "Lenovo YB1-X91F") ||
+	     dmi_match(DMI_PRODUCT_NAME, "Lenovo YB1-X91L")))
+		return true;
+
 	dmi_id = dmi_first_match(acpi_quirk_skip_dmi_ids);
 	if (!dmi_id)
 		return false;
