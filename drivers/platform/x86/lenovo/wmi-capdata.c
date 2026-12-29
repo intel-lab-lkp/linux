@@ -706,7 +706,8 @@ static int lwmi_cd_stub(struct lwmi_cd_priv *priv, int err)
 		       flex_array_size(priv->list, cd01, priv->list->count));
 		break;
 	default:
-		unreachable();
+		WARN_ON_ONCE(1);
+		break;
 	}
 
 	return err;
