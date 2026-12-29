@@ -1378,10 +1378,14 @@ retry:
 		md_wakeup_thread(mddev->thread);
 		mddev_add_trace_msg(conf->mddev,
 			"raid10 wait reshape metadata");
+		allow_barrier(conf);
 		wait_event(mddev->sb_wait,
 			   !test_bit(MD_SB_CHANGE_PENDING, &mddev->sb_flags));
-
+		wait_barrier(conf);
 		conf->reshape_safe = mddev->reshape_position;
+
+		allow_barrier(conf);
+		goto retry;
 	}
 
 	/* first select target devices under rcu_lock and
@@ -4724,8 +4728,10 @@ static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr,
 		conf->reshape_checkpoint = jiffies;
 		set_bit(MD_SB_CHANGE_DEVS, &mddev->sb_flags);
 		md_wakeup_thread(mddev->thread);
+		allow_barrier(conf);
 		wait_event(mddev->sb_wait, mddev->sb_flags == 0 ||
 			   test_bit(MD_RECOVERY_INTR, &mddev->recovery));
+		wait_barrier(conf);
 		if (test_bit(MD_RECOVERY_INTR, &mddev->recovery)) {
 			allow_barrier(conf);
 			return sectors_done;
