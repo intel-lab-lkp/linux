@@ -216,8 +216,11 @@ static struct sk_buff *gre_gro_receive(struct list_head *head,
 			continue;
 		}
 		if (greh->flags & GRE_KEY) {
-			/* compare keys */
-			if (*(__be32 *)(greh2+1) != *(__be32 *)(greh+1)) {
+			/* compare keys, which follow the checksum if any */
+			int i = (greh->flags & GRE_CSUM) ? 1 : 0;
+
+			if (((__be32 *)(greh2 + 1))[i] !=
+			    ((__be32 *)(greh + 1))[i]) {
 				NAPI_GRO_CB(p)->same_flow = 0;
 				continue;
 			}
