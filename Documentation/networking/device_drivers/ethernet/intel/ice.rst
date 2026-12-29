@@ -1197,8 +1197,18 @@ optimization is required, we recommend experimenting with the following
 settings.
 
 
-Rx Descriptor Ring Size
------------------------
+.. _rx-descriptor-ring-size:
+
+Rx and Tx Descriptor Ring Sizes
+-------------------------------
+The ice driver requires at least 64 descriptors per Rx or Tx ring.
+To check the maximum ring sizes for the interface, run::
+
+  # ethtool -g <ethX>
+
+If a requested ring size is within these limits and is not a multiple of 32,
+the driver rounds it up to the next multiple of 32.
+
 To reduce the number of Rx packet discards, increase the number of Rx
 descriptors for each Rx ring using ethtool.
 
