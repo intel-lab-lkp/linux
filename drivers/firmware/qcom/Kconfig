@@ -42,6 +42,18 @@ config QCOM_TZMEM_MODE_SHMBRIDGE
 	  With this selected, all buffers passed to the TrustZone must be allocated
 	  using the TZMem allocator or else the TrustZone will refuse to use them.
 
+config QCOM_SECURE_LOG
+	tristate "Qualcomm Secure log tracing"
+	depends on (ARCH_QCOM || COMPILE_TEST) && OF && TRACING
+	depends on QCOM_SCM
+	help
+	  Collect plaintext logs to help diagnose Qualcomm TrustZone firmware
+	  errors and, where supported, QSEE secure application failures.
+
+	  Enable the qcom_secure_log:qcom_log trace event to capture the logs.
+	  In trace output, each message begins with "TZ:" for TrustZone
+	  diagnostics or "QSEE:" for secure application logs.
+
 config QCOM_QSEECOM
 	bool "Qualcomm QSEECOM interface driver"
 	depends on QCOM_SCM=y
