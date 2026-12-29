@@ -3694,6 +3694,15 @@ void drm_atomic_helper_shutdown(struct drm_device *dev)
 			ret);
 
 	DRM_MODESET_LOCK_ALL_END(dev, ctx, ret);
+
+	/*
+	 * A device which is removed without having been resumed still has the
+	 * state saved by suspend, which holds a reference on it.
+	 */
+	if (dev->mode_config.suspend_state) {
+		drm_atomic_commit_put(dev->mode_config.suspend_state);
+		dev->mode_config.suspend_state = NULL;
+	}
 }
 EXPORT_SYMBOL(drm_atomic_helper_shutdown);
 
