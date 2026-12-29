@@ -244,9 +244,16 @@ void amdgpu_dm_backlight_set_level(struct amdgpu_display_manager *dm,
 	caps = &dm->backlight_caps[bl_idx];
 
 	dm->brightness[bl_idx] = user_brightness;
-	/* update scratch register */
-	if (bl_idx == 0)
-		amdgpu_atombios_scratch_regs_set_backlight_level(dm->adev, dm->brightness[bl_idx]);
+	/* update scratch register, its backlight field is only 8 bits wide */
+	if (bl_idx == 0) {
+		unsigned int min, max;
+		u32 level;
+
+		if (!get_brightness_range(caps, &min, &max))
+			max = MAX_BACKLIGHT_LEVEL;
+		level = DIV_ROUND_CLOSEST_ULL((u64)user_brightness * AMDGPU_MAX_BL_LEVEL, max);
+		amdgpu_atombios_scratch_regs_set_backlight_level(dm->adev, level);
+	}
 
 	link = (struct dc_link *)dm->backlight_link[bl_idx];
 	stream = dm_find_stream_with_link(dm, link);
