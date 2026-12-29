@@ -172,8 +172,32 @@ done:
 	kvm_vm_free(vm);
 }
 
+static void test_global_ctrl_rsvd_bits(u8 nr_gp_counters)
+{
+	int expected_nr_msr_writes = pmu_info.global_ctrl_rsvd_gp ? 0 : 1;
+	struct kvm_vcpu *vcpu;
+	struct kvm_vm *vm;
+	int r;
+
+	vm = vm_create_with_one_vcpu(&vcpu, NULL);
+	vcpu_set_pmu_nr_gp_counters(vcpu, nr_gp_counters);
+
+	/*
+	 * Host writes of reserved bits in GLOBAL_CTRL are rejected on Intel,
+	 * whereas AMD ignores reserved bits without making them sticky.
+	 */
+	vcpu_set_msr(vcpu, pmu_global_ctrl_msr(), 0);
+	r = _vcpu_set_msr(vcpu, pmu_global_ctrl_msr(), BIT_ULL(nr_gp_counters));
+	TEST_ASSERT_EQ(r, expected_nr_msr_writes);
+	TEST_ASSERT_EQ(vcpu_get_msr(vcpu, pmu_global_ctrl_msr()), 0);
+
+	kvm_vm_free(vm);
+}
+
 int main(int argc, char *argv[])
 {
+	u8 nr_host_gp_counters;
+
 	TEST_REQUIRE(kvm_is_pmu_enabled());
 	TEST_REQUIRE(kvm_pmu_has_global_ctrl());
 	TEST_REQUIRE(kvm_pmu_nr_gp_counters() >= 1);
@@ -183,6 +207,10 @@ int main(int argc, char *argv[])
 	test_live_pmu_state(false);
 	if (kvm_cpu_has(X86_FEATURE_PDCM))
 		test_live_pmu_state(true);
+
+	nr_host_gp_counters = kvm_pmu_nr_gp_counters();
+	if (nr_host_gp_counters > 1)
+		test_global_ctrl_rsvd_bits(nr_host_gp_counters - 1);
 
 	return 0;
 }
