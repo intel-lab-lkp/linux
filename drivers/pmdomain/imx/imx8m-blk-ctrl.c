@@ -470,6 +470,10 @@ static int imx8m_blk_ctrl_probe(struct platform_device *pdev)
 			goto cleanup_pds;
 	}
 
+	/* The bus domain was already on, so the power notifier did not run */
+	if (boot_on)
+		bc_data->power_notifier_fn(&bc->power_nb, GENPD_NOTIFY_ON, NULL);
+
 	ret = of_genpd_add_provider_onecell(dev->of_node, &bc->onecell_data);
 	if (ret) {
 		dev_err_probe(dev, ret, "failed to add power domain provider\n");
