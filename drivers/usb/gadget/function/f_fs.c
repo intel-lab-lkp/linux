@@ -1101,6 +1101,7 @@ static ssize_t ffs_epfile_io(struct ffs_io_data *io_data)
 			ret = -ENOMEM;
 			goto error_mutex;
 		}
+		io_data->buf = data;
 		if (!io_data->read &&
 		    !copy_from_iter_full(data, data_len, &io_data->data)) {
 			ret = -EFAULT;
