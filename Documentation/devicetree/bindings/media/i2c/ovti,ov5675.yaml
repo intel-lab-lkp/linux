@@ -5,7 +5,7 @@
 $id: http://devicetree.org/schemas/media/i2c/ovti,ov5675.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Omnivision OV5675 CMOS Sensor
+title: Omnivision OV5675 and OV5678 CMOS Sensors
 
 maintainers:
   - Quentin Schulz <quentin.schulz@theobroma-systems.com>
@@ -22,9 +22,14 @@ description: |
   This chip is programmable through I2C and two-wire SCCB. The sensor output
   is available via CSI-2 serial data output (up to 2-lane).
 
+  The OV5678 is an RGB-IR variant with a different PLL configuration and
+  frame timing. Both sensors report the same chip ID.
+
 properties:
   compatible:
-    const: ovti,ov5675
+    enum:
+      - ovti,ov5675
+      - ovti,ov5678
 
   reg:
     maxItems: 1
