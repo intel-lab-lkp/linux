@@ -2036,6 +2036,12 @@ int ext4_resize_fs(struct super_block *sb, ext4_fsblk_t n_blocks_count)
 retry:
 	o_blocks_count = ext4_blocks_count(es);
 
+	if (ext4_has_feature_bigalloc(sb) &&
+	    (o_blocks_count & ((1 << EXT4_CLUSTER_BITS(sb)) - 1))) {
+		ext4_warning(sb, "can't resize filesystem with unaligned block count");
+		return -EINVAL;
+	}
+
 	ext4_msg(sb, KERN_INFO, "resizing filesystem from %llu "
 		 "to %llu blocks", o_blocks_count, n_blocks_count);
 
