@@ -1927,7 +1927,7 @@ static int ntfs_init_fs_context(struct fs_context *fc)
 	if (!sbi)
 		goto free_opts;
 
-	sbi->upcase = kvmalloc(0x10000 * sizeof(short), GFP_KERNEL);
+	sbi->upcase = kvzalloc(0x10000 * sizeof(short), GFP_KERNEL);
 	if (!sbi->upcase)
 		goto free_sbi;
 

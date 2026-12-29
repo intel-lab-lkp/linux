@@ -52,6 +52,7 @@ static int ntfs_read_mft(struct inode *inode, const struct cpu_str *name,
 	struct runs_tree *run;
 	struct timespec64 ts;
 	const __le16 *aname;
+	const u16 *upcase = sbi->options->nocase ? sbi->upcase : NULL;
 
 	inode->i_op = NULL;
 	/* Setup 'uid' and 'gid' */
@@ -225,7 +226,7 @@ next_attr:
 		links += 1;
 		if (name && name->len == fname->name_len &&
 		    !ntfs_cmp_names_cpu(name, (struct le_str *)&fname->name_len,
-					NULL, false))
+					upcase, false))
 			is_match = true;
 
 		goto next_attr;
