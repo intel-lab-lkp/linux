@@ -1643,6 +1643,8 @@ struct ATTR_FILE_NAME *ni_fname_name(struct ntfs_inode *ni,
 				     struct mft_inode **mi,
 				     struct ATTR_LIST_ENTRY **le)
 {
+	struct ntfs_sb_info *sbi = ni->mi.sbi;
+	const u16 *upcase = NULL;
 	struct ATTRIB *attr = NULL;
 	struct ATTR_FILE_NAME *fname;
 
@@ -1653,8 +1655,16 @@ struct ATTR_FILE_NAME *ni_fname_name(struct ntfs_inode *ni,
 	/* Enumerate all names. */
 next:
 	attr = ni_find_attr(ni, attr, le, ATTR_NAME, NULL, 0, NULL, mi);
-	if (!attr)
-		return NULL;
+	if (!attr) {
+		if (!uni || upcase || !sbi->options->nocase)
+			return NULL;
+
+		/* No exact match. Try again ignoring case. */
+		upcase = sbi->upcase;
+		if (le)
+			*le = NULL;
+		goto next;
+	}
 
 	fname = resident_data_ex(attr, SIZEOF_ATTRIBUTE_FILENAME);
 	if (!fname)
@@ -1669,7 +1679,7 @@ next:
 	if (uni->len != fname->name_len)
 		goto next;
 
-	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len, NULL,
+	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len, upcase,
 			   false))
 		goto next;
 	return fname;
