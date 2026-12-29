@@ -7,6 +7,7 @@
 #include <sys/wait.h>
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
@@ -31,6 +32,7 @@ struct cpu_hog_func_param {
 	int nprocs;
 	struct timespec ts;
 	enum hog_clock_type clock_type;
+	bool pin;
 };
 
 /*
@@ -137,7 +139,13 @@ static int hog_cpus_timed(const char *cgroup, void *arg)
 	struct timespec ts_run = param->ts;
 	struct timespec ts_remaining = ts_run;
 	struct timespec ts_start;
-	int i, ret;
+	pthread_attr_t attr;
+	cpu_set_t cpus, one;
+	int i, ret, cpu = -1;
+	/* Unpinned, as before, where the mask does not fit in a cpu_set_t */
+	bool pin = param->pin && !sched_getaffinity(0, sizeof(cpus), &cpus);
+
+	pthread_attr_init(&attr);
 
 	ret = clock_gettime(CLOCK_MONOTONIC, &ts_start);
 	if (ret != 0)
@@ -146,7 +154,18 @@ static int hog_cpus_timed(const char *cgroup, void *arg)
 	for (i = 0; i < param->nprocs; i++) {
 		pthread_t tid;
 
-		ret = pthread_create(&tid, NULL, &hog_cpu_thread_func, NULL);
+		/* One hog per allowed CPU, in turn */
+		if (pin) {
+			do
+				cpu = (cpu + 1) % CPU_SETSIZE;
+			while (!CPU_ISSET(cpu, &cpus));
+			CPU_ZERO(&one);
+			CPU_SET(cpu, &one);
+			ret = pthread_attr_setaffinity_np(&attr, sizeof(one), &one);
+			if (ret != 0)
+				return ret;
+		}
+		ret = pthread_create(&tid, &attr, &hog_cpu_thread_func, NULL);
 		if (ret != 0)
 			return ret;
 	}
@@ -375,7 +394,8 @@ cleanup:
 	return ret;
 }
 
-static pid_t weight_hog_ncpus(const struct cpu_hogger *child, int ncpus)
+static pid_t weight_hog_ncpus(const struct cpu_hogger *child, int ncpus,
+			      bool pin)
 {
 	long usage_seconds = 10;
 	struct cpu_hog_func_param param = {
@@ -385,13 +405,14 @@ static pid_t weight_hog_ncpus(const struct cpu_hogger *child, int ncpus)
 			.tv_nsec = 0,
 		},
 		.clock_type = CPU_HOG_CLOCK_WALL,
+		.pin = pin,
 	};
 	return cg_run_nowait(child->cgroup, hog_cpus_timed, (void *)&param);
 }
 
 static pid_t weight_hog_all_cpus(const struct cpu_hogger *child)
 {
-	return weight_hog_ncpus(child, get_nprocs());
+	return weight_hog_ncpus(child, get_nprocs(), true);
 }
 
 static int
@@ -437,7 +458,7 @@ static int test_cpucg_weight_overprovisioned(const char *root)
 
 static pid_t weight_hog_one_cpu(const struct cpu_hogger *child)
 {
-	return weight_hog_ncpus(child, 1);
+	return weight_hog_ncpus(child, 1, false);
 }
 
 static int
