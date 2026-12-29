@@ -158,9 +158,20 @@ static struct folio *kvm_gmem_get_folio(struct inode *inode, pgoff_t index)
 	return folio;
 }
 
+static bool kvm_gmem_supports_mmap(struct inode *inode)
+{
+	return GMEM_I(inode)->flags & GUEST_MEMFD_FLAG_MMAP;
+}
+
+static bool kvm_gmem_is_sole_backing(struct inode *inode)
+{
+	return gmem_in_place_conversion || kvm_gmem_supports_mmap(inode);
+}
+
 static enum kvm_gfn_range_filter kvm_gmem_get_all_gfns_filter(struct inode *inode)
 {
-	if (gmem_in_place_conversion)
+	/* Invalidate shared GFNs too; gmem-only slots back shared faults. */
+	if (kvm_gmem_is_sole_backing(inode))
 		return KVM_FILTER_SHARED | KVM_FILTER_PRIVATE;
 
 	if (GMEM_I(inode)->flags & GUEST_MEMFD_FLAG_INIT_SHARED)
@@ -436,11 +447,6 @@ static inline struct file *kvm_gmem_get_file(struct kvm_memory_slot *slot)
 
 DEFINE_CLASS(gmem_get_file, struct file *, if (_T) fput(_T),
 	     kvm_gmem_get_file(slot), struct kvm_memory_slot *slot);
-
-static bool kvm_gmem_supports_mmap(struct inode *inode)
-{
-	return GMEM_I(inode)->flags & GUEST_MEMFD_FLAG_MMAP;
-}
 
 static vm_fault_t kvm_gmem_fault_user_mapping(struct vm_fault *vmf)
 {
@@ -1051,7 +1057,7 @@ int kvm_gmem_prepare_memory_region(struct kvm *kvm, struct kvm_memory_slot *slot
 	 */
 	slot->gmem.file = file;
 	slot->gmem.pgoff = offset >> PAGE_SHIFT;
-	if (gmem_in_place_conversion || kvm_gmem_supports_mmap(inode))
+	if (kvm_gmem_is_sole_backing(inode))
 		slot->flags |= KVM_MEMSLOT_GMEM_ONLY;
 
 	/*
