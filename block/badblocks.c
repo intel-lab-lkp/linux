@@ -1329,7 +1329,8 @@ int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 	unsigned int seq;
 	int rv;
 
-	WARN_ON(bb->shift < 0 || sectors == 0);
+	if (WARN_ON(bb->shift < 0 || sectors == 0))
+		return 0;
 
 	/*
 	 * Convert the sector range to badblock block size units.
