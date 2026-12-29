@@ -5,8 +5,8 @@ readonly DEVICES_DIR="${TMPDIR:-/tmp}/vfio-selftests-devices"
 function write_to() {
 	# Unfortunately set -x does not show redirects so use echo to manually
 	# tell the user what commands are being run.
-	echo "+ echo \"${2}\" > ${1}"
-	echo "${2}" > ${1}
+	echo "+ printf '%s\\n' \"${2}\" > ${1}"
+	printf '%s\n' "${2}" > ${1}
 }
 
 function get_driver() {
@@ -34,9 +34,5 @@ function get_sriov_numvfs() {
 }
 
 function set_driver_override() {
-	write_to /sys/bus/pci/devices/${1}/driver_override ${2}
-}
-
-function clear_driver_override() {
-	set_driver_override ${1} ""
+	write_to /sys/bus/pci/devices/${1}/driver_override "${2}"
 }

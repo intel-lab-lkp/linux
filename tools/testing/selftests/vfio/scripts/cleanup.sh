@@ -14,7 +14,7 @@ function cleanup_devices() {
 		fi
 
 		if [ -f ${device_dir}/driver_override ]; then
-			clear_driver_override ${device_bdf}
+			set_driver_override ${device_bdf} "$(cat "${device_dir}/driver_override")"
 		fi
 
 		if [ -f ${device_dir}/driver ]; then
