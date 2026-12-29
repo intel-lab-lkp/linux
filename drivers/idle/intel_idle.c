@@ -110,6 +110,8 @@ struct idle_cpu {
 	bool disable_promotion_to_c1e;
 	bool c1_demotion_supported;
 	bool use_acpi;
+	/* Keep pre-SNB/SLM flushing eagerly for legacy AGP/intel-gtt. */
+	bool no_defer_mwait_wbinvd;
 };
 
 static bool c1_demotion_supported;
@@ -1499,6 +1501,7 @@ static const struct idle_cpu idle_cpu_nehalem __initconst = {
 	.state_table = nehalem_cstates,
 	.auto_demotion_disable_flags = NHM_C1_AUTO_DEMOTE | NHM_C3_AUTO_DEMOTE,
 	.disable_promotion_to_c1e = true,
+	.no_defer_mwait_wbinvd = true,
 };
 
 static const struct idle_cpu idle_cpu_nhx __initconst = {
@@ -1506,10 +1509,12 @@ static const struct idle_cpu idle_cpu_nhx __initconst = {
 	.auto_demotion_disable_flags = NHM_C1_AUTO_DEMOTE | NHM_C3_AUTO_DEMOTE,
 	.disable_promotion_to_c1e = true,
 	.use_acpi = true,
+	.no_defer_mwait_wbinvd = true,
 };
 
 static const struct idle_cpu idle_cpu_atom __initconst = {
 	.state_table = atom_cstates,
+	.no_defer_mwait_wbinvd = true,
 };
 
 static const struct idle_cpu idle_cpu_tangier __initconst = {
@@ -1519,6 +1524,7 @@ static const struct idle_cpu idle_cpu_tangier __initconst = {
 static const struct idle_cpu idle_cpu_lincroft __initconst = {
 	.state_table = atom_cstates,
 	.auto_demotion_disable_flags = ATM_LNC_C6_AUTO_DEMOTE,
+	.no_defer_mwait_wbinvd = true,
 };
 
 static const struct idle_cpu idle_cpu_snb __initconst = {
@@ -2837,6 +2843,7 @@ static int __init intel_idle_init(void)
 {
 	const struct x86_cpu_id *id;
 	unsigned int eax, ebx, ecx;
+	bool defer_wbinvd;
 	int retval;
 
 	/* Do not load intel_idle at all for now if idle= is passed */
@@ -2870,6 +2877,7 @@ static int __init intel_idle_init(void)
 	pr_debug("MWAIT substates: 0x%x\n", mwait_substates);
 
 	icpu = (const struct idle_cpu *)id->driver_data;
+	defer_wbinvd = icpu && !icpu->no_defer_mwait_wbinvd;
 	if (icpu && ignore_native()) {
 		pr_debug("ignoring native CPU idle states\n");
 		icpu = NULL;
@@ -2925,6 +2933,8 @@ static int __init intel_idle_init(void)
 	pr_debug("Local APIC timer is reliable in %s\n",
 		 boot_cpu_has(X86_FEATURE_ARAT) ? "all C-states" : "C1");
 
+	if (defer_wbinvd)
+		smp_mwait_wbinvd_init();
 	arch_cpu_rescan_dead_smt_siblings();
 
 	return 0;
