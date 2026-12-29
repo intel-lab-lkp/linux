@@ -1994,11 +1994,13 @@ static int packet_sendmsg_spkt(struct socket *sock, struct msghdr *msg,
 {
 	struct sock *sk = sock->sk;
 	DECLARE_SOCKADDR(struct sockaddr_pkt *, saddr, msg->msg_name);
-	struct sk_buff *skb = NULL;
+	struct sk_buff *skb;
 	struct net_device *dev;
 	struct sockcm_cookie sockc;
 	__be16 proto = 0;
 	int hard_header_len;
+	unsigned int hhlen;
+	size_t reserved;
 	int extra_len = 0;
 	int err;
 
@@ -2019,12 +2021,9 @@ static int packet_sendmsg_spkt(struct socket *sock, struct msghdr *msg,
 	 */
 
 	saddr->spkt_device[sizeof(saddr->spkt_device) - 1] = 0;
-retry:
-	rcu_read_lock();
-	dev = dev_get_by_name_rcu(sock_net(sk), saddr->spkt_device);
-	err = -ENODEV;
+	dev = dev_get_by_name(sock_net(sk), saddr->spkt_device);
 	if (dev == NULL)
-		goto out_unlock;
+		return -ENODEV;
 
 	err = -ENETDOWN;
 	if (!(dev->flags & IFF_UP))
@@ -2043,58 +2042,53 @@ retry:
 		extra_len = 4; /* We're doing our own CRC */
 	}
 
-	/* Keep the allocation-time header length across retry. */
-	if (!skb)
-		hard_header_len = READ_ONCE(dev->hard_header_len);
+	hard_header_len = READ_ONCE(dev->hard_header_len);
 
 	err = -EMSGSIZE;
 	if (len > dev->mtu + hard_header_len + VLAN_HLEN + extra_len)
 		goto out_unlock;
 
-	if (!skb) {
-		size_t reserved = LL_RESERVED_SPACE_EX(dev, hard_header_len);
-		int tlen = dev->needed_tailroom;
-		unsigned int hhlen = dev->header_ops ? hard_header_len : 0;
+	reserved = LL_RESERVED_SPACE_EX(dev, hard_header_len);
+	hhlen = dev->header_ops ? hard_header_len : 0;
 
-		rcu_read_unlock();
-		skb = sock_wmalloc(sk, len + reserved + tlen, 0, GFP_KERNEL);
-		if (skb == NULL)
-			return -ENOBUFS;
-		/* FIXME: Save some space for broken drivers that write a hard
-		 * header at transmission time by themselves. PPP is the notable
-		 * one here. This should really be fixed at the driver level.
-		 */
-		skb_reserve(skb, reserved);
-		skb_reset_network_header(skb);
+	err = -ENOBUFS;
+	skb = sock_wmalloc(sk, len + reserved + dev->needed_tailroom, 0,
+			   GFP_KERNEL);
+	if (!skb)
+		goto out_unlock;
+	/* FIXME: Save some space for broken drivers that write a hard
+	 * header at transmission time by themselves. PPP is the notable
+	 * one here. This should really be fixed at the driver level.
+	 */
+	skb_reserve(skb, reserved);
+	skb_reset_network_header(skb);
 
-		/* Try to align data part correctly */
-		if (hhlen) {
-			skb->data -= hhlen;
-			skb->tail -= hhlen;
-			if (len < hhlen)
-				skb_reset_network_header(skb);
-		}
-		err = memcpy_from_msg(skb_put(skb, len), msg, len);
-		if (err)
-			goto out_free;
-		goto retry;
+	/* Try to align data part correctly */
+	if (hhlen) {
+		skb->data -= hhlen;
+		skb->tail -= hhlen;
+		if (len < hhlen)
+			skb_reset_network_header(skb);
 	}
+	err = memcpy_from_msg(skb_put(skb, len), msg, len);
+	if (err)
+		goto out_free;
 
 	if (!dev_validate_header(dev, skb->data, len) || !skb->len) {
 		err = -EINVAL;
-		goto out_unlock;
+		goto out_free;
 	}
 	if (len > (dev->mtu + hard_header_len + extra_len) &&
 	    !packet_extra_vlan_len_allowed(dev, skb)) {
 		err = -EMSGSIZE;
-		goto out_unlock;
+		goto out_free;
 	}
 
 	sockcm_init(&sockc, sk);
 	if (msg->msg_controllen) {
 		err = sock_cmsg_send(sk, msg, &sockc);
 		if (unlikely(err))
-			goto out_unlock;
+			goto out_free;
 	}
 
 	skb->protocol = proto;
@@ -2110,13 +2104,13 @@ retry:
 	packet_parse_headers(skb, sock);
 
 	dev_queue_xmit(skb);
-	rcu_read_unlock();
+	dev_put(dev);
 	return len;
 
-out_unlock:
-	rcu_read_unlock();
 out_free:
 	kfree_skb(skb);
+out_unlock:
+	dev_put(dev);
 	return err;
 }
 
