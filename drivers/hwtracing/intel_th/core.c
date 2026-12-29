@@ -911,7 +911,7 @@ intel_th_alloc(struct device *dev, const struct intel_th_drvdata *drvdata,
 					       intel_th_irq, IRQF_SHARED,
 					       dev_name(dev), th);
 			if (err)
-				goto err_chrdev;
+				goto err_irq;
 
 			if (th->irq == -1)
 				th->irq = devres[r].start;
@@ -940,7 +940,12 @@ intel_th_alloc(struct device *dev, const struct intel_th_drvdata *drvdata,
 
 	return th;
 
-err_chrdev:
+err_irq:
+	while (--r >= 0) {
+		if ((devres[r].flags & IORESOURCE_TYPE_BITS) == IORESOURCE_IRQ)
+			devm_free_irq(dev, devres[r].start, th);
+	}
+
 	__unregister_chrdev(th->major, 0, TH_POSSIBLE_OUTPUTS,
 			    "intel_th/output");
 
@@ -960,6 +965,9 @@ void intel_th_free(struct intel_th *th)
 
 	intel_th_request_hub_module_flush(th);
 
+	for (i = 0; i < th->num_irqs; i++)
+		devm_free_irq(th->dev, th->irq + i, th);
+
 	intel_th_device_remove(th->hub);
 	for (i = 0; i < th->num_thdevs; i++) {
 		if (th->thdev[i] != th->hub)
@@ -968,9 +976,6 @@ void intel_th_free(struct intel_th *th)
 	}
 
 	th->num_thdevs = 0;
-
-	for (i = 0; i < th->num_irqs; i++)
-		devm_free_irq(th->dev, th->irq + i, th);
 
 	pm_runtime_get_sync(th->dev);
 	pm_runtime_forbid(th->dev);
