@@ -908,6 +908,8 @@ static int rtw_ops_suspend(struct ieee80211_hw *hw,
 	struct rtw_dev *rtwdev = hw->priv;
 	int ret;
 
+	cancel_delayed_work_sync(&rtwdev->watch_dog_work);
+
 	mutex_lock(&rtwdev->mutex);
 	rtw_fw_csa_stop(rtwdev, rtwdev->csa.vif);
 	ret = rtw_wow_suspend(rtwdev, wowlan);

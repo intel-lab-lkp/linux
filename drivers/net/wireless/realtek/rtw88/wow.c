@@ -575,9 +575,6 @@ err:
 
 static int rtw_wow_leave_linked_ps(struct rtw_dev *rtwdev)
 {
-	if (!test_bit(RTW_FLAG_WOWLAN, rtwdev->flags))
-		cancel_delayed_work_sync(&rtwdev->watch_dog_work);
-
 	rtw_leave_lps(rtwdev);
 
 	return 0;
