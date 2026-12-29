@@ -2370,6 +2370,7 @@ int e1000e_setup_tx_resources(struct e1000_ring *tx_ring)
 	return 0;
 err:
 	vfree(tx_ring->buffer_info);
+	tx_ring->buffer_info = NULL;
 	e_err("Unable to allocate memory for the transmit descriptor ring\n");
 	return err;
 }
@@ -2422,6 +2423,7 @@ err_pages:
 	}
 err:
 	vfree(rx_ring->buffer_info);
+	rx_ring->buffer_info = NULL;
 	e_err("Unable to allocate memory for the receive descriptor ring\n");
 	return err;
 }
@@ -4734,6 +4736,8 @@ int e1000e_open(struct net_device *netdev)
 
 	e1000e_trigger_lsc(adapter);
 
+	set_bit(__E1000_OPEN, &adapter->state);
+
 	return 0;
 
 err_req_irq:
@@ -4759,13 +4763,18 @@ err_setup_tx:
  * The close entry point is called when an interface is de-activated
  * by the OS.  The hardware is still under the drivers control, but
  * needs to be disabled.  A global MAC reset is issued to stop the
- * hardware, and all transmit and receive resources are freed.
+ * hardware, and all transmit and receive resources are freed.  If the
+ * interface is not open (__E1000_OPEN is clear), this returns 0
+ * immediately without touching hardware or resources.
  **/
 int e1000e_close(struct net_device *netdev)
 {
 	struct e1000_adapter *adapter = netdev_priv(netdev);
 	struct pci_dev *pdev = adapter->pdev;
 	int count = E1000_CHECK_RESET_COUNT;
+
+	if (!test_and_clear_bit(__E1000_OPEN, &adapter->state))
+		return 0;
 
 	while (test_bit(__E1000_RESETTING, &adapter->state) && count--)
 		usleep_range(10000, 11000);
