@@ -69,6 +69,47 @@ void set_capacity(struct gendisk *disk, sector_t sectors)
 }
 EXPORT_SYMBOL(set_capacity);
 
+/**
+ * disk_notify_capacity_change - log and announce a disk capacity change
+ * @disk: disk whose capacity was changed with set_capacity()
+ * @old_capacity: capacity before the change, in 512-byte sectors
+ * @new_capacity: capacity after the change, in 512-byte sectors
+ *
+ * Send a RESIZE=1 uevent unless the capacity changed from or to zero.  This
+ * may sleep and allocate memory with GFP_KERNEL, so it must not be called
+ * while the queue of @disk is frozen.
+ *
+ * Return: true if a uevent was sent, otherwise false.
+ */
+bool disk_notify_capacity_change(struct gendisk *disk, sector_t old_capacity,
+				 sector_t new_capacity)
+{
+	char *envp[] = { "RESIZE=1", NULL };
+
+	/*
+	 * Only print a message and send a uevent if the gendisk is user visible
+	 * and alive.  This avoids spamming the log and udev when setting the
+	 * initial capacity during probing.
+	 */
+	if (new_capacity == old_capacity ||
+	    !disk_live(disk) ||
+	    (disk->flags & GENHD_FL_HIDDEN))
+		return false;
+
+	pr_info_ratelimited("%s: detected capacity change from %lld to %lld\n",
+		disk->disk_name, old_capacity, new_capacity);
+
+	/*
+	 * Historically we did not send a uevent for changes to/from an empty
+	 * device.
+	 */
+	if (!old_capacity || !new_capacity)
+		return false;
+	kobject_uevent_env(&disk_to_dev(disk)->kobj, KOBJ_CHANGE, envp);
+	return true;
+}
+EXPORT_SYMBOL_GPL(disk_notify_capacity_change);
+
 /*
  * Set disk capacity and notify if the size is not currently zero and will not
  * be set to zero.  Returns true if a uevent was sent, otherwise false.
@@ -76,31 +117,9 @@ EXPORT_SYMBOL(set_capacity);
 bool set_capacity_and_notify(struct gendisk *disk, sector_t size)
 {
 	sector_t capacity = get_capacity(disk);
-	char *envp[] = { "RESIZE=1", NULL };
 
 	set_capacity(disk, size);
-
-	/*
-	 * Only print a message and send a uevent if the gendisk is user visible
-	 * and alive.  This avoids spamming the log and udev when setting the
-	 * initial capacity during probing.
-	 */
-	if (size == capacity ||
-	    !disk_live(disk) ||
-	    (disk->flags & GENHD_FL_HIDDEN))
-		return false;
-
-	pr_info_ratelimited("%s: detected capacity change from %lld to %lld\n",
-		disk->disk_name, capacity, size);
-
-	/*
-	 * Historically we did not send a uevent for changes to/from an empty
-	 * device.
-	 */
-	if (!capacity || !size)
-		return false;
-	kobject_uevent_env(&disk_to_dev(disk)->kobj, KOBJ_CHANGE, envp);
-	return true;
+	return disk_notify_capacity_change(disk, capacity, size);
 }
 EXPORT_SYMBOL_GPL(set_capacity_and_notify);
 

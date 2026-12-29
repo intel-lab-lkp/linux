@@ -845,6 +845,8 @@ static inline bool bdev_read_only(struct block_device *bdev)
  */
 #define	BLK_DEV_MAX_SECTORS	(LLONG_MAX >> SECTOR_SHIFT)
 
+bool disk_notify_capacity_change(struct gendisk *disk, sector_t old_capacity,
+				 sector_t new_capacity);
 bool set_capacity_and_notify(struct gendisk *disk, sector_t size);
 void disk_force_media_change(struct gendisk *disk);
 void bdev_mark_dead(struct block_device *bdev, bool surprise);
