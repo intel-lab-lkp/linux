@@ -126,6 +126,9 @@ static int cxl_dvsec_mem_range_active(struct cxl_dev_state *cxlds, int id)
 		if (rc)
 			return pcibios_err_to_errno(rc);
 
+		if (PCI_POSSIBLE_ERROR(temp))
+			return -ENODEV;
+
 		active = FIELD_GET(PCI_DVSEC_CXL_MEM_ACTIVE, temp);
 		if (active)
 			break;
@@ -142,16 +145,21 @@ static int cxl_dvsec_mem_range_active(struct cxl_dev_state *cxlds, int id)
 	return 0;
 }
 
-/*
- * Wait up to @media_ready_timeout for the device to report memory
- * active.
+/**
+ * cxl_await_range_active() - wait for the device memory to be active
+ * @cxlds: CXL device state of a PCI device
+ *
+ * Wait for Memory_Info_Valid and Memory_Active of every range in the CXL
+ * Device DVSEC (CXL r4.0 sec 8.1.3.8.2).
+ *
+ * Return: 0 when the memory is active, -ETIMEDOUT on a timeout, -ENODEV when
+ * the device does not respond, or the error of a config read.
  */
-int cxl_await_media_ready(struct cxl_dev_state *cxlds)
+int cxl_await_range_active(struct cxl_dev_state *cxlds)
 {
 	struct pci_dev *pdev = to_pci_dev(cxlds->dev);
 	int d = cxlds->cxl_dvsec;
 	int rc, i, hdm_count;
-	u64 md_status;
 	u16 cap;
 
 	rc = pci_read_config_word(pdev,
@@ -171,6 +179,23 @@ int cxl_await_media_ready(struct cxl_dev_state *cxlds)
 		if (rc)
 			return rc;
 	}
+
+	return 0;
+}
+EXPORT_SYMBOL_NS_GPL(cxl_await_range_active, "CXL");
+
+/*
+ * Wait up to @media_ready_timeout for the device to report memory
+ * active.
+ */
+int cxl_await_media_ready(struct cxl_dev_state *cxlds)
+{
+	u64 md_status;
+	int rc;
+
+	rc = cxl_await_range_active(cxlds);
+	if (rc)
+		return rc;
 
 	md_status = readq(cxlds->regs.memdev + CXLMDEV_STATUS_OFFSET);
 	if (!CXLMDEV_READY(md_status))
