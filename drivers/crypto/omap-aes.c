@@ -1118,11 +1118,6 @@ static int omap_aes_probe(struct platform_device *pdev)
 
 	spin_lock_init(&dd->lock);
 
-	INIT_LIST_HEAD(&dd->list);
-	spin_lock_bh(&list_lock);
-	list_add_tail(&dd->list, &dev_list);
-	spin_unlock_bh(&list_lock);
-
 	/* Initialize crypto engine */
 	dd->engine = crypto_engine_alloc_init(dev, 1);
 	if (!dd->engine) {
@@ -1133,6 +1128,11 @@ static int omap_aes_probe(struct platform_device *pdev)
 	err = crypto_engine_start(dd->engine);
 	if (err)
 		goto err_engine;
+
+	INIT_LIST_HEAD(&dd->list);
+	spin_lock_bh(&list_lock);
+	list_add_tail(&dd->list, &dev_list);
+	spin_unlock_bh(&list_lock);
 
 	for (i = 0; i < dd->pdata->algs_info_size; i++) {
 		if (!dd->pdata->algs_info[i].registered) {
@@ -1173,6 +1173,9 @@ err_aead_algs:
 err_algs:
 	omap_aes_unregister_algs(dd->pdata);
 
+	spin_lock_bh(&list_lock);
+	list_del(&dd->list);
+	spin_unlock_bh(&list_lock);
 err_engine:
 	if (dd->engine)
 		crypto_engine_exit(dd->engine);
