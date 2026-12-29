@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1+
 
 #include <linux/cleanup.h>
+#include <linux/completion.h>
 #include <linux/cpu.h>
 #include <linux/cpumask.h>
 #include <linux/interrupt.h>
@@ -218,11 +219,154 @@ static void irq_cpuhotplug_test(struct kunit *test)
 	free_irq(virq, NULL);
 }
 
+#define IRQ_TEST_TIMEOUT	(10 * HZ)
+
+struct irq_test_thread {
+	struct kunit		*test;
+	struct completion	entered;
+	struct completion	leave;
+	irqreturn_t		ret;
+};
+
+static irqreturn_t blocking_thread_fn(int irq, void *data)
+{
+	struct irq_test_thread *thread = data;
+
+	complete(&thread->entered);
+	KUNIT_EXPECT_TRUE(thread->test,
+			  wait_for_completion_timeout(&thread->leave, IRQ_TEST_TIMEOUT));
+
+	return thread->ret;
+}
+
+/* Without a primary handler there is one thread, forced threading or not */
+static int irq_test_request_thread(struct kunit *test, struct irq_desc *desc,
+				   struct irq_test_thread *thread)
+{
+	thread->test = test;
+	thread->ret = IRQ_NONE;
+	init_completion(&thread->entered);
+	init_completion(&thread->leave);
+
+	return request_threaded_irq(irq_desc_get_irq(desc), NULL, blocking_thread_fn,
+				    IRQF_SHARED | IRQF_ONESHOT, "test_irq", thread);
+}
+
+static void irq_test_raise(struct irq_desc *desc, unsigned int count)
+{
+	while (count--) {
+		/* A pause of more than HZ/10 would restart irqs_unhandled */
+		desc->last_unhandled = jiffies + IRQ_TEST_TIMEOUT;
+		generic_handle_irq_safe(irq_desc_get_irq(desc));
+	}
+}
+
+/* Returns with the thread in its handler. No KUNIT_ASSERT*() before irq_test_free_threads() */
+static struct irq_desc *irq_test_start_thread(struct kunit *test, struct irq_test_thread *thread)
+{
+	struct irq_desc *desc;
+	int virq, ret;
+
+	if (noirqdebug)
+		kunit_skip(test, "requires spurious interrupt detection");
+
+	virq = irq_test_setup_fake_irq(test, NULL);
+	irq_set_handler(virq, handle_edge_irq);
+	desc = irq_to_desc(virq);
+
+	ret = irq_test_request_thread(test, desc, thread);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	irq_test_raise(desc, 1);
+	KUNIT_EXPECT_TRUE(test, wait_for_completion_timeout(&thread->entered, IRQ_TEST_TIMEOUT));
+
+	return desc;
+}
+
+/* End a run and wait for the next one, an interrupt has to be raised before */
+static bool irq_test_end_run(struct irq_test_thread *thread, irqreturn_t ret)
+{
+	thread->ret = ret;
+	complete(&thread->leave);
+
+	return wait_for_completion_timeout(&thread->entered, IRQ_TEST_TIMEOUT);
+}
+
+/*
+ * free_irq() waits for the threads of all actions. Release them first and wake
+ * one which missed its wakeup.
+ */
+static void irq_test_free_threads(struct irq_desc *desc)
+{
+	struct irqaction *action;
+
+	for_each_action_of_desc(desc, action) {
+		struct irq_test_thread *thread = action->dev_id;
+
+		complete_all(&thread->leave);
+		wake_up_process(action->thread);
+	}
+
+	while (desc->action)
+		free_irq(irq_desc_get_irq(desc), desc->action->dev_id);
+}
+
+static void irq_spurious_edge_thread_test(struct kunit *test)
+{
+	struct irq_test_thread thread;
+	struct irq_desc *desc = irq_test_start_thread(test, &thread);
+	bool entered = true;
+
+	/* The thread handles 8192 interrupts at a time */
+	for (int run = 0; run < 20 && entered && !(desc->istate & IRQS_SPURIOUS_DISABLED); run++) {
+		irq_test_raise(desc, 8192);
+		entered = irq_test_end_run(&thread, IRQ_HANDLED);
+	}
+	KUNIT_EXPECT_TRUE(test, entered);
+	KUNIT_EXPECT_FALSE(test, desc->istate & IRQS_SPURIOUS_DISABLED);
+
+	irq_test_free_threads(desc);
+}
+
+static void irq_spurious_count_test(struct kunit *test)
+{
+	struct irq_test_thread thread, other;
+	struct irq_desc *desc = irq_test_start_thread(test, &thread);
+
+	/* Interrupts are counted while the thread runs */
+	irq_test_raise(desc, 4);
+	KUNIT_EXPECT_EQ(test, desc->irqs_unhandled, 4);
+
+	/* They stay counted after IRQ_NONE, which is seen at the next interrupt */
+	KUNIT_EXPECT_TRUE(test, irq_test_end_run(&thread, IRQ_NONE));
+	irq_test_raise(desc, 1);
+	KUNIT_EXPECT_EQ(test, desc->irqs_unhandled, 5);
+
+	/* IRQ_HANDLED takes back only those which arrived after that */
+	irq_test_raise(desc, 4);
+	KUNIT_EXPECT_EQ(test, desc->irqs_unhandled, 9);
+	KUNIT_EXPECT_TRUE(test, irq_test_end_run(&thread, IRQ_HANDLED));
+	irq_test_raise(desc, 1);
+	KUNIT_EXPECT_EQ(test, desc->irqs_unhandled, 5);
+
+	/* A new action restarts the count, with two of them nothing is taken back */
+	KUNIT_EXPECT_EQ(test, irq_test_request_thread(test, desc, &other), 0);
+	irq_test_raise(desc, 4);
+	KUNIT_EXPECT_EQ(test, desc->irqs_unhandled, 4);
+	KUNIT_EXPECT_TRUE(test, irq_test_end_run(&thread, IRQ_HANDLED));
+	irq_test_raise(desc, 1);
+	KUNIT_EXPECT_EQ(test, desc->irqs_unhandled, 4);
+
+	irq_test_free_threads(desc);
+}
+
 static struct kunit_case irq_test_cases[] = {
 	KUNIT_CASE(irq_disable_depth_test),
 	KUNIT_CASE(irq_free_disabled_test),
 	KUNIT_CASE(irq_shutdown_depth_test),
 	KUNIT_CASE(irq_cpuhotplug_test),
+	KUNIT_CASE(irq_spurious_edge_thread_test),
+	KUNIT_CASE(irq_spurious_count_test),
 	{}
 };
 
