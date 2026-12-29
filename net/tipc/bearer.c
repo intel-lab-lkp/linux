@@ -716,6 +716,10 @@ static int tipc_l2_rcv_msg(struct sk_buff *skb, struct net_device *dev,
 		rcu_dereference(orig_dev->tipc_ptr);
 	if (likely(b && test_bit(0, &b->up) &&
 		   (skb->pkt_type <= PACKET_MULTICAST))) {
+		/* A packet from veth can still be charged to the sender.
+		 * Reassembly changes the truesize and would break that.
+		 */
+		skb_orphan(skb);
 		skb_mark_not_on_list(skb);
 		TIPC_SKB_CB(skb)->flags = 0;
 		tipc_rcv(dev_net(b->pt.dev), skb, b);
