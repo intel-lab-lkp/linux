@@ -3862,6 +3862,10 @@ void intel_dp_compute_min_hblank(struct intel_crtc_state *crtc_state)
 	if (DISPLAY_VER(display) < 30)
 		return;
 
+	/* The Min Hblank mechanism must not be used with the symbol based timing generator */
+	if (crtc_state->dp_symbol_tg.enable)
+		return;
+
 	/* MIN_HBLANK should be set only for 8b/10b MST or for 128b/132b SST/MST */
 	if (!is_mst && !intel_dp_is_uhbr(crtc_state))
 		return;
