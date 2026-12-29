@@ -856,10 +856,11 @@ int main(int argc, char *argv[])
 
 	TEST_REQUIRE(sanity_check_pmu(vcpu));
 
+	test_without_filter(vcpu);
+
 	if (use_amd_pmu())
 		test_amd_deny_list(vcpu);
 
-	test_without_filter(vcpu);
 	test_member_deny_list(vcpu);
 	test_member_allow_list(vcpu);
 	test_not_member_deny_list(vcpu);
