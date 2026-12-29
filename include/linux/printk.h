@@ -309,9 +309,10 @@ static inline void printk_legacy_allow_panic_sync(void)
 {
 }
 
+/* Without printk there is no nbcon ownership, the port lock is enough. */
 static inline bool nbcon_device_try_acquire(struct console *con)
 {
-	return false;
+	return true;
 }
 
 static inline void nbcon_device_release(struct console *con)

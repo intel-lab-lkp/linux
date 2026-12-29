@@ -153,7 +153,8 @@ static inline void defer_console_output(void) { }
 static inline bool is_printk_legacy_deferred(void) { return false; }
 static inline u64 nbcon_seq_read(struct console *con) { return 0; }
 static inline void nbcon_seq_force(struct console *con, u64 seq) { }
-static inline bool nbcon_alloc(struct console *con) { return false; }
+/* Nothing to allocate, but the console still has to register for its tty. */
+static inline bool nbcon_alloc(struct console *con) { return true; }
 static inline void nbcon_free(struct console *con) { }
 static inline enum nbcon_prio nbcon_get_default_prio(void) { return NBCON_PRIO_NONE; }
 static inline void nbcon_atomic_flush_pending(void) { }
