@@ -2441,6 +2441,7 @@ void rtw_hw_scan_complete(struct rtw_dev *rtwdev, struct ieee80211_vif *vif,
 		rtw_store_op_chan(rtwdev, false);
 	rtw_phy_set_tx_power_level(rtwdev, hal->current_channel);
 	ieee80211_wake_queues(rtwdev->hw);
+	rtw_core_enable_beacon(rtwdev, true);
 	ieee80211_scan_completed(rtwdev->hw, &info);
 
 	rtwvif->scan_req = NULL;
