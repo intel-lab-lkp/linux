@@ -1305,14 +1305,15 @@ bool intel_dp_has_dsc(const struct intel_connector *connector)
 
 /*
  * The symbol based timing generator is used for 8b/10b MST and 128b/132b
- * SST/MST, but not with eDP MSO, which is only supported with 8b/10b SST.
+ * SST/MST, unless disabled by the i915_dp_disable_symbol_tg connector debugfs
+ * knob. It is not used with eDP MSO, which is only supported with 8b/10b SST.
  */
 bool intel_dp_use_symbol_tg(const struct intel_connector *connector,
 			    bool is_mst, bool is_uhbr)
 {
 	struct intel_display *display = to_intel_display(connector);
 
-	if (!HAS_DP_SYMBOL_TG(display))
+	if (!HAS_DP_SYMBOL_TG(display) || connector->dp.disable_symbol_tg)
 		return false;
 
 	/*
@@ -3186,6 +3187,12 @@ intel_dp_compute_config_limits(struct intel_atomic_state *state,
 						       limits);
 }
 
+static int intel_dp_symbol_tg_link_required(struct intel_dp *intel_dp, int link_clock,
+					    int mode_clock, int mode_hdisplay, int mode_htotal,
+					    int dsc_slice_count,
+					    enum intel_output_format output_format,
+					    int link_bpp_x16, unsigned long bw_overhead_flags);
+
 int intel_dp_config_required_rate(struct intel_connector *connector,
 				  const struct intel_crtc_state *crtc_state)
 {
@@ -3196,7 +3203,6 @@ int intel_dp_config_required_rate(struct intel_connector *connector,
 		intel_dp_output_format_link_bpp_x16(crtc_state->output_format,
 						    crtc_state->pipe_bpp);
 	int dsc_slice_count = 0;
-	bool is_mst = intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DP_MST);
 	int required_rate;
 
 	if (crtc_state->dsc.compression_enable) {
@@ -3212,17 +3218,22 @@ int intel_dp_config_required_rate(struct intel_connector *connector,
 						       vdsc_cfg->slice_width);
 	}
 
-	required_rate = intel_dp_stream_link_required(connector, is_mst,
-						      crtc_state->port_clock,
-						      crtc_state->lane_count,
-						      adjusted_mode->crtc_clock,
-						      adjusted_mode->hdisplay,
-						      adjusted_mode->htotal,
-						      dsc_slice_count,
-						      crtc_state->output_format,
-						      link_bpp_x16, 0);
-	if (required_rate >= 0)
-		return required_rate;
+	/*
+	 * Use the timing generator the stream is computed/read out with, not
+	 * the current state of the debugfs knob.
+	 */
+	if (crtc_state->dp_symbol_tg.enable) {
+		required_rate = intel_dp_symbol_tg_link_required(intel_attached_dp(connector),
+								 crtc_state->port_clock,
+								 adjusted_mode->crtc_clock,
+								 adjusted_mode->hdisplay,
+								 adjusted_mode->htotal,
+								 dsc_slice_count,
+								 crtc_state->output_format,
+								 link_bpp_x16, 0);
+		if (required_rate >= 0)
+			return required_rate;
+	}
 
 	return intel_dp_link_required(crtc_state->port_clock, crtc_state->lane_count,
 				      adjusted_mode->crtc_clock, adjusted_mode->hdisplay,
@@ -3327,17 +3338,6 @@ intel_dp_compute_link_for_joined_pipes(struct intel_atomic_state *state,
 					   num_joined_pipes))
 			return -EINVAL;
 	}
-
-	drm_dbg_kms(display->drm,
-		    "DP lane count %d clock %d bpp input %d compressed " FXP_Q4_FMT " HDR %s link rate required %d available %d\n",
-		    pipe_config->lane_count, pipe_config->port_clock,
-		    pipe_config->pipe_bpp,
-		    FXP_Q4_ARGS(pipe_config->dsc.compressed_bpp_x16),
-		    str_yes_no(intel_dp_in_hdr_mode(conn_state)),
-		    intel_dp_config_required_rate(connector, pipe_config),
-		    intel_dp_max_link_data_rate(intel_dp,
-						pipe_config->port_clock,
-						pipe_config->lane_count));
 
 	return 0;
 }
@@ -4119,25 +4119,17 @@ int intel_dp_symbol_tg_bw_params(struct intel_dp *intel_dp,
 }
 
 /*
- * The required data bandwidth of a stream, taking into account the symbol
- * based timing generator, if that is used. Returns -EINVAL if the stream
- * doesn't fit the symbol based timing generator.
+ * The required data bandwidth of a stream with the symbol based timing
+ * generator. Returns -EINVAL if the stream doesn't fit it.
  */
-int intel_dp_stream_link_required(struct intel_connector *connector, bool is_mst,
-				  int link_clock, int lane_count,
-				  int mode_clock, int mode_hdisplay, int mode_htotal,
-				  int dsc_slice_count,
-				  enum intel_output_format output_format,
-				  int link_bpp_x16, unsigned long bw_overhead_flags)
+static int intel_dp_symbol_tg_link_required(struct intel_dp *intel_dp, int link_clock,
+					    int mode_clock, int mode_hdisplay, int mode_htotal,
+					    int dsc_slice_count,
+					    enum intel_output_format output_format,
+					    int link_bpp_x16, unsigned long bw_overhead_flags)
 {
-	struct intel_dp *intel_dp = intel_attached_dp(connector);
 	bool is_uhbr = drm_dp_is_uhbr_rate(link_clock);
 	int bw_bpp_x16, bw_overhead, ret;
-
-	if (!intel_dp_use_symbol_tg(connector, is_mst, is_uhbr))
-		return intel_dp_link_required(link_clock, lane_count,
-					      mode_clock, mode_hdisplay,
-					      link_bpp_x16, bw_overhead_flags);
 
 	ret = intel_dp_symbol_tg_bw_params(intel_dp, mode_hdisplay, mode_htotal,
 					   link_bpp_x16, dsc_slice_count,
@@ -4147,6 +4139,24 @@ int intel_dp_stream_link_required(struct intel_connector *connector, bool is_mst
 		return ret;
 
 	return intel_dp_effective_data_rate(mode_clock, bw_bpp_x16, bw_overhead);
+}
+
+int intel_dp_stream_link_required(struct intel_connector *connector, bool is_mst,
+				  int link_clock, int lane_count,
+				  int mode_clock, int mode_hdisplay, int mode_htotal,
+				  int dsc_slice_count,
+				  enum intel_output_format output_format,
+				  int link_bpp_x16, unsigned long bw_overhead_flags)
+{
+	if (!intel_dp_use_symbol_tg(connector, is_mst, drm_dp_is_uhbr_rate(link_clock)))
+		return intel_dp_link_required(link_clock, lane_count,
+					      mode_clock, mode_hdisplay,
+					      link_bpp_x16, bw_overhead_flags);
+
+	return intel_dp_symbol_tg_link_required(intel_attached_dp(connector), link_clock,
+						mode_clock, mode_hdisplay, mode_htotal,
+						dsc_slice_count, output_format,
+						link_bpp_x16, bw_overhead_flags);
 }
 
 /* 64 x 64 -> 128 bit multiplication, result as {lo, hi} */
@@ -4224,8 +4234,11 @@ int intel_dp_compute_symbol_tg(struct intel_dp *intel_dp,
 				    is_uhbr))
 		return 0;
 
-	/* MSO is only used with 8b/10b SST, where the symbol TG isn't used */
-	if (drm_WARN_ON(display->drm, crtc_state->splitter.enable))
+	/*
+	 * MSO is only used with 8b/10b SST, where the symbol TG isn't used. The
+	 * splitter state is computed only after this, so check the MSO link count.
+	 */
+	if (drm_WARN_ON(display->drm, intel_dp->mso_link_count))
 		return -EINVAL;
 
 	intel_dp_compute_dsc_slices_and_link_bpp(crtc_state, &dsc_slices, &link_bpp_x16);
@@ -4379,6 +4392,25 @@ intel_dp_compute_config(struct intel_atomic_state *state,
 		link_bpp_x16 = intel_dp_output_format_link_bpp_x16(pipe_config->output_format,
 								   pipe_config->pipe_bpp);
 
+	ret = intel_dp_compute_symbol_tg(intel_dp, pipe_config, conn_state);
+	if (ret)
+		return ret;
+
+	/*
+	 * Log the link rate only after the symbol TG is computed, so that the
+	 * required rate matches the timing generator in use.
+	 */
+	drm_dbg_kms(display->drm,
+		    "DP lane count %d clock %d bpp input %d compressed " FXP_Q4_FMT " HDR %s link rate required %d available %d\n",
+		    pipe_config->lane_count, pipe_config->port_clock,
+		    pipe_config->pipe_bpp,
+		    FXP_Q4_ARGS(pipe_config->dsc.compressed_bpp_x16),
+		    str_yes_no(intel_dp_in_hdr_mode(conn_state)),
+		    intel_dp_config_required_rate(connector, pipe_config),
+		    intel_dp_max_link_data_rate(intel_dp,
+						pipe_config->port_clock,
+						pipe_config->lane_count));
+
 	if (intel_dp->mso_link_count) {
 		int n = intel_dp->mso_link_count;
 		int overlap = intel_dp->mso_pixel_overlap;
@@ -4412,10 +4444,6 @@ intel_dp_compute_config(struct intel_atomic_state *state,
 
 		intel_dp_check_m_n_ratio(connector, pipe_config, &pipe_config->dp_m_n);
 	}
-
-	ret = intel_dp_compute_symbol_tg(intel_dp, pipe_config, conn_state);
-	if (ret)
-		return ret;
 
 	intel_dp_compute_min_hblank(pipe_config);
 
