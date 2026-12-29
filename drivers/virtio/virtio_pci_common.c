@@ -274,11 +274,18 @@ void vp_del_vqs(struct virtio_device *vdev)
 	struct virtio_pci_device *vp_dev = to_vp_device(vdev);
 	struct virtio_pci_vq_info *info;
 	struct virtqueue *vq, *n;
+	unsigned long flags;
 	int i;
 
 	list_for_each_entry_safe(vq, n, &vdev->vqs, list) {
-		info = vp_is_avq(vdev, vq->index) ? vp_dev->admin_vq.info :
-						    vp_dev->vqs[vq->index];
+		if (vp_is_avq(vdev, vq->index)) {
+			spin_lock_irqsave(&vp_dev->admin_vq.lock, flags);
+			info = vp_dev->admin_vq.info;
+			vp_dev->admin_vq.info = NULL;
+			spin_unlock_irqrestore(&vp_dev->admin_vq.lock, flags);
+		} else {
+			info = vp_dev->vqs[vq->index];
+		}
 
 		if (vp_dev->per_vq_vectors) {
 			int v = info->msix_vector;
