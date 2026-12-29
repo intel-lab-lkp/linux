@@ -2,6 +2,9 @@
 /*
  * Copyright (C) 2026, Google LLC.
  */
+#include <sched.h>
+
+#include "kvm_syscalls.h"
 #include "kvm_util.h"
 #include "pmu.h"
 #include "processor.h"
@@ -203,7 +206,7 @@ static void guest_code(u8 nr_host_gp_counters)
 	GUEST_DONE();
 }
 
-static void test_pmu_exits(u8 nr_guest_gp_counters)
+static void __test_pmu_exits(u8 nr_guest_gp_counters, const int *cpus)
 {
 	u8 nr_host_gp_counters = kvm_pmu_nr_gp_counters();
 	unsigned int nr_pio_exits = 0;
@@ -215,12 +218,17 @@ static void test_pmu_exits(u8 nr_guest_gp_counters)
 	vcpu_set_pmu_nr_gp_counters(vcpu, nr_guest_gp_counters);
 	vcpu_args_set(vcpu, 1, nr_host_gp_counters);
 
+	if (cpus)
+		pin_self_to_cpu(cpus[0]);
+
 	for (;;) {
 		vcpu_run(vcpu);
 		TEST_ASSERT_KVM_EXIT_REASON(vcpu, KVM_EXIT_IO);
 
 		if (vcpu->run->io.port == TEST_PIO_PORT) {
 			nr_pio_exits++;
+			if (cpus)
+				pin_self_to_cpu(cpus[nr_pio_exits & 1]);
 			continue;
 		}
 
@@ -238,6 +246,26 @@ static void test_pmu_exits(u8 nr_guest_gp_counters)
 done:
 	TEST_ASSERT_EQ(nr_pio_exits, 2 * NUM_LOOPS);
 	kvm_vm_free(vm);
+}
+
+static void test_pmu_exits(u8 nr_guest_gp_counters)
+{
+	__test_pmu_exits(nr_guest_gp_counters, NULL);
+}
+
+static void test_pmu_exits_migration(u8 nr_guest_gp_counters)
+{
+	cpu_set_t orig_mask;
+	int cpus[2];
+
+	if (kvm_pick_random_cpus(cpus, 2) < 2) {
+		pr_info("Skipping %s: < 2 online CPUs\n", __func__);
+		return;
+	}
+
+	kvm_sched_getaffinity(0, sizeof(orig_mask), &orig_mask);
+	__test_pmu_exits(nr_guest_gp_counters, cpus);
+	kvm_sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
 }
 
 int main(int argc, char *argv[])
@@ -259,6 +287,8 @@ int main(int argc, char *argv[])
 	 */
 	if (nr_host_gp_counters > MIN_GP_COUNTERS)
 		test_pmu_exits(MIN_GP_COUNTERS);
+
+	test_pmu_exits_migration(nr_host_gp_counters);
 
 	return 0;
 }
