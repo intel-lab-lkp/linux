@@ -389,6 +389,7 @@ struct rsc {
 	struct gss_ctx		*mechctx;	/* the parent's, for a child */
 	struct rsc		*parent;	/* NULL unless a v3 child */
 	atomic_t		nchildren;	/* for a parent: children alive */
+	bool			gss3;		/* set up with version 3 */
 	struct rcu_head		rcu_head;
 };
 
@@ -462,6 +463,7 @@ rsc_init(struct cache_head *cnew, struct cache_head *ctmp)
 	new->mechctx = NULL;
 	new->parent = NULL;
 	atomic_set(&new->nchildren, 0);
+	new->gss3 = false;
 	init_svc_cred(&new->cred);
 }
 
@@ -475,6 +477,7 @@ update_rsc(struct cache_head *cnew, struct cache_head *ctmp)
 	tmp->mechctx = NULL;
 	new->parent = tmp->parent;
 	tmp->parent = NULL;
+	new->gss3 = tmp->gss3;
 	memset(&new->seqdata, 0, sizeof(new->seqdata));
 	spin_lock_init(&new->seqdata.sd_lock);
 	new->cred = tmp->cred;
@@ -1132,6 +1135,7 @@ svcauth_gss_proc_init_verf(struct cache_detail *cd, struct svc_rqst *rqstp,
 			   struct xdr_netobj *out_handle, int *major_status,
 			   u32 seq_num)
 {
+	struct gss_svc_data *svcdata = rqstp->rq_auth_data;
 	struct xdr_stream *xdr = &rqstp->rq_res_stream;
 	struct rsc *rsci;
 	bool rc;
@@ -1143,6 +1147,10 @@ svcauth_gss_proc_init_verf(struct cache_detail *cd, struct svc_rqst *rqstp,
 		*major_status = GSS_S_NO_CONTEXT;
 		goto null_verifier;
 	}
+
+	/* RFC 7861, 2.2: note the version, which the upcall does not know */
+	if (svcdata->clcred.gc_v == RPC_GSS_VERSION_3)
+		WRITE_ONCE(rsci->gss3, true);
 
 	rc = svcauth_gss_encode_verf(rqstp, rsci->mechctx, seq_num);
 	cache_put(&rsci->h, cd);
@@ -1861,6 +1869,7 @@ static int gss3_create_child(struct cache_detail *cd, struct rsc *parent,
 	memset(&rsci, 0, sizeof(rsci));
 	cache_get(&parent->h);
 	rsci.parent = parent;
+	rsci.gss3 = true;
 	rsci.mechctx = parent->mechctx;
 
 	status = -ENOMEM;
@@ -2191,6 +2200,7 @@ svcauth_gss_accept(struct svc_rqst *rqstp)
 	struct rpc_gss_wire_cred *gc;
 	struct rsc	*rsci = NULL;
 	int		ret;
+	bool		v3;
 	struct sunrpc_net *sn = net_generic(SVC_NET(rqstp), sunrpc_net_id);
 
 	rqstp->rq_auth_stat = rpc_autherr_failed;
@@ -2238,8 +2248,9 @@ svcauth_gss_accept(struct svc_rqst *rqstp)
 		rsci = gss_svc_searchbyctx(sn->rsc_cache, &gc->gc_ctx);
 		if (!rsci)
 			goto auth_err;
-		/* A v3 child handle is not valid with an older version. */
-		if (rsci->parent && gc->gc_v != RPC_GSS_VERSION_3)
+		/* RFC 7861, 2.2: only valid with the version it was set up with */
+		v3 = gc->gc_v == RPC_GSS_VERSION_3;
+		if (READ_ONCE(rsci->gss3) != v3)
 			goto auth_err;
 		switch (svcauth_gss_verify_header(rqstp, rsci, rpcstart, gc)) {
 		case SVC_OK:
