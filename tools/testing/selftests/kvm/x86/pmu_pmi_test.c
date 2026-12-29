@@ -178,12 +178,88 @@ static void guest_test_pmis(u32 pmc, enum pmi_type type)
 	}
 }
 
+/*
+ * Trigger two overflows without touching LVTPC between them: on Intel, PMI
+ * delivery auto-masks LVTPC so the second PMI is suppressed while GLOBAL_STATUS
+ * still records the overflow (guest_pmi_handler() clears GLOBAL_STATUS on
+ * delivery, so the overflow bit stays set when the PMI is suppressed); on AMD,
+ * LVTPC stays unmasked and both PMIs fire.
+ */
+static void guest_test_lvtpc_auto_mask(u32 pmc, enum pmi_type type)
+{
+	x2apic_write_reg(APIC_LVTPC, PMI_VECTOR);
+
+	guest_trigger_pmi(pmc, type);
+	GUEST_ASSERT_EQ(READ_ONCE(nr_pmis), 1);
+	GUEST_ASSERT_EQ(rdmsr(pmu_global_status_msr()), 0);
+	GUEST_ASSERT_EQ(!!(x2apic_read_reg(APIC_LVTPC) & APIC_LVT_MASKED),
+			pmu_info.lvtpc_masked_on_pmi);
+
+	guest_trigger_pmi(pmc, type);
+	if (pmu_info.lvtpc_masked_on_pmi) {
+		GUEST_ASSERT_EQ(READ_ONCE(nr_pmis), 0);
+		GUEST_ASSERT_EQ(rdmsr(pmu_global_status_msr()), BIT_ULL(pmc));
+	} else {
+		GUEST_ASSERT_EQ(READ_ONCE(nr_pmis), 1);
+		GUEST_ASSERT_EQ(rdmsr(pmu_global_status_msr()), 0);
+	}
+}
+
+/*
+ * An explicitly masked LVTPC suppresses PMIs while overflows still set
+ * GLOBAL_STATUS.
+ */
+static void guest_test_masked_lvtpc(u32 pmc, enum pmi_type type)
+{
+	/* Explicitly unmask first so the unmasked->masked transition is tested. */
+	x2apic_write_reg(APIC_LVTPC, PMI_VECTOR);
+	x2apic_write_reg(APIC_LVTPC, PMI_VECTOR | APIC_LVT_MASKED);
+
+	guest_trigger_pmi(pmc, type);
+	GUEST_ASSERT_EQ(READ_ONCE(nr_pmis), 0);
+	GUEST_ASSERT_EQ(rdmsr(pmu_global_status_msr()), BIT_ULL(pmc));
+}
+
+/*
+ * Software-disabling the local APIC masks LVTPC and ignores attempts to unmask
+ * it until APIC_SPIV_APIC_ENABLED is set again; overflows still set
+ * GLOBAL_STATUS without delivering PMIs while disabled.
+ */
+static void guest_test_spiv_masks_lvtpc(u32 pmc, enum pmi_type type)
+{
+	u64 spiv = x2apic_read_reg(APIC_SPIV);
+
+	x2apic_write_reg(APIC_LVTPC, PMI_VECTOR);
+	GUEST_ASSERT(!(x2apic_read_reg(APIC_LVTPC) & APIC_LVT_MASKED));
+
+	x2apic_write_reg(APIC_SPIV, spiv & ~APIC_SPIV_APIC_ENABLED);
+	GUEST_ASSERT(x2apic_read_reg(APIC_LVTPC) & APIC_LVT_MASKED);
+
+	x2apic_write_reg(APIC_LVTPC, PMI_VECTOR);
+	GUEST_ASSERT(x2apic_read_reg(APIC_LVTPC) & APIC_LVT_MASKED);
+	guest_trigger_pmi(pmc, type);
+	GUEST_ASSERT_EQ(READ_ONCE(nr_pmis), 0);
+	GUEST_ASSERT_EQ(rdmsr(pmu_global_status_msr()), BIT_ULL(pmc));
+
+	x2apic_write_reg(APIC_SPIV, spiv);
+	GUEST_ASSERT(x2apic_read_reg(APIC_LVTPC) & APIC_LVT_MASKED);
+
+	x2apic_write_reg(APIC_LVTPC, PMI_VECTOR);
+	guest_trigger_pmi(pmc, type);
+	GUEST_ASSERT_EQ(READ_ONCE(nr_pmis), 1);
+	GUEST_ASSERT_EQ(rdmsr(pmu_global_status_msr()), 0);
+}
+
 static void guest_test_pmis_for_counter(u32 pmc)
 {
 	unsigned int i;
 
-	for (i = 0; i < NR_PMI_TYPES; i++)
+	for (i = 0; i < NR_PMI_TYPES; i++) {
+		guest_test_lvtpc_auto_mask(pmc, i);
+		guest_test_masked_lvtpc(pmc, i);
 		guest_test_pmis(pmc, i);
+		guest_test_spiv_masks_lvtpc(pmc, i);
+	}
 }
 
 static void guest_code(void)
