@@ -2724,10 +2724,11 @@ static int ideapad_check_features(struct ideapad_private *priv)
 		/* KBLC does not define KBD_BL_STANDARD. */
 		default:
 			/*
-			 * Stubbed method. The device either has no keyboard
-			 * backlight or exposes it via a non-ACPI interface.
+			 * Stubbed method or type 0. The device either has no
+			 * keyboard backlight or exposes it via a non-ACPI
+			 * interface.
 			 */
-			if (ret < 0)
+			if (ret <= 0)
 				break;
 
 			dev_warn(&priv->platform_device->dev, "Unknown keyboard type: %d\n", ret);
