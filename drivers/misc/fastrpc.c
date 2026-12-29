@@ -2694,6 +2694,11 @@ static int fastrpc_remote_heap_map(struct device *rdev,
 		return -ENODEV;
 	}
 
+	if (domain->type == IOMMU_DOMAIN_IDENTITY) {
+		put_device(&rproc_pdev->dev);
+		return 0;
+	}
+
 	ret = iommu_map(domain, addr, addr, size, IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
 	if (ret)
 		dev_err(rdev, "failed to map remote heap phys=0x%llx size=0x%llx err=%d\n",
@@ -2727,6 +2732,11 @@ static void fastrpc_remote_heap_unmap(struct rpmsg_device *rpdev,
 	domain = iommu_get_domain_for_dev(&rproc_pdev->dev);
 	if (!domain) {
 		dev_warn(&rpdev->dev, "no IOMMU domain for remoteproc during heap unmap\n");
+		put_device(&rproc_pdev->dev);
+		return;
+	}
+
+	if (domain->type == IOMMU_DOMAIN_IDENTITY) {
 		put_device(&rproc_pdev->dev);
 		return;
 	}
