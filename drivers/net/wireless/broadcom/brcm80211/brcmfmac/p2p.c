@@ -779,6 +779,44 @@ static s32 brcmf_p2p_escan(struct brcmf_p2p_info *p2p, u32 num_chans,
 	p2p_params->eparams.version = cpu_to_le32(BRCMF_ESCAN_REQ_VERSION);
 	p2p_params->eparams.action =  cpu_to_le16(WL_ESCAN_ACTION_START);
 	p2p_params->eparams.sync_id = cpu_to_le16(0x1234);
+	if (drvr->scan_param_handler.version == BRCMF_SCAN_PARAMS_VERSION_V2) {
+		struct brcmf_scan_params_v2_le *v2;
+		struct brcmf_p2p_scan_le *req;
+
+		memsize = offsetof(struct brcmf_p2p_scan_le,
+				   eparams.params_v2_le.channel_list) +
+			  roundup(num_chans * sizeof(__le16), sizeof(u32));
+		req = kzalloc(max_t(size_t, memsize, sizeof(*req)), GFP_KERNEL);
+		if (!req) {
+			ret = -ENOMEM;
+			goto exit;
+		}
+		req->type = p2p_params->type;
+		req->eparams.version = cpu_to_le32(BRCMF_ESCAN_REQ_VERSION_V2);
+		req->eparams.action = p2p_params->eparams.action;
+		req->eparams.sync_id = p2p_params->eparams.sync_id;
+
+		v2 = &req->eparams.params_v2_le;
+		v2->version = cpu_to_le16(BRCMF_SCAN_PARAMS_VERSION_V2);
+		v2->length = cpu_to_le16(BRCMF_SCAN_PARAMS_V2_FIXED_SIZE +
+					 roundup(num_chans * sizeof(__le16),
+						 sizeof(u32)));
+		v2->ssid_le = sparams->ssid_le;
+		memcpy(v2->bssid, sparams->bssid, ETH_ALEN);
+		v2->bss_type = sparams->bss_type;
+		v2->scan_type = cpu_to_le32(sparams->scan_type);
+		v2->nprobes = sparams->nprobes;
+		v2->active_time = sparams->active_time;
+		v2->passive_time = sparams->passive_time;
+		v2->home_time = sparams->home_time;
+		v2->channel_num = sparams->channel_num;
+		memcpy(v2->channel_list, sparams->channel_list,
+		       num_chans * sizeof(__le16));
+
+		kfree(memblk);
+		memblk = (u8 *)req;
+	}
+
 	/* perform p2p scan on primary device */
 	ret = brcmf_fil_bsscfg_data_set(vif->ifp, "p2p_scan", memblk, memsize);
 	if (!ret)
