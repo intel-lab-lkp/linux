@@ -76,12 +76,10 @@ static void pscsi_detach_hba(struct se_hba *hba)
 	struct Scsi_Host *scsi_host = phv->phv_lld_host;
 
 	if (scsi_host) {
-		scsi_host_put(scsi_host);
+		pr_debug("CORE_HBA[%d] - Detached SCSI HBA %u from Generic Target Core\n",
+			 hba->hba_id, scsi_host->host_no);
 
-		pr_debug("CORE_HBA[%d] - Detached SCSI HBA: %s from"
-			" Generic Target Core\n", hba->hba_id,
-			(scsi_host->hostt->name) ? (scsi_host->hostt->name) :
-			"Unknown");
+		scsi_host_put(scsi_host);
 	} else
 		pr_debug("CORE_HBA[%d] - Detached Virtual SCSI HBA"
 			" from Generic Target Core\n", hba->hba_id);
