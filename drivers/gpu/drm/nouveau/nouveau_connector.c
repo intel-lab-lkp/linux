@@ -1269,8 +1269,8 @@ nouveau_connector_hpd(struct nouveau_connector *nv_connector, u64 bits)
 	unsigned long flags;
 
 	spin_lock_irqsave(&drm->hpd_lock, flags);
+	nv_connector->hpd_pending |= bits;
 	if (!(drm->hpd_pending & mask)) {
-		nv_connector->hpd_pending |= bits;
 		drm->hpd_pending |= mask;
 		schedule_work(&drm->hpd_work);
 	}
