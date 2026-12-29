@@ -100,6 +100,42 @@ s32 igc_phy_has_link(struct igc_hw *hw, u32 iterations,
 }
 
 /**
+ * igc_phy_supports_10mbps - Check for a common advertised 10 Mbps mode
+ * @hw: pointer to the HW structure
+ *
+ * Return: true if both ends advertise a common 10 Mbps mode, false if
+ * they do not, or if it cannot be determined, e.g., due to autoneg not
+ * being complete, or any register read failure.
+ */
+bool igc_phy_supports_10mbps(struct igc_hw *hw)
+{
+	u16 status, aneg_adv, lp_ability;
+	s32 ret_val;
+
+	ret_val = hw->phy.ops.read_reg(hw, PHY_STATUS, &status);
+	if (ret_val)
+		return false;
+
+	ret_val = hw->phy.ops.read_reg(hw, PHY_STATUS, &status);
+	if (ret_val)
+		return false;
+
+	if (!(status & MII_SR_AUTONEG_COMPLETE))
+		return false;
+
+	ret_val = hw->phy.ops.read_reg(hw, PHY_AUTONEG_ADV, &aneg_adv);
+	if (ret_val)
+		return false;
+
+	ret_val = hw->phy.ops.read_reg(hw, PHY_LP_ABILITY, &lp_ability);
+	if (ret_val)
+		return false;
+
+	return !!((aneg_adv & lp_ability) &
+		 (NWAY_AR_10T_HD_CAPS | NWAY_AR_10T_FD_CAPS));
+}
+
+/**
  * igc_power_up_phy_copper - Restore copper link in case of PHY power down
  * @hw: pointer to the HW structure
  *

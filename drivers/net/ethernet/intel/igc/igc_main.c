@@ -7470,6 +7470,22 @@ static void igc_remove(struct pci_dev *pdev)
 	pci_disable_device(pdev);
 }
 
+static void igc_configure_low_power_link_up(struct igc_hw *hw,
+					    bool disable_100m)
+{
+	u32 phpm;
+
+	phpm = rd32(IGC_I225_PHPM);
+	phpm |= IGC_I225_PHPM_DIS_1000_D3 | IGC_I225_PHPM_DIS_2500_D3;
+
+	if (disable_100m)
+		phpm |= IGC_I225_PHPM_DIS_100_D3;
+	else
+		phpm &= ~IGC_I225_PHPM_DIS_100_D3;
+
+	wr32(IGC_I225_PHPM, phpm);
+}
+
 static int __igc_shutdown(struct pci_dev *pdev, bool *enable_wake,
 			  bool runtime)
 {
@@ -7478,7 +7494,12 @@ static int __igc_shutdown(struct pci_dev *pdev, bool *enable_wake,
 	u32 wufc = runtime ? IGC_WUFC_LNKC : adapter->wol;
 	struct igc_hw *hw = &adapter->hw;
 	u32 ctrl, rctl, status;
-	bool wake;
+	bool wake, supports_10m;
+
+	/* Check if both ends of the link support 10 Mbps mode.
+	 * Needs to be done before possible PHY reset in __igc_close().
+	 */
+	supports_10m = igc_phy_supports_10mbps(hw);
 
 	rtnl_lock();
 	netif_device_detach(netdev);
@@ -7521,10 +7542,12 @@ static int __igc_shutdown(struct pci_dev *pdev, bool *enable_wake,
 	}
 
 	wake = wufc || adapter->en_mng_pt;
-	if (!wake)
+	if (!wake) {
 		igc_power_down_phy_copper_base(&adapter->hw);
-	else
+	} else {
 		igc_power_up_link(adapter);
+		igc_configure_low_power_link_up(hw, supports_10m);
+	}
 
 	if (enable_wake)
 		*enable_wake = wake;
