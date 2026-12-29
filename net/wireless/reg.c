@@ -1155,6 +1155,16 @@ static const struct ieee80211_regdomain *reg_get_regdomain(struct wiphy *wiphy)
 	return get_cfg80211_regdom();
 }
 
+static enum nl80211_dfs_regions reg_get_cac_dfs_region(struct wiphy *wiphy)
+{
+	if (wiphy->regd &&
+	    wiphy->regulatory_flags & (REGULATORY_STRICT_REG |
+				       REGULATORY_CUSTOM_REG))
+		return get_wiphy_regdom(wiphy)->dfs_region;
+
+	return reg_get_regdomain(wiphy)->dfs_region;
+}
+
 static unsigned int
 reg_get_max_bandwidth_from_range(const struct ieee80211_regdomain *rd,
 				 const struct ieee80211_reg_rule *rule)
@@ -3010,23 +3020,12 @@ reg_process_hint_country_ie(struct wiphy *wiphy,
 
 bool reg_dfs_domain_same(struct wiphy *wiphy1, struct wiphy *wiphy2)
 {
-	const struct ieee80211_regdomain *wiphy1_regd = NULL;
-	const struct ieee80211_regdomain *wiphy2_regd = NULL;
-	const struct ieee80211_regdomain *cfg80211_regd = NULL;
 	bool dfs_domain_same;
 
 	rcu_read_lock();
 
-	cfg80211_regd = rcu_dereference(cfg80211_regdomain);
-	wiphy1_regd = rcu_dereference(wiphy1->regd);
-	if (!wiphy1_regd)
-		wiphy1_regd = cfg80211_regd;
-
-	wiphy2_regd = rcu_dereference(wiphy2->regd);
-	if (!wiphy2_regd)
-		wiphy2_regd = cfg80211_regd;
-
-	dfs_domain_same = wiphy1_regd->dfs_region == wiphy2_regd->dfs_region;
+	dfs_domain_same = reg_get_cac_dfs_region(wiphy1) ==
+			  reg_get_cac_dfs_region(wiphy2);
 
 	rcu_read_unlock();
 
@@ -4283,26 +4282,13 @@ bool regulatory_indoor_allowed(void)
 
 bool regulatory_pre_cac_allowed(struct wiphy *wiphy)
 {
-	const struct ieee80211_regdomain *regd = NULL;
-	const struct ieee80211_regdomain *wiphy_regd = NULL;
-	bool pre_cac_allowed = false;
+	bool pre_cac_allowed;
 
 	rcu_read_lock();
 
-	regd = rcu_dereference(cfg80211_regdomain);
-	wiphy_regd = rcu_dereference(wiphy->regd);
-	if (!wiphy_regd) {
-		if (regd->dfs_region == NL80211_DFS_ETSI)
-			pre_cac_allowed = true;
-
-		rcu_read_unlock();
-
-		return pre_cac_allowed;
-	}
-
-	if (regd->dfs_region == wiphy_regd->dfs_region &&
-	    wiphy_regd->dfs_region == NL80211_DFS_ETSI)
-		pre_cac_allowed = true;
+	pre_cac_allowed =
+		get_cfg80211_regdom()->dfs_region == NL80211_DFS_ETSI &&
+		reg_get_cac_dfs_region(wiphy) == NL80211_DFS_ETSI;
 
 	rcu_read_unlock();
 
