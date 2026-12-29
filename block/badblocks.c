@@ -1418,8 +1418,9 @@ EXPORT_SYMBOL_GPL(badblocks_clear);
  * ack_all_badblocks() - Acknowledge all bad blocks in a list.
  * @bb:		the badblocks structure that holds all badblock information
  *
- * This only succeeds if ->changed is clear.  It is used by
- * in-kernel metadata updates
+ * This only succeeds if ->changed is clear. Callers that maintain
+ * persistent metadata can use this function after committing the
+ * badblocks table to persistent storage.
  */
 void ack_all_badblocks(struct badblocks *bb)
 {
@@ -1430,21 +1431,57 @@ void ack_all_badblocks(struct badblocks *bb)
 
 	if (bb->changed == 0 && bb->unacked_exist) {
 		u64 *p = bb->page;
-		int i;
+		u64 start = 0;
+		int src, dst = 0;
+		int len = 0;
 
-		for (i = 0; i < bb->count ; i++) {
-			if (!BB_ACK(p[i])) {
-				sector_t start = BB_OFFSET(p[i]);
-				int len = BB_LEN(p[i]);
+		/*
+		 * Since all records will be acknowledged, records covering
+		 * adjacent ranges can be merged regardless of their original
+		 * ACK states. During compaction, the ACK flag of each resulting
+		 * record is set by BB_MAKE(start, len, 1).
+		 *
+		 * Compact the badblocks table in place. Since dst never
+		 * overtakes src, writing a merged record back to the table
+		 * cannot overwrite any unread record.
+		 */
+		for (src = 0; src < bb->count; src++) {
+			u64 next = BB_OFFSET(p[src]);
+			int next_len = BB_LEN(p[src]);
 
-				p[i] = BB_MAKE(start, len, 1);
+			/*
+			 * Merge adjacent records if their combined length
+			 * does not exceed BB_MAX_LEN.
+			 */
+			if (len && start + len == next &&
+			    len + next_len <= BB_MAX_LEN) {
+				len += next_len;
+				continue;
 			}
+
+			if (len)
+				p[dst++] = BB_MAKE(start, len, 1);
+			start = next;
+			len = next_len;
 		}
 
-		for (i = 0; i < bb->count ; i++)
-			while (try_adjacent_combine(bb, i))
-				;
+		/*
+		 * If the badblocks table is not empty, 'start' and 'len'
+		 * still describe the last accumulated range when the loop
+		 * ends. This range may cover one or more original records.
+		 *
+		 * Write the last range back to the badblocks table as a
+		 * single record with its ACK flag set.
+		 */
+		if (len)
+			p[dst++] = BB_MAKE(start, len, 1);
 
+		/*
+		 * Records at and beyond dst are ignored once
+		 * bb->count is updated, so there is no need to
+		 * clear them.
+		 */
+		bb->count = dst;
 		bb->unacked_exist = 0;
 	}
 	write_sequnlock_irq(&bb->lock);
