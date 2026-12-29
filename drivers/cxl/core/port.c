@@ -2645,7 +2645,7 @@ static __init int cxl_core_init(void)
 
 	rc = cxl_memdev_init();
 	if (rc)
-		return rc;
+		goto err_memdev;
 
 	cxl_bus_wq = alloc_ordered_workqueue("cxl_port", 0);
 	if (!cxl_bus_wq) {
@@ -2671,6 +2671,8 @@ err_bus:
 	destroy_workqueue(cxl_bus_wq);
 err_wq:
 	cxl_memdev_exit();
+err_memdev:
+	debugfs_remove_recursive(cxl_debugfs);
 	return rc;
 }
 
