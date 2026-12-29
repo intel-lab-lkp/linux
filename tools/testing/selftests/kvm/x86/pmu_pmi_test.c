@@ -279,18 +279,14 @@ static void guest_code(void)
 	GUEST_DONE();
 }
 
-int main(int argc, char *argv[])
+static void test_pmis(u8 nr_gp_counters)
 {
 	struct kvm_vcpu *vcpu;
 	struct kvm_vm *vm;
 	struct ucall uc;
 
-	TEST_REQUIRE(kvm_is_pmu_enabled());
-	TEST_REQUIRE(kvm_pmu_has_global_ctrl());
-	TEST_REQUIRE(kvm_pmu_nr_gp_counters() >= 1);
-	TEST_REQUIRE(kvm_pmu_has_insns_retired());
-
 	vm = vm_create_with_one_vcpu(&vcpu, guest_code);
+	vcpu_set_pmu_nr_gp_counters(vcpu, nr_gp_counters);
 	vm_install_exception_handler(vm, PMI_VECTOR, guest_pmi_handler);
 
 	vcpu_run(vcpu);
@@ -307,5 +303,26 @@ int main(int argc, char *argv[])
 	}
 
 	kvm_vm_free(vm);
+}
+
+int main(int argc, char *argv[])
+{
+	u8 nr_host_gp_counters;
+
+	TEST_REQUIRE(kvm_is_pmu_enabled());
+	TEST_REQUIRE(kvm_pmu_has_global_ctrl());
+	TEST_REQUIRE(kvm_pmu_nr_gp_counters() >= 1);
+	TEST_REQUIRE(kvm_pmu_has_insns_retired());
+
+	nr_host_gp_counters = kvm_pmu_nr_gp_counters();
+	test_pmis(nr_host_gp_counters);
+
+	/*
+	 * Rerun with a single GP counter so KVM intercepts GLOBAL_CTRL and
+	 * GLOBAL_STATUS MSRs.
+	 */
+	if (nr_host_gp_counters > 1)
+		test_pmis(1);
+
 	return 0;
 }
