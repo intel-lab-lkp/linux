@@ -2368,8 +2368,13 @@ static int read_zone_info(struct btrfs_fs_info *fs_info, u64 logical,
 		/* Failing device */
 		if (ret == -EIO || ret == -EOPNOTSUPP)
 			continue;
-		break;
+		if (ret < 0)
+			break;
+		ret = 0;
+		goto out_restore_nofs;
 	}
+	ret = -EIO;
+out_restore_nofs:
 	memalloc_nofs_restore(nofs_flag);
 out_put_bioc:
 	btrfs_put_bioc(bioc);
