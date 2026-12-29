@@ -42,7 +42,7 @@ struct ath11k_spectral {
 #ifdef CONFIG_ATH11K_SPECTRAL
 
 int ath11k_spectral_init(struct ath11k_base *ab);
-void ath11k_spectral_deinit(struct ath11k_base *ab);
+void ath11k_spectral_deinit(struct ath11k_base *ab, bool fw_reset);
 int ath11k_spectral_vif_stop(struct ath11k_vif *arvif);
 void ath11k_spectral_reset_buffer(struct ath11k *ar);
 enum ath11k_spectral_mode ath11k_spectral_get_mode(struct ath11k *ar);
@@ -55,7 +55,7 @@ static inline int ath11k_spectral_init(struct ath11k_base *ab)
 	return 0;
 }
 
-static inline void ath11k_spectral_deinit(struct ath11k_base *ab)
+static inline void ath11k_spectral_deinit(struct ath11k_base *ab, bool fw_reset)
 {
 }
 

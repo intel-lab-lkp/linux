@@ -897,7 +897,13 @@ void ath11k_spectral_reset_buffer(struct ath11k *ar)
 		relay_reset(ar->spectral.rfs_scan);
 }
 
-void ath11k_spectral_deinit(struct ath11k_base *ab)
+/**
+ * ath11k_spectral_deinit() - tear down spectral support
+ * @ab: the ath11k base
+ * @fw_reset: true during crash recovery when the firmware has already been
+ *	reset and must not be sent a disable WMI command
+ */
+void ath11k_spectral_deinit(struct ath11k_base *ab, bool fw_reset)
 {
 	struct ath11k *ar;
 	struct ath11k_spectral *sp;
@@ -910,9 +916,11 @@ void ath11k_spectral_deinit(struct ath11k_base *ab)
 		if (!sp->enabled)
 			continue;
 
-		mutex_lock(&ar->conf_mutex);
-		ath11k_spectral_scan_config(ar, ATH11K_SPECTRAL_DISABLED);
-		mutex_unlock(&ar->conf_mutex);
+		if (!fw_reset) {
+			mutex_lock(&ar->conf_mutex);
+			ath11k_spectral_scan_config(ar, ATH11K_SPECTRAL_DISABLED);
+			mutex_unlock(&ar->conf_mutex);
+		}
 
 		spin_lock_bh(&sp->lock);
 		sp->enabled = false;
@@ -1034,7 +1042,7 @@ int ath11k_spectral_init(struct ath11k_base *ab)
 	return 0;
 
 deinit:
-	ath11k_spectral_deinit(ab);
+	ath11k_spectral_deinit(ab, false);
 	return ret;
 }
 

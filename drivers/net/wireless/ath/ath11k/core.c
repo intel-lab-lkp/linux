@@ -2070,7 +2070,7 @@ static int ath11k_core_pdev_create(struct ath11k_base *ab)
 	return 0;
 
 err_spectral_unregister:
-	ath11k_spectral_deinit(ab);
+	ath11k_spectral_deinit(ab, false);
 err_thermal_unregister:
 	ath11k_thermal_unregister(ab);
 err_mac_unregister:
@@ -2121,7 +2121,7 @@ static void ath11k_core_pdev_suspend_target(struct ath11k_base *ab)
 static void ath11k_core_pdev_destroy(struct ath11k_base *ab)
 {
 	ath11k_cfr_deinit(ab);
-	ath11k_spectral_deinit(ab);
+	ath11k_spectral_deinit(ab, false);
 	ath11k_thermal_unregister(ab);
 	ath11k_mac_unregister(ab);
 	ath11k_core_pdev_suspend_target(ab);
@@ -2336,7 +2336,12 @@ static int ath11k_core_reconfigure_on_crash(struct ath11k_base *ab)
 	ath11k_thermal_unregister(ab);
 	ath11k_dp_pdev_free(ab);
 	ath11k_cfr_deinit(ab);
-	ath11k_spectral_deinit(ab);
+	/*
+	 * The firmware has been reset and has no spectral state to clear.
+	 * Sending a disable command would take ar->conf_mutex, which
+	 * ath11k_mac_op_start() holds while waiting for recovery to finish.
+	 */
+	ath11k_spectral_deinit(ab, true);
 	ath11k_ce_cleanup_pipes(ab);
 	ath11k_wmi_detach(ab);
 	ath11k_dp_pdev_reo_cleanup(ab);
