@@ -2336,7 +2336,7 @@ int amdgpu_gfx_sysfs_init(struct amdgpu_device *adev)
 	r = amdgpu_gfx_sysfs_xcp_init(adev);
 	if (r) {
 		dev_err(adev->dev, "failed to create xcp sysfs files");
-		return r;
+		goto err;
 	}
 
 	r = amdgpu_gfx_sysfs_isolation_shader_init(adev);
@@ -2344,9 +2344,15 @@ int amdgpu_gfx_sysfs_init(struct amdgpu_device *adev)
 		dev_err(adev->dev, "failed to create isolation sysfs files");
 
 	r = amdgpu_gfx_sysfs_reset_mask_init(adev);
-	if (r)
+	if (r) {
 		dev_err(adev->dev, "failed to create reset mask sysfs files");
+		goto err;
+	}
 
+	return 0;
+
+err:
+	amdgpu_gfx_sysfs_fini(adev);
 	return r;
 }
 
