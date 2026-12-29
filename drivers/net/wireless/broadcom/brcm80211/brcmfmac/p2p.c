@@ -9,10 +9,13 @@
 #include <linux/unaligned.h>
 #include <net/cfg80211.h>
 
+#include <brcm_hw_ids.h>
 #include <brcmu_wifi.h>
 #include <brcmu_utils.h>
 #include <defs.h>
 #include "core.h"
+#include "bus.h"
+#include "common.h"
 #include "debug.h"
 #include "fwil.h"
 #include "fwil_types.h"
@@ -2218,9 +2221,28 @@ static struct wireless_dev *brcmf_p2p_create_p2pdev(struct brcmf_p2p_info *p2p,
 	brcmf_cfg80211_arm_vif_event(p2p->cfg, NULL);
 	brcmf_fweh_p2pdev_setup(pri_ifp, false);
 	if (!err) {
-		bphy_err(drvr, "timeout occurred\n");
-		err = -EIO;
-		goto fail;
+		if (drvr->bus_if->chip != BRCM_CC_43752_CHIP_ID ||
+		    drvr->settings->p2p_enable) {
+			bphy_err(drvr, "timeout occurred\n");
+			err = -EIO;
+			goto fail;
+		}
+
+		err = brcmf_fil_iovar_int_get(pri_ifp, "p2p_dev", &bsscfgidx);
+		if (err || bsscfgidx >= BRCMF_MAX_IFS) {
+			bphy_err(drvr, "retrieving discover bsscfg index failed\n");
+			err = -EIO;
+			goto fail;
+		}
+
+		p2p_ifp = brcmf_add_if(drvr, bsscfgidx, 0, true, "p2p-dev",
+				       p2p->dev_addr);
+		if (IS_ERR(p2p_ifp)) {
+			err = PTR_ERR(p2p_ifp);
+			goto fail;
+		}
+		p2p_ifp->vif = p2p_vif;
+		p2p_vif->ifp = p2p_ifp;
 	}
 
 	/* discovery interface created */
