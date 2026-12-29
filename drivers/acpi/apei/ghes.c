@@ -422,7 +422,11 @@ static int __ghes_read_estatus(struct acpi_hest_generic_status *estatus,
 			       size_t buf_len)
 {
 	ghes_copy_tofrom_phys(estatus, buf_paddr, buf_len, 1, fixmap_idx);
-	if (cper_estatus_check(estatus)) {
+	/*
+	 * The second read replaces the header used to size the copy. Keep
+	 * the length consistent for parsing and freeing queued records.
+	 */
+	if (cper_estatus_len(estatus) != buf_len || cper_estatus_check(estatus)) {
 		pr_warn_ratelimited(FW_WARN GHES_PFX
 				    "Failed to read error status block!\n");
 		return -EIO;
