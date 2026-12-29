@@ -1221,14 +1221,21 @@ static int ov13b10_power_on(struct device *dev)
 		dev_err(dev, "failed to enable imaging clock: %d", ret);
 		return ret;
 	}
+	if (ov13b10->reset) {
+		gpiod_set_value_cansleep(ov13b10->reset, 1);
+		usleep_range(1000, 2000);
+	}
 	ret = regulator_bulk_enable(ARRAY_SIZE(ov13b10_supply_names),
 				    ov13b10->supplies);
 	if (ret < 0) {
 		dev_err(dev, "failed to enable regulators\n");
+		gpiod_set_value_cansleep(ov13b10->reset, 1);
 		clk_disable_unprepare(ov13b10->img_clk);
 		return ret;
 	}
 
+	if (ov13b10->reset)
+		usleep_range(1000, 2000);
 	gpiod_set_value_cansleep(ov13b10->reset, 0);
 	/* 5ms to wait ready after XSHUTDN assert */
 	usleep_range(5000, 5500);
@@ -1481,7 +1488,7 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
 	int ret;
 
 	ov13b->reset = devm_gpiod_get_optional(ov13b->dev, "reset",
-					       GPIOD_OUT_LOW);
+					       GPIOD_OUT_HIGH);
 	if (IS_ERR(ov13b->reset))
 		return dev_err_probe(ov13b->dev, PTR_ERR(ov13b->reset),
 				     "failed to get reset gpio\n");
