@@ -138,6 +138,7 @@ struct ecc_status {
  * struct mc_priv - DDR memory controller private instance data.
  * @message:		Buffer for framing the event specific info.
  * @stat:		ECC status information.
+ * @num_ctrl:		Number of DDR memory controllers.
  * @error_id:		The error id.
  * @error_level:	The error level.
  * @dwidth:		Width of data bus excluding ECC bits.
@@ -151,6 +152,7 @@ struct ecc_status {
 struct mc_priv {
 	char message[256];
 	struct ecc_status stat;
+	u32 num_ctrl;
 	u32 error_id;
 	u32 error_level;
 	u32 dwidth;
@@ -435,7 +437,7 @@ static void handle_error(struct mc_priv  *priv, struct ecc_status *stat,
 	phys_addr_t pfn;
 	int err;
 
-	if (WARN_ON_ONCE(ctl_num >= NUM_CONTROLLERS))
+	if (WARN_ON_ONCE(ctl_num >= priv->num_ctrl))
 		return;
 
 	mci = priv->mci[ctl_num];
@@ -646,7 +648,7 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		p = &mc_priv->stat;
 		memset(p, 0, sizeof(struct ecc_status));
 		p->error_type = MC5_ERR_TYPE_CE;
-		for (i = 0 ; i < NUM_CONTROLLERS; i++) {
+		for (i = 0 ; i < mc_priv->num_ctrl; i++) {
 			if (get_ddr_info(&mc_priv->regs[i * REGS_PER_CONTROLLER], mc_priv)) {
 				adec_data = mc_priv->adec + ADEC_NUM * i;
 				handle_error(mc_priv, &mc_priv->stat, i, adec_data);
@@ -657,7 +659,7 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		p = &mc_priv->stat;
 		memset(p, 0, sizeof(struct ecc_status));
 		p->error_type = MC5_ERR_TYPE_UE;
-		for (i = 0 ; i < NUM_CONTROLLERS; i++) {
+		for (i = 0 ; i < mc_priv->num_ctrl; i++) {
 			if (get_ddr_info(&mc_priv->regs[i * REGS_PER_CONTROLLER], mc_priv)) {
 				adec_data = mc_priv->adec + ADEC_NUM * i;
 				handle_error(mc_priv, &mc_priv->stat, i, adec_data);
@@ -775,38 +777,46 @@ static void remove_one_mc(struct mc_priv *priv, int i)
 	device_unregister(dev);
 }
 
+static enum dev_type get_dtype(struct mc_priv *priv, int i)
+{
+	enum dev_type dtype;
+	u32 dwidth, config;
+
+	config = priv->adec[CONF + i * ADEC_NUM];
+	dwidth = FIELD_GET(MC5_BUS_WIDTH_MASK, config);
+
+	switch (dwidth) {
+	case XDDR5_BUS_WIDTH_16:
+		dtype = DEV_X16;
+		break;
+	case XDDR5_BUS_WIDTH_32:
+		dtype = DEV_X32;
+		break;
+	case XDDR5_BUS_WIDTH_64:
+		dtype = DEV_X64;
+		break;
+	default:
+		dtype = DEV_UNKNOWN;
+	}
+
+	return dtype;
+}
+
 static int init_one_mc(struct mc_priv *priv, struct platform_device *pdev, int i)
 {
-	u32 num_chans, rank, dwidth, config;
 	struct edac_mc_layer layers[2];
+	u32 num_chans, rank, config;
 	struct mem_ctl_info *mci;
+	enum dev_type dtype;
 	struct device *dev;
-	enum dev_type dt;
 	int rc;
 
 	config = priv->adec[CONF + i * ADEC_NUM];
 	num_chans = FIELD_GET(MC5_NUM_CHANS_MASK, config);
 	rank = 1 << FIELD_GET(MC5_RANK_MASK, config);
-	dwidth = FIELD_GET(MC5_BUS_WIDTH_MASK, config);
 
-	switch (dwidth) {
-	case XDDR5_BUS_WIDTH_16:
-		dt = DEV_X16;
-		break;
-	case XDDR5_BUS_WIDTH_32:
-		dt = DEV_X32;
-		break;
-	case XDDR5_BUS_WIDTH_64:
-		dt = DEV_X64;
-		break;
-	default:
-		dt = DEV_UNKNOWN;
-	}
+	dtype = get_dtype(priv, i);
 
-	if (dt == DEV_UNKNOWN)
-		return 0;
-
-	/* Find the first enabled device and register that one. */
 	layers[0].type = EDAC_MC_LAYER_CHIP_SELECT;
 	layers[0].size = rank;
 	layers[0].is_virt_csrow = true;
@@ -847,7 +857,7 @@ static int init_one_mc(struct mc_priv *priv, struct platform_device *pdev, int i
 	}
 
 	priv->mci[i] = mci;
-	priv->dwidth = dt;
+	priv->dwidth = dtype;
 
 	platform_set_drvdata(pdev, priv);
 
@@ -867,7 +877,7 @@ static int init_versalnet(struct mc_priv *priv, struct platform_device *pdev)
 {
 	int rc, i;
 
-	for (i = 0; i < NUM_CONTROLLERS; i++) {
+	for (i = 0; i < priv->num_ctrl; i++) {
 		rc = init_one_mc(priv, pdev, i);
 		if (rc) {
 			while (i--)
@@ -881,15 +891,16 @@ static int init_versalnet(struct mc_priv *priv, struct platform_device *pdev)
 
 static void remove_versalnet(struct mc_priv *priv)
 {
-	for (int i = 0; i < NUM_CONTROLLERS; i++)
+	for (int i = 0; i < priv->num_ctrl; i++)
 		remove_one_mc(priv, i);
 }
 
 static int mc_probe(struct platform_device *pdev)
 {
 	struct mc_priv *priv;
+	enum dev_type dtype;
 	struct rproc *rp;
-	int rc;
+	int rc, i;
 
 	struct device_node *r5_core_node __free(device_node) =
 		of_parse_phandle(pdev->dev.of_node, "amd,rproc", 0);
@@ -927,6 +938,19 @@ static int mc_probe(struct platform_device *pdev)
 		goto err_unreg;
 
 	priv->mcdi->r5_rproc = rp;
+
+	for (i = 0; i < NUM_CONTROLLERS; i++) {
+		dtype = get_dtype(priv, i);
+		if (dtype == DEV_UNKNOWN)
+			break;
+		priv->num_ctrl++;
+	}
+
+	if (!priv->num_ctrl) {
+		dev_err(&pdev->dev, "No DDR controllers enabled\n");
+		rc = -ENODEV;
+		goto err_init;
+	}
 
 	rc = init_versalnet(priv, pdev);
 	if (rc)
