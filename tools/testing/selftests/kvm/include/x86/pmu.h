@@ -118,10 +118,17 @@ enum pmu_errata {
 	BRANCHES_RETIRED_OVERCOUNT,
 };
 
-extern u64 pmu_errata_mask;
+struct x86_pmu_info {
+	/* Host-only callbacks; never call from guest. */
+	void (*init)(void);
+};
 
-u64 intel_get_pmu_errata(void);
-void kvm_init_pmu_errata(void);
+extern u64 pmu_errata_mask;
+extern struct x86_pmu_info pmu_info;
+extern const struct x86_pmu_info amd_pmu_info;
+extern const struct x86_pmu_info intel_pmu_info;
+
+void kvm_init_pmu(void);
 
 static inline bool this_pmu_has_errata(enum pmu_errata errata)
 {

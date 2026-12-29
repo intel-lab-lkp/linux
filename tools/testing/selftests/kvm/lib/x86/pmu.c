@@ -8,9 +8,15 @@
 #include "pmu.h"
 
 u64 pmu_errata_mask;
+struct x86_pmu_info pmu_info;
 
-void kvm_init_pmu_errata(void)
+void kvm_init_pmu(void)
 {
-	if (host_cpu_is_intel)
-		pmu_errata_mask = intel_get_pmu_errata();
+	if (host_cpu_is_amd_compatible)
+		pmu_info = amd_pmu_info;
+	else
+		pmu_info = intel_pmu_info;
+
+	if (pmu_info.init)
+		pmu_info.init();
 }

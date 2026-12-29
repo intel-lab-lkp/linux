@@ -40,7 +40,7 @@ kvm_static_assert(ARRAY_SIZE(intel_pmu_arch_events) == NR_INTEL_ARCH_EVENTS);
  * be overcounted on these certain instructions, but for Clearwater Forest
  * only "Instruction Retired" event is overcounted on these instructions.
  */
-u64 intel_get_pmu_errata(void)
+static u64 intel_get_pmu_errata(void)
 {
 	if (!this_cpu_is_intel())
 		return 0;
@@ -61,3 +61,12 @@ u64 intel_get_pmu_errata(void)
 		return 0;
 	}
 }
+
+static void intel_init_pmu(void)
+{
+	pmu_errata_mask = intel_get_pmu_errata();
+}
+
+const struct x86_pmu_info intel_pmu_info = {
+	.init = intel_init_pmu,
+};

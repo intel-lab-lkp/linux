@@ -1484,7 +1484,7 @@ void kvm_selftest_arch_init(void)
 	host_cpu_is_intel_compatible = host_cpu_is_intel || host_cpu_is_zhaoxin;
 	is_forced_emulation_enabled = kvm_is_forced_emulation_enabled();
 
-	kvm_init_pmu_errata();
+	kvm_init_pmu();
 }
 
 bool sys_clocksource_is_based_on_tsc(void)
