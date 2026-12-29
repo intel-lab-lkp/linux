@@ -9,6 +9,7 @@
 #include <linux/delay.h>
 #include <linux/smp.h>
 #include <linux/interrupt.h>
+#include <linux/irq_work.h>
 #include <linux/kernel_stat.h>
 #include <linux/sched.h>
 #include <linux/sched/hotplug.h>
@@ -49,6 +50,7 @@ static void (*octeon_message_functions[8])(void) = {
 	scheduler_ipi,
 	generic_smp_call_function_interrupt,
 	octeon_icache_flush,
+	irq_work_run,
 };
 
 static irqreturn_t mailbox_interrupt(int irq, void *dev_id)
@@ -64,6 +66,7 @@ static irqreturn_t mailbox_interrupt(int irq, void *dev_id)
 	BUILD_BUG_ON(SMP_RESCHEDULE_YOURSELF != (1 << 0));
 	BUILD_BUG_ON(SMP_CALL_FUNCTION       != (1 << 1));
 	BUILD_BUG_ON(SMP_ICACHE_FLUSH        != (1 << 2));
+	BUILD_BUG_ON(SMP_IRQ_WORK            != (1 << 3));
 
 	/*
 	 * Load the mailbox register to figure out what we're supposed
@@ -444,6 +447,12 @@ static irqreturn_t octeon_78xx_icache_flush_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static irqreturn_t octeon_78xx_irq_work_interrupt(int irq, void *dev_id)
+{
+	irq_work_run();
+	return IRQ_HANDLED;
+}
+
 /*
  * Callout to firmware before smp_init
  */
@@ -466,6 +475,12 @@ static void octeon_78xx_prepare_cpus(unsigned int max_cpus)
 			IRQF_PERCPU | IRQF_NO_THREAD, "ICache-Flush",
 			octeon_78xx_icache_flush_interrupt)) {
 		panic("Cannot request_irq for ICache-Flush");
+	}
+	if (request_irq(OCTEON_IRQ_MBOX0 + 3,
+			octeon_78xx_irq_work_interrupt,
+			IRQF_PERCPU | IRQF_NO_THREAD, "IRQ-Work",
+			octeon_78xx_irq_work_interrupt)) {
+		panic("Cannot request_irq for IRQ-Work");
 	}
 }
 
@@ -505,6 +520,15 @@ static const struct plat_smp_ops octeon_78xx_smp_ops = {
 	.kexec_nonboot_cpu	= kexec_nonboot_cpu_jump,
 #endif
 };
+
+#ifdef CONFIG_IRQ_WORK
+void arch_irq_work_raise(void)
+{
+	extern const struct plat_smp_ops *mp_ops;	/* private */
+
+	mp_ops->send_ipi_single(smp_processor_id(), SMP_IRQ_WORK);
+}
+#endif
 
 void __init octeon_setup_smp(void)
 {
