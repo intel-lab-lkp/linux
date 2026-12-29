@@ -155,6 +155,9 @@ static void dw_pci_bottom_ack(struct irq_data *d)
 	bit = d->hwirq % MAX_MSI_IRQS_PER_CTRL;
 
 	dw_pcie_writel_dbi(pci, PCIE_MSI_INTR0_STATUS + res, BIT(bit));
+
+	/* Read back to ensure the clear has landed, or it may drop a new MSI */
+	dw_pcie_readl_dbi(pci, PCIE_MSI_INTR0_STATUS + res);
 }
 
 static struct irq_chip dw_pci_msi_bottom_irq_chip = {
