@@ -344,6 +344,15 @@ static void swsusp_mte_restore_tags(void)
 
 #endif	/* CONFIG_ARM64_MTE */
 
+/*
+ * swsusp_arch_resume() copies the image through a copy of the linear map, which
+ * leaves out what the firmware reserves in this boot (memblock NOMAP).
+ */
+bool arch_hibernation_pfn_mappable(unsigned long pfn)
+{
+	return pfn_is_map_memory(pfn);
+}
+
 int swsusp_arch_suspend(void)
 {
 	int ret = 0;

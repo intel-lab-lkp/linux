@@ -2595,6 +2595,39 @@ static inline int last_highmem_page_copied(void) { return 1; }
 static inline void free_highmem_data(void) {}
 #endif /* CONFIG_HIGHMEM */
 
+__weak bool arch_hibernation_pfn_mappable(unsigned long pfn)
+{
+	return true;
+}
+
+/*
+ * The firmware memory map may differ from the one of the hibernated kernel, for
+ * example with a USB drive plugged in at power on. Restoring a page that cannot
+ * be mapped now would fault in the final copy, with no way to report it: refuse
+ * the image instead.
+ */
+static int check_image_pages_mappable(struct memory_bitmap *bm)
+{
+	unsigned long pfn, first = 0, last = 0, bad = 0;
+
+	memory_bm_position_reset(bm);
+	for (pfn = memory_bm_next_pfn(bm); pfn != BM_END_OF_MAP;
+	     pfn = memory_bm_next_pfn(bm)) {
+		if (arch_hibernation_pfn_mappable(pfn))
+			continue;
+		if (!bad++)
+			first = pfn;
+		last = pfn;
+	}
+	memory_bm_position_reset(bm);
+	if (!bad)
+		return 0;
+
+	pr_err("Image mismatch: memory map (%lu pages in %#llx-%#llx)\n", bad,
+	       (u64)PFN_PHYS(first), (u64)PFN_PHYS(last + 1) - 1);
+	return -EPERM;
+}
+
 #define PBES_PER_LINKED_PAGE	(LINKED_PAGE_DATA_SIZE / sizeof(struct pbe))
 
 /**
@@ -2627,6 +2660,10 @@ static int prepare_image(struct memory_bitmap *new_bm, struct memory_bitmap *bm,
 	/* If there is no highmem, the buffer will not be necessary */
 	free_image_page(buffer, PG_UNSAFE_CLEAR);
 	buffer = NULL;
+
+	error = check_image_pages_mappable(bm);
+	if (error)
+		return error;
 
 	nr_highmem = count_highmem_image_pages(bm);
 	mark_unsafe_pages(bm);
