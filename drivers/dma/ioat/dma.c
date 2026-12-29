@@ -516,7 +516,7 @@ static bool desc_has_ext(struct ioat_ring_ent *desc)
 	return false;
 }
 
-static void
+void
 ioat_free_sed(struct ioatdma_device *ioat_dma, struct ioat_sed_ent *sed)
 {
 	if (!sed)

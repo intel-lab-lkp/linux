@@ -381,6 +381,7 @@ struct ioat_ring_ent **
 ioat_alloc_ring(struct dma_chan *c, int order, gfp_t flags);
 void ioat_start_null_desc(struct ioatdma_chan *ioat_chan);
 void ioat_free_ring_ent(struct ioat_ring_ent *desc, struct dma_chan *chan);
+void ioat_free_sed(struct ioatdma_device *ioat_dma, struct ioat_sed_ent *sed);
 int ioat_reset_hw(struct ioatdma_chan *ioat_chan);
 enum dma_status
 ioat_tx_status(struct dma_chan *c, dma_cookie_t cookie,
