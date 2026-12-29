@@ -3917,9 +3917,6 @@ void intel_dp_compute_min_hblank(struct intel_crtc_state *crtc_state)
 	crtc_state->min_hblank = min_hblank;
 }
 
-/* Number of symbols the transcoder link layer processes in a symbol cycle */
-#define LL_SYMBOLS_PER_CYCLE	4
-
 struct intel_dp_symbol_tg_cycles {
 	int hactive;
 	int hblank;
@@ -4750,6 +4747,18 @@ bool intel_dp_initial_fastset_check(struct intel_encoder *encoder,
 	if (crtc_state->dsc.compression_enable) {
 		drm_dbg_kms(display->drm,
 			    "[ENCODER:%d:%s] Forcing full modeset due to DSC being enabled\n",
+			    encoder->base.base.id, encoder->base.name);
+		crtc_state->uapi.mode_changed = true;
+		fastset = false;
+	}
+
+	/*
+	 * The Early Count Scaling paired with the audio Hblank Early count is
+	 * not read out, so the BIOS state can't be trusted for a fastset.
+	 */
+	if (crtc_state->dp_symbol_tg.enable) {
+		drm_dbg_kms(display->drm,
+			    "[ENCODER:%d:%s] Forcing full modeset due to the DP symbol TG being enabled\n",
 			    encoder->base.base.id, encoder->base.name);
 		crtc_state->uapi.mode_changed = true;
 		fastset = false;
