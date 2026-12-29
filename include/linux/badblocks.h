@@ -18,10 +18,16 @@
 #define BB_END(x)	(BB_OFFSET(x) + BB_LEN(x))
 #define BB_MAKE(a, l, ack) (((a)<<9) | ((l)-1) | ((u64)(!!(ack)) << 63))
 
-/* Bad block numbers are stored sorted in a single page.
- * 64bits is used for each block or extent.
- * 54 bits are sector number, 9 bits are extent size,
- * 1 bit is an 'acknowledged' flag.
+/*
+ * The badblocks table stores bad block ranges in a single page,
+ * sorted by starting block number. Each 64-bit record contains:
+ *  - 54 bits for the starting block number.
+ *  - 9 bits for the block count minus one (1 to 512 blocks).
+ *  - 1 bit for the acknowledgment flag.
+ *
+ * The badblocks block size is defined by bb->shift. When bb->shift
+ * is zero, one block is one sector. When bb->shift is positive,
+ * each block spans 1ULL << bb->shift sectors.
  */
 #define MAX_BADBLOCKS	(PAGE_SIZE/8)
 
@@ -43,9 +49,9 @@ struct badblocks {
 };
 
 struct badblocks_context {
-	sector_t	start;
-	sector_t	len;
-	int		ack;
+	sector_t	start;	/* Starting block number */
+	sector_t	len;	/* Actual number of blocks */
+	int		ack;	/* Acknowledgment state */
 };
 
 int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,

@@ -1309,14 +1309,10 @@ update_sectors:
  *
  * We can record which blocks on each device are 'bad' and so just
  * fail those blocks, or that stripe, rather than the whole device.
- * Entries in the bad-block table are 64bits wide.  This comprises:
- * Length of bad-range, in sectors: 0-511 for lengths 1-512
- * Start of bad-range, sector offset, 54 bits (allows 8 exbibytes)
- * 'Acknowledged' flag - 1 bit. - the most significant bit.
  *
- * When bb->shift is positive, the table stores both the start offset
- * and length in badblock units rather than sectors. Each badblock
- * spans 1 << bb->shift sectors, allowing larger devices to be covered.
+ * The caller specifies the range to check in sectors and receives the
+ * first overlapping bad range in sectors. The badblocks table uses
+ * blocks of 1ULL << bb->shift sectors.
  *
  * Locking of the bad-block table uses a seqlock so badblocks_check
  * might need to retry if it is very unlucky.
