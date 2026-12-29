@@ -3272,6 +3272,23 @@ void serial8250_set_defaults(struct uart_8250_port *up)
 }
 EXPORT_SYMBOL_GPL(serial8250_set_defaults);
 
+/**
+ * serial8250_type_capabilities - default capabilities of a port type
+ * @type: port type (PORT_*)
+ *
+ * For drivers that add capabilities to a fixed type port before it is
+ * registered: serial8250_set_defaults() keeps the capabilities set by the
+ * driver and only applies these defaults when none are set.
+ */
+unsigned int serial8250_type_capabilities(unsigned int type)
+{
+	if (type >= ARRAY_SIZE(uart_config))
+		return 0;
+
+	return uart_config[type].flags;
+}
+EXPORT_SYMBOL_GPL(serial8250_type_capabilities);
+
 void serial8250_fifo_wait_for_lsr_thre(struct uart_8250_port *up,
 				       struct nbcon_write_context *wctxt,
 				       unsigned int count)
