@@ -228,7 +228,7 @@ int dw_pcie_allocate_msi_domains(struct dw_pcie_rp *pp)
 EXPORT_SYMBOL_GPL(dw_pcie_allocate_msi_domains);
 
 /**
- * dw_pcie_mask_msi - Detach and mask the chained MSI parent interrupt(s)
+ * dw_pcie_detach_msi - Detach the chained MSI handler(s)
  * @pp: DWC PCIe RP private data
  *
  * Detach the chained MSI handler(s), which masks the parent IRQ line(s),
@@ -236,7 +236,7 @@ EXPORT_SYMBOL_GPL(dw_pcie_allocate_msi_domains);
  * dw_pcie_free_msi()). Safe for the shutdown() path, where PCI devices
  * and their MSI descriptors are not removed.
  */
-void dw_pcie_mask_msi(struct dw_pcie_rp *pp)
+void dw_pcie_detach_msi(struct dw_pcie_rp *pp)
 {
 	bool masked = false;
 	u32 ctrl;
@@ -256,11 +256,11 @@ void dw_pcie_mask_msi(struct dw_pcie_rp *pp)
 			irq_set_handler_data(pp->msi_irq[ctrl], NULL);
 	}
 }
-EXPORT_SYMBOL_GPL(dw_pcie_mask_msi);
+EXPORT_SYMBOL_GPL(dw_pcie_detach_msi);
 
 void dw_pcie_free_msi(struct dw_pcie_rp *pp)
 {
-	dw_pcie_mask_msi(pp);
+	dw_pcie_detach_msi(pp);
 
 	irq_domain_remove(pp->msi_irq_domain);
 }

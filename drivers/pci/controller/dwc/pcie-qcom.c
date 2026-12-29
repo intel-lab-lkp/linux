@@ -2505,7 +2505,7 @@ static void qcom_pcie_shutdown(struct platform_device *pdev)
 		disable_irq(pcie->global_irq);
 
 	if (pci->pp.use_imsi_rx)
-		dw_pcie_mask_msi(&pci->pp);
+		dw_pcie_detach_msi(&pci->pp);
 
 	if (!pcie->cfg->firmware_managed && !pci->suspended)
 		dw_pcie_suspend_noirq(pci, true);
