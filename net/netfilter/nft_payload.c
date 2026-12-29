@@ -1094,14 +1094,24 @@ static bool nft_payload_csum_write_ok(const struct nft_pktinfo *pkt,
 }
 
 static bool nft_th_write_ok(const struct nft_pktinfo *pkt,
-			    const struct nft_payload_set *priv)
+			    const struct nft_payload_set *priv,
+			    const u32 *src)
 {
 	unsigned int doff = offsetof(struct tcphdr, ack_seq) + sizeof(__be32);
+	const u8 *new_octets = (const u8 *)src;
+	u8 old_octet;
 
 	if (pkt->tprot != IPPROTO_TCP)
 		return true;
 
-	return priv->offset > doff || priv->offset + priv->len <= doff;
+	if (priv->offset > doff || priv->offset + priv->len <= doff)
+		return true;
+
+	if (skb_copy_bits(pkt->skb, nft_thoff(pkt) + doff,
+			  &old_octet, sizeof(old_octet)))
+		return false;
+
+	return !((old_octet ^ new_octets[doff - priv->offset]) & 0xf0);
 }
 
 static void nft_payload_set_eval(const struct nft_expr *expr,
@@ -1142,7 +1152,7 @@ static void nft_payload_set_eval(const struct nft_expr *expr,
 	case NFT_PAYLOAD_TRANSPORT_HEADER:
 		if (!(pkt->flags & NFT_PKTINFO_L4PROTO) || pkt->fragoff)
 			goto err;
-		if (!nft_th_write_ok(pkt, priv))
+		if (!nft_th_write_ok(pkt, priv, src))
 			goto err;
 		offset = nft_thoff(pkt);
 		break;
