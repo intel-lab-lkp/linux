@@ -843,6 +843,7 @@ static u32 iptfs_reassem_cont(struct xfrm_iptfs_data *xtfs, u64 seq,
 			XFRM_INC_STATS(xs_net(xtfs->x), LINUX_MIB_XFRMINERROR);
 			goto abandon;
 		}
+		newskb->dev = NULL;
 		xtfs->ra_newskb = newskb;
 
 		/* Copy the runt data into the buffer, but leave data
@@ -929,6 +930,7 @@ static u32 iptfs_reassem_cont(struct xfrm_iptfs_data *xtfs, u64 seq,
 	} else {
 		/* We are done with packet reassembly! */
 		iptfs_reassem_done(xtfs);
+		newskb->dev = skb->dev;
 		iptfs_complete_inner_skb(xtfs->x, newskb);
 		list_add_tail(&newskb->list, list);
 	}
@@ -1156,7 +1158,10 @@ static bool __input_process_payload(struct xfrm_state *x, u32 data,
 		data += capturelen;
 
 		if (skb->len < iplen) {
-			/* Start reassembly */
+			/* Start reassembly. The device may go away before the
+			 * rest arrives, use the one that the rest arrives on.
+			 */
+			skb->dev = NULL;
 			spin_lock(&xtfs->drop_lock);
 
 			xtfs->ra_newskb = skb;
