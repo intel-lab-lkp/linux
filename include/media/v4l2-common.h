@@ -600,6 +600,8 @@ static inline int v4l2_fill_pixfmt(struct v4l2_pix_format *pixfmt,
  * @width: image width in pixels
  * @height: image height in pixels
  * @stride_alignment: stride alignment in bytes; must be a power of 2
+ * @max_bytesperline: largest bytesperline supported, or 0 to always use
+ *	the minimum
  *
  * Fills all fields of @pixfmt for the given pixel format, dimensions, and
  * stride alignment.
@@ -616,16 +618,24 @@ static inline int v4l2_fill_pixfmt(struct v4l2_pix_format *pixfmt,
  * bytesperline is independently rounded up to @stride_alignment, and each
  * plane's sizeimage is set to bytesperline multiplied by the plane height.
  *
+ * If @max_bytesperline is not 0, @pixfmt->plane_fmt[0].bytesperline is read
+ * as the requested stride, so it must be initialised. If it is larger than
+ * the minimum, it is aligned and kept, and the strides of the other planes
+ * are derived from it. If any resulting stride is larger than
+ * @max_bytesperline, or any sizeimage doesn't fit in 32 bits, the minimum
+ * is used. Tiled formats always use the minimum.
+ *
  * Return: 0 on success, -EINVAL if @pixelformat is unknown.
  */
 int v4l2_fill_pixfmt_mp_aligned(struct v4l2_pix_format_mplane *pixfmt,
 				u32 pixelformat, u32 width, u32 height,
-				u8 stride_alignment);
+				u8 stride_alignment, u32 max_bytesperline);
 
 static inline int v4l2_fill_pixfmt_mp(struct v4l2_pix_format_mplane *pixfmt,
 				      u32 pixelformat, u32 width, u32 height)
 {
-	return v4l2_fill_pixfmt_mp_aligned(pixfmt, pixelformat, width, height, 1);
+	return v4l2_fill_pixfmt_mp_aligned(pixfmt, pixelformat, width, height,
+					   1, 0);
 }
 
 /**

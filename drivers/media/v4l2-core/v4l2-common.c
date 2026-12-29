@@ -433,13 +433,9 @@ static inline unsigned int v4l2_format_block_height(const struct v4l2_format_inf
 	return info->block_h[plane];
 }
 
-static inline unsigned int v4l2_format_plane_stride(const struct v4l2_format_info *info, int plane,
-						    unsigned int width, unsigned int byte_alignment)
+static inline unsigned int v4l2_format_plane_alignment(const struct v4l2_format_info *info,
+						       int plane, unsigned int byte_alignment)
 {
-	unsigned int hdiv = plane ? info->hdiv : 1;
-	unsigned int aligned_width =
-		ALIGN(width, v4l2_format_block_width(info, plane));
-
 	/*
 	 * Formats with a single memory plane derive the stride of the
 	 * other planes from the y stride. To avoid hardware or software
@@ -458,9 +454,19 @@ static inline unsigned int v4l2_format_plane_stride(const struct v4l2_format_inf
 			byte_alignment *= DIV_ROUND_UP(info->bpp[1], info->hdiv * info->bpp[0]);
 	}
 
+	return byte_alignment;
+}
+
+static inline unsigned int v4l2_format_plane_stride(const struct v4l2_format_info *info, int plane,
+						    unsigned int width, unsigned int byte_alignment)
+{
+	unsigned int hdiv = plane ? info->hdiv : 1;
+	unsigned int aligned_width =
+		ALIGN(width, v4l2_format_block_width(info, plane));
+
 	return ALIGN(DIV_ROUND_UP(aligned_width, hdiv) * info->bpp[plane] /
 			     info->bpp_div[plane],
-		     byte_alignment);
+		     v4l2_format_plane_alignment(info, plane, byte_alignment));
 }
 
 static inline unsigned int v4l2_format_plane_height(const struct v4l2_format_info *info, int plane,
@@ -498,17 +504,79 @@ void v4l2_apply_frmsize_constraints(u32 *width, u32 *height,
 }
 EXPORT_SYMBOL_GPL(v4l2_apply_frmsize_constraints);
 
+/*
+ * Keep the requested plane 0 bytesperline if it is larger than the minimum
+ * already filled in. The strides of the other planes are derived from it,
+ * and each stride is aligned as in v4l2_format_plane_stride(). If any stride
+ * is larger than max_bytesperline, or any sizeimage doesn't fit in 32 bits,
+ * the minimum is kept.
+ */
+static void v4l2_fill_requested_bytesperline(struct v4l2_pix_format_mplane *pixfmt,
+					     const struct v4l2_format_info *info,
+					     u32 height, u8 stride_alignment,
+					     u32 req_bpl, u32 max_bytesperline)
+{
+	u32 stride[4], size[4];
+	u64 bpl = 0, total = 0;
+	int i;
+
+	if (req_bpl <= pixfmt->plane_fmt[0].bytesperline ||
+	    v4l2_format_block_width(info, 0) > 1)
+		return;
+
+	for (i = 0; i < info->comp_planes; i++) {
+		u64 s, sz;
+
+		if (i == 0)
+			s = req_bpl;
+		else
+			s = div_u64(bpl * info->bpp[i],
+				    info->hdiv * info->bpp[0]);
+
+		s = ALIGN(s, v4l2_format_plane_alignment(info, i,
+							 stride_alignment));
+		if (i == 0)
+			bpl = s;
+
+		sz = s * v4l2_format_plane_height(info, i, height);
+
+		if (s > max_bytesperline || sz > U32_MAX)
+			return;
+
+		stride[i] = s;
+		size[i] = sz;
+		total += sz;
+	}
+
+	if (info->mem_planes == 1) {
+		if (total > U32_MAX)
+			return;
+		pixfmt->plane_fmt[0].bytesperline = stride[0];
+		pixfmt->plane_fmt[0].sizeimage = total;
+	} else {
+		for (i = 0; i < info->comp_planes; i++) {
+			pixfmt->plane_fmt[i].bytesperline = stride[i];
+			pixfmt->plane_fmt[i].sizeimage = size[i];
+		}
+	}
+}
+
 int v4l2_fill_pixfmt_mp_aligned(struct v4l2_pix_format_mplane *pixfmt,
 				u32 pixelformat, u32 width, u32 height,
-				u8 stride_alignment)
+				u8 stride_alignment, u32 max_bytesperline)
 {
 	const struct v4l2_format_info *info;
 	struct v4l2_plane_pix_format *plane;
+	u32 req_bpl = 0;
 	int i;
 
 	info = v4l2_format_info(pixelformat);
 	if (!info)
 		return -EINVAL;
+
+	/* Read the requested bytesperline before it is overwritten. */
+	if (max_bytesperline && pixfmt->num_planes)
+		req_bpl = pixfmt->plane_fmt[0].bytesperline;
 
 	pixfmt->width = width;
 	pixfmt->height = height;
@@ -535,6 +603,11 @@ int v4l2_fill_pixfmt_mp_aligned(struct v4l2_pix_format_mplane *pixfmt,
 				v4l2_format_plane_height(info, i, height);
 		}
 	}
+
+	if (req_bpl)
+		v4l2_fill_requested_bytesperline(pixfmt, info, height,
+						 stride_alignment, req_bpl,
+						 max_bytesperline);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(v4l2_fill_pixfmt_mp_aligned);

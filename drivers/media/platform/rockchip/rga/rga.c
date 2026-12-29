@@ -280,11 +280,11 @@ static int rga_open(struct file *file)
 
 	ctx->in.fmt = rga->hw->adjust_and_map_format(ctx, &ctx->in.pix, true);
 	v4l2_fill_pixfmt_mp_aligned(&ctx->in.pix, ctx->in.pix.pixelformat,
-				    def_width, def_height, rga->hw->stride_alignment);
+				    def_width, def_height, rga->hw->stride_alignment, 0);
 	ctx->out.fmt =
 		rga->hw->adjust_and_map_format(ctx, &ctx->out.pix, false);
 	v4l2_fill_pixfmt_mp_aligned(&ctx->out.pix, ctx->out.pix.pixelformat,
-				    def_width, def_height, rga->hw->stride_alignment);
+				    def_width, def_height, rga->hw->stride_alignment, 0);
 
 	if (mutex_lock_interruptible(&rga->mutex)) {
 		ret = -ERESTARTSYS;
@@ -438,7 +438,7 @@ static int vidioc_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 
 	v4l2_apply_frmsize_constraints(&pix_fmt->width, &pix_fmt->height, &frmsize);
 	v4l2_fill_pixfmt_mp_aligned(pix_fmt, pix_fmt->pixelformat,
-				    pix_fmt->width, pix_fmt->height, hw->stride_alignment);
+				    pix_fmt->width, pix_fmt->height, hw->stride_alignment, 0);
 	pix_fmt->field = V4L2_FIELD_NONE;
 
 	return 0;
