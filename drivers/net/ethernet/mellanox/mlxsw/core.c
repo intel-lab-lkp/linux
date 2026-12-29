@@ -94,6 +94,11 @@ struct mlxsw_core {
 	bool fw_flash_in_progress;
 	struct {
 		struct devlink_health_reporter *fw_fatal;
+		struct list_head queue;
+		spinlock_t lock; /* protects queue, started, and stopping */
+		struct work_struct work;
+		bool started;
+		bool stopping;
 	} health;
 	struct mlxsw_env *env;
 	unsigned long driver_priv[];
@@ -1770,9 +1775,8 @@ static void mlxsw_core_params_unregister(struct mlxsw_core *mlxsw_core)
 }
 
 struct mlxsw_core_health_event {
-	struct mlxsw_core *mlxsw_core;
+	struct list_head list;
 	char mfde_pl[MLXSW_REG_MFDE_LEN];
-	struct work_struct work;
 };
 
 static void mlxsw_core_health_event_work(struct work_struct *work)
@@ -1780,11 +1784,26 @@ static void mlxsw_core_health_event_work(struct work_struct *work)
 	struct mlxsw_core_health_event *event;
 	struct mlxsw_core *mlxsw_core;
 
-	event = container_of(work, struct mlxsw_core_health_event, work);
-	mlxsw_core = event->mlxsw_core;
-	devlink_health_report(mlxsw_core->health.fw_fatal, "FW fatal event occurred",
-			      event->mfde_pl);
-	kfree(event);
+	mlxsw_core = container_of(work, struct mlxsw_core, health.work);
+
+	for (;;) {
+		spin_lock_bh(&mlxsw_core->health.lock);
+		if (mlxsw_core->health.stopping ||
+		    !mlxsw_core->health.started ||
+		    list_empty(&mlxsw_core->health.queue)) {
+			spin_unlock_bh(&mlxsw_core->health.lock);
+			return;
+		}
+		event = list_first_entry(&mlxsw_core->health.queue,
+					 struct mlxsw_core_health_event, list);
+		list_del(&event->list);
+		spin_unlock_bh(&mlxsw_core->health.lock);
+
+		devlink_health_report(mlxsw_core->health.fw_fatal,
+				      "FW fatal event occurred",
+				      event->mfde_pl);
+		kfree(event);
+	}
 }
 
 static void mlxsw_core_health_listener_func(const struct mlxsw_reg_info *reg,
@@ -1796,10 +1815,17 @@ static void mlxsw_core_health_listener_func(const struct mlxsw_reg_info *reg,
 	event = kmalloc_obj(*event, GFP_ATOMIC);
 	if (!event)
 		return;
-	event->mlxsw_core = mlxsw_core;
 	memcpy(event->mfde_pl, mfde_pl, sizeof(event->mfde_pl));
-	INIT_WORK(&event->work, mlxsw_core_health_event_work);
-	mlxsw_core_schedule_work(&event->work);
+	spin_lock_bh(&mlxsw_core->health.lock);
+	if (mlxsw_core->health.stopping) {
+		spin_unlock_bh(&mlxsw_core->health.lock);
+		kfree(event);
+		return;
+	}
+	list_add_tail(&event->list, &mlxsw_core->health.queue);
+	if (mlxsw_core->health.started)
+		queue_work(mlxsw_wq, &mlxsw_core->health.work);
+	spin_unlock_bh(&mlxsw_core->health.lock);
 }
 
 static const struct mlxsw_listener mlxsw_core_health_listener =
@@ -2004,6 +2030,9 @@ mlxsw_core_health_fw_fatal_test(struct devlink_health_reporter *reporter,
 	char mfgd_pl[MLXSW_REG_MFGD_LEN] = {0};
 	int err;
 
+	if (READ_ONCE(mlxsw_core->health.stopping))
+		return -EBUSY;
+
 	/* Read the register first to make sure no other bits are changed. */
 	err = mlxsw_reg_query(mlxsw_core, MLXSW_REG(mfgd), mfgd_pl);
 	if (err)
@@ -2033,7 +2062,43 @@ static int mlxsw_core_health_fw_fatal_config(struct mlxsw_core *mlxsw_core,
 	return mlxsw_reg_write(mlxsw_core, MLXSW_REG(mfgd), mfgd_pl);
 }
 
-static int mlxsw_core_health_init(struct mlxsw_core *mlxsw_core)
+static void mlxsw_core_health_queue_purge(struct mlxsw_core *mlxsw_core)
+{
+	struct mlxsw_core_health_event *event, *next_event;
+
+	spin_lock_bh(&mlxsw_core->health.lock);
+	WRITE_ONCE(mlxsw_core->health.stopping, true);
+	list_for_each_entry_safe(event, next_event, &mlxsw_core->health.queue,
+				 list) {
+		list_del(&event->list);
+		kfree(event);
+	}
+	spin_unlock_bh(&mlxsw_core->health.lock);
+}
+
+static void mlxsw_core_health_start(struct mlxsw_core *mlxsw_core)
+{
+	if (!mlxsw_core->health.fw_fatal)
+		return;
+
+	spin_lock_bh(&mlxsw_core->health.lock);
+	mlxsw_core->health.started = true;
+	if (!mlxsw_core->health.stopping &&
+	    !list_empty(&mlxsw_core->health.queue))
+		queue_work(mlxsw_wq, &mlxsw_core->health.work);
+	spin_unlock_bh(&mlxsw_core->health.lock);
+}
+
+static void mlxsw_core_health_stop(struct mlxsw_core *mlxsw_core)
+{
+	if (!mlxsw_core->health.fw_fatal)
+		return;
+
+	mlxsw_core_health_queue_purge(mlxsw_core);
+	cancel_work_sync(&mlxsw_core->health.work);
+}
+
+static int mlxsw_core_health_init(struct mlxsw_core *mlxsw_core, bool reload)
 {
 	struct devlink *devlink = priv_to_devlink(mlxsw_core);
 	struct devlink_health_reporter *fw_fatal;
@@ -2042,13 +2107,25 @@ static int mlxsw_core_health_init(struct mlxsw_core *mlxsw_core)
 	if (!(mlxsw_core->bus->features & MLXSW_BUS_F_TXRX))
 		return 0;
 
-	fw_fatal = devl_health_reporter_create(devlink, &mlxsw_core_health_fw_fatal_ops,
-					       mlxsw_core);
-	if (IS_ERR(fw_fatal)) {
-		dev_err(mlxsw_core->bus_info->dev, "Failed to create fw fatal reporter");
-		return PTR_ERR(fw_fatal);
+	if (!reload) {
+		fw_fatal = devl_health_reporter_create(devlink,
+						       &mlxsw_core_health_fw_fatal_ops,
+						       mlxsw_core);
+		if (IS_ERR(fw_fatal)) {
+			dev_err(mlxsw_core->bus_info->dev, "Failed to create fw fatal reporter");
+			return PTR_ERR(fw_fatal);
+		}
+		mlxsw_core->health.fw_fatal = fw_fatal;
+		INIT_LIST_HEAD(&mlxsw_core->health.queue);
+		spin_lock_init(&mlxsw_core->health.lock);
+		INIT_WORK(&mlxsw_core->health.work,
+			  mlxsw_core_health_event_work);
 	}
-	mlxsw_core->health.fw_fatal = fw_fatal;
+
+	spin_lock_bh(&mlxsw_core->health.lock);
+	mlxsw_core->health.started = reload;
+	WRITE_ONCE(mlxsw_core->health.stopping, false);
+	spin_unlock_bh(&mlxsw_core->health.lock);
 
 	err = mlxsw_core_trap_register(mlxsw_core, &mlxsw_core_health_listener, mlxsw_core);
 	if (err)
@@ -2063,20 +2140,26 @@ static int mlxsw_core_health_init(struct mlxsw_core *mlxsw_core)
 err_fw_fatal_config:
 	mlxsw_core_trap_unregister(mlxsw_core, &mlxsw_core_health_listener, mlxsw_core);
 err_trap_register:
-	devl_health_reporter_destroy(mlxsw_core->health.fw_fatal);
+	mlxsw_core_health_queue_purge(mlxsw_core);
+	if (!reload) {
+		devl_health_reporter_destroy(mlxsw_core->health.fw_fatal);
+		mlxsw_core->health.fw_fatal = NULL;
+	}
 	return err;
 }
 
-static void mlxsw_core_health_fini(struct mlxsw_core *mlxsw_core)
+static void mlxsw_core_health_fini(struct mlxsw_core *mlxsw_core, bool reload)
 {
 	if (!(mlxsw_core->bus->features & MLXSW_BUS_F_TXRX))
 		return;
 
 	mlxsw_core_health_fw_fatal_config(mlxsw_core, false);
 	mlxsw_core_trap_unregister(mlxsw_core, &mlxsw_core_health_listener, mlxsw_core);
-	/* Make sure there is no more event work scheduled */
-	mlxsw_core_flush_owq();
-	devl_health_reporter_destroy(mlxsw_core->health.fw_fatal);
+	mlxsw_core_health_queue_purge(mlxsw_core);
+	if (!reload) {
+		devl_health_reporter_destroy(mlxsw_core->health.fw_fatal);
+		mlxsw_core->health.fw_fatal = NULL;
+	}
 }
 
 static void mlxsw_core_irq_event_handler_init(struct mlxsw_core *mlxsw_core)
@@ -2179,7 +2262,7 @@ __mlxsw_core_bus_device_register(const struct mlxsw_bus_info *mlxsw_bus_info,
 	if (err)
 		goto err_linecards_init;
 
-	err = mlxsw_core_health_init(mlxsw_core);
+	err = mlxsw_core_health_init(mlxsw_core, reload);
 	if (err)
 		goto err_health_init;
 
@@ -2202,8 +2285,10 @@ __mlxsw_core_bus_device_register(const struct mlxsw_bus_info *mlxsw_bus_info,
 			goto err_driver_init;
 	}
 
-	if (!reload)
+	if (!reload) {
+		mlxsw_core_health_start(mlxsw_core);
 		devl_unlock(devlink);
+	}
 	return 0;
 
 err_driver_init:
@@ -2213,7 +2298,7 @@ err_env_init:
 err_thermal_init:
 	mlxsw_hwmon_fini(mlxsw_core->hwmon);
 err_hwmon_init:
-	mlxsw_core_health_fini(mlxsw_core);
+	mlxsw_core_health_fini(mlxsw_core, reload);
 err_health_init:
 	mlxsw_linecards_fini(mlxsw_core);
 err_linecards_init:
@@ -2274,8 +2359,10 @@ void mlxsw_core_bus_device_unregister(struct mlxsw_core *mlxsw_core,
 {
 	struct devlink *devlink = priv_to_devlink(mlxsw_core);
 
-	if (!reload)
+	if (!reload) {
+		mlxsw_core_health_stop(mlxsw_core);
 		devl_lock(devlink);
+	}
 
 	if (devlink_is_reload_failed(devlink)) {
 		if (!reload)
@@ -2292,7 +2379,7 @@ void mlxsw_core_bus_device_unregister(struct mlxsw_core *mlxsw_core,
 	mlxsw_env_fini(mlxsw_core->env);
 	mlxsw_thermal_fini(mlxsw_core->thermal);
 	mlxsw_hwmon_fini(mlxsw_core->hwmon);
-	mlxsw_core_health_fini(mlxsw_core);
+	mlxsw_core_health_fini(mlxsw_core, reload);
 	mlxsw_linecards_fini(mlxsw_core);
 	if (!reload)
 		mlxsw_core_params_unregister(mlxsw_core);
@@ -2312,6 +2399,10 @@ void mlxsw_core_bus_device_unregister(struct mlxsw_core *mlxsw_core,
 	return;
 
 reload_fail_deinit:
+	if (mlxsw_core->health.fw_fatal) {
+		devl_health_reporter_destroy(mlxsw_core->health.fw_fatal);
+		mlxsw_core->health.fw_fatal = NULL;
+	}
 	mlxsw_core_params_unregister(mlxsw_core);
 	devl_resources_unregister(devlink);
 	devl_unregister(devlink);
@@ -3280,6 +3371,15 @@ int mlxsw_core_schedule_dw(struct delayed_work *dwork, unsigned long delay)
 	return queue_delayed_work(mlxsw_wq, dwork, delay);
 }
 EXPORT_SYMBOL(mlxsw_core_schedule_dw);
+
+bool mlxsw_core_schedule_owq_dw(struct delayed_work *dwork,
+				unsigned long delay)
+{
+	if (delay)
+		return mod_delayed_work(mlxsw_owq, dwork, delay);
+	return queue_delayed_work(mlxsw_owq, dwork, 0);
+}
+EXPORT_SYMBOL(mlxsw_core_schedule_owq_dw);
 
 bool mlxsw_core_schedule_work(struct work_struct *work)
 {

@@ -291,6 +291,8 @@ void mlxsw_core_ports_remove_selected(struct mlxsw_core *mlxsw_core,
 struct mlxsw_env *mlxsw_core_env(const struct mlxsw_core *mlxsw_core);
 
 int mlxsw_core_schedule_dw(struct delayed_work *dwork, unsigned long delay);
+bool mlxsw_core_schedule_owq_dw(struct delayed_work *dwork,
+				unsigned long delay);
 bool mlxsw_core_schedule_work(struct work_struct *work);
 void mlxsw_core_flush_owq(void);
 int mlxsw_core_resources_query(struct mlxsw_core *mlxsw_core, char *mbox,

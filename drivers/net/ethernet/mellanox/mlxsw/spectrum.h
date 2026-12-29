@@ -143,8 +143,9 @@ struct mlxsw_sp_port_mapping {
 
 struct mlxsw_sp_port_mapping_events {
 	struct list_head queue;
-	spinlock_t queue_lock; /* protects queue */
-	struct work_struct work;
+	spinlock_t queue_lock; /* protects queue and stopping */
+	struct delayed_work dwork;
+	bool stopping;
 };
 
 struct mlxsw_sp_parsing {

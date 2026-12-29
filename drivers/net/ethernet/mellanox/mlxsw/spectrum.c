@@ -1842,9 +1842,13 @@ struct mlxsw_sp_port_mapping_event {
 	char pmlp_pl[MLXSW_REG_PMLP_LEN];
 };
 
+#define MLXSW_SP_PORT_MAPPING_WORK_DELAY msecs_to_jiffies(10)
+
 static void mlxsw_sp_port_mapping_events_work(struct work_struct *work)
 {
+	unsigned long delay = MLXSW_SP_PORT_MAPPING_WORK_DELAY;
 	struct mlxsw_sp_port_mapping_event *event, *next_event;
+	struct delayed_work *dwork = to_delayed_work(work);
 	struct mlxsw_sp_port_mapping_events *events;
 	struct mlxsw_sp_port_mapping port_mapping;
 	struct mlxsw_sp *mlxsw_sp;
@@ -1853,7 +1857,8 @@ static void mlxsw_sp_port_mapping_events_work(struct work_struct *work)
 	u16 local_port;
 	int err;
 
-	events = container_of(work, struct mlxsw_sp_port_mapping_events, work);
+	events = container_of(dwork, struct mlxsw_sp_port_mapping_events,
+			      dwork);
 	mlxsw_sp = container_of(events, struct mlxsw_sp, port_mapping_events);
 	devlink = priv_to_devlink(mlxsw_sp->core);
 
@@ -1871,7 +1876,22 @@ static void mlxsw_sp_port_mapping_events_work(struct work_struct *work)
 		if (WARN_ON_ONCE(!port_mapping.width))
 			goto out;
 
-		devl_lock(devlink);
+		if (!devl_trylock(devlink)) {
+			spin_lock_bh(&events->queue_lock);
+			if (!events->stopping) {
+				list_splice(&event_queue, &events->queue);
+				mlxsw_core_schedule_owq_dw(dwork, delay);
+				spin_unlock_bh(&events->queue_lock);
+				return;
+			}
+			spin_unlock_bh(&events->queue_lock);
+			break;
+		}
+
+		if (READ_ONCE(events->stopping)) {
+			devl_unlock(devlink);
+			break;
+		}
 
 		if (!mlxsw_sp_port_created(mlxsw_sp, local_port))
 			mlxsw_sp_port_create(mlxsw_sp, local_port,
@@ -1884,6 +1904,12 @@ static void mlxsw_sp_port_mapping_events_work(struct work_struct *work)
 		mlxsw_sp->port_mapping[local_port] = port_mapping;
 
 out:
+		list_del(&event->list);
+		kfree(event);
+	}
+
+	list_for_each_entry_safe(event, next_event, &event_queue, list) {
+		list_del(&event->list);
 		kfree(event);
 	}
 }
@@ -1906,10 +1932,15 @@ mlxsw_sp_port_mapping_listener_func(const struct mlxsw_reg_info *reg,
 	if (!event)
 		return;
 	memcpy(event->pmlp_pl, pmlp_pl, sizeof(event->pmlp_pl));
-	spin_lock(&events->queue_lock);
+	spin_lock_bh(&events->queue_lock);
+	if (events->stopping) {
+		spin_unlock_bh(&events->queue_lock);
+		kfree(event);
+		return;
+	}
 	list_add_tail(&event->list, &events->queue);
-	spin_unlock(&events->queue_lock);
-	mlxsw_core_schedule_work(&events->work);
+	mlxsw_core_schedule_owq_dw(&events->dwork, 0);
+	spin_unlock_bh(&events->queue_lock);
 }
 
 static void
@@ -1920,8 +1951,12 @@ __mlxsw_sp_port_mapping_events_cancel(struct mlxsw_sp *mlxsw_sp)
 
 	events = &mlxsw_sp->port_mapping_events;
 
+	spin_lock_bh(&events->queue_lock);
+	WRITE_ONCE(events->stopping, true);
+	spin_unlock_bh(&events->queue_lock);
+
 	/* Caller needs to make sure that no new event is going to appear. */
-	cancel_work_sync(&events->work);
+	cancel_delayed_work_sync(&events->dwork);
 	list_for_each_entry_safe(event, next_event, &events->queue, list) {
 		list_del(&event->list);
 		kfree(event);
@@ -1977,7 +2012,8 @@ static int mlxsw_sp_ports_create(struct mlxsw_sp *mlxsw_sp)
 	events = &mlxsw_sp->port_mapping_events;
 	INIT_LIST_HEAD(&events->queue);
 	spin_lock_init(&events->queue_lock);
-	INIT_WORK(&events->work, mlxsw_sp_port_mapping_events_work);
+	WRITE_ONCE(events->stopping, false);
+	INIT_DELAYED_WORK(&events->dwork, mlxsw_sp_port_mapping_events_work);
 
 	for (i = 1; i < max_ports; i++) {
 		err = mlxsw_sp_port_mapping_event_set(mlxsw_sp, i, true);
