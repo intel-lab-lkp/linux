@@ -150,6 +150,7 @@ struct nf_flowtable_ctx {
 	__be16			ether_type;
 	u32			offset;
 	u32			hdrsize;
+	u32			pkt_len;
 	struct {
 		/* Tunnel IP header size */
 		u32 hdr_size;
@@ -213,6 +214,27 @@ static void nf_flow_tuple_encap(struct nf_flowtable_ctx *ctx,
 	}
 }
 
+static bool nf_flow_may_pull_l4(struct nf_flowtable_ctx *ctx,
+				struct sk_buff *skb, unsigned int base,
+				__be16 len, unsigned int needed)
+{
+	unsigned int end = base + ntohs(len);
+
+	if (unlikely(end != skb->len)) {
+		if (skb_is_gso(skb)) {
+			/* BIG TCP may leave the IP length field zero. */
+			if (len || !skb_is_gso_tcp(skb))
+				return false;
+			end = skb->len;
+		} else if (end < needed || end > skb->len) {
+			return false;
+		}
+	}
+
+	ctx->pkt_len = end;
+	return pskb_may_pull(skb, needed);
+}
+
 static int nf_flow_tuple_ip(struct nf_flowtable_ctx *ctx, struct sk_buff *skb,
 			    struct flow_offload_tuple *tuple)
 {
@@ -253,7 +275,8 @@ static int nf_flow_tuple_ip(struct nf_flowtable_ctx *ctx, struct sk_buff *skb,
 	if (iph->ttl <= 1)
 		return -1;
 
-	if (!pskb_may_pull(skb, thoff + ctx->hdrsize))
+	if (!nf_flow_may_pull_l4(ctx, skb, ctx->offset, iph->tot_len,
+				 thoff + ctx->hdrsize))
 		return -1;
 
 	switch (ipproto) {
@@ -501,6 +524,9 @@ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
 		flow_offload_teardown(flow);
 		return 0;
 	}
+
+	if (pskb_trim_rcsum(skb, ctx->pkt_len))
+		return -1;
 
 	if (skb_ensure_writable(skb, thoff + ctx->hdrsize))
 		return -1;
@@ -1065,7 +1091,8 @@ static int nf_flow_tuple_ipv6(struct nf_flowtable_ctx *ctx, struct sk_buff *skb,
 	if (ip6h->hop_limit <= 1)
 		return -1;
 
-	if (!pskb_may_pull(skb, thoff + ctx->hdrsize))
+	if (!nf_flow_may_pull_l4(ctx, skb, thoff, ip6h->payload_len,
+				 thoff + ctx->hdrsize))
 		return -1;
 
 	switch (nexthdr) {
@@ -1126,6 +1153,9 @@ static int nf_flow_offload_ipv6_forward(struct nf_flowtable_ctx *ctx,
 		flow_offload_teardown(flow);
 		return 0;
 	}
+
+	if (pskb_trim_rcsum(skb, ctx->pkt_len))
+		return -1;
 
 	if (skb_ensure_writable(skb, thoff + ctx->hdrsize))
 		return -1;
