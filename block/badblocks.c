@@ -1434,10 +1434,12 @@ EXPORT_SYMBOL_GPL(badblocks_clear);
  */
 void ack_all_badblocks(struct badblocks *bb)
 {
+	unsigned long flags;
+
 	if (bb->page == NULL || bb->changed)
 		/* no point even trying */
 		return;
-	write_seqlock_irq(&bb->lock);
+	write_seqlock_irqsave(&bb->lock, flags);
 
 	if (bb->changed == 0 && bb->unacked_exist) {
 		u64 *p = bb->page;
@@ -1494,7 +1496,7 @@ void ack_all_badblocks(struct badblocks *bb)
 		bb->count = dst;
 		bb->unacked_exist = 0;
 	}
-	write_sequnlock_irq(&bb->lock);
+	write_sequnlock_irqrestore(&bb->lock, flags);
 }
 EXPORT_SYMBOL_GPL(ack_all_badblocks);
 
