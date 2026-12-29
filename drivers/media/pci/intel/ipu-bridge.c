@@ -39,6 +39,15 @@
 #define IVSC_DEV_NAME "intel_vsc"
 
 /*
+ * 822ace8f-2814-4174-a56b-5f029fe079ee
+ * This _DSM GUID returns a string from the sensor device, which acts as a
+ * module identifier.
+ */
+static const guid_t sensor_module_guid =
+	GUID_INIT(0x822ace8f, 0x2814, 0x4174,
+		  0xa5, 0x6b, 0x5f, 0x02, 0x9f, 0xe0, 0x79, 0xee);
+
+/*
  * Extend this array with ACPI Hardware IDs of devices known to be working
  * plus the number of link-frequencies expected by their drivers, along with
  * the frequency values in hertz. This is somewhat opportunistic way of adding
@@ -139,6 +148,51 @@ static const struct ipu_sensor_config ipu_supported_sensors[] = {
 };
 
 /*
+ * Upside-down orientation can be determined by the Sensor HID or module ID.
+ * Camera modules from different vendors may be mounted in opposite
+ * orientations.
+ */
+enum upside_down_match_type {
+	UPSIDE_DOWN_MATCH_HID = 1,
+	UPSIDE_DOWN_MATCH_DSM,
+};
+
+struct upside_down_match_info {
+	enum upside_down_match_type type;
+	const char * const ids[2];
+};
+
+static struct upside_down_match_info ov02c10_match = {
+	.type = UPSIDE_DOWN_MATCH_HID,
+	.ids = { "OVTI02C1" },
+};
+
+static struct upside_down_match_info ov02e10_match = {
+	.type = UPSIDE_DOWN_MATCH_HID,
+	.ids = { "OVTI02E1" },
+};
+
+static struct upside_down_match_info ov08x40_match = {
+	.type = UPSIDE_DOWN_MATCH_HID,
+	.ids = { "OVTI08F4" },
+};
+
+static struct upside_down_match_info ov5693_match = {
+	.type = UPSIDE_DOWN_MATCH_HID,
+	.ids = { "OVTI5693", "INT33BE" },
+};
+
+static struct upside_down_match_info ov13858_match = {
+	.type = UPSIDE_DOWN_MATCH_HID,
+	.ids = { "OVTID858" },
+};
+
+static struct upside_down_match_info imx471_match = {
+	.type = UPSIDE_DOWN_MATCH_HID,
+	.ids = { "SONY471A" },
+};
+
+/*
  * DMI matches for laptops which have their sensor mounted upside-down
  * without reporting a rotation of 180° in neither the SSDB nor the _PLD.
  */
@@ -148,70 +202,70 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XPS 13 9340"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XPS 13 9350"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XPS 14 (Dell 14 Premium) DA14250"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XPS 14 9440"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XPS 16 9640"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XPS 16 (Dell 16 Premium) DA16250"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Dell Pro 14 Premium PA14260"),
 		},
-		.driver_data = "OVTI08F4",
+		.driver_data = &ov08x40_match,
 	},
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Dell 14 Premium DA14250"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Dell 16 Premium DA16250"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XPS 16 DA16260"),
 		},
-		.driver_data = "OVTI08F4",
+		.driver_data = &ov08x40_match,
 	},
 	/*
 	 * The first four characters of DMI_BOARD_NAME identify the Lenovo
@@ -226,7 +280,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
 			DMI_MATCH(DMI_BOARD_NAME, "21QA"),
 		},
-		.driver_data = "SONY471A",
+		.driver_data = &imx471_match,
 	},
 	{
 		/* Lenovo X9-14 */
@@ -234,7 +288,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
 			DMI_MATCH(DMI_BOARD_NAME, "21QB"),
 		},
-		.driver_data = "SONY471A",
+		.driver_data = &imx471_match,
 	},
 	{
 		/* Lenovo X9-15 */
@@ -242,7 +296,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
 			DMI_MATCH(DMI_BOARD_NAME, "21Q6"),
 		},
-		.driver_data = "SONY471A",
+		.driver_data = &imx471_match,
 	},
 	{
 		/* Lenovo X9-15 */
@@ -250,7 +304,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
 			DMI_MATCH(DMI_BOARD_NAME, "21Q7"),
 		},
-		.driver_data = "SONY471A",
+		.driver_data = &imx471_match,
 	},
 	{
 		.matches = {
@@ -258,7 +312,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME,
 					"Surface Pro for Business 11th Edition with Intel"),
 		},
-		.driver_data = "OVTID858",
+		.driver_data = &ov13858_match,
 	},
 	{
 		/* Samsung Galaxy Book5 Pro 360 */
@@ -266,7 +320,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "SAMSUNG ELECTRONICS CO., LTD."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "960QHA"),
 		},
-		.driver_data = "OVTI02E1",
+		.driver_data = &ov02e10_match,
 	},
 	{
 		/* Samsung Galaxy Book3 Ultra */
@@ -274,7 +328,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "SAMSUNG ELECTRONICS CO., LTD."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "960XFH"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		/* Samsung Galaxy Book3 Pro */
@@ -282,7 +336,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "SAMSUNG ELECTRONICS CO., LTD."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "960XFG"),
 		},
-		.driver_data = "OVTI02C1",
+		.driver_data = &ov02c10_match,
 	},
 	{
 		/* Microsoft Surface Pro 9, front sensor */
@@ -290,7 +344,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Microsoft Corporation"),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Surface Pro 9"),
 		},
-		.driver_data = "OVTI5693",
+		.driver_data = &ov5693_match,
 	},
 	{
 		/* Microsoft Surface Pro 9, rear sensor */
@@ -298,7 +352,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Microsoft Corporation"),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Surface Pro 9"),
 		},
-		.driver_data = "OVTID858",
+		.driver_data = &ov13858_match,
 	},
 	{
 		/* Microsoft Surface Pro 8, front sensor */
@@ -306,7 +360,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Microsoft Corporation"),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Surface Pro 8"),
 		},
-		.driver_data = "INT33BE",
+		.driver_data = &ov5693_match,
 	},
 	{
 		/* Microsoft Surface Pro 8, rear sensor */
@@ -314,7 +368,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Microsoft Corporation"),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Surface Pro 8"),
 		},
-		.driver_data = "OVTID858",
+		.driver_data = &ov13858_match,
 	},
 	{} /* Terminating entry */
 };
@@ -508,9 +562,39 @@ static u32 ipu_bridge_parse_rotation(struct acpi_device *adev,
 
 	/* A machine may have one entry per sensor, so check all matches. */
 	for (dmi_id = dmi_first_match(upside_down_sensor_dmi_ids); dmi_id;
-	     dmi_id = dmi_first_match(dmi_id + 1))
-		if (acpi_dev_hid_match(adev, dmi_id->driver_data))
-			return 180;
+	     dmi_id = dmi_first_match(dmi_id + 1)) {
+		const struct upside_down_match_info *match =
+			dmi_id->driver_data;
+		union acpi_object *obj;
+		size_t i;
+
+		switch (match->type) {
+		case UPSIDE_DOWN_MATCH_HID:
+			for (i = 0; i < ARRAY_SIZE(match->ids) && match->ids[i];
+			     i++)
+				if (acpi_dev_hid_match(adev, match->ids[i]))
+					return 180;
+			break;
+		case UPSIDE_DOWN_MATCH_DSM:
+			obj = acpi_evaluate_dsm_typed(adev->handle,
+						      &sensor_module_guid, 0x00,
+						      0x01, NULL,
+						      ACPI_TYPE_STRING);
+			if (!obj)
+				break;
+
+			for (i = 0; i < ARRAY_SIZE(match->ids) && match->ids[i];
+			     i++)
+				if (!strcmp(match->ids[i],
+					    obj->string.pointer)) {
+					ACPI_FREE(obj);
+					return 180;
+				}
+
+			ACPI_FREE(obj);
+			break;
+		}
+	}
 
 	switch (ssdb->degree) {
 	case IPU_SENSOR_ROTATION_NORMAL:
