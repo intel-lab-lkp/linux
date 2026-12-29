@@ -462,7 +462,8 @@ static void stats_request(struct virtqueue *vq)
 	struct virtio_balloon *vb = vq->vdev->priv;
 
 	spin_lock(&vb->stop_update_lock);
-	if (!vb->stop_update) {
+	/* Ignore a callback that comes before init_vqs() has set stats_vq. */
+	if (!vb->stop_update && READ_ONCE(vb->stats_vq)) {
 		start_wakeup_event(vb, VIRTIO_BALLOON_WAKEUP_SIGNAL_STATS);
 		queue_work(system_freezable_wq, &vb->update_balloon_stats_work);
 	}
@@ -648,6 +649,9 @@ static int init_vqs(struct virtio_balloon *vb)
 		vqs_info[VIRTIO_BALLOON_VQ_REPORTING].callback = balloon_ack;
 	}
 
+	/* On restore, stats_vq still points to the old, deleted queue. */
+	vb->stats_vq = NULL;
+
 	err = virtio_find_vqs(vb->vdev, VIRTIO_BALLOON_VQ_MAX, vqs,
 			      vqs_info, NULL);
 	if (err)
@@ -658,7 +662,7 @@ static int init_vqs(struct virtio_balloon *vb)
 	if (virtio_has_feature(vb->vdev, VIRTIO_BALLOON_F_STATS_VQ)) {
 		struct scatterlist sg;
 		unsigned int num_stats;
-		vb->stats_vq = vqs[VIRTIO_BALLOON_VQ_STATS];
+		WRITE_ONCE(vb->stats_vq, vqs[VIRTIO_BALLOON_VQ_STATS]);
 
 		/*
 		 * Prime this virtqueue with one buffer so the hypervisor can
