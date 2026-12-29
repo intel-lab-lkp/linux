@@ -292,6 +292,16 @@ static int of_platform_serial_probe(struct platform_device *ofdev)
 			&port8250.overrun_backoff_time_ms) != 0)
 		port8250.overrun_backoff_time_ms = 0;
 
+	/*
+	 * A 16550 has no interrupt on TEMT: tell em485 to release the RS485
+	 * direction one frame time after THRE instead of waiting for TEMT.
+	 * Start from the port type defaults if none were set above, as
+	 * serial8250_set_defaults() would.
+	 */
+	if (!port8250.capabilities)
+		port8250.capabilities = serial8250_type_capabilities(port_type);
+	port8250.capabilities |= UART_CAP_NOTEMT;
+
 	info->uport = serial8250_register_8250_port(&port8250);
 	if (IS_ERR(info->uport)) {
 		ret = PTR_ERR(info->uport);
