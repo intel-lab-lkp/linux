@@ -365,6 +365,13 @@ static int radeon_uvd_cs_msg_decode(uint32_t *msg, unsigned buf_sizes[])
 
 	unsigned image_size, tmp, min_dpb_size;
 
+	/* Reject dimensions that could overflow the size calculations */
+	if (width > 4096 || height > 4096) {
+		DRM_ERROR("Invalid UVD decoding dimensions (%ux%u)!\n",
+			  width, height);
+		return -EINVAL;
+	}
+
 	image_size = width * height;
 	image_size += image_size / 2;
 	image_size = ALIGN(image_size, 1024);
@@ -424,7 +431,7 @@ static int radeon_uvd_cs_msg_decode(uint32_t *msg, unsigned buf_sizes[])
 		return -EINVAL;
 	}
 
-	if (width > pitch) {
+	if (width > pitch || pitch > 4096) {
 		DRM_ERROR("Invalid UVD decoding target pitch!\n");
 		return -EINVAL;
 	}
@@ -436,7 +443,8 @@ static int radeon_uvd_cs_msg_decode(uint32_t *msg, unsigned buf_sizes[])
 	}
 
 	buf_sizes[0x1] = dpb_size;
-	buf_sizes[0x2] = image_size;
+	/* the decoder writes the target with the pitch, not the width */
+	buf_sizes[0x2] = (pitch * height) * 3 / 2;
 	return 0;
 }
 
