@@ -32,8 +32,8 @@ static const struct onboard_dev_pdata microchip_usb2514_data = {
 
 static const struct onboard_dev_pdata microchip_usb4604_data = {
 	.reset_us = 3000,
-	.num_supplies = 1,
-	.supply_names = { "vdd" },
+	.num_supplies = 2,
+	.supply_names = { "vdd", "vddcorereg" },
 	.is_hub = true,
 };
 
