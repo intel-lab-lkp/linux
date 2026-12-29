@@ -305,10 +305,9 @@ cache_type_store(struct device *dev, struct device_attribute *attr,
 	if (sdkp->cache_override) {
 		struct queue_limits lim;
 
+		lim = queue_limits_start_update(sdkp->disk->queue);
 		sdkp->WCE = wce;
 		sdkp->RCD = rcd;
-
-		lim = queue_limits_start_update(sdkp->disk->queue);
 		sd_set_flush_flag(sdkp, &lim);
 		ret = queue_limits_commit_update_frozen(sdkp->disk->queue,
 				&lim);
