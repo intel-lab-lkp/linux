@@ -865,8 +865,11 @@ int rxe_qp_chk_destroy(struct rxe_qp *qp)
 	 * bound type 2 memory windows will fail immediately.  Otherwise the
 	 * QP is freed with those references outstanding and the windows are
 	 * left pointing at freed memory (use-after-free).
+	 *
+	 * The send task can still bind a type 2 MW after this check, so
+	 * make the count negative to make rxe_bind_mw() refuse that.
 	 */
-	if (atomic_read(&qp->mw_bind_num)) {
+	if (atomic_cmpxchg(&qp->mw_bind_num, 0, -1)) {
 		rxe_dbg_qp(qp, "Attempt to destroy while type 2 MWs are bound\n");
 		return -EBUSY;
 	}

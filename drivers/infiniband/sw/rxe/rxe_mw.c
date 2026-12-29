@@ -160,8 +160,8 @@ static void rxe_do_bind_mw(struct rxe_qp *qp, struct rxe_send_wqe *wqe,
 	}
 
 	if (mw->ibmw.type == IB_MW_TYPE_2) {
+		/* qp->mw_bind_num was raised by rxe_bind_mw() */
 		rxe_get(qp);
-		atomic_inc(&qp->mw_bind_num);
 		mw->qp = qp;
 	}
 }
@@ -213,6 +213,16 @@ int rxe_bind_mw(struct rxe_qp *qp, struct rxe_send_wqe *wqe)
 	ret = rxe_check_bind_mw(qp, wqe, mw, mr, access);
 	if (ret)
 		goto err_unlock;
+
+	/* A negative count means that the QP is being destroyed, see
+	 * rxe_qp_chk_destroy(). Do not bind a type 2 MW to it then.
+	 */
+	if (mw->ibmw.type == IB_MW_TYPE_2 &&
+	    unlikely(!atomic_inc_unless_negative(&qp->mw_bind_num))) {
+		rxe_dbg_mw(mw, "attempt to bind a type 2 MW to a QP being destroyed\n");
+		ret = -EINVAL;
+		goto err_unlock;
+	}
 
 	rxe_do_bind_mw(qp, wqe, mw, mr, access);
 err_unlock:
