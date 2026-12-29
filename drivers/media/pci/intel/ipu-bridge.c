@@ -192,6 +192,11 @@ static struct upside_down_match_info imx471_match = {
 	.ids = { "SONY471A" },
 };
 
+static struct upside_down_match_info pa14260_match = {
+	.type = UPSIDE_DOWN_MATCH_DSM,
+	.ids = { "CJFOE90_B", "BBG809N3A_B" },
+};
+
 /*
  * DMI matches for laptops which have their sensor mounted upside-down
  * without reporting a rotation of 180° in neither the SSDB nor the _PLD.
@@ -228,6 +233,13 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XPS 14 DA14260"),
+		},
+		.driver_data = &ov08x40_match,
+	},
+	{
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XPS 16 9640"),
 		},
 		.driver_data = &ov02c10_match,
@@ -244,7 +256,7 @@ static const struct dmi_system_id upside_down_sensor_dmi_ids[] = {
 			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Dell Pro 14 Premium PA14260"),
 		},
-		.driver_data = &ov08x40_match,
+		.driver_data = &pa14260_match,
 	},
 	{
 		.matches = {
