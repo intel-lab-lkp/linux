@@ -796,7 +796,10 @@ static void lpg_apply(struct lpg_channel *chan)
 		lpg_sdam_apply_lut_control(chan);
 	else
 		lpg_apply_lut_control(chan);
-	lpg_enable_glitch(chan);
+
+	/* Keep glitch removal active between high-resolution PWM updates. */
+	if (!chan->enabled || chan->in_use || chan->subtype != LPG_SUBTYPE_HI_RES_PWM)
+		lpg_enable_glitch(chan);
 }
 
 static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
