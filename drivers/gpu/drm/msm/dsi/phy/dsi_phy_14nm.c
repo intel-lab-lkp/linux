@@ -640,7 +640,7 @@ static int dsi_pll_14nm_postdiv_set_rate(struct clk_hw *hw, unsigned long rate,
 	spinlock_t *lock = &pll_14nm->postdiv_lock;
 	u8 shift = postdiv->shift;
 	u8 width = postdiv->width;
-	unsigned int value;
+	int value;
 	unsigned long flags = 0;
 	u32 val;
 
@@ -649,13 +649,15 @@ static int dsi_pll_14nm_postdiv_set_rate(struct clk_hw *hw, unsigned long rate,
 
 	value = divider_get_val(rate, parent_rate, NULL, postdiv->width,
 				postdiv->flags);
+	if (value < 0)
+		return value;
 
 	spin_lock_irqsave(lock, flags);
 
 	val = readl(base + REG_DSI_14nm_PHY_CMN_CLK_CFG0);
 	val &= ~(div_mask(width) << shift);
 
-	val |= value << shift;
+	val |= (u32)value << shift;
 	writel(val, base + REG_DSI_14nm_PHY_CMN_CLK_CFG0);
 
 	/* If we're master in bonded DSI mode, then the slave PLL's post-dividers
