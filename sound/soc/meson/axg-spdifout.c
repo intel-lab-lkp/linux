@@ -33,8 +33,6 @@
 #define  SPDIFOUT_CTRL0_MSB_FIRST	BIT(19)
 #define  SPDIFOUT_CTRL0_VSEL		BIT(18)
 #define  SPDIFOUT_CTRL0_VSET		BIT(17)
-#define  SPDIFOUT_CTRL0_MASK_MASK	GENMASK(11, 4)
-#define  SPDIFOUT_CTRL0_MASK(x)		((x) << 4)
 #define SPDIFOUT_CTRL1			0x10
 #define  SPDIFOUT_CTRL1_MSB_POS_MASK	GENMASK(12, 8)
 #define  SPDIFOUT_CTRL1_MSB_POS(x)	((x) << 8)
@@ -56,8 +54,14 @@
 #define SPDIFOUT_CHSTSB			0x48
 #define SPDIFOUT_MUTE_VAL		0x4c
 
+struct axg_spdifout_match_data {
+	const struct snd_soc_component_driver *component_drv;
+	const struct reg_field field_mask;
+};
+
 struct axg_spdifout {
 	struct regmap *map;
+	struct regmap_field *field_mask;
 	struct clk *mclk;
 	struct clk *pclk;
 };
@@ -128,10 +132,10 @@ static int axg_spdifout_sample_fmt(struct snd_pcm_hw_params *params,
 	/* Set the samples spdifout will pull from the FIFO */
 	switch (params_channels(params)) {
 	case 1:
-		val = SPDIFOUT_CTRL0_MASK(0x1);
+		val = 0x1;
 		break;
 	case 2:
-		val = SPDIFOUT_CTRL0_MASK(0x3);
+		val = 0x3;
 		break;
 	default:
 		dev_err(dai->dev, "too many channels for spdif dai: %u\n",
@@ -139,8 +143,7 @@ static int axg_spdifout_sample_fmt(struct snd_pcm_hw_params *params,
 		return -EINVAL;
 	}
 
-	regmap_update_bits(priv->map, SPDIFOUT_CTRL0,
-			   SPDIFOUT_CTRL0_MASK_MASK, val);
+	regmap_field_write(priv->field_mask, val);
 
 	/* FIFO data are arranged in chunks of 64bits */
 	switch (params_physical_width(params)) {
@@ -348,6 +351,31 @@ static const struct snd_kcontrol_new axg_spdifout_controls[] = {
 		   SPDIFOUT_CTRL0, 23, 1, 0),
 };
 
+static const unsigned int s7_spdifout_sel_values[] = { 0, 1, 2 };
+
+static SOC_VALUE_ENUM_SINGLE_DECL(s7_spdifout_sel_enum, SPDIFOUT_CTRL1, 24, 0x7,
+				  spdifout_sel_texts, s7_spdifout_sel_values);
+
+static const struct snd_kcontrol_new s7_spdifout_in_mux =
+	SOC_DAPM_ENUM("Input Source", s7_spdifout_sel_enum);
+
+static const struct snd_soc_dapm_widget s7_spdifout_dapm_widgets[] = {
+	SND_SOC_DAPM_AIF_IN("IN 0", NULL, 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_AIF_IN("IN 1", NULL, 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_AIF_IN("IN 2", NULL, 0, SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_MUX("SRC SEL", SND_SOC_NOPM, 0, 0, &s7_spdifout_in_mux),
+};
+
+/*
+ * No gain controls on S7: CTRL1 bit 26 is part of the FRDDR select, and the
+ * gain enable register is outside the SPDIF output register range.
+ */
+static const struct snd_kcontrol_new s7_spdifout_controls[] = {
+	SOC_DOUBLE("Playback Switch", SPDIFOUT_CTRL0, 22, 21, 1, 1),
+	SOC_SINGLE("Playback Channels Mix Switch",
+		   SPDIFOUT_CTRL0, 23, 1, 0),
+};
+
 static int axg_spdifout_set_bias_level(struct snd_soc_component *component,
 				       enum snd_soc_bias_level level)
 {
@@ -386,6 +414,17 @@ static const struct snd_soc_component_driver axg_spdifout_component_drv = {
 	.legacy_dai_naming	= 1,
 };
 
+static const struct snd_soc_component_driver s7_spdifout_component_drv = {
+	.controls		= s7_spdifout_controls,
+	.num_controls		= ARRAY_SIZE(s7_spdifout_controls),
+	.dapm_widgets		= s7_spdifout_dapm_widgets,
+	.num_dapm_widgets	= ARRAY_SIZE(s7_spdifout_dapm_widgets),
+	.dapm_routes		= axg_spdifout_dapm_routes,
+	.num_dapm_routes	= ARRAY_SIZE(axg_spdifout_dapm_routes),
+	.set_bias_level		= axg_spdifout_set_bias_level,
+	.legacy_dai_naming	= 1,
+};
+
 static const struct regmap_config axg_spdifout_regmap_cfg = {
 	.reg_bits	= 32,
 	.val_bits	= 32,
@@ -393,17 +432,37 @@ static const struct regmap_config axg_spdifout_regmap_cfg = {
 	.max_register	= SPDIFOUT_MUTE_VAL,
 };
 
+static const struct axg_spdifout_match_data axg_spdifout_match_data = {
+	.component_drv	= &axg_spdifout_component_drv,
+	.field_mask	= REG_FIELD(SPDIFOUT_CTRL0, 4, 11),
+};
+
+static const struct axg_spdifout_match_data s7_spdifout_match_data = {
+	.component_drv	= &s7_spdifout_component_drv,
+	.field_mask	= REG_FIELD(SPDIFOUT_CTRL0, 0, 15),
+};
+
 static const struct of_device_id axg_spdifout_of_match[] = {
-	{ .compatible = "amlogic,axg-spdifout", },
-	{}
+	{
+		.compatible = "amlogic,axg-spdifout",
+		.data = &axg_spdifout_match_data,
+	}, {
+		.compatible = "amlogic,s7-spdifout",
+		.data = &s7_spdifout_match_data,
+	}, {}
 };
 MODULE_DEVICE_TABLE(of, axg_spdifout_of_match);
 
 static int axg_spdifout_probe(struct platform_device *pdev)
 {
+	const struct axg_spdifout_match_data *data;
 	struct device *dev = &pdev->dev;
 	struct axg_spdifout *priv;
 	void __iomem *regs;
+
+	data = of_device_get_match_data(dev);
+	if (!data)
+		return dev_err_probe(dev, -ENODEV, "failed to match device\n");
 
 	priv = devm_kzalloc_obj(dev, *priv);
 	if (!priv)
@@ -421,6 +480,11 @@ static int axg_spdifout_probe(struct platform_device *pdev)
 		return PTR_ERR(priv->map);
 	}
 
+	priv->field_mask = devm_regmap_field_alloc(dev, priv->map,
+						   data->field_mask);
+	if (IS_ERR(priv->field_mask))
+		return PTR_ERR(priv->field_mask);
+
 	priv->pclk = devm_clk_get(dev, "pclk");
 	if (IS_ERR(priv->pclk))
 		return dev_err_probe(dev, PTR_ERR(priv->pclk), "failed to get pclk\n");
@@ -429,7 +493,7 @@ static int axg_spdifout_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->mclk))
 		return dev_err_probe(dev, PTR_ERR(priv->mclk), "failed to get mclk\n");
 
-	return devm_snd_soc_register_component(dev, &axg_spdifout_component_drv,
+	return devm_snd_soc_register_component(dev, data->component_drv,
 			axg_spdifout_dai_drv, ARRAY_SIZE(axg_spdifout_dai_drv));
 }
 
