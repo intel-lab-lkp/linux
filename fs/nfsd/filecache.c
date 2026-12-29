@@ -96,18 +96,41 @@ static struct delayed_work		nfsd_filecache_laundrette;
 static struct rhltable			nfsd_file_rhltable
 						____cacheline_aligned_in_smp;
 
+/*
+ * A file opened as one LSM subject is not shared with another: the LSM
+ * would see the second subject use the first one's file (for SELinux, a
+ * fd use check between the two). nfsd acts as the subject a client
+ * asserts with RPCSEC_GSSv3.
+ */
+static bool
+nfsd_match_subject(const struct cred *c1, const struct cred *c2)
+{
+	struct lsm_prop p1 = { }, p2 = { };
+
+	security_cred_getlsmprop(c1, &p1);
+	security_cred_getlsmprop(c2, &p2);
+	return !memcmp(&p1, &p2, sizeof(p1));
+}
+
+/**
+ * nfsd_file_same_subject - may the current request use an open file
+ * @nf: the file
+ *
+ * Return: true if @nf was opened as the LSM subject the current request
+ * acts as, so it may use @nf as its own.
+ */
+bool nfsd_file_same_subject(const struct nfsd_file *nf)
+{
+	return nfsd_match_subject(nf->nf_cred, current_cred());
+}
+
 static bool
 nfsd_match_cred(const struct cred *c1, const struct cred *c2)
 {
-	struct lsm_prop p1 = { }, p2 = { };
 	int i;
 
-	/* The LSM would see one subject use a file another opened */
-	security_cred_getlsmprop(c1, &p1);
-	security_cred_getlsmprop(c2, &p2);
-	if (memcmp(&p1, &p2, sizeof(p1)))
+	if (!nfsd_match_subject(c1, c2))
 		return false;
-
 	if (!uid_eq(c1->fsuid, c2->fsuid))
 		return false;
 	if (!gid_eq(c1->fsgid, c2->fsgid))

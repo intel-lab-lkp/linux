@@ -7024,7 +7024,8 @@ static __be32 nfs4_get_vfs_file(struct svc_rqst *rqstp, struct nfs4_file *fp,
 	set_deny(open->op_share_deny, stp);
 	fp->fi_share_deny |= (open->op_share_deny & NFS4_SHARE_DENY_BOTH);
 
-	if (!fp->fi_fds[oflag]) {
+	/* Another LSM subject's open does not show that this one may open it */
+	if (!fp->fi_fds[oflag] || !nfsd_file_same_subject(fp->fi_fds[oflag])) {
 		spin_unlock(&fp->fi_lock);
 
 		status = nfsd_file_acquire_opened(rqstp, cur_fh, access,
@@ -7064,11 +7065,28 @@ nfs4_upgrade_open(struct svc_rqst *rqstp, struct nfs4_file *fp,
 		struct svc_fh *cur_fh, struct nfs4_ol_stateid *stp,
 		struct nfsd4_open *open)
 {
-	__be32 status;
+	int oflag = nfs4_access_to_omode(open->op_share_access);
 	unsigned char old_deny_bmap = stp->st_deny_bmap;
+	struct nfsd_file *nf = NULL;
+	bool same_subject;
+	__be32 status;
 
 	if (!test_access(open->op_share_access, stp))
 		return nfs4_get_vfs_file(rqstp, fp, cur_fh, stp, open, false);
+
+	/* Another LSM subject's open does not show that this one may open it */
+	spin_lock(&fp->fi_lock);
+	same_subject = !fp->fi_fds[oflag] ||
+		       nfsd_file_same_subject(fp->fi_fds[oflag]);
+	spin_unlock(&fp->fi_lock);
+	if (!same_subject) {
+		status = nfsd_file_acquire(rqstp, cur_fh,
+				nfs4_access_to_access(open->op_share_access),
+				&nf);
+		if (status != nfs_ok)
+			return status;
+		nfsd_file_put(nf);
+	}
 
 	/* test and set deny mode */
 	spin_lock(&fp->fi_lock);
@@ -8784,6 +8802,11 @@ nfs4_check_file(struct svc_rqst *rqstp, struct svc_fh *fhp, struct nfs4_stid *s,
 	__be32 status;
 
 	nf = nfs4_find_file(s, flags);
+	if (nf && !nfsd_file_same_subject(nf)) {
+		/* Opened by another LSM subject: use one of our own from the file cache */
+		nfsd_file_put(nf);
+		nf = NULL;
+	}
 	if (nf) {
 		status = nfsd_permission(&rqstp->rq_cred,
 					 fhp->fh_export, fhp->fh_dentry,
