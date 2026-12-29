@@ -27,6 +27,9 @@
  * READ_ONCE/WRITE_ONCE prevents compiler hoisting across wait loops.
  */
 static u32 guest_nr_pmis;
+static bool guest_wait_for_host_events;
+static bool guest_in_spin;
+static bool guest_stop_spin;
 
 /* Each iteration retires 1 instruction and takes >= 1 cycle. */
 static __always_inline void run_loop(u64 iters)
@@ -127,6 +130,24 @@ static void guest_test_counter(u32 pmc)
 	guest_test_pmis(pmc);
 }
 
+static void guest_spin_until_stopped(u32 pmc)
+{
+	u32 pmc_msr = guest_pmc_msr(pmc);
+	u64 iters = 0, insns;
+
+	wrmsr(pmc_msr, 0);
+	wrmsr(pmu_global_ctrl_msr(), BIT_ULL(pmc));
+	WRITE_ONCE(guest_in_spin, true);
+	while (!READ_ONCE(guest_stop_spin))
+		iters++;
+	wrmsr(pmu_global_ctrl_msr(), 0);
+
+	insns = rdmsr(pmc_msr);
+	__GUEST_ASSERT(insns >= iters,
+		       "Expected >= %lu instructions during spin, got %lu",
+		       iters, insns);
+}
+
 static void guest_code(void)
 {
 	wrmsr(pmu_global_ctrl_msr(), 0);
@@ -143,6 +164,9 @@ static void guest_code(void)
 	x2apic_enable();
 	x2apic_write_reg(APIC_LVTPC, PMI_VECTOR);
 	sti();
+
+	if (READ_ONCE(guest_wait_for_host_events))
+		guest_spin_until_stopped(TEST_GP_PMC);
 
 	guest_test_counter(TEST_GP_PMC);
 	if (this_pmu_has(X86_PMU_FEATURE_INSNS_RETIRED_FIXED))
@@ -165,9 +189,9 @@ static int __open_host_event(u64 config, pid_t pid, int cpu,
 	return kvm_perf_event_open(&attr, pid, cpu, -1, 0);
 }
 
-static int open_host_task_event(u64 config)
+static int open_host_task_event(u64 config, pid_t pid)
 {
-	return __open_host_event(config, 0, -1, true);
+	return __open_host_event(config, pid, -1, true);
 }
 
 static int open_host_cpu_event(u64 config, int cpu)
@@ -277,29 +301,109 @@ static unsigned long run_vcpu(struct kvm_vcpu *vcpu)
 	return 0;
 }
 
-static void test_host_events(int cpu)
+struct host_events {
+	struct kvm_vm *vm;
+	int vcpu_cpu;
+	pid_t vcpu_tid;
+	int task_fd;
+	int cpu_fd;
+	pthread_t thr;
+};
+
+static void __open_host_events(struct host_events *ev)
 {
+	ev->cpu_fd = open_host_cpu_event(PERF_COUNT_HW_CPU_CYCLES,
+					 ev->vcpu_cpu);
+	ev->task_fd = open_host_task_event(PERF_COUNT_HW_INSTRUCTIONS,
+					   ev->vcpu_tid);
+}
+
+static void *open_host_events_thread(void *arg)
+{
+	struct host_events *ev = arg;
+
+	while (!SYNC_FROM_GUEST_AND_READ(ev->vm, guest_in_spin))
+		cpu_relax();
+
+	__open_host_events(ev);
+	write_guest_global(ev->vm, guest_stop_spin, true);
+	return NULL;
+}
+
+static void open_host_events(struct host_events *ev, struct kvm_vm *vm,
+			     int vcpu_cpu, int setup_cpu)
+{
+	*ev = (struct host_events){
+		.vm = vm,
+		.vcpu_cpu = vcpu_cpu,
+		.vcpu_tid = kvm_gettid(),
+	};
+
+	if (setup_cpu < 0) {
+		__open_host_events(ev);
+	} else {
+		/*
+		 * Pin to setup_cpu before spawning the helper so it inherits
+		 * setup_cpu rather than vcpu_cpu (where it could preempt the
+		 * vCPU before migrating).
+		 */
+		pin_self_to_cpu(setup_cpu);
+		write_guest_global(vm, guest_wait_for_host_events, true);
+		kvm_pthread_create(&ev->thr, NULL, open_host_events_thread, ev);
+	}
+	pin_self_to_cpu(vcpu_cpu);
+}
+
+static void wait_host_events(struct host_events *ev)
+{
+	if (ev->thr) {
+		kvm_pthread_join(ev->thr, NULL);
+		ev->thr = 0;
+	}
+}
+
+static void __test_host_events(int vcpu_cpu, int setup_cpu)
+{
+	struct host_events ev;
 	struct kvm_vcpu *vcpu;
 	struct kvm_vm *vm;
-	int cpu_fd, task_fd;
+	cpu_set_t orig_mask;
 	unsigned long cmd;
 
-	pin_self_to_cpu(cpu);
-	task_fd = open_host_task_event(PERF_COUNT_HW_INSTRUCTIONS);
-	cpu_fd = open_host_cpu_event(PERF_COUNT_HW_CPU_CYCLES, cpu);
-
+	kvm_sched_getaffinity(0, sizeof(orig_mask), &orig_mask);
 	vm = vm_create_with_one_vcpu(&vcpu, guest_code);
 	vm_install_exception_handler(vm, PMI_VECTOR, guest_pmi_handler);
 
+	open_host_events(&ev, vm, vcpu_cpu, setup_cpu);
+
 	do {
 		cmd = run_vcpu(vcpu);
-		host_verify_counts(task_fd, cpu_fd);
-		host_verify_sampling(cpu);
+		wait_host_events(&ev);
+		host_verify_counts(ev.task_fd, ev.cpu_fd);
+		host_verify_sampling(vcpu_cpu);
 	} while (cmd != UCALL_DONE);
 
 	kvm_vm_free(vm);
-	kvm_close(task_fd);
-	kvm_close(cpu_fd);
+	kvm_close(ev.task_fd);
+	kvm_close(ev.cpu_fd);
+	kvm_sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
+}
+
+static void test_host_events(void)
+{
+	__test_host_events(sched_getcpu(), -1);
+}
+
+static void test_host_events_async(void)
+{
+	int cpus[2];
+
+	if (kvm_pick_random_cpus(cpus, 2) < 2) {
+		pr_info("Skipping %s: < 2 online CPUs\n", __func__);
+		return;
+	}
+
+	__test_host_events(cpus[0], cpus[1]);
 }
 
 int main(int argc, char *argv[])
@@ -311,7 +415,8 @@ int main(int argc, char *argv[])
 	TEST_REQUIRE(kvm_pmu_has_insns_retired());
 	TEST_REQUIRE(host_can_open_perf_event(sched_getcpu()));
 
-	test_host_events(sched_getcpu());
+	test_host_events();
+	test_host_events_async();
 
 	return 0;
 }
