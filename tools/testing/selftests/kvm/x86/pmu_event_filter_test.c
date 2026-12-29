@@ -89,6 +89,17 @@ static void check_msr(u32 msr, u64 bits_to_flip)
 		GUEST_SYNC(-EIO);
 }
 
+/*
+ * Execute an emulated instruction to verify KVM applies the PMU event filter
+ * when counting emulated instructions.
+ */
+static void run_emulated_insn(void)
+{
+	u32 eax, ebx, ecx, edx;
+
+	cpuid(0, &eax, &ebx, &ecx, &edx);
+}
+
 static void run_and_measure_loop(u32 branches_pmc_msr, u32 insns_pmc_msr)
 {
 	const u64 branches_retired = rdmsr(branches_pmc_msr);
@@ -97,6 +108,12 @@ static void run_and_measure_loop(u32 branches_pmc_msr, u32 insns_pmc_msr)
 	__asm__ __volatile__("loop ." : "+c"((int){NUM_BRANCHES}));
 
 	pmc_results.branches_retired = rdmsr(branches_pmc_msr) - branches_retired;
+
+	/*
+	 * Run after reading branches_retired so AMD's VMRUN doesn't affect the
+	 * branch count.
+	 */
+	run_emulated_insn();
 	pmc_results.instructions_retired = rdmsr(insns_pmc_msr) - insn_retired;
 }
 
@@ -724,6 +741,7 @@ static void intel_run_fixed_counter_guest_code(u8 idx)
 			      FIXED_PMC_CTRL(idx, FIXED_PMC_KERNEL) |
 			      FIXED_PMC_CTRL((idx + 1) % nr_fixed_counters, FIXED_PMC_KERNEL));
 		__asm__ __volatile__("loop ." : "+c"((int){NUM_BRANCHES}));
+		run_emulated_insn();
 		wrmsr(MSR_CORE_PERF_GLOBAL_CTRL, 0);
 
 		GUEST_SYNC(rdmsr(guest_pmc_msr(PMU_FIXED_PMC(idx))));
