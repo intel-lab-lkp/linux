@@ -1914,6 +1914,12 @@ nospace:
 			continue;
 		}
 
+		/* The device that the packet came from can go away while the
+		 * packet is queued. An IPTFS packet can have data from several
+		 * inner packets, so it does not have an input device.
+		 */
+		skb->dev = NULL;
+
 		/* Enqueue to send in tunnel */
 		ok = iptfs_enqueue(xtfs, skb);
 		if (!ok)
