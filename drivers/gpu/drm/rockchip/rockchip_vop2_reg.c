@@ -100,6 +100,12 @@ static const uint32_t formats_rk3576_cluster[] = {
 	DRM_FORMAT_NV15, /* yuv420_10bit linear mode, 2 plane, no padding */
 	DRM_FORMAT_NV20, /* yuv422_10bit linear mode, 2 plane, no padding */
 	DRM_FORMAT_NV30, /* yuv444_10bit linear mode, 2 plane, no padding */
+	DRM_FORMAT_YUV420_8BIT, /* yuv420_8bit non-Linear mode only */
+	DRM_FORMAT_YUV420_10BIT, /* yuv420_10bit non-Linear mode only */
+	DRM_FORMAT_YUYV, /* yuv422_8bit non-Linear mode only */
+	DRM_FORMAT_Y210, /* yuv422_10bit non-Linear mode only */
+	DRM_FORMAT_VUY888, /* yuv444_8bit non-Linear mode only */
+	DRM_FORMAT_VUY101010, /* yuv444_10bit non-Linear mode only */
 };
 
 static const uint32_t formats_esmart[] = {
@@ -236,7 +242,7 @@ static const uint64_t format_modifiers_afbc[] = {
 	DRM_FORMAT_MOD_INVALID,
 };
 
-/* used from rk3576, afbc 32*8 half mode */
+/* used from rk3576, afbc 32*8 half mode and rfbc 64x4 */
 static const uint64_t format_modifiers_rk3576_afbc[] = {
 	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_32x8 |
 				AFBC_FORMAT_MOD_SPLIT),
@@ -274,6 +280,7 @@ static const uint64_t format_modifiers_rk3576_afbc[] = {
 				AFBC_FORMAT_MOD_YTR |
 				AFBC_FORMAT_MOD_SPARSE |
 				AFBC_FORMAT_MOD_SPLIT),
+	DRM_FORMAT_MOD_ROCKCHIP_RFBC,
 	DRM_FORMAT_MOD_LINEAR,
 	DRM_FORMAT_MOD_INVALID,
 };

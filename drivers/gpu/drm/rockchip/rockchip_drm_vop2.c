@@ -203,8 +203,10 @@ static enum vop2_data_format vop2_convert_format(u32 format)
 		return VOP2_FMT_YUV422SP_10;
 	case DRM_FORMAT_NV24:
 	case DRM_FORMAT_NV42:
+	case DRM_FORMAT_VUY888:
 		return VOP2_FMT_YUV444SP;
 	case DRM_FORMAT_NV30:
+	case DRM_FORMAT_VUY101010:
 		return VOP2_FMT_YUV444SP_10;
 	case DRM_FORMAT_YUYV:
 	case DRM_FORMAT_YVYU:
@@ -225,6 +227,7 @@ static enum vop2_afbc_format vop2_convert_afbc_format(u32 format)
 	case DRM_FORMAT_ARGB2101010:
 	case DRM_FORMAT_XBGR2101010:
 	case DRM_FORMAT_ABGR2101010:
+	case DRM_FORMAT_VUY101010:
 		return VOP2_AFBC_FMT_ARGB2101010;
 	case DRM_FORMAT_XRGB8888:
 	case DRM_FORMAT_ARGB8888:
@@ -233,6 +236,7 @@ static enum vop2_afbc_format vop2_convert_afbc_format(u32 format)
 		return VOP2_AFBC_FMT_ARGB8888;
 	case DRM_FORMAT_RGB888:
 	case DRM_FORMAT_BGR888:
+	case DRM_FORMAT_VUY888:
 		return VOP2_AFBC_FMT_RGB888;
 	case DRM_FORMAT_RGB565:
 	case DRM_FORMAT_BGR565:
@@ -277,6 +281,32 @@ static bool vop2_afbc_uv_swap(u32 format)
 	case DRM_FORMAT_Y210:
 	case DRM_FORMAT_YUV420_8BIT:
 	case DRM_FORMAT_YUV420_10BIT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool vop2_afbc_rb_swap(u32 format)
+{
+	switch (format) {
+	case DRM_FORMAT_VUY888:
+	case DRM_FORMAT_VUY101010:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool vop2_is_rfbc_format(u32 format)
+{
+	switch (format) {
+	case DRM_FORMAT_YUV420_8BIT:
+	case DRM_FORMAT_YUV420_10BIT:
+	case DRM_FORMAT_YUYV:
+	case DRM_FORMAT_Y210:
+	case DRM_FORMAT_VUY888:
+	case DRM_FORMAT_VUY101010:
 		return true;
 	default:
 		return false;
@@ -396,13 +426,21 @@ static bool rockchip_vop2_mod_supported(struct drm_plane *plane, u32 format,
 		return false;
 	}
 
+	if (vop2->version == VOP_VERSION_RK3576 && vop2_is_rfbc_format(format) &&
+	    modifier != DRM_FORMAT_MOD_ROCKCHIP_RFBC)
+		return false;
+
 	/* Linear is otherwise supported everywhere */
 	if (modifier == DRM_FORMAT_MOD_LINEAR)
 		return true;
 
 	/* Not all format+modifier combinations are allowable */
-	if (vop2_convert_afbc_format(format) == VOP2_AFBC_FMT_INVALID)
+	if (modifier == DRM_FORMAT_MOD_ROCKCHIP_RFBC) {
+		if (!vop2_is_rfbc_format(format))
+			return false;
+	} else if (vop2_convert_afbc_format(format) == VOP2_AFBC_FMT_INVALID) {
 		return false;
+	}
 
 	/* Different windows have different format/modifier support */
 	for (i = 0; i < plane->modifier_count; i++) {
@@ -419,11 +457,15 @@ static bool rockchip_vop2_mod_supported(struct drm_plane *plane, u32 format,
  */
 static bool vop2_half_block_enable(struct drm_plane_state *pstate)
 {
-	if (pstate->rotation & (DRM_MODE_ROTATE_270 | DRM_MODE_ROTATE_90))
+	if (pstate->rotation & (DRM_MODE_ROTATE_270 | DRM_MODE_ROTATE_90) ||
+	    pstate->fb->modifier == DRM_FORMAT_MOD_ROCKCHIP_RFBC)
 		return false;
 	else
 		return true;
 }
+
+#define TRANSFORM_XOFFSET GENMASK(7, 0)
+#define TRANSFORM_YOFFSET GENMASK(23, 16)
 
 static u32 vop2_afbc_transform_offset(struct drm_plane_state *pstate,
 				      bool afbc_half_block_en)
@@ -441,6 +483,25 @@ static u32 vop2_afbc_transform_offset(struct drm_plane_state *pstate,
 	u32 height_tmp;
 	u8 tx, ty;
 	u8 bottom_crop_line_num = 0;
+
+	if (fb->modifier == DRM_FORMAT_MOD_ROCKCHIP_RFBC) {
+		u32 block_w = 64;
+		u32 block_h = 4;
+		u32 vir_height = ALIGN(fb->height, block_h);
+
+		if (pstate->rotation & DRM_MODE_REFLECT_X)
+			tx = ALIGN(act_xoffset + width, block_w) - act_xoffset - width;
+		else
+			tx = act_xoffset % block_w;
+
+		if (pstate->rotation & DRM_MODE_REFLECT_Y)
+			ty = (vir_height - act_yoffset - height) % block_h;
+		else
+			ty = act_yoffset % block_h;
+
+		return FIELD_PREP(TRANSFORM_XOFFSET, tx) |
+			FIELD_PREP(TRANSFORM_YOFFSET, ty);
+	}
 
 	/* 16 pixel align */
 	if (height & 0xf)
@@ -494,8 +555,6 @@ static u32 vop2_afbc_transform_offset(struct drm_plane_state *pstate,
 	if (afbc_half_block_en)
 		ty &= 0x7f;
 
-#define TRANSFORM_XOFFSET GENMASK(7, 0)
-#define TRANSFORM_YOFFSET GENMASK(23, 16)
 	return FIELD_PREP(TRANSFORM_XOFFSET, tx) |
 		FIELD_PREP(TRANSFORM_YOFFSET, ty);
 }
@@ -1325,6 +1384,7 @@ static void vop2_plane_atomic_update(struct drm_plane *plane,
 	unsigned long offset;
 	bool half_block_en;
 	bool afbc_en;
+	bool rfbc_en;
 	dma_addr_t yrgb_mst;
 	dma_addr_t uv_mst;
 
@@ -1343,13 +1403,14 @@ static void vop2_plane_atomic_update(struct drm_plane *plane,
 	}
 
 	afbc_en = drm_is_afbc(fb->modifier);
+	rfbc_en = fb->modifier == DRM_FORMAT_MOD_ROCKCHIP_RFBC;
 
 	offset = (src->x1 >> 16) * fb->format->cpp[0];
 
 	/*
 	 * AFBC HDR_PTR must set to the zero offset of the framebuffer.
 	 */
-	if (afbc_en)
+	if (afbc_en || rfbc_en)
 		offset = 0;
 	else if (pstate->rotation & DRM_MODE_REFLECT_Y)
 		offset += ((src->y2 >> 16) - 1) * fb->pitches[0];
@@ -1366,7 +1427,7 @@ static void vop2_plane_atomic_update(struct drm_plane *plane,
 		offset = (src->x1 >> 16) * fb->format->cpp[1] / hsub;
 		offset += (src->y1 >> 16) * fb->pitches[1] / vsub;
 
-		if ((pstate->rotation & DRM_MODE_REFLECT_Y) && !afbc_en)
+		if ((pstate->rotation & DRM_MODE_REFLECT_Y) && !afbc_en && !rfbc_en)
 			offset += fb->pitches[1] * ((pstate->src_h >> 16) - 2) / vsub;
 
 		rk_obj = to_rockchip_obj(fb->obj[0]);
@@ -1401,7 +1462,7 @@ static void vop2_plane_atomic_update(struct drm_plane *plane,
 		vp->id, win->data->name, src_w, src_h, dsp_w, dsp_h,
 		dest->x1, dest->y1,
 		&fb->format->format,
-		afbc_en ? "AFBC" : "", &yrgb_mst);
+		afbc_en ? "AFBC" : rfbc_en ? "RFBC" : "", &yrgb_mst);
 
 	if (vop2->version > VOP_VERSION_RK3568) {
 		vop2_win_write(win, VOP2_WIN_AXI_BUS_ID, win->data->axi_bus_id);
@@ -1415,11 +1476,14 @@ static void vop2_plane_atomic_update(struct drm_plane *plane,
 	if (vop2_cluster_window(win))
 		vop2_win_write(win, VOP2_WIN_AFBC_HALF_BLOCK_EN, half_block_en);
 
-	if (afbc_en) {
+	if (afbc_en || rfbc_en) {
 		u32 stride, block_w;
 
-		/* the afbc superblock is 16 x 16 or 32 x 8 */
-		block_w = fb->modifier & AFBC_FORMAT_MOD_BLOCK_SIZE_32x8 ? 32 : 16;
+		/* the afbc superblock is 16 x 16 or 32 x 8, rfbc is 64 x 4 */
+		if (rfbc_en)
+			block_w = 64;
+		else
+			block_w = fb->modifier & AFBC_FORMAT_MOD_BLOCK_SIZE_32x8 ? 32 : 16;
 
 		afbc_format = vop2_convert_afbc_format(fb->format->format);
 
@@ -1454,6 +1518,8 @@ static void vop2_plane_atomic_update(struct drm_plane *plane,
 		if (vop2_cluster_window(win))
 			vop2_win_write(win, VOP2_WIN_AFBC_ENABLE, 1);
 		vop2_win_write(win, VOP2_WIN_AFBC_FORMAT, afbc_format);
+		rb_swap = vop2_afbc_rb_swap(fb->format->format);
+		vop2_win_write(win, VOP2_WIN_AFBC_RB_SWAP, rb_swap);
 		vop2_win_write(win, VOP2_WIN_AFBC_UV_SWAP, uv_swap);
 		/*
 		 * On rk3566/8, this bit is auto gating enable,
@@ -1482,7 +1548,15 @@ static void vop2_plane_atomic_update(struct drm_plane *plane,
 		vop2_win_write(win, VOP2_WIN_AFBC_HDR_PTR, yrgb_mst);
 		vop2_win_write(win, VOP2_WIN_AFBC_PIC_SIZE, act_info);
 		vop2_win_write(win, VOP2_WIN_TRANSFORM_OFFSET, transform_offset);
-		vop2_win_write(win, VOP2_WIN_AFBC_PIC_OFFSET, ((src->x1 >> 16) | src->y1));
+		if (rfbc_en) {
+			u32 yoffset = ymirror ? (src->y2 >> 16) - 1 : src->y1 >> 16;
+
+			vop2_win_write(win, VOP2_WIN_AFBC_PIC_OFFSET,
+				       (src->x1 >> 16) | (yoffset << 16));
+		} else {
+			vop2_win_write(win, VOP2_WIN_AFBC_PIC_OFFSET,
+				       ((src->x1 >> 16) | src->y1));
+		}
 		vop2_win_write(win, VOP2_WIN_AFBC_DSP_OFFSET, (dest->x1 | (dest->y1 << 16)));
 		vop2_win_write(win, VOP2_WIN_AFBC_PIC_VIR_WIDTH, stride);
 		vop2_win_write(win, VOP2_WIN_AFBC_TILE_NUM, afbc_tile_num);
