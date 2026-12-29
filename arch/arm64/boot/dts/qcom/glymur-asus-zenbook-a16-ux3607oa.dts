@@ -500,6 +500,12 @@
 	};
 };
 
+&gcc {
+	/* Used by TrustZone, e.g. to write EFI variables */
+	protected-clocks = <GCC_QUPV3_OOB_M_AHB_CLK>,
+			   <GCC_QUPV3_OOB_S0_CLK>;
+};
+
 &gpu {
 	status = "okay";
 };
