@@ -289,7 +289,7 @@ int espintcp_push_skb(struct sock *sk, struct sk_buff *skb)
 	offset = skb_transport_offset(skb);
 	len = skb->len - offset;
 
-	espintcp_push_msgs(sk, 0);
+	espintcp_push_msgs(sk, MSG_DONTWAIT);
 
 	if (emsg->len) {
 		kfree_skb(skb);
