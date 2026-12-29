@@ -161,6 +161,7 @@ struct nfs_client *nfs_alloc_client(const struct nfs_client_initdata *cl_init)
 	clp->rpc_ops = clp->cl_nfs_mod->rpc_ops;
 
 	refcount_set(&clp->cl_count, 1);
+	INIT_LIST_HEAD(&clp->cl_share_link);
 	clp->cl_cons_state = NFS_CS_INITING;
 
 	memcpy(&clp->cl_addr, cl_init->addr, cl_init->addrlen);
@@ -454,8 +455,7 @@ struct nfs_client *nfs_get_client(const struct nfs_client_initdata *cl_init)
 		clp = nfs_match_client(cl_init);
 		if (clp) {
 			spin_unlock(&nn->nfs_client_lock);
-			if (new)
-				new->rpc_ops->free_client(new);
+			nfs_put_client(new);
 			if (IS_ERR(clp))
 				return clp;
 			return nfs_found_client(cl_init, clp);
