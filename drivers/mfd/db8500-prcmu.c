@@ -3032,12 +3032,11 @@ static int db8500_prcmu_probe(struct platform_device *pdev)
 	if (irq <= 0)
 		return irq;
 
-	err = request_threaded_irq(irq, prcmu_irq_handler,
-	        prcmu_irq_thread_fn, IRQF_NO_SUSPEND, "prcmu", NULL);
-	if (err < 0) {
-		pr_err("prcmu: Failed to allocate IRQ_DB8500_PRCMU1.\n");
+	err = devm_request_threaded_irq(&pdev->dev, irq, prcmu_irq_handler,
+					prcmu_irq_thread_fn, IRQF_NO_SUSPEND,
+					"prcmu", NULL);
+	if (err < 0)
 		return err;
-	}
 
 	db8500_irq_init(np);
 
