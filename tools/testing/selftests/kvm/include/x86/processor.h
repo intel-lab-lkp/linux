@@ -826,23 +826,17 @@ static inline u32 __this_cpu_has(u32 function, u32 index, u8 reg, u8 lo, u8 hi)
 	return (gprs[reg] & GENMASK(hi, lo)) >> lo;
 }
 
-static inline bool this_cpu_has(struct kvm_x86_cpu_feature feature)
-{
-	return __this_cpu_has(feature.function, feature.index,
-			      feature.reg, feature.bit, feature.bit);
-}
-
 static inline u32 this_cpu_property(struct kvm_x86_cpu_property property)
 {
 	return __this_cpu_has(property.function, property.index,
 			      property.reg, property.lo_bit, property.hi_bit);
 }
 
-static __always_inline bool this_cpu_has_p(struct kvm_x86_cpu_property property)
+static __always_inline bool this_cpu_has_leaf(u32 function)
 {
 	u32 max_leaf;
 
-	switch (property.function & 0xc0000000) {
+	switch (function & 0xc0000000) {
 	case 0:
 		max_leaf = this_cpu_property(X86_PROPERTY_MAX_BASIC_LEAF);
 		break;
@@ -854,8 +848,25 @@ static __always_inline bool this_cpu_has_p(struct kvm_x86_cpu_property property)
 		break;
 	case 0xc0000000:
 		max_leaf = this_cpu_property(X86_PROPERTY_MAX_CENTAUR_LEAF);
+		break;
+	default:
+		BUG();
 	}
-	return max_leaf >= property.function;
+	return max_leaf >= function;
+}
+
+static __always_inline bool this_cpu_has_p(struct kvm_x86_cpu_property property)
+{
+	return this_cpu_has_leaf(property.function);
+}
+
+static inline bool this_cpu_has(struct kvm_x86_cpu_feature feature)
+{
+	if (!this_cpu_has_leaf(feature.function))
+		return false;
+
+	return __this_cpu_has(feature.function, feature.index,
+			      feature.reg, feature.bit, feature.bit);
 }
 
 static inline bool this_pmu_has(struct kvm_x86_pmu_feature feature)
