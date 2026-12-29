@@ -1304,14 +1304,25 @@ bool intel_dp_has_dsc(const struct intel_connector *connector)
 }
 
 /*
- * The symbol based timing generator is to be used for 8b/10b MST and 128b/132b
- * SST/MST, but only once all the pieces needed for that are in place, which is
- * done by a later patch.
+ * The symbol based timing generator is used for 8b/10b MST and 128b/132b
+ * SST/MST, but not with eDP MSO, which is only supported with 8b/10b SST.
  */
 bool intel_dp_use_symbol_tg(const struct intel_connector *connector,
 			    bool is_mst, bool is_uhbr)
 {
-	return false;
+	struct intel_display *display = to_intel_display(connector);
+
+	if (!HAS_DP_SYMBOL_TG(display))
+		return false;
+
+	/*
+	 * TODO: Revisit the MSO exclusion: either cap the eDP MSO link rates to
+	 * 8b/10b, or add MSO support to the symbol TG.
+	 */
+	if (!connector->mst.dp && enc_to_intel_dp(connector->encoder)->mso_link_count)
+		return false;
+
+	return is_mst || is_uhbr;
 }
 
 /* The max Link M/N ratio with the pixel based timing generator */
@@ -1520,6 +1531,7 @@ intel_dp_mode_valid_format(struct intel_connector *connector,
 	struct intel_dp *intel_dp = intel_attached_dp(connector);
 	enum intel_output_format output_format;
 	int max_rate, mode_rate, max_lanes, max_link_clock;
+	int fallback_link_clock = 0, fallback_lanes = 0;
 	struct intel_dp_link_config max_bw_config;
 	u16 dsc_max_compressed_bpp = 0;
 	enum drm_mode_status status;
@@ -1546,6 +1558,53 @@ intel_dp_mode_valid_format(struct intel_connector *connector,
 						  target_clock, mode->hdisplay,
 						  mode->htotal, 0, output_format,
 						  link_bpp_x16, 0);
+
+	/*
+	 * A UHBR config with the symbol TG can require more BW than an 8b/10b
+	 * config with the pixel TG for the same mode. If the available BW is
+	 * limited (e.g. by a DP tunnel) so that the mode only fits with 8b/10b,
+	 * validate the mode with the max 8b/10b config, both without and with
+	 * DSC.
+	 */
+	if (drm_dp_is_uhbr_rate(max_link_clock)) {
+		struct intel_dp_link_caps_iter iter;
+		struct intel_dp_link_config config;
+		struct intel_dp_link_caps_order order = {
+			.key = INTEL_DP_LINK_CAPS_ORDER_KEY_BW,
+			.dir = INTEL_DP_LINK_CAPS_ORDER_DIR_DESC,
+		};
+
+		intel_dp_link_caps_iter_start(&iter, intel_dp->link.caps, order,
+					      INTEL_DP_LINK_CAPS_FILTER_ALL);
+		for_each_dp_link_config(&iter, &config) {
+			int rate, req;
+
+			if (drm_dp_is_uhbr_rate(config.rate))
+				continue;
+
+			rate = intel_dp_max_link_data_rate(intel_dp, config.rate,
+							   config.lane_count);
+
+			fallback_link_clock = config.rate;
+			fallback_lanes = config.lane_count;
+
+			req = intel_dp_stream_link_required(connector, false,
+							    config.rate, config.lane_count,
+							    target_clock, mode->hdisplay,
+							    mode->htotal, 0, output_format,
+							    link_bpp_x16, 0);
+			if ((mode_rate < 0 || mode_rate > max_rate) &&
+			    req >= 0 && req <= rate) {
+				max_link_clock = config.rate;
+				max_lanes = config.lane_count;
+				max_rate = rate;
+				mode_rate = req;
+			}
+
+			break;
+		}
+		intel_dp_link_caps_iter_end(&iter);
+	}
 
 	/*
 	 * We cannot determine the required pipe‑join count before knowing whether
@@ -1609,6 +1668,22 @@ intel_dp_mode_valid_format(struct intel_connector *connector,
 								   output_format, pipe_bpp,
 								   bw_overhead_flags);
 			}
+
+			/*
+			 * The symbol TG DSC stream can need more BW than the
+			 * pixel TG one, retry with the max 8b/10b config.
+			 */
+			if (!dsc && !intel_dp_is_edp(intel_dp) && fallback_link_clock &&
+			    drm_dp_is_uhbr_rate(max_link_clock) &&
+			    drm_dp_sink_supports_fec(connector->dp.fec_capability))
+				dsc = intel_dp_mode_valid_with_dsc(connector, false,
+								   fallback_link_clock,
+								   fallback_lanes,
+								   target_clock, mode->hdisplay,
+								   mode->htotal,
+								   num_joined_pipes,
+								   output_format, pipe_bpp,
+								   DRM_DP_BW_OVERHEAD_FEC);
 		}
 
 		if (intel_dp_joiner_needs_dsc(display, num_joined_pipes) && !dsc) {
