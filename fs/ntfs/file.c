@@ -1182,13 +1182,13 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		ret = ntfs_expand_for_write(ni, end);
 		if (!ret && NInoNonResident(ni) && !NInoCompressed(ni) &&
 		    end > old_init_size)
-			ret = __ntfs_extend_initialized_size(vi, pos, end);
+			ret = __ntfs_extend_initialized_size(vi, pos, end, false);
 		filemap_invalidate_unlock(vi->i_mapping);
 		if (ret < 0)
 			goto out;
 	} else if (NInoNonResident(ni) && !NInoCompressed(ni) &&
 		   end > old_init_size) {
-		ret = ntfs_extend_initialized_size(vi, pos, end);
+		ret = ntfs_extend_initialized_size(vi, pos, end, false);
 		if (ret < 0)
 			goto out;
 	}
@@ -1224,11 +1224,25 @@ out_lock:
 	return ret;
 }
 
+static void ntfs_page_mkwrite_unlock(struct address_space *mapping,
+				     bool exclusive)
+{
+	if (exclusive)
+		filemap_invalidate_unlock(mapping);
+	else
+		filemap_invalidate_unlock_shared(mapping);
+}
+
 static vm_fault_t ntfs_filemap_page_mkwrite(struct vm_fault *vmf)
 {
 	struct inode *inode = file_inode(vmf->vma->vm_file);
 	struct address_space *mapping = inode->i_mapping;
 	bool stream = ntfs_inode_is_named_stream(NTFS_I(inode));
+	struct ntfs_volume *vol = NTFS_I(inode)->vol;
+	loff_t pos, init_size, limit;
+	unsigned long flags;
+	bool extended = false, exclusive = false;
+	int unallocated;
 	int err;
 	vm_fault_t ret;
 
@@ -1247,16 +1261,75 @@ static vm_fault_t ntfs_filemap_page_mkwrite(struct vm_fault *vmf)
 		file_update_time(vmf->vma->vm_file);
 	}
 
+	pos = (loff_t)vmf->pgoff << PAGE_SHIFT;
+retry:
 	/*
 	 * Serialize against truncate/fallocate which hold the lock
 	 * exclusively while invalidating pagecache and changing extents.
 	 */
-	filemap_invalidate_lock_shared(mapping);
+	if (exclusive)
+		filemap_invalidate_lock(mapping);
+	else
+		filemap_invalidate_lock_shared(mapping);
+
+	/*
+	 * Making the page writable moves the initialized size up to its end.
+	 * If the page starts past the initialized size, zero what lies between
+	 * first, as a write there would, or the tail of the last initialized
+	 * cluster becomes readable with whatever the disk held.  Check under
+	 * the lock: the rollback of a failed write can lower the initialized
+	 * size.  Past the end of the file, iomap_page_mkwrite() fails the
+	 * fault.
+	 */
+	read_lock_irqsave(&NTFS_I(inode)->size_lock, flags);
+	init_size = NTFS_I(inode)->initialized_size;
+	read_unlock_irqrestore(&NTFS_I(inode)->size_lock, flags);
+	limit = 0;
+	if (NInoNonResident(NTFS_I(inode)) && !NInoCompressed(NTFS_I(inode)) &&
+	    pos + PAGE_SIZE > init_size && pos < i_size_read(inode)) {
+		unallocated = ntfs_cluster_unallocated(inode, pos);
+		if (unallocated < 0) {
+			err = unallocated;
+			goto out_unlock;
+		}
+		/* see ntfs_init_size_limit() */
+		limit = unallocated ? round_down(pos, vol->cluster_size) : pos;
+
+		/*
+		 * A fault that allocates a cluster does not zero it if its page
+		 * is the first of the cluster and past the initialized size.  A
+		 * concurrent fault on a later page would then move the
+		 * initialized size over the pages between, so keep it out.
+		 */
+		if (unallocated && vol->cluster_size > PAGE_SIZE && !exclusive) {
+			filemap_invalidate_unlock_shared(mapping);
+			exclusive = true;
+			goto retry;
+		}
+	}
+	if (limit > init_size) {
+		ntfs_page_mkwrite_unlock(mapping, exclusive);
+		/* lowered again meanwhile: let the fault be retried */
+		if (extended) {
+			sb_end_pagefault(inode->i_sb);
+			return VM_FAULT_NOPAGE;
+		}
+		err = ntfs_emergency_state(vol);
+		if (!err)
+			err = ntfs_extend_initialized_size(inode, pos, pos, true);
+		if (err)
+			goto out_error;
+		extended = true;
+		goto retry;
+	}
+
 	ret = iomap_page_mkwrite(vmf, ntfs_page_mkwrite_iomap_next, NULL);
-	filemap_invalidate_unlock_shared(mapping);
+	ntfs_page_mkwrite_unlock(mapping, exclusive);
 	sb_end_pagefault(inode->i_sb);
 	return ret;
 
+out_unlock:
+	ntfs_page_mkwrite_unlock(mapping, exclusive);
 out_error:
 	sb_end_pagefault(inode->i_sb);
 	return vmf_error(err);
@@ -1295,7 +1368,7 @@ int ntfs_file_mmap_prepare(struct vm_area_desc *desc)
 			   from + desc->end - desc->start);
 
 		if (NTFS_I(inode)->initialized_size < to) {
-			err = ntfs_extend_initialized_size(inode, to, to);
+			err = ntfs_extend_initialized_size(inode, to, to, false);
 			if (err)
 				return err;
 		}
