@@ -17,6 +17,7 @@
 #include <linux/init.h>
 #include <linux/gfp.h>
 #include <linux/if_arp.h>
+#include <linux/etherdevice.h>
 #include <net/net_namespace.h>
 #include <net/netlink.h>
 #include <net/dst.h>
@@ -251,6 +252,25 @@ tcf_mirred_forward(bool at_ingress, bool want_ingress, struct sk_buff *skb)
 	return err;
 }
 
+/* Give a packet from a device without link layer header an empty one */
+static int tcf_mirred_add_eth_header(struct sk_buff *skb)
+{
+	struct ethhdr *eth;
+	int err;
+
+	err = skb_cow_head(skb, ETH_HLEN);
+	if (err)
+		return err;
+
+	eth = __skb_push(skb, ETH_HLEN);
+	eth_zero_addr(eth->h_dest);
+	eth_zero_addr(eth->h_source);
+	eth->h_proto = skb->protocol;
+	skb_reset_mac_header(skb);
+	__skb_pull(skb, ETH_HLEN);
+	return 0;
+}
+
 static int tcf_mirred_to_dev(struct sk_buff *skb, struct tcf_mirred *m,
 			     struct net_device *dev,
 			     const bool m_mac_header_xmit, int m_eaction,
@@ -314,6 +334,15 @@ static int tcf_mirred_to_dev(struct sk_buff *skb, struct tcf_mirred *m,
 			/* target device/action expect data at mac */
 			skb_push_rcsum(skb_to_send, mac_len);
 		}
+	}
+
+	/* Receive handlers of Ethernet devices rely on the Ethernet header */
+	if (want_ingress && dev->type == ARPHRD_ETHER &&
+	    skb_to_send->data - skb_mac_header(skb_to_send) < ETH_HLEN &&
+	    tcf_mirred_add_eth_header(skb_to_send)) {
+		if (skb_to_send != skb)
+			kfree_skb(skb_to_send);
+		goto err_cant_do;
 	}
 
 	skb_to_send->skb_iif = skb->dev->ifindex;
