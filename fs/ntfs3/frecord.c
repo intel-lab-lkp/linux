@@ -2513,9 +2513,21 @@ out1:
 	if (!err && copy) {
 		/* We are called from 'ni_decompress_file' */
 		/* Copy decompressed LZX or XPRESS data into new place. */
+		/*
+		 * 'ni_decompress_file' allocates clusters for i_size bytes
+		 * only, so the last (partial) frame must not be written
+		 * past i_size: ntfs_read_write_run() would walk past the
+		 * end of the run and fail with -ENOENT.
+		 */
+		u64 to_copy = frame_size;
+		u64 end = frame_vbo + frame_size;
+		u64 isize = i_size_read(&ni->vfs_inode);
+
+		if (end > isize)
+			to_copy = isize - frame_vbo;
 		down_read(&ni->file.run_lock);
 		err = ntfs_write_run(sbi, &ni->file.run, frame_mem, frame_vbo,
-				     frame_size);
+				     (size_t)to_copy);
 		up_read(&ni->file.run_lock);
 	}
 #endif
