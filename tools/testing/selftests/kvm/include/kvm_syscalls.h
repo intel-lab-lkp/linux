@@ -90,6 +90,32 @@ static inline pid_t kvm_gettid(void)
 	return syscall(__NR_gettid);
 }
 
+struct perf_event_attr;
+
+static inline int __kvm_perf_event_open(struct perf_event_attr *attr, pid_t pid,
+					int cpu, int group_fd,
+					unsigned long flags)
+{
+	return syscall(__NR_perf_event_open, attr, pid, cpu, group_fd, flags);
+}
+
+static inline int kvm_perf_event_open(struct perf_event_attr *attr, pid_t pid,
+				      int cpu, int group_fd,
+				      unsigned long flags)
+{
+	int fd = __kvm_perf_event_open(attr, pid, cpu, group_fd, flags);
+
+	TEST_ASSERT(fd >= 0, __KVM_SYSCALL_ERROR("perf_event_open()", fd));
+	return fd;
+}
+
+static inline void kvm_read(int fd, void *buf, size_t count)
+{
+	ssize_t r = read(fd, buf, count);
+
+	TEST_ASSERT(r == (ssize_t)count, __KVM_SYSCALL_ERROR("read()", (int)r));
+}
+
 __KVM_SYSCALL_DEFINE(munmap, 2, void *, mem, size_t, size);
 __KVM_SYSCALL_DEFINE(close, 1, int, fd);
 __KVM_SYSCALL_DEFINE(fallocate, 4, int, fd, int, mode, loff_t, offset, loff_t, len);

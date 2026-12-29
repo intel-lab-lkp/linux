@@ -154,6 +154,7 @@ extern const struct x86_pmu_info amd_pmu_info;
 extern const struct x86_pmu_info intel_pmu_info;
 
 void kvm_init_pmu(void);
+bool host_can_open_perf_event(int cpu);
 
 static inline bool this_pmu_has_errata(enum pmu_errata errata)
 {
