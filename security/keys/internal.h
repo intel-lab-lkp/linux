@@ -134,6 +134,7 @@ struct keyring_search_context {
 
 	/* Internal stuff */
 	int			skipped_ret;
+	unsigned int		nr_visited;
 	bool			possessed;
 	key_ref_t		result;
 	time64_t		now;

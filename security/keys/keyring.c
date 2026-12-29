@@ -32,6 +32,12 @@
 #define KEYRING_SEARCH_MAX_DEPTH 6
 
 /*
+ * A keyring can be reached through many paths, so the depth limit alone does
+ * not bound the search.  Bound the number of keyrings visited as well.
+ */
+#define KEYRING_SEARCH_MAX_VISITS (1U << 18)
+
+/*
  * Keyrings are inserted at the head of @list, other keys at the tail, so
  * recursive search can stop at the first non-keyring.
  */
@@ -638,6 +644,11 @@ static int search_keyring_tree(struct key *keyring,
 			      (1 << KEY_FLAG_REVOKED)))
 		return 0;
 
+	if (++ctx->nr_visited > KEYRING_SEARCH_MAX_VISITS) {
+		ctx->result = ERR_PTR(-ELOOP);
+		return -ELOOP;
+	}
+
 	if (search_keyring(keyring, ctx))
 		goto found;
 
@@ -717,6 +728,7 @@ static bool search_nested_keyrings(struct key *keyring,
 	}
 
 	ctx->skipped_ret = 0;
+	ctx->nr_visited = 0;
 
 	if (search_keyring_tree(keyring, ctx, 0) <= 0) {
 		kleave(" = false");
