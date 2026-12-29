@@ -117,6 +117,9 @@ properties:
       - const: ife3
       - const: top
 
+  required-opps:
+    maxItems: 5
+
   ports:
     $ref: /schemas/graph.yaml#/properties/ports
 
