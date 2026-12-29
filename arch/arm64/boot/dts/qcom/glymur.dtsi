@@ -8224,7 +8224,7 @@
 		};
 
 		sram@14680000 {
-			compatible = "qcom,glymur-imem", "mmio-sram";
+			compatible = "qcom,glymur-imem", "mmio-sram", "simple-mfd";
 			reg = <0x0 0x14680000 0x0 0x2c000>;
 			ranges = <0 0 0x14680000 0x2c000>;
 
@@ -8232,6 +8232,12 @@
 
 			#address-cells = <1>;
 			#size-cells = <1>;
+
+			tz-log@720 {
+				compatible = "qcom,tz-log";
+				reg = <0x720 0x8>;
+				qcom,tz-log-size = <0x4000>;
+			};
 
 			pil-sram@94c {
 				compatible = "qcom,pil-reloc-info";
