@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/chemical/sensirion,sgp41.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sensirion SGP41 VOC and NOx gas sensor
+
+maintainers:
+  - Akshat Chandra <notmissinge@gmail.com>
+
+description:
+  Sensirion SGP41 indoor air quality sensor measuring raw VOC and NOx
+  signals over I2C.
+
+  The VDD and VDDH pins must be connected to the same power supply.
+
+  Datasheet: https://sensirion.com/products/catalog/SGP41
+
+properties:
+  compatible:
+    const: sensirion,sgp41
+
+  reg:
+    maxItems: 1
+
+  vdd-supply:
+    description: Supply voltage for the sensor.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        gas-sensor@59 {
+            compatible = "sensirion,sgp41";
+            reg = <0x59>;
+            vdd-supply = <&vdd>;
+        };
+    };
+...
