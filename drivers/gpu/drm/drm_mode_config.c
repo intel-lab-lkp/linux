@@ -72,10 +72,20 @@ err_plane:
 
 void drm_modeset_unregister_all(struct drm_device *dev)
 {
+	struct drm_atomic_commit *state;
+
 	drm_connector_unregister_all(dev);
 	drm_encoder_unregister_all(dev);
 	drm_crtc_unregister_all(dev);
 	drm_plane_unregister_all(dev);
+
+	/*
+	 * A device which goes away while suspended is not resumed, and the
+	 * saved state holds a reference on it.
+	 */
+	state = xchg(&dev->mode_config.suspend_state, NULL);
+	if (state)
+		drm_atomic_commit_put(state);
 }
 
 /**

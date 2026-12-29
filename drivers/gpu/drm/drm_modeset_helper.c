@@ -24,6 +24,7 @@
 
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_client_event.h>
+#include <drm/drm_drv.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_modeset_helper.h>
@@ -238,18 +239,22 @@ EXPORT_SYMBOL(drm_mode_config_helper_suspend);
  */
 int drm_mode_config_helper_resume(struct drm_device *dev)
 {
+	struct drm_atomic_commit *state;
 	int ret;
 
 	if (!dev)
 		return 0;
 
-	if (WARN_ON(!dev->mode_config.suspend_state))
+	/* drm_modeset_unregister_all() takes it too, when the device goes. */
+	state = xchg(&dev->mode_config.suspend_state, NULL);
+	if (!state) {
+		WARN_ON(!drm_dev_is_unplugged(dev));
 		return -EINVAL;
+	}
 
-	ret = drm_atomic_helper_resume(dev, dev->mode_config.suspend_state);
+	ret = drm_atomic_helper_resume(dev, state);
 	if (ret)
 		DRM_ERROR("Failed to resume (%d)\n", ret);
-	dev->mode_config.suspend_state = NULL;
 
 	drm_client_dev_resume(dev);
 
