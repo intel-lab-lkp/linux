@@ -57,6 +57,7 @@ enum nfs_param {
 	Opt_hard,
 	Opt_intr,
 	Opt_local_lock,
+	Opt_gss3label,
 	Opt_lock,
 	Opt_lookupcache,
 	Opt_migration,
@@ -121,6 +122,13 @@ enum {
 	Opt_local_lock_posix,
 };
 
+static const struct constant_table nfs_param_enums_gss3label[] = {
+	{ "none",	RPC_GSS3_LABEL_NONE },
+	{ "user",	RPC_GSS3_LABEL_USER },
+	{ "host",	RPC_GSS3_LABEL_HOST },
+	{}
+};
+
 static const struct constant_table nfs_param_enums_local_lock[] = {
 	{ "all",		Opt_local_lock_all },
 	{ "flock",	Opt_local_lock_flock },
@@ -179,6 +187,7 @@ static const struct fs_parameter_spec nfs_fs_parameters[] = {
 	__fsparam(NULL, "intr",		Opt_intr,
 		  fs_param_neg_with_no|fs_param_deprecated, NULL),
 	fsparam_enum  ("local_lock",	Opt_local_lock, nfs_param_enums_local_lock),
+	fsparam_enum  ("gss3label",	Opt_gss3label, nfs_param_enums_gss3label),
 	fsparam_flag_no("lock",		Opt_lock),
 	fsparam_enum  ("lookupcache",	Opt_lookupcache, nfs_param_enums_lookupcache),
 	fsparam_flag_no("migration",	Opt_migration),
@@ -993,6 +1002,10 @@ static int nfs_fs_context_parse_param(struct fs_context *fc,
 			goto out_invalid_value;
 		}
 		break;
+	case Opt_gss3label:
+		trace_nfs_mount_assign(param->key, param->string);
+		ctx->gss3_label = result.uint_32;
+		break;
 	case Opt_local_lock:
 		trace_nfs_mount_assign(param->key, param->string);
 		switch (result.uint_32) {
@@ -1726,6 +1739,7 @@ static int nfs_init_fs_context(struct fs_context *fc)
 		ctx->nfs_server.addrlen	= nfss->nfs_client->cl_addrlen;
 		ctx->version		= nfss->nfs_client->rpc_ops->version;
 		ctx->minorversion	= nfss->nfs_client->cl_minorversion;
+		ctx->gss3_label		= nfss->gss3_label;
 
 		memcpy(&ctx->nfs_server._address, &nfss->nfs_client->cl_addr,
 			ctx->nfs_server.addrlen);

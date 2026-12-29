@@ -382,7 +382,7 @@ nfs4_find_state_owner_locked(struct nfs_server *server, const struct cred *cred)
 	while (*p != NULL) {
 		parent = *p;
 		sp = rb_entry(parent, struct nfs4_state_owner, so_server_node);
-		cmp = cred_fscmp(cred, sp->so_cred);
+		cmp = nfs_cred_cmp(server, cred, sp->so_cred);
 
 		if (cmp < 0)
 			p = &parent->rb_left;
@@ -409,7 +409,7 @@ nfs4_insert_state_owner_locked(struct nfs4_state_owner *new)
 	while (*p != NULL) {
 		parent = *p;
 		sp = rb_entry(parent, struct nfs4_state_owner, so_server_node);
-		cmp = cred_fscmp(new->so_cred, sp->so_cred);
+		cmp = nfs_cred_cmp(server, new->so_cred, sp->so_cred);
 
 		if (cmp < 0)
 			p = &parent->rb_left;

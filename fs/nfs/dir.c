@@ -3023,7 +3023,7 @@ void nfs_access_zap_cache(struct inode *inode)
 }
 EXPORT_SYMBOL_GPL(nfs_access_zap_cache);
 
-static int access_cmp(const struct cred *a, const struct nfs_access_entry *b)
+static int access_cmp_ids(const struct cred *a, const struct nfs_access_entry *b)
 {
 	struct group_info *ga, *gb;
 	int g;
@@ -3060,6 +3060,19 @@ static int access_cmp(const struct cred *a, const struct nfs_access_entry *b)
 	return 0;
 }
 
+/* With RPCSEC_GSSv3 labels, what a subject may access is its own */
+static int access_cmp(const struct inode *inode, const struct cred *a,
+		      const struct nfs_access_entry *b)
+{
+	struct lsm_prop pa = { };
+	int cmp = access_cmp_ids(a, b);
+
+	if (cmp || NFS_SERVER(inode)->gss3_label == RPC_GSS3_LABEL_NONE)
+		return cmp;
+	security_cred_getlsmprop(a, &pa);
+	return memcmp(&pa, &b->lsmprop, sizeof(pa));
+}
+
 static struct nfs_access_entry *nfs_access_search_rbtree(struct inode *inode, const struct cred *cred)
 {
 	struct rb_node *n = NFS_I(inode)->access_cache.rb_node;
@@ -3067,7 +3080,7 @@ static struct nfs_access_entry *nfs_access_search_rbtree(struct inode *inode, co
 	while (n != NULL) {
 		struct nfs_access_entry *entry =
 			rb_entry(n, struct nfs_access_entry, rb_node);
-		int cmp = access_cmp(cred, entry);
+		int cmp = access_cmp(inode, cred, entry);
 
 		if (cmp < 0)
 			n = n->rb_left;
@@ -3162,7 +3175,7 @@ static int nfs_access_get_cached_rcu(struct inode *inode, const struct cred *cre
 	lh = rcu_dereference(list_tail_rcu(&nfsi->access_cache_entry_lru));
 	cache = list_entry(lh, struct nfs_access_entry, lru);
 	if (lh == &nfsi->access_cache_entry_lru ||
-	    access_cmp(cred, cache) != 0)
+	    access_cmp(inode, cred, cache) != 0)
 		cache = NULL;
 	if (cache == NULL)
 		goto out;
@@ -3206,7 +3219,7 @@ static void nfs_access_add_rbtree(struct inode *inode,
 	while (*p != NULL) {
 		parent = *p;
 		entry = rb_entry(parent, struct nfs_access_entry, rb_node);
-		cmp = access_cmp(cred, entry);
+		cmp = access_cmp(inode, cred, entry);
 
 		if (cmp < 0)
 			p = &parent->rb_left;
@@ -3238,6 +3251,9 @@ void nfs_access_add_cache(struct inode *inode, struct nfs_access_entry *set,
 	cache->fsuid = cred->fsuid;
 	cache->fsgid = cred->fsgid;
 	cache->group_info = get_group_info(cred->group_info);
+	memset(&cache->lsmprop, 0, sizeof(cache->lsmprop));
+	if (NFS_SERVER(inode)->gss3_label != RPC_GSS3_LABEL_NONE)
+		security_cred_getlsmprop(cred, &cache->lsmprop);
 	cache->mask = set->mask;
 	cache->timestamp = ktime_get_ns();
 

@@ -167,6 +167,9 @@ set_pnfs_layoutdriver(struct nfs_server *server, const struct nfs_fh *mntfh,
 
 	if (fsinfo->nlayouttypes == 0)
 		goto out_no_driver;
+	/* I/O to the data servers would not assert the label */
+	if (server->gss3_label != RPC_GSS3_LABEL_NONE)
+		goto out_no_driver;
 	if (!(server->nfs_client->cl_exchange_flags &
 		 (EXCHGID4_FLAG_USE_NON_PNFS | EXCHGID4_FLAG_USE_PNFS_MDS))) {
 		printk(KERN_ERR "NFS: %s: cl_exchange_flags 0x%x\n",

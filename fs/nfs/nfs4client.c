@@ -1001,6 +1001,7 @@ static int nfs4_init_server(struct nfs_server *server, struct fs_context *fc)
 	server->flags = ctx->flags;
 	server->options = ctx->options;
 	server->auth_info = ctx->auth_info;
+	server->gss3_label = ctx->gss3_label;
 
 	/* Use the first specified auth flavor. If this flavor isn't
 	 * allowed by the server, use the SECINFO path to try the

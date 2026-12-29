@@ -181,6 +181,7 @@ struct nfs_server {
 #define NFS_AUTOMOUNT_INHERIT_WSIZE	0x0004
 
 	unsigned int		caps;		/* server capabilities */
+	enum rpc_gss3_label	gss3_label;	/* RPCSEC_GSSv3 label assertions */
 	__u64			fattr_valid;	/* Valid attributes */
 	unsigned int		rsize;		/* read size */
 	unsigned int		rpages;		/* read size (in pages) */

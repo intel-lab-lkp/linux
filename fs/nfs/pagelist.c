@@ -1008,10 +1008,13 @@ static int nfs_generic_pg_pgios(struct nfs_pageio_descriptor *desc)
 	if (ret == 0) {
 		struct nfs_client *clp = NFS_SERVER(hdr->inode)->nfs_client;
 
-		struct nfsd_file *localio =
-			nfs_local_open_fh(clp, hdr->cred, hdr->args.fh,
-					  &hdr->args.context->nfl,
-					  hdr->args.context->mode);
+		struct nfsd_file *localio = NULL;
+
+		/* LOCALIO does not assert the label */
+		if (NFS_SERVER(hdr->inode)->gss3_label == RPC_GSS3_LABEL_NONE)
+			localio = nfs_local_open_fh(clp, hdr->cred, hdr->args.fh,
+						    &hdr->args.context->nfl,
+						    hdr->args.context->mode);
 
 		if (NFS_SERVER(hdr->inode)->nfs_client->cl_minorversion)
 			task_flags = RPC_TASK_MOVEABLE;

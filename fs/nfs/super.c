@@ -515,6 +515,11 @@ static void nfs_show_mount_options(struct seq_file *m, struct nfs_server *nfss,
 			seq_puts(m, ",lookupcache=pos");
 	}
 
+	if (nfss->gss3_label == RPC_GSS3_LABEL_USER)
+		seq_puts(m, ",gss3label=user");
+	else if (nfss->gss3_label == RPC_GSS3_LABEL_HOST)
+		seq_puts(m, ",gss3label=host");
+
 	local_flock = nfss->flags & NFS_MOUNT_LOCAL_FLOCK;
 	local_fcntl = nfss->flags & NFS_MOUNT_LOCAL_FCNTL;
 
@@ -986,6 +991,7 @@ nfs_compare_remount_data(struct nfs_server *nfss,
 	    ctx->wsize != nfss->wsize ||
 	    ctx->version != nfss->nfs_client->rpc_ops->version ||
 	    ctx->minorversion != nfss->nfs_client->cl_minorversion ||
+	    ctx->gss3_label != nfss->gss3_label ||
 	    ctx->retrans != nfss->client->cl_timeout->to_retries ||
 	    !nfs_auth_info_match(&ctx->auth_info, nfss->client->cl_auth->au_flavor) ||
 	    ctx->acregmin != nfss->acregmin / HZ ||
@@ -1124,6 +1130,8 @@ static int nfs_compare_mount_options(const struct super_block *s, const struct n
 	if (a->acdirmax != b->acdirmax)
 		goto Ebusy;
 	if (clnt_a->cl_auth->au_flavor != clnt_b->cl_auth->au_flavor)
+		goto Ebusy;
+	if (a->gss3_label != b->gss3_label)
 		goto Ebusy;
 	return 1;
 Ebusy:

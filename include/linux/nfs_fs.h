@@ -26,6 +26,7 @@
 #include <linux/refcount.h>
 #include <linux/rwsem.h>
 #include <linux/wait.h>
+#include <linux/security.h>
 
 #include <linux/sunrpc/debug.h>
 #include <linux/sunrpc/auth.h>
@@ -63,6 +64,7 @@ struct nfs_access_entry {
 	kuid_t			fsuid;
 	kgid_t			fsgid;
 	struct group_info	*group_info;
+	struct lsm_prop		lsmprop;	/* with RPCSEC_GSSv3 labels */
 	u64			timestamp;
 	__u32			mask;
 	struct rcu_head		rcu_head;

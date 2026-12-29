@@ -116,6 +116,7 @@ struct nfs_fs_context {
 	unsigned short		mountfamily;
 	bool			has_sec_mnt_opts;
 	int			lock_status;
+	enum rpc_gss3_label	gss3_label;
 
 	struct {
 		union {
@@ -320,10 +321,38 @@ void nfs_free_request(struct nfs_page *req);
 struct nfs_pgio_mirror *
 nfs_pgio_current_mirror(struct nfs_pageio_descriptor *desc);
 
+/* Have an RPC client made for @server assert labels, if the mount does */
+static inline int nfs_set_gss3_label(const struct nfs_server *server,
+				     struct rpc_clnt *clnt)
+{
+	if (server->gss3_label == RPC_GSS3_LABEL_NONE)
+		return 0;
+	return rpcauth_set_gss3_label(clnt, server->gss3_label);
+}
+
+/*
+ * Compare two creds as NFS does, and also their LSM subjects where each
+ * request asserts its subject's label with RPCSEC_GSSv3: what one subject
+ * was allowed to open or access, another may not be.
+ */
+static inline int nfs_cred_cmp(const struct nfs_server *server,
+			       const struct cred *a, const struct cred *b)
+{
+	struct lsm_prop pa = { }, pb = { };
+	int cmp = cred_fscmp(a, b);
+
+	if (cmp || server->gss3_label == RPC_GSS3_LABEL_NONE)
+		return cmp;
+	security_cred_getlsmprop(a, &pa);
+	security_cred_getlsmprop(b, &pb);
+	return memcmp(&pa, &pb, sizeof(pa));
+}
+
 static inline bool nfs_match_open_context(const struct nfs_open_context *ctx1,
 		const struct nfs_open_context *ctx2)
 {
-	return cred_fscmp(ctx1->cred, ctx2->cred) == 0 && ctx1->state == ctx2->state;
+	return nfs_cred_cmp(NFS_SB(ctx1->dentry->d_sb), ctx1->cred,
+			    ctx2->cred) == 0 && ctx1->state == ctx2->state;
 }
 
 /* nfs2xdr.c */

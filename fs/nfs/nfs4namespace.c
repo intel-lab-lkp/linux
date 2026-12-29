@@ -228,6 +228,10 @@ static struct rpc_clnt *nfs_find_best_sec(struct rpc_clnt *clnt,
 				new = rpc_clone_client_set_auth(clnt, pflavor);
 				if (IS_ERR(new))
 					continue;
+				if (nfs_set_gss3_label(server, new)) {
+					rpc_shutdown_client(new);
+					continue;
+				}
 				/**
 				* Check that the user actually can use the
 				* flavor. This is mostly for RPC_AUTH_GSS

@@ -3371,7 +3371,10 @@ static int _nfs4_do_setattr(struct inode *inode,
 zero_stateid:
 		nfs4_stateid_copy(&arg->stateid, &zero_stateid);
 	}
-	if (delegation_cred)
+	/* With labels, the server has to judge the caller, not who got the delegation */
+	if (delegation_cred &&
+	    (server->gss3_label == RPC_GSS3_LABEL_NONE ||
+	     !nfs_cred_cmp(server, cred ?: current_cred(), delegation_cred)))
 		msg.rpc_cred = delegation_cred;
 
 	status = nfs4_call_sync(server->client, server, &msg, &arg->seq_args, &res->seq_res, 1);
@@ -4249,6 +4252,8 @@ static int nfs4_lookup_root_sec(struct nfs_server *server,
 	auth = rpcauth_create(&auth_args, server->client);
 	if (IS_ERR(auth))
 		return -EACCES;
+	if (nfs_set_gss3_label(server, server->client))
+		return -EACCES;
 	return nfs4_lookup_root(server, fhandle, fattr);
 }
 
@@ -4727,7 +4732,17 @@ nfs4_proc_lookup_mountpoint(struct inode *dir, struct dentry *dentry,
 					 fhandle, fattr);
 	if (status < 0)
 		return ERR_PTR(status);
-	return (client == NFS_CLIENT(dir)) ? rpc_clone_client(client) : client;
+	if (client != NFS_CLIENT(dir))
+		return client;
+	client = rpc_clone_client(client);
+	if (IS_ERR(client))
+		return client;
+	status = nfs_set_gss3_label(NFS_SERVER(dir), client);
+	if (status) {
+		rpc_shutdown_client(client);
+		return ERR_PTR(status);
+	}
+	return client;
 }
 
 static int _nfs4_proc_lookupp(struct inode *inode,

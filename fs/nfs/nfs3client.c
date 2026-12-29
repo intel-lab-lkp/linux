@@ -34,6 +34,11 @@ static void nfs_init_server_aclclient(struct nfs_server *server)
 	server->client_acl = rpc_bind_new_program(server->client, &nfsacl_program, 3);
 	if (IS_ERR(server->client_acl))
 		goto out_noacl;
+	if (nfs_set_gss3_label(server, server->client_acl)) {
+		rpc_shutdown_client(server->client_acl);
+		server->client_acl = ERR_PTR(-EINVAL);
+		goto out_noacl;
+	}
 
 	nfs_sysfs_link_rpc_client(server, server->client_acl, NULL);
 

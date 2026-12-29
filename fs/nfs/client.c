@@ -673,6 +673,20 @@ int nfs_init_server_rpcclient(struct nfs_server *server,
 	if (server->flags & NFS_MOUNT_SOFT)
 		server->client->cl_softrtry = 1;
 
+	/* Each request asserts the label of the subject it is made as */
+	if (server->gss3_label != RPC_GSS3_LABEL_NONE) {
+		int err = nfs_set_gss3_label(server, server->client);
+
+		if (err) {
+			pr_warn("NFS: cannot assert labels (gss3label=%s needs sec=krb5%s): %d\n",
+				server->gss3_label == RPC_GSS3_LABEL_HOST ?
+				"host" : "user",
+				server->gss3_label == RPC_GSS3_LABEL_HOST ?
+				"p" : "i or krb5p", err);
+			return err;
+		}
+	}
+
 	nfs_sysfs_link_rpc_client(server, server->client, NULL);
 	return 0;
 }
@@ -828,6 +842,7 @@ static int nfs_init_server(struct nfs_server *server,
 
 	server->port = ctx->nfs_server.port;
 	server->auth_info = ctx->auth_info;
+	server->gss3_label = ctx->gss3_label;
 
 	error = nfs_init_server_rpcclient(server, &timeparms,
 					  ctx->selected_flavor);
@@ -1032,6 +1047,7 @@ void nfs_server_copy_userdata(struct nfs_server *target, struct nfs_server *sour
 	target->options = source->options;
 	target->auth_info = source->auth_info;
 	target->port = source->port;
+	target->gss3_label = source->gss3_label;
 }
 EXPORT_SYMBOL_GPL(nfs_server_copy_userdata);
 
