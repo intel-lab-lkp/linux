@@ -175,8 +175,29 @@ static void guest_run_pmu_exit_tests(enum pmu_count_mode mode)
 			     "outb %%al, $" __stringify(TEST_PIO_PORT));
 }
 
-static void guest_code(void)
+static void guest_test_global_ctrl_rsvd_bit(void)
 {
+	u8 expected_vector = pmu_info.global_ctrl_rsvd_gp ? GP_VECTOR : 0;
+	u8 nr_gp_counters = this_pmu_nr_gp_counters();
+	u8 vector;
+
+	/*
+	 * Enabling a counter beyond the vCPU's counters must fail even though
+	 * the counter exists in hardware, proving KVM intercepts writes to the
+	 * global control MSR.  Intel raises #GP on writes to reserved bits,
+	 * whereas AMD ignores them (reads back 0).
+	 */
+	wrmsr(pmu_global_ctrl_msr(), 0);
+	vector = wrmsr_safe(pmu_global_ctrl_msr(), BIT_ULL(nr_gp_counters));
+	GUEST_ASSERT_EQ(vector, expected_vector);
+	GUEST_ASSERT_EQ(rdmsr(pmu_global_ctrl_msr()), 0);
+}
+
+static void guest_code(u8 nr_host_gp_counters)
+{
+	if (this_pmu_nr_gp_counters() < nr_host_gp_counters)
+		guest_test_global_ctrl_rsvd_bit();
+
 	guest_run_pmu_exit_tests(COUNT_KERNEL);
 	guest_run_pmu_exit_tests(COUNT_USER);
 	GUEST_DONE();
@@ -184,6 +205,7 @@ static void guest_code(void)
 
 static void test_pmu_exits(u8 nr_guest_gp_counters)
 {
+	u8 nr_host_gp_counters = kvm_pmu_nr_gp_counters();
 	unsigned int nr_pio_exits = 0;
 	struct kvm_vcpu *vcpu;
 	struct kvm_vm *vm;
@@ -191,6 +213,7 @@ static void test_pmu_exits(u8 nr_guest_gp_counters)
 
 	vm = vm_create_with_one_vcpu(&vcpu, guest_code);
 	vcpu_set_pmu_nr_gp_counters(vcpu, nr_guest_gp_counters);
+	vcpu_args_set(vcpu, 1, nr_host_gp_counters);
 
 	for (;;) {
 		vcpu_run(vcpu);

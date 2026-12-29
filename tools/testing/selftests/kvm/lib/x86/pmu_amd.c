@@ -65,6 +65,7 @@ const struct x86_pmu_info amd_pmu_info = {
 	.BRANCHES_RETIRED = AMD_ZEN_BRANCHES_RETIRED,
 
 	.counts_vmentry_in_guest = true,
+	.global_ctrl_rsvd_gp = false,
 
 	.guest_gp_pmc_msr = amd_guest_gp_pmc_msr,
 	.guest_eventsel_msr = amd_guest_eventsel_msr,

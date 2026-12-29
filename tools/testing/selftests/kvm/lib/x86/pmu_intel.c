@@ -104,6 +104,7 @@ const struct x86_pmu_info intel_pmu_info = {
 	.BRANCHES_RETIRED = INTEL_ARCH_BRANCHES_RETIRED,
 
 	.counts_vmentry_in_guest = false,
+	.global_ctrl_rsvd_gp = true,
 
 	.guest_gp_pmc_msr = intel_guest_gp_pmc_msr,
 	.guest_eventsel_msr = intel_guest_eventsel_msr,

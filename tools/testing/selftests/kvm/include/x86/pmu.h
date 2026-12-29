@@ -126,6 +126,7 @@ struct x86_pmu_info {
 	u64 BRANCHES_RETIRED;
 
 	bool counts_vmentry_in_guest;
+	bool global_ctrl_rsvd_gp;
 
 	struct kvm_x86_cpu_property nr_gp_counters_prop;
 
@@ -199,6 +200,12 @@ static inline void vcpu_set_pmu_nr_gp_counters(struct kvm_vcpu *vcpu, u8 nr)
 	TEST_ASSERT(kvm_cpu_has_p(pmu_info.nr_gp_counters_prop),
 		    "GP counter count CPUID property unavailable");
 	vcpu_set_cpuid_property(vcpu, pmu_info.nr_gp_counters_prop, nr);
+}
+
+static inline u8 this_pmu_nr_gp_counters(void)
+{
+	GUEST_ASSERT(this_cpu_has_p(pmu_info.nr_gp_counters_prop));
+	return this_cpu_property(pmu_info.nr_gp_counters_prop);
 }
 
 static inline bool kvm_pmu_has_global_ctrl(void)
