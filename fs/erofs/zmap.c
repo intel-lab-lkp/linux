@@ -533,6 +533,8 @@ static int z_erofs_map_blocks_ext(struct inode *inode,
 			if (IS_ERR(ext))
 				return PTR_ERR(ext);
 			pa = le64_to_cpu(*(__le64 *)ext);
+			if (pa == EROFS_NULL_ADDR)
+				return -EFSCORRUPTED;
 			pos += sizeof(__le64);
 			lstart = 0;
 		} else {
@@ -549,8 +551,11 @@ static int z_erofs_map_blocks_ext(struct inode *inode,
 			if (pa != EROFS_NULL_ADDR) {
 				map->m_pa = pa;
 				pa += map->m_plen & Z_EROFS_EXTENT_PLEN_MASK;
-			} else {
+			} else if (recsz > offsetof(struct z_erofs_extent,
+						   pstart_lo)) {
 				map->m_pa = le32_to_cpu(ext->pstart_lo);
+			} else {
+				return -EFSCORRUPTED;
 			}
 			pos += recsz;
 		}
