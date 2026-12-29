@@ -453,6 +453,15 @@ int hibernation_snapshot(int platform_mode)
 		goto Thaw;
 	}
 
+	/*
+	 * Kernel threads were still running after dpm_prepare() and may have
+	 * registered new devices, for example on USB hotplug. Prepare these
+	 * too, or else they would not be suspended.
+	 */
+	error = dpm_prepare(PMSG_FREEZE);
+	if (error)
+		goto Thaw;
+
 	console_suspend_all();
 	pm_restrict_gfp_mask();
 

@@ -1339,12 +1339,21 @@ out:
  */
 void dpm_complete(pm_message_t state)
 {
+	struct device *pos, *tmp;
 	struct list_head list;
 
 	trace_suspend_resume(TPS("dpm_complete"), state.event, true);
 
 	INIT_LIST_HEAD(&list);
 	mutex_lock(&dpm_list_mtx);
+	/*
+	 * device_pm_move_last() may have moved prepared devices back to
+	 * dpm_list. Collect them here, or else they would not be completed.
+	 */
+	list_for_each_entry_safe(pos, tmp, &dpm_list, power.entry) {
+		if (pos->power.is_prepared)
+			list_move_tail(&pos->power.entry, &dpm_prepared_list);
+	}
 	while (!list_empty(&dpm_prepared_list)) {
 		struct device *dev = to_device(dpm_prepared_list.prev);
 
@@ -2305,7 +2314,9 @@ unlock:
  * dpm_prepare - Prepare all non-sysdev devices for a system PM transition.
  * @state: PM transition of the system being carried out.
  *
- * Execute the ->prepare() callback(s) for all devices.
+ * Execute the ->prepare() callback(s) for all devices that are not prepared yet.
+ * This may be called again before dpm_suspend() to prepare devices that have
+ * been registered since the previous call.
  */
 int dpm_prepare(pm_message_t state)
 {
@@ -2332,6 +2343,16 @@ int dpm_prepare(pm_message_t state)
 	mutex_lock(&dpm_list_mtx);
 	while (!list_empty(&dpm_list) && !error) {
 		struct device *dev = to_device(dpm_list.next);
+
+		/*
+		 * Prepared devices can be back on dpm_list, see
+		 * device_pm_move_last(). Do not prepare them twice, because
+		 * dpm_complete() completes them only once.
+		 */
+		if (dev->power.is_prepared) {
+			list_move_tail(&dev->power.entry, &dpm_prepared_list);
+			continue;
+		}
 
 		get_device(dev);
 
