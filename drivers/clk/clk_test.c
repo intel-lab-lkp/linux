@@ -7,12 +7,14 @@
 #include <linux/clk/clk-conf.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/units.h>
 
 /* Needed for clk_hw_get_clk() */
 #include "clk.h"
 
 #include <kunit/clk.h>
+#include <kunit/device.h>
 #include <kunit/of.h>
 #include <kunit/platform_device.h>
 #include <kunit/test.h>
@@ -3876,9 +3878,190 @@ static struct kunit_suite clk_parse_clkspec_test_suite = {
 	.test_cases = clk_parse_clkspec_test_cases,
 };
 
+/**
+ * struct clk_critical_enable_fails_ctx - Context for critical clk failure tests
+ * @hw: critical clk that prepares but fails to enable
+ * @prepared: number of prepare calls on @hw that weren't undone
+ * @dev: provider of @hw
+ * @parent: clk that can be used as the parent of @hw
+ * @parent_dev: provider of @parent
+ */
+struct clk_critical_enable_fails_ctx {
+	struct clk_hw hw;
+	int prepared;
+	struct device *dev;
+	struct clk_dummy_context parent;
+	struct device *parent_dev;
+};
+
+static int clk_critical_enable_fails_prepare(struct clk_hw *hw)
+{
+	struct clk_critical_enable_fails_ctx *ctx =
+		container_of(hw, struct clk_critical_enable_fails_ctx, hw);
+
+	ctx->prepared++;
+	return 0;
+}
+
+static void clk_critical_enable_fails_unprepare(struct clk_hw *hw)
+{
+	struct clk_critical_enable_fails_ctx *ctx =
+		container_of(hw, struct clk_critical_enable_fails_ctx, hw);
+
+	ctx->prepared--;
+}
+
+static int clk_critical_enable_fails_enable(struct clk_hw *hw)
+{
+	return -EIO;
+}
+
+static const struct clk_ops clk_critical_enable_fails_ops = {
+	.prepare = clk_critical_enable_fails_prepare,
+	.unprepare = clk_critical_enable_fails_unprepare,
+	.enable = clk_critical_enable_fails_enable,
+};
+
+/* Fail to register the clk three times, because leaked references add up */
+static void clk_critical_enable_fails_register(struct kunit *test,
+					       const struct clk_hw *parent,
+					       unsigned long flags)
+{
+	struct clk_critical_enable_fails_ctx *ctx = test->priv;
+	const struct clk_init_data init = {
+		.name = "critical-test-clk",
+		.ops = &clk_critical_enable_fails_ops,
+		.parent_hws = &parent,
+		.num_parents = parent ? 1 : 0,
+		.flags = CLK_IS_CRITICAL | flags,
+	};
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		ctx->hw.init = &init;
+		KUNIT_ASSERT_EQ_MSG(test,
+				    clk_hw_register_kunit(test, ctx->dev, &ctx->hw),
+				    -EIO, "attempt %d", i);
+	}
+}
+
+/* Test that every prepare is undone */
+static void clk_critical_enable_fails_unprepares_clk(struct kunit *test)
+{
+	struct clk_critical_enable_fails_ctx *ctx = test->priv;
+
+	clk_critical_enable_fails_register(test, NULL, 0);
+
+	KUNIT_EXPECT_EQ(test, ctx->prepared, 0);
+}
+
+/* Test that a parent without other consumers is unprepared */
+static void clk_critical_enable_fails_unprepares_parent(struct kunit *test)
+{
+	struct clk_critical_enable_fails_ctx *ctx = test->priv;
+
+	clk_critical_enable_fails_register(test, &ctx->parent.hw, 0);
+
+	KUNIT_EXPECT_FALSE(test, clk_hw_is_prepared(&ctx->parent.hw));
+}
+
+/* Test that a parent stays on until its other consumer is done with it */
+static void clk_critical_enable_fails_keeps_used_parent(struct kunit *test)
+{
+	struct clk_critical_enable_fails_ctx *ctx = test->priv;
+	struct clk *user;
+
+	user = clk_hw_get_clk_kunit(test, &ctx->parent.hw, "user");
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, user);
+	KUNIT_ASSERT_EQ(test, clk_prepare_enable(user), 0);
+
+	clk_critical_enable_fails_register(test, &ctx->parent.hw, 0);
+
+	KUNIT_EXPECT_TRUE(test, clk_hw_is_prepared(&ctx->parent.hw));
+	KUNIT_EXPECT_TRUE(test, clk_hw_is_enabled(&ctx->parent.hw));
+
+	clk_disable_unprepare(user);
+
+	KUNIT_EXPECT_FALSE(test, clk_hw_is_enabled(&ctx->parent.hw));
+	KUNIT_EXPECT_FALSE(test, clk_hw_is_prepared(&ctx->parent.hw));
+}
+
+/* Test that a parent rate that CLK_SET_RATE_GATE protected can change again */
+static void clk_critical_enable_fails_unprotects_parent_rate(struct kunit *test)
+{
+	struct clk_critical_enable_fails_ctx *ctx = test->priv;
+	struct clk *user;
+
+	clk_critical_enable_fails_register(test, &ctx->parent.hw, CLK_SET_RATE_GATE);
+
+	user = clk_hw_get_clk_kunit(test, &ctx->parent.hw, "user");
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, user);
+	KUNIT_EXPECT_EQ(test, clk_set_rate(user, DUMMY_CLOCK_RATE_1), 0);
+	KUNIT_EXPECT_EQ(test, clk_get_rate(user), DUMMY_CLOCK_RATE_1);
+}
+
+/* Test that the providers of the clk and of its parent can runtime suspend */
+static void clk_critical_enable_fails_suspends_providers(struct kunit *test)
+{
+	struct clk_critical_enable_fails_ctx *ctx = test->priv;
+
+	if (!IS_ENABLED(CONFIG_PM))
+		kunit_skip(test, "requires CONFIG_PM");
+
+	clk_critical_enable_fails_register(test, &ctx->parent.hw, 0);
+
+	KUNIT_EXPECT_TRUE(test, pm_runtime_suspended(ctx->dev));
+	KUNIT_EXPECT_TRUE(test, pm_runtime_suspended(ctx->parent_dev));
+}
+
+static struct kunit_case clk_critical_enable_fails_test_cases[] = {
+	KUNIT_CASE(clk_critical_enable_fails_unprepares_clk),
+	KUNIT_CASE(clk_critical_enable_fails_unprepares_parent),
+	KUNIT_CASE(clk_critical_enable_fails_keeps_used_parent),
+	KUNIT_CASE(clk_critical_enable_fails_unprotects_parent_rate),
+	KUNIT_CASE(clk_critical_enable_fails_suspends_providers),
+	{}
+};
+
+static int clk_critical_enable_fails_test_init(struct kunit *test)
+{
+	struct clk_critical_enable_fails_ctx *ctx;
+
+	ctx = kunit_kzalloc(test, sizeof(*ctx), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ctx);
+	test->priv = ctx;
+
+	ctx->dev = kunit_device_register(test, "critical-test-dev");
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, ctx->dev);
+
+	ctx->parent_dev = kunit_device_register(test, "critical-test-parent-dev");
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, ctx->parent_dev);
+
+	/* Only clks that are registered after this use runtime PM */
+	KUNIT_ASSERT_EQ(test, devm_pm_runtime_enable(ctx->dev), 0);
+	KUNIT_ASSERT_EQ(test, devm_pm_runtime_enable(ctx->parent_dev), 0);
+
+	ctx->parent.rate = DUMMY_CLOCK_INIT_RATE;
+	ctx->parent.hw.init = CLK_HW_INIT_NO_PARENT("critical-test-parent",
+						    &clk_dummy_rate_ops, 0);
+
+	return clk_hw_register_kunit(test, ctx->parent_dev, &ctx->parent.hw);
+}
+
+/*
+ * Test suite to verify that nothing stays prepared, active or protected when a
+ * CLK_IS_CRITICAL clk can't be registered because it fails to enable.
+ */
+static struct kunit_suite clk_critical_enable_fails_test_suite = {
+	.name = "clk_critical_enable_fails",
+	.init = clk_critical_enable_fails_test_init,
+	.test_cases = clk_critical_enable_fails_test_cases,
+};
+
 kunit_test_suites(
 	&clk_assigned_rates_suite,
 	&clk_assigned_sscs_suite,
+	&clk_critical_enable_fails_test_suite,
 	&clk_hw_get_dev_of_node_test_suite,
 	&clk_parse_clkspec_test_suite,
 	&clk_leaf_mux_set_rate_parent_test_suite,
