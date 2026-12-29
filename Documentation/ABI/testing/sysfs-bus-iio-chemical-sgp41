@@ -1,0 +1,37 @@
+What:           /sys/bus/iio/devices/iio:deviceX/in_resistance_voc_raw
+Date:           December 2026
+KernelVersion:  7.4
+Contact:        Akshat Chandra <notmissinge@gmail.com>
+Description:
+                Raw VOC signal (SRAW_VOC) returned by the sensor.
+                The value is expressed in ticks.
+
+What:           /sys/bus/iio/devices/iio:deviceX/in_resistance_nox_raw
+Date:           December 2026
+KernelVersion:  7.4
+Contact:        Akshat Chandra <notmissinge@gmail.com>
+Description:
+                Raw NOx signal (SRAW_NOX) returned by the sensor.
+                The value is expressed in ticks.
+
+What:           /sys/bus/iio/devices/iio:deviceX/out_temp_raw
+Date:           December 2026
+KernelVersion:  7.4
+Contact:        Akshat Chandra <notmissinge@gmail.com>
+Description:
+                Set the temperature used for temperature and humidity
+                compensation during sensor measurements.
+                The value is expressed in millidegrees Celsius.
+                Accepted range: -45000 to 130000.
+                Default value: 25000 (25 degrees Celsius).
+
+What:           /sys/bus/iio/devices/iio:deviceX/out_humidityrelative_raw
+Date:           December 2026
+KernelVersion:  7.4
+Contact:        Akshat Chandra <notmissinge@gmail.com>
+Description:
+                Set the relative humidity used for temperature and
+                humidity compensation during sensor measurements.
+                The value is expressed in millipercent.
+                Accepted range: 0 to 100000.
+                Default value: 50000 (50 percent relative humidity).
