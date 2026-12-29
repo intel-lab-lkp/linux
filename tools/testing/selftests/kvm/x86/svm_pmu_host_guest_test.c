@@ -77,9 +77,13 @@ static void assert_pmc_counts(uint64_t *deltas, unsigned int expected_counting)
 
 	for (i = 0; i < NR_PMCS; i++) {
 		if (expected_counting & BIT(i))
-			GUEST_ASSERT_NE(deltas[i], 0);
+			__GUEST_ASSERT(deltas[i] >= LOOP_INSNS,
+				       "PMC %d: expected >= %u, got %lu",
+				       i, LOOP_INSNS, deltas[i]);
 		else
-			GUEST_ASSERT_EQ(deltas[i], 0);
+			__GUEST_ASSERT(!deltas[i],
+				       "PMC %d: expected 0, got %lu",
+				       i, deltas[i]);
 	}
 }
 
