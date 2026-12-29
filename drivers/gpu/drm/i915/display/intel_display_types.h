@@ -556,6 +556,9 @@ struct intel_connector {
 		u8 dsc_throughput_quirk:1;
 		u8 dsc_decompression_enabled:1;
 
+		/* Debugfs knob: use the pixel based DP timing generator instead */
+		bool disable_symbol_tg;
+
 		struct {
 			struct {
 				int rgb_yuv444;
