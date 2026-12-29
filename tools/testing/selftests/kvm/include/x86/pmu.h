@@ -131,6 +131,7 @@ struct x86_pmu_info {
 
 	bool counts_vmentry_in_guest;
 	bool global_ctrl_rsvd_gp;
+	bool lvtpc_masked_on_pmi;
 
 	struct kvm_x86_cpu_property nr_gp_counters_prop;
 
@@ -262,5 +263,11 @@ static inline bool kvm_pmu_has_branches_retired(void)
 {
 	return pmu_info.kvm_has_branches_retired();
 }
+
+/*
+ * Allow up to 50us (polled in 1us steps) for hardware overflow PMI delivery,
+ * matching the bound the host AMD perf driver uses to wait for an overflow NMI.
+ */
+#define PMI_WAIT_USEC		50
 
 #endif /* SELFTEST_KVM_PMU_H */

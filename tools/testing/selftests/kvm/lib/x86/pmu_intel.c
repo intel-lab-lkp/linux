@@ -140,6 +140,7 @@ const struct x86_pmu_info intel_pmu_info = {
 
 	.counts_vmentry_in_guest = false,
 	.global_ctrl_rsvd_gp = true,
+	.lvtpc_masked_on_pmi = true,
 
 	.guest_gp_pmc_msr = intel_guest_gp_pmc_msr,
 	.guest_eventsel_msr = intel_guest_eventsel_msr,
