@@ -3538,7 +3538,7 @@ static const char *const rtl8365mb_supplies[] = {
 	"avddh", "avddl", "dvddio", "dvddio1", "dvddl", "pllvddl",
 };
 
-const struct realtek_variant rtl8365mb_variant = {
+static const struct realtek_variant rtl8365mb_variant = {
 	.ds_ops = &rtl8365mb_switch_ops,
 	.ops = &rtl8365mb_ops,
 	.phylink_mac_ops = &rtl8365mb_phylink_mac_ops,
