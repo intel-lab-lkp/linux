@@ -8,6 +8,10 @@
 #include <cxl/mailbox.h>
 #include <cxlmem.h>
 
+static bool drop_memdev;
+module_param(drop_memdev, bool, 0644);
+MODULE_PARM_DESC(drop_memdev, "Remove the memdev in probe and stay bound");
+
 struct mock_cxl_accel {
 	struct cxl_dev_state cxlds;
 	struct cxl_memdev *cxlmd;
@@ -20,7 +24,14 @@ static int cxl_mock_accel_probe(struct platform_device *pdev)
 	struct cxl_dev_state *cxlds;
 	struct cxl_memdev *cxlmd;
 	struct range mock_range;
+	void *grp = NULL;
 	int rc;
+
+	if (drop_memdev) {
+		grp = devres_open_group(dev, NULL, GFP_KERNEL);
+		if (!grp)
+			return -ENOMEM;
+	}
 
 	cxl_accel = devm_cxl_dev_state_create(&pdev->dev, CXL_DEVTYPE_DEVMEM,
 					      pdev->id + 1, 0,
@@ -41,6 +52,9 @@ static int cxl_mock_accel_probe(struct platform_device *pdev)
 	cxl_accel->cxlmd = cxlmd;
 
 	dev_dbg(dev, "Probed mock accelerator with range %pra\n", &mock_range);
+
+	if (grp)
+		devres_release_group(dev, grp);
 
 	return 0;
 }
