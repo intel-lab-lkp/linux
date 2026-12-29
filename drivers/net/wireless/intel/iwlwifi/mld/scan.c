@@ -1763,8 +1763,6 @@ int iwl_mld_sched_scan_start(struct iwl_mld *mld,
 	if (ret)
 		return ret;
 
-	iwl_mld_scan_build_probe_req(mld, vif, ies, &params);
-
 	ret = iwl_mld_sched_scan_handle_non_psc_channels(&params,
 							 &non_psc_included);
 	if (ret)
@@ -1774,6 +1772,8 @@ int iwl_mld_sched_scan_start(struct iwl_mld *mld,
 		ret = -ENOBUFS;
 		goto out;
 	}
+
+	iwl_mld_scan_build_probe_req(mld, vif, ies, &params);
 
 	uid = iwl_mld_scan_build_cmd(mld, vif, &params, type,
 				     scan_iter_data.global_low_latency);
