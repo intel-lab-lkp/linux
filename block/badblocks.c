@@ -1206,8 +1206,9 @@ update_sectors:
 }
 
 /* Do the exact work to check bad blocks range from the bad block table */
-static int _badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
-			    sector_t *first_bad, sector_t *bad_sectors)
+static int _badblocks_check(struct badblocks *bb, sector_t bb_start,
+			    sector_t bb_length,
+			    sector_t *first_bad, sector_t *bad_blocks)
 {
 	int prev = -1, hint = -1, set = 0;
 	struct badblocks_context bad;
@@ -1218,11 +1219,11 @@ static int _badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 	int rv;
 
 re_check:
-	bad.start = s;
-	bad.len = sectors;
+	bad.start = bb_start;
+	bad.len = bb_length;
 
 	if (badblocks_empty(bb)) {
-		len = sectors;
+		len = bb_length;
 		goto update_sectors;
 	}
 
@@ -1231,7 +1232,7 @@ re_check:
 	/* start after all badblocks */
 	if ((prev >= 0) &&
 	    ((prev + 1) >= bb->count) && !overlap_front(bb, prev, &bad)) {
-		len = sectors;
+		len = bb_length;
 		goto update_sectors;
 	}
 
@@ -1242,14 +1243,14 @@ re_check:
 		else
 			unacked_badblocks++;
 
-		if (BB_END(p[prev]) >= (s + sectors))
-			len = sectors;
+		if (BB_END(p[prev]) >= (bb_start + bb_length))
+			len = bb_length;
 		else
-			len = BB_END(p[prev]) - s;
+			len = BB_END(p[prev]) - bb_start;
 
 		if (set == 0) {
 			*first_bad = BB_OFFSET(p[prev]);
-			*bad_sectors = BB_LEN(p[prev]);
+			*bad_blocks = BB_LEN(p[prev]);
 			set = 1;
 		}
 		goto update_sectors;
@@ -1263,16 +1264,16 @@ re_check:
 	}
 
 	/* not cover any badblocks range in the table */
-	len = sectors;
+	len = bb_length;
 
 update_sectors:
 	/* This situation should never happen */
-	WARN_ON(sectors < len);
+	WARN_ON(bb_length < len);
 
-	s += len;
-	sectors -= len;
+	bb_start += len;
+	bb_length -= len;
 
-	if (sectors > 0)
+	if (bb_length > 0)
 		goto re_check;
 
 	if (unacked_badblocks > 0)
@@ -1290,17 +1291,19 @@ update_sectors:
  * @bb:		the badblocks structure that holds all badblock information
  * @s:		sector (start) at which to check for badblocks
  * @sectors:	number of sectors to check for badblocks
- * @first_bad:	pointer to store location of the first badblock
- * @bad_sectors: pointer to store number of badblocks after @first_bad
+ * @first_bad:	pointer to store the first bad range's start sector
+ * @bad_sectors: pointer to store the length of that range in sectors
  *
  * We can record which blocks on each device are 'bad' and so just
  * fail those blocks, or that stripe, rather than the whole device.
  * Entries in the bad-block table are 64bits wide.  This comprises:
  * Length of bad-range, in sectors: 0-511 for lengths 1-512
  * Start of bad-range, sector offset, 54 bits (allows 8 exbibytes)
- *  A 'shift' can be set so that larger blocks are tracked and
- *  consequently larger devices can be covered.
  * 'Acknowledged' flag - 1 bit. - the most significant bit.
+ *
+ * When bb->shift is positive, the table stores both the start offset
+ * and length in badblock units rather than sectors. Each badblock
+ * spans 1 << bb->shift sectors, allowing larger devices to be covered.
  *
  * Locking of the bad-block table uses a seqlock so badblocks_check
  * might need to retry if it is very unlucky.
@@ -1322,25 +1325,31 @@ update_sectors:
 int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 			sector_t *first_bad, sector_t *bad_sectors)
 {
+	sector_t bb_start, bb_length;
 	unsigned int seq;
 	int rv;
 
 	WARN_ON(bb->shift < 0 || sectors == 0);
 
-	if (bb->shift > 0) {
-		/* round the start down, and the end up */
-		sector_t target = s + sectors;
-
-		rounddown(s, 1 << bb->shift);
-		roundup(target, 1 << bb->shift);
-		sectors = target - s;
-	}
+	/*
+	 * Convert the sector range to badblock block size units.
+	 * Round the start down to the first badblock block size boundary
+	 * and round the length from that boundary up to include every
+	 * badblock block touched by the original sector range.
+	 */
+	bb_start = s >> bb->shift;
+	bb_length = ((s + sectors - 1) >> bb->shift) - bb_start + 1;
 
 retry:
 	seq = read_seqbegin(&bb->lock);
-	rv = _badblocks_check(bb, s, sectors, first_bad, bad_sectors);
+	rv = _badblocks_check(bb, bb_start, bb_length, first_bad, bad_sectors);
 	if (read_seqretry(&bb->lock, seq))
 		goto retry;
+
+	if (rv) {
+		*first_bad <<= bb->shift;
+		*bad_sectors <<= bb->shift;
+	}
 
 	return rv;
 }
