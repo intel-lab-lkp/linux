@@ -1381,6 +1381,27 @@ static void safexcel_init_register_offsets(struct safexcel_crypto_priv *priv)
 	}
 }
 
+static void safexcel_hw_reset_rings(struct safexcel_crypto_priv *priv);
+
+static void safexcel_cleanup_rings(struct safexcel_crypto_priv *priv)
+{
+	int i;
+
+	for (i = 0; i < priv->config.rings; i++) {
+		if (priv->ring[i].irq) {
+			disable_irq(priv->ring[i].irq);
+			irq_set_affinity_hint(priv->ring[i].irq, NULL);
+		}
+	}
+
+	for (i = 0; i < priv->config.rings; i++) {
+		if (priv->ring[i].workqueue) {
+			cancel_work_sync(&priv->ring[i].work_data.work);
+			destroy_workqueue(priv->ring[i].workqueue);
+		}
+	}
+}
+
 /*
  * Generic part of probe routine, shared by platform and PCI driver
  *
@@ -1685,33 +1706,42 @@ static int safexcel_probe_generic(void *pdev,
 	ret = safexcel_hw_init(priv);
 	if (ret) {
 		dev_err(dev, "HW init failed (%d)\n", ret);
-		goto err_cleanup_rings;
+		goto err_reset_rings;
 	}
 
 	ret = safexcel_register_algorithms(priv);
 	if (ret) {
 		dev_err(dev, "Failed to register algorithms (%d)\n", ret);
-		goto err_cleanup_rings;
+		goto err_reset_rings;
 	}
 
 	return 0;
 
-err_cleanup_rings:
-	for (i = 0; i < priv->config.rings; i++) {
-		if (priv->ring[i].irq)
-			irq_set_affinity_hint(priv->ring[i].irq, NULL);
-		if (priv->ring[i].workqueue)
-			destroy_workqueue(priv->ring[i].workqueue);
-	}
+err_reset_rings:
+	safexcel_cleanup_rings(priv);
+	safexcel_hw_reset_rings(priv);
+	return ret;
 
+err_cleanup_rings:
+	safexcel_cleanup_rings(priv);
 	return ret;
 }
 
 static void safexcel_hw_reset_rings(struct safexcel_crypto_priv *priv)
 {
-	int i;
+	int i, pe;
+
+	for (pe = 0; pe < priv->config.pes; pe++) {
+		/* Disable command and result descriptor ring threads */
+		writel(0, EIP197_HIA_DFE_THR(priv) + EIP197_HIA_DFE_THR_CTRL(pe));
+		writel(0, EIP197_HIA_DSE_THR(priv) + EIP197_HIA_DSE_THR_CTRL(pe));
+	}
 
 	for (i = 0; i < priv->config.rings; i++) {
+		/* Disable ring interrupts */
+		writel(GENMASK(31, 0),
+		       EIP197_HIA_AIC_R(priv) + EIP197_HIA_AIC_R_ENABLE_CLR(i));
+
 		/* clear any pending interrupt */
 		writel(GENMASK(5, 0), EIP197_HIA_CDR(priv, i) + EIP197_HIA_xDR_STAT);
 		writel(GENMASK(7, 0), EIP197_HIA_RDR(priv, i) + EIP197_HIA_xDR_STAT);
@@ -1798,18 +1828,13 @@ err_core_clk:
 static void safexcel_remove(struct platform_device *pdev)
 {
 	struct safexcel_crypto_priv *priv = platform_get_drvdata(pdev);
-	int i;
 
 	safexcel_unregister_algorithms(priv);
+	safexcel_cleanup_rings(priv);
 	safexcel_hw_reset_rings(priv);
 
 	clk_disable_unprepare(priv->reg_clk);
 	clk_disable_unprepare(priv->clk);
-
-	for (i = 0; i < priv->config.rings; i++) {
-		irq_set_affinity_hint(priv->ring[i].irq, NULL);
-		destroy_workqueue(priv->ring[i].workqueue);
-	}
 }
 
 static const struct safexcel_priv_data eip97ies_mrvl_data = {
@@ -1966,13 +1991,9 @@ static int safexcel_pci_probe(struct pci_dev *pdev,
 static void safexcel_pci_remove(struct pci_dev *pdev)
 {
 	struct safexcel_crypto_priv *priv = pci_get_drvdata(pdev);
-	int i;
 
 	safexcel_unregister_algorithms(priv);
-
-	for (i = 0; i < priv->config.rings; i++)
-		destroy_workqueue(priv->ring[i].workqueue);
-
+	safexcel_cleanup_rings(priv);
 	safexcel_hw_reset_rings(priv);
 }
 
