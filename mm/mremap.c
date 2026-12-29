@@ -367,6 +367,7 @@ static bool move_normal_pmd(struct pagetable_move_control *pmc,
 	VM_BUG_ON(!pmd_none(*new_pmd));
 
 	pmd_populate(mm, new_pmd, pmd_pgtable(pmd));
+	pmc->moved_pgtable = true;
 	flush_tlb_range(vma, pmc->old_addr, pmc->old_addr + PMD_SIZE);
 out_unlock:
 	double_pt_unlock(old_ptl, new_ptl);
@@ -414,6 +415,7 @@ static bool move_normal_pud(struct pagetable_move_control *pmc,
 	VM_BUG_ON(!pud_none(*new_pud));
 
 	pud_populate(mm, new_pud, pud_pgtable(pud));
+	pmc->moved_pgtable = true;
 	flush_tlb_range(vma, pmc->old_addr, pmc->old_addr + PUD_SIZE);
 out_unlock:
 	double_pt_unlock(old_ptl, new_ptl);
@@ -1305,6 +1307,15 @@ static int copy_vma_and_data(struct vma_remap_struct *vrm,
 		vrm->old_len = vrm->new_len;
 		vrm->addr = vrm->new_addr;
 	} else {
+		/*
+		 * Moving a whole page table leaves its leaf entries untouched.
+		 * Mark the destination VMA soft-dirty only after success so
+		 * rollback leaves any merged neighbour clean.  The flag covers
+		 * the entire VMA and survives subsequent merges.  See
+		 * commit 6707915e030a ("mm: propagate VM_SOFTDIRTY on merge").
+		 */
+		if (pmc.moved_pgtable && pgtable_supports_soft_dirty())
+			vma_set_flags(new_vma, VMA_SOFTDIRTY_BIT);
 		mremap_userfaultfd_prep(new_vma, vrm->uf);
 	}
 

@@ -121,6 +121,7 @@ struct pagetable_move_control {
 
 	bool need_rmap_locks; /* Do rmap locks need to be taken? */
 	bool for_stack; /* Is this an early temp stack being moved? */
+	bool moved_pgtable; /* Was a whole PMD/PUD page table moved? */
 };
 
 #define PAGETABLE_MOVE(name, old_, new_, old_addr_, new_addr_, len_)	\
