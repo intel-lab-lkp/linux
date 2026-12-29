@@ -6067,6 +6067,7 @@ int irdma_ib_register_device(struct irdma_device *iwdev)
 	if (ret)
 		goto error;
 	dma_set_max_seg_size(iwdev->rf->hw.device, UINT_MAX);
+	dma_set_seg_boundary(iwdev->rf->hw.device, ULONG_MAX);
 	ret = ib_register_device(&iwdev->ibdev, "irdma%d", iwdev->rf->hw.device);
 	if (ret)
 		goto error;
