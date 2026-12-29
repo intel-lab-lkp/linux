@@ -545,6 +545,7 @@ svc_destroy(struct svc_serv **servp)
 	if (serv->sv_is_pooled)
 		svc_pool_map_put();
 
+	synchronize_rcu();
 	kfree(serv->sv_pools);
 	kfree(serv);
 }

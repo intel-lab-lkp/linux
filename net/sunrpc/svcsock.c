@@ -361,20 +361,20 @@ static void svc_sock_secure_port(struct svc_rqst *rqstp)
  */
 static void svc_data_ready(struct sock *sk)
 {
-	struct svc_sock	*svsk = (struct svc_sock *)sk->sk_user_data;
+	struct svc_sock *svsk;
 
 	trace_sk_data_ready(sk);
 
+	rcu_read_lock();
+	svsk = rcu_dereference_sk_user_data(sk);
 	if (svsk) {
-		/* Refer to svc_setup_socket() for details. */
-		rmb();
 		svsk->sk_odata(sk);
 		trace_svcsock_data_ready(&svsk->sk_xprt, 0);
-		if (test_bit(XPT_HANDSHAKE, &svsk->sk_xprt.xpt_flags))
-			return;
-		if (!test_and_set_bit(XPT_DATA, &svsk->sk_xprt.xpt_flags))
+		if (!test_bit(XPT_HANDSHAKE, &svsk->sk_xprt.xpt_flags) &&
+		    !test_and_set_bit(XPT_DATA, &svsk->sk_xprt.xpt_flags))
 			svc_xprt_enqueue(&svsk->sk_xprt);
 	}
+	rcu_read_unlock();
 }
 
 /*
@@ -382,15 +382,16 @@ static void svc_data_ready(struct sock *sk)
  */
 static void svc_write_space(struct sock *sk)
 {
-	struct svc_sock	*svsk = (struct svc_sock *)(sk->sk_user_data);
+	struct svc_sock *svsk;
 
+	rcu_read_lock();
+	svsk = rcu_dereference_sk_user_data(sk);
 	if (svsk) {
-		/* Refer to svc_setup_socket() for details. */
-		rmb();
 		trace_svcsock_write_space(&svsk->sk_xprt, 0);
 		svsk->sk_owspace(sk);
 		svc_xprt_enqueue(&svsk->sk_xprt);
 	}
+	rcu_read_unlock();
 }
 
 static int svc_tcp_has_wspace(struct svc_xprt *xprt)
@@ -806,8 +807,9 @@ static void svc_udp_init(struct svc_sock *svsk, struct svc_serv *serv)
 	svc_xprt_init(sock_net(svsk->sk_sock->sk), &svc_udp_class,
 		      &svsk->sk_xprt, serv);
 	clear_bit(XPT_CACHE_AUTH, &svsk->sk_xprt.xpt_flags);
-	svsk->sk_sk->sk_data_ready = svc_data_ready;
-	svsk->sk_sk->sk_write_space = svc_write_space;
+	WRITE_ONCE(svsk->sk_sk->sk_data_ready, svc_data_ready);
+	WRITE_ONCE(svsk->sk_sk->sk_write_space, svc_write_space);
+	rcu_assign_sk_user_data(svsk->sk_sk, svsk);
 
 	/* initialise setting must have enough space to
 	 * receive and respond to one request.
@@ -839,7 +841,7 @@ static void svc_udp_init(struct svc_sock *svsk, struct svc_serv *serv)
  */
 static void svc_tcp_listen_data_ready(struct sock *sk)
 {
-	struct svc_sock	*svsk = (struct svc_sock *)sk->sk_user_data;
+	struct svc_sock *svsk;
 
 	trace_sk_data_ready(sk);
 
@@ -854,16 +856,17 @@ static void svc_tcp_listen_data_ready(struct sock *sk)
 	 * In case of 2, we should ignore it silently and DO NOT
 	 * dereference svsk.
 	 */
-	if (sk->sk_state != TCP_LISTEN)
+	if (READ_ONCE(sk->sk_state) != TCP_LISTEN)
 		return;
 
+	rcu_read_lock();
+	svsk = rcu_dereference_sk_user_data(sk);
 	if (svsk) {
-		/* Refer to svc_setup_socket() for details. */
-		rmb();
 		svsk->sk_odata(sk);
 		set_bit(XPT_CONN, &svsk->sk_xprt.xpt_flags);
 		svc_xprt_enqueue(&svsk->sk_xprt);
 	}
+	rcu_read_unlock();
 }
 
 /*
@@ -871,16 +874,17 @@ static void svc_tcp_listen_data_ready(struct sock *sk)
  */
 static void svc_tcp_state_change(struct sock *sk)
 {
-	struct svc_sock	*svsk = (struct svc_sock *)sk->sk_user_data;
+	struct svc_sock *svsk;
 
+	rcu_read_lock();
+	svsk = rcu_dereference_sk_user_data(sk);
 	if (svsk) {
-		/* Refer to svc_setup_socket() for details. */
-		rmb();
 		svsk->sk_ostate(sk);
 		trace_svcsock_tcp_state(&svsk->sk_xprt, svsk->sk_sock);
 		if (sk->sk_state != TCP_ESTABLISHED)
 			svc_xprt_deferred_close(&svsk->sk_xprt);
 	}
+	rcu_read_unlock();
 }
 
 /*
@@ -920,9 +924,10 @@ static struct svc_xprt *svc_tcp_accept(struct svc_xprt *xprt)
 	slen = err;
 
 	/* Reset the inherited callbacks before calling svc_setup_socket */
-	newsock->sk->sk_state_change = svsk->sk_ostate;
-	newsock->sk->sk_data_ready = svsk->sk_odata;
-	newsock->sk->sk_write_space = svsk->sk_owspace;
+	WRITE_ONCE(newsock->sk->sk_state_change, svsk->sk_ostate);
+	WRITE_ONCE(newsock->sk->sk_data_ready, svsk->sk_odata);
+	WRITE_ONCE(newsock->sk->sk_write_space, svsk->sk_owspace);
+	rcu_assign_sk_user_data(newsock->sk, NULL);
 
 	/* make sure that a write doesn't block forever when
 	 * low on memory
@@ -1482,12 +1487,14 @@ static void svc_tcp_init(struct svc_sock *svsk, struct svc_serv *serv)
 		strcpy(svsk->sk_xprt.xpt_remotebuf, "listener");
 		set_bit(XPT_LISTENER, &svsk->sk_xprt.xpt_flags);
 		set_bit(XPT_RPCB_UNREG, &svsk->sk_xprt.xpt_flags);
-		sk->sk_data_ready = svc_tcp_listen_data_ready;
+		WRITE_ONCE(sk->sk_data_ready, svc_tcp_listen_data_ready);
+		rcu_assign_sk_user_data(sk, svsk);
 		set_bit(XPT_CONN, &svsk->sk_xprt.xpt_flags);
 	} else {
-		sk->sk_state_change = svc_tcp_state_change;
-		sk->sk_data_ready = svc_data_ready;
-		sk->sk_write_space = svc_write_space;
+		WRITE_ONCE(sk->sk_state_change, svc_tcp_state_change);
+		WRITE_ONCE(sk->sk_data_ready, svc_data_ready);
+		WRITE_ONCE(sk->sk_write_space, svc_write_space);
+		rcu_assign_sk_user_data(sk, svsk);
 
 		svsk->sk_marker = xdr_zero;
 		svsk->sk_tcplen = 0;
@@ -1588,13 +1595,6 @@ static struct svc_sock *svc_setup_socket(struct svc_serv *serv,
 	svsk->sk_ostate = inet->sk_state_change;
 	svsk->sk_odata = inet->sk_data_ready;
 	svsk->sk_owspace = inet->sk_write_space;
-	/*
-	 * This barrier is necessary in order to prevent race condition
-	 * with svc_data_ready(), svc_tcp_listen_data_ready(), and others
-	 * when calling callbacks above.
-	 */
-	wmb();
-	inet->sk_user_data = svsk;
 
 	/* Initialize the socket */
 	if (sock->type == SOCK_DGRAM)
@@ -1757,10 +1757,10 @@ static void svc_sock_detach(struct svc_xprt *xprt)
 
 	/* put back the old socket callbacks */
 	lock_sock(sk);
-	sk->sk_state_change = svsk->sk_ostate;
-	sk->sk_data_ready = svsk->sk_odata;
-	sk->sk_write_space = svsk->sk_owspace;
-	sk->sk_user_data = NULL;
+	WRITE_ONCE(sk->sk_state_change, svsk->sk_ostate);
+	WRITE_ONCE(sk->sk_data_ready, svsk->sk_odata);
+	WRITE_ONCE(sk->sk_write_space, svsk->sk_owspace);
+	rcu_assign_sk_user_data(sk, NULL);
 	release_sock(sk);
 }
 
@@ -1799,5 +1799,5 @@ static void svc_sock_free(struct svc_xprt *xprt)
 
 	page_frag_cache_drain(&svsk->sk_frag_cache);
 	kfree(svsk->sk_bvec);
-	kfree(svsk);
+	kfree_rcu(svsk, sk_rcu);
 }
