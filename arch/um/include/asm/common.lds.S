@@ -13,6 +13,9 @@
 
   .lrodata : { *(.lrodata .lrodata.[0-9a-zA-Z_]* .lrodata..L*) }
 
+  . = ALIGN(4096);
+  __end_rodata = .;
+
   .unprotected : { *(.unprotected) }
   . = ALIGN(4096);
   PROVIDE (_unprotected_end = .);
