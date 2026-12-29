@@ -53,17 +53,19 @@ int owl_divider_helper_set_rate(const struct owl_clk_common *common,
 				unsigned long rate,
 				unsigned long parent_rate)
 {
-	unsigned long val;
+	int val;
 	unsigned int reg;
 
 	val = divider_get_val(rate, parent_rate, div_hw->table,
 			      div_hw->width, 0);
+	if (val < 0)
+		return val;
 
 	regmap_read(common->regmap, div_hw->reg, &reg);
 	reg &= ~GENMASK(div_hw->width + div_hw->shift - 1, div_hw->shift);
 
 	regmap_write(common->regmap, div_hw->reg,
-			  reg | (val << div_hw->shift));
+			  reg | ((unsigned int)val << div_hw->shift));
 
 	return 0;
 }
