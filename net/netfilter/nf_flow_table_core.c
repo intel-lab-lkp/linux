@@ -644,7 +644,7 @@ static void nf_flow_nat_port_udp(struct sk_buff *skb, unsigned int thoff,
 	struct udphdr *udph;
 
 	udph = (void *)(skb_network_header(skb) + thoff);
-	if (udph->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+	if (udph->check) {
 		inet_proto_csum_replace2(&udph->check, skb, port,
 					 new_port, false);
 		if (!udph->check)

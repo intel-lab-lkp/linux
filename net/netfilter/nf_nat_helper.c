@@ -164,7 +164,7 @@ nf_nat_mangle_udp_packet(struct sk_buff *skb,
 	udp_set_len_short(udph, datalen);
 
 	/* fix udp checksum if udp checksum was previously calculated */
-	if (!udph->check && skb->ip_summed != CHECKSUM_PARTIAL)
+	if (!udph->check)
 		return true;
 
 	nf_nat_csum_recalc(skb, nf_ct_l3num(ct), IPPROTO_UDP,

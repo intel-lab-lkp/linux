@@ -198,7 +198,7 @@ TC_INDIRECT_SCOPE int tcf_nat_act(struct sk_buff *skb,
 			goto drop;
 
 		udph = (void *)(skb_network_header(skb) + ihl);
-		if (udph->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+		if (udph->check) {
 			inet_proto_csum_replace4(&udph->check, skb, addr,
 						 new_addr, true);
 			if (!udph->check)

@@ -96,7 +96,7 @@ static void ila_csum_adjust_transport(struct sk_buff *skb,
 			struct udphdr *uh = (struct udphdr *)
 					(skb_network_header(skb) + nhoff);
 
-			if (uh->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+			if (uh->check) {
 				ip6h = ipv6_hdr(skb);
 				diff = get_csum_diff(ip6h, p);
 				inet_proto_csum_replace_by_diff(&uh->check, skb,
