@@ -935,6 +935,8 @@ struct kvm_vcpu_arch {
 	struct kvm_vcpu_xen xen;
 #endif
 	cpumask_var_t wbinvd_dirty_mask;
+	/* Scratch snapshot of wbinvd_dirty_mask; serialized by vcpu->mutex. */
+	cpumask_var_t wbinvd_flush_mask;
 
 	unsigned long last_retry_eip;
 	unsigned long last_retry_addr;

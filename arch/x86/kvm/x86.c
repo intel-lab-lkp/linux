@@ -5503,10 +5503,13 @@ static int kvm_emulate_wbinvd_noskip(struct kvm_vcpu *vcpu)
 	if (kvm_x86_call(has_wbinvd_exit)()) {
 		int cpu = get_cpu();
 
+		lockdep_assert_held(&vcpu->mutex);
 		cpumask_set_cpu(cpu, vcpu->arch.wbinvd_dirty_mask);
-		wbinvd_on_cpus_mask(vcpu->arch.wbinvd_dirty_mask);
+		cpumask_copy(vcpu->arch.wbinvd_flush_mask,
+			     vcpu->arch.wbinvd_dirty_mask);
 		cpumask_copy(vcpu->arch.wbinvd_dirty_mask, cpumask_of(cpu));
 		put_cpu();
+		wbinvd_on_cpus_mask(vcpu->arch.wbinvd_flush_mask);
 	} else
 		wbinvd();
 	return X86EMUL_CONTINUE;
@@ -9476,8 +9479,12 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 				GFP_KERNEL_ACCOUNT))
 		goto fail_free_mce_banks;
 
-	if (!alloc_emulate_ctxt(vcpu))
+	if (!alloc_cpumask_var(&vcpu->arch.wbinvd_flush_mask,
+			       GFP_KERNEL_ACCOUNT))
 		goto free_wbinvd_dirty_mask;
+
+	if (!alloc_emulate_ctxt(vcpu))
+		goto free_wbinvd_flush_mask;
 
 	if (!fpu_alloc_guest_fpstate(&vcpu->arch.guest_fpu)) {
 		pr_err("failed to allocate vcpu's fpu\n");
@@ -9517,6 +9524,8 @@ free_guest_fpu:
 	fpu_free_guest_fpstate(&vcpu->arch.guest_fpu);
 free_emulate_ctxt:
 	kmem_cache_free(x86_emulator_cache, vcpu->arch.emulate_ctxt);
+free_wbinvd_flush_mask:
+	free_cpumask_var(vcpu->arch.wbinvd_flush_mask);
 free_wbinvd_dirty_mask:
 	free_cpumask_var(vcpu->arch.wbinvd_dirty_mask);
 fail_free_mce_banks:
@@ -9561,6 +9570,7 @@ void kvm_arch_vcpu_destroy(struct kvm_vcpu *vcpu)
 	kvm_x86_call(vcpu_free)(vcpu);
 
 	kmem_cache_free(x86_emulator_cache, vcpu->arch.emulate_ctxt);
+	free_cpumask_var(vcpu->arch.wbinvd_flush_mask);
 	free_cpumask_var(vcpu->arch.wbinvd_dirty_mask);
 	fpu_free_guest_fpstate(&vcpu->arch.guest_fpu);
 
