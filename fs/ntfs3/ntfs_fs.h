@@ -792,6 +792,11 @@ static inline int indx_read(struct ntfs_index *idx, struct ntfs_inode *ni,
 {
 	return indx_read_ra(idx, ni, vbn, node, NULL);
 }
+
+/* KeyLen for a lookup by name, see cmp_fnames(). */
+#define INDEX_NAME_EXACT	0
+#define INDEX_NAME_NOCASE	1
+
 int indx_find(struct ntfs_index *indx, struct ntfs_inode *dir,
 	      const struct INDEX_ROOT *root, const void *Key, size_t KeyLen,
 	      const void *param, int *diff, struct NTFS_DE **entry,

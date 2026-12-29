@@ -27,7 +27,7 @@ static const struct INDEX_NAMES {
 /*
  * cmp_fnames - Compare two names in index.
  *
- * if l1 != 0
+ * if l1 > INDEX_NAME_NOCASE
  *   Both names are little endian on-disk ATTR_FILE_NAME structs.
  * else
  *   key1 - cpu_str, key2 - ATTR_FILE_NAME
@@ -48,8 +48,8 @@ static int cmp_fnames(const void *key1, size_t l1, const void *key2, size_t l2,
 	if (l2 < fsize2)
 		return -1;
 
-	both_case = f2->type != FILE_NAME_DOS && !sbi->options->nocase;
-	if (!l1) {
+	both_case = f2->type != FILE_NAME_DOS && l1 != INDEX_NAME_NOCASE;
+	if (l1 <= INDEX_NAME_NOCASE) {
 		const struct le_str *s2 = (struct le_str *)&f2->name_len;
 
 		/*
