@@ -459,6 +459,23 @@ static int xfrm_inner_mode_input(struct xfrm_state *x,
 	return -EOPNOTSUPP;
 }
 
+/* The VTI device that the packet belongs to, skb->cb points to its tunnel */
+static struct net_device *xfrm_input_tunnel_dev(const struct sk_buff *skb,
+						unsigned int family)
+{
+	switch (family) {
+	case AF_INET:
+		if (XFRM_TUNNEL_SKB_CB(skb)->tunnel.ip4)
+			return XFRM_TUNNEL_SKB_CB(skb)->tunnel.ip4->dev;
+		break;
+	case AF_INET6:
+		if (XFRM_TUNNEL_SKB_CB(skb)->tunnel.ip6)
+			return XFRM_TUNNEL_SKB_CB(skb)->tunnel.ip6->dev;
+		break;
+	}
+	return NULL;
+}
+
 /* NOTE: encap_type - In addition to the normal (non-negative) values for
  * encap_type, a negative value of -1 or -2 can be used to resume/restart this
  * function after a previous invocation early terminated for async operation.
@@ -468,6 +485,7 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 	const struct xfrm_state_afinfo *afinfo;
 	struct net *net = dev_net(skb->dev);
 	struct net_device *dev = skb->dev;
+	struct net_device *tdev = NULL;
 	int err;
 	__be32 seq;
 	__be32 seq_hi;
@@ -487,6 +505,8 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 				      encap_type == UDP_ENCAP_ESPINUDP))) {
 		x = xfrm_input_state(skb);
 		xfrm_proto = x->type ? x->type->proto : nexthdr;
+		if (encap_type == -1)
+			tdev = xfrm_input_tunnel_dev(skb, x->props.family);
 
 		if (unlikely(x->km.state != XFRM_STATE_VALID)) {
 			if (x->km.state == XFRM_STATE_ACQ)
@@ -495,8 +515,10 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 				XFRM_INC_STATS(net,
 					       LINUX_MIB_XFRMINSTATEINVALID);
 
-			if (encap_type == -1)
+			if (encap_type == -1) {
+				dev_put(tdev);
 				dev_put(dev);
+			}
 			goto drop;
 		}
 
@@ -661,15 +683,20 @@ process:
 
 		if (!crypto_done) {
 			spin_unlock(&x->lock);
+			tdev = xfrm_input_tunnel_dev(skb, family);
 			dev_hold(dev);
+			dev_hold(tdev);
 
 			nexthdr = x->type->input(x, skb);
 			if (nexthdr == -EINPROGRESS) {
-				if (async)
+				if (async) {
+					dev_put(tdev);
 					dev_put(dev);
+				}
 				return 0;
 			}
 
+			dev_put(tdev);
 			dev_put(dev);
 			spin_lock(&x->lock);
 		}
@@ -704,8 +731,10 @@ resume:
 
 		err = xfrm_inner_mode_input(x, skb);
 		if (err == -EINPROGRESS) {
-			if (async)
+			if (async) {
+				dev_put(tdev);
 				dev_put(dev);
+			}
 			return 0;
 		} else if (err) {
 			XFRM_INC_STATS(net, LINUX_MIB_XFRMINSTATEMODEERROR);
@@ -747,8 +776,10 @@ resume_decapped:
 			sp->olen = 0;
 		if (skb_valid_dst(skb))
 			skb_dst_drop(skb);
-		if (async)
+		if (async) {
+			dev_put(tdev);
 			dev_put(dev);
+		}
 		gro_cells_receive(&gro_cells, skb);
 		rcu_read_unlock();
 		return 0;
@@ -770,8 +801,10 @@ resume_decapped:
 			gro_cells_receive(&gro_cells, skb);
 		}
 
-		if (async)
+		if (async) {
+			dev_put(tdev);
 			dev_put(dev);
+		}
 		rcu_read_unlock();
 		return err;
 	}
@@ -779,10 +812,12 @@ resume_decapped:
 drop_unlock:
 	spin_unlock(&x->lock);
 drop:
-	if (async)
-		dev_put(dev);
 	xfrm_rcv_cb(skb, family, xfrm_proto, -1);
 	kfree_skb(skb);
+	if (async) {
+		dev_put(tdev);
+		dev_put(dev);
+	}
 	return 0;
 }
 EXPORT_SYMBOL(xfrm_input);
