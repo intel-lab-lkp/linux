@@ -1140,6 +1140,7 @@ static const char * const ALLOWED_FW_14[] __initconst = {
 	"182LIMS1.108", // Vector A18 HX A9WHG
 	"182LIMS1.111", // MSI Raider A18 HX A9WJG / Vector A18 HX A9WHG
 	"182KIMS1.113", // Raider A18 HX A7VIG
+	"1543EMS1.115", // MSI GP66 Leopard 11UG
 	NULL
 };
 
