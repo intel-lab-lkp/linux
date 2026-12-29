@@ -112,6 +112,14 @@ static inline bool xmit_xfrm_check_overflow(struct sk_buff *skb)
 	return false;
 }
 
+/* Only xso.dev and the bonding slave that holds the SA encrypt the packet */
+static bool xmit_xfrm_dev_ok(const struct xfrm_state *x,
+			     const struct net_device *dev)
+{
+	return dev == READ_ONCE(x->xso.dev) ||
+	       dev == READ_ONCE(x->xso.real_dev);
+}
+
 struct sk_buff *validate_xmit_xfrm(struct sk_buff *skb, netdev_features_t features, bool *again)
 {
 	int err;
@@ -124,14 +132,23 @@ struct sk_buff *validate_xmit_xfrm(struct sk_buff *skb, netdev_features_t featur
 	struct net_device *dev = skb->dev;
 	struct sec_path *sp;
 
-	if (!xo || (xo->flags & XFRM_XMIT))
+	if (!xo)
 		return skb;
+
+	sp = skb_sec_path(skb);
+	x = sp->xvec[sp->len - 1];
+	if (xo->flags & XFRM_XMIT) {
+		if (likely(xmit_xfrm_dev_ok(x, dev)))
+			return skb;
+
+		kfree_skb_list(skb);
+		dev_core_stats_tx_dropped_inc(dev);
+		return NULL;
+	}
 
 	if (!(features & NETIF_F_HW_ESP))
 		esp_features = features & ~(NETIF_F_SG | NETIF_F_CSUM_MASK);
 
-	sp = skb_sec_path(skb);
-	x = sp->xvec[sp->len - 1];
 	if (xo->flags & XFRM_GRO || x->xso.dir == XFRM_DEV_OFFLOAD_IN)
 		return skb;
 
