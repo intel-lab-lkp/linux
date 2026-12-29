@@ -19,6 +19,7 @@
  * mcast packets in the rxe receive path.
  */
 
+#include <linux/rtnetlink.h>
 #include "rxe.h"
 
 /**
@@ -38,9 +39,17 @@ static int rxe_mcast_add(struct rxe_dev *rxe, union ib_gid *mgid)
 	if (!ndev)
 		return -ENODEV;
 
+	rtnl_lock();
+	if (ndev->addr_len != ETH_ALEN) {
+		rtnl_unlock();
+		dev_put(ndev);
+		return -EOPNOTSUPP;
+	}
+
 	ipv6_eth_mc_map((struct in6_addr *)mgid->raw, ll_addr);
 
 	ret = dev_mc_add(ndev, ll_addr);
+	rtnl_unlock();
 	dev_put(ndev);
 
 	return ret;
@@ -63,9 +72,17 @@ static int rxe_mcast_del(struct rxe_dev *rxe, union ib_gid *mgid)
 	if (!ndev)
 		return -ENODEV;
 
+	rtnl_lock();
+	if (ndev->addr_len != ETH_ALEN) {
+		rtnl_unlock();
+		dev_put(ndev);
+		return -EOPNOTSUPP;
+	}
+
 	ipv6_eth_mc_map((struct in6_addr *)mgid->raw, ll_addr);
 
 	ret = dev_mc_del(ndev, ll_addr);
+	rtnl_unlock();
 	dev_put(ndev);
 
 	return ret;

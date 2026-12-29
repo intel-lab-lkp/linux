@@ -771,6 +771,7 @@ static int rxe_notify(struct notifier_block *not_blk,
 {
 	struct net_device *ndev = netdev_notifier_info_to_dev(arg);
 	struct rxe_dev *rxe = rxe_get_dev_from_net(ndev);
+	int ret = NOTIFY_OK;
 
 	if (!rxe)
 		return NOTIFY_OK;
@@ -784,6 +785,10 @@ static int rxe_notify(struct notifier_block *not_blk,
 		rxe_flush_qps(rxe);
 		ib_unregister_device_queued(&rxe->ib_dev);
 		rxe_net_del(&rxe->ib_dev);
+		break;
+	case NETDEV_PRE_TYPE_CHANGE:
+		/* Refuse underlying device to change its type/addr_len. */
+		ret = NOTIFY_BAD;
 		break;
 	case NETDEV_CHANGEMTU:
 		rxe_dbg_dev(rxe, "%s changed mtu to %d\n", ndev->name, ndev->mtu);
@@ -805,7 +810,7 @@ static int rxe_notify(struct notifier_block *not_blk,
 	}
 
 	ib_device_put(&rxe->ib_dev);
-	return NOTIFY_OK;
+	return ret;
 }
 
 static struct notifier_block rxe_net_notifier = {
