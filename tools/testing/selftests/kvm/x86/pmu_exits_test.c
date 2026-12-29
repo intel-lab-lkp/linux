@@ -17,6 +17,13 @@
 #define BRANCHES_GP_PMC		1
 #define MIN_GP_COUNTERS		2
 
+enum pmu_count_mode {
+	COUNT_KERNEL,
+	COUNT_USER,
+};
+
+static enum pmu_count_mode count_mode;
+
 /*
  * Run NUM_LOOPS iterations of @_insn, enabling and disabling the counters via
  * the global control MSR.  Zero EAX and ECX before @_insn so CPUID always
@@ -83,6 +90,14 @@ do {										\
 	__expected_insns = GUEST_MEASURE_LOOP(_insn, _mask);			\
 	__counted_branches = rdmsr(__branches_msr);				\
 										\
+	if (count_mode == COUNT_USER) {						\
+		GUEST_ASSERT_EQ(__counted_branches, 0);				\
+		GUEST_ASSERT_EQ(rdmsr(__insns_msr), 0);				\
+		if (this_pmu_has(X86_PMU_FEATURE_INSNS_RETIRED_FIXED))		\
+			GUEST_ASSERT_EQ(rdmsr(MSR_CORE_PERF_FIXED_CTR0), 0);	\
+		break;								\
+	}									\
+										\
 	if (pmu_info.counts_vmentry_in_guest ||					\
 	    this_pmu_has_errata(BRANCHES_RETIRED_OVERCOUNT))			\
 		__GUEST_ASSERT(__counted_branches >= NUM_LOOPS,			\
@@ -112,25 +127,37 @@ do {										\
 } while (0)
 
 /*
- * Verify that instructions retired are counted accurately when the measured
- * loop repeatedly exits to KVM or to userspace, i.e. that KVM correctly merges
- * its emulated instructions retired with the hardware count.
+ * Verify that instructions and branches retired are counted accurately when the
+ * measured loop repeatedly exits to KVM or to userspace (COUNT_KERNEL), and
+ * that CPL0 execution and KVM emulation do not bleed into user-only counters
+ * (COUNT_USER).
  */
-static void guest_code(void)
+static void guest_run_pmu_exit_tests(enum pmu_count_mode mode)
 {
 	u64 mask = BIT_ULL(INSNS_GP_PMC) | BIT_ULL(BRANCHES_GP_PMC);
+	u64 gp_cpl, fixed_cpl;
+
+	count_mode = mode;
+
+	if (count_mode == COUNT_KERNEL) {
+		gp_cpl = ARCH_PERFMON_EVENTSEL_OS;
+		fixed_cpl = FIXED_PMC_KERNEL;
+	} else {
+		gp_cpl = ARCH_PERFMON_EVENTSEL_USR;
+		fixed_cpl = FIXED_PMC_USER;
+	}
 
 	wrmsr(pmu_global_ctrl_msr(), 0);
 	wrmsr(guest_eventsel_msr(INSNS_GP_PMC),
-	      ARCH_PERFMON_EVENTSEL_ENABLE | ARCH_PERFMON_EVENTSEL_OS |
+	      ARCH_PERFMON_EVENTSEL_ENABLE | gp_cpl |
 	      pmu_info.INSTRUCTIONS_RETIRED);
 	wrmsr(guest_eventsel_msr(BRANCHES_GP_PMC),
-	      ARCH_PERFMON_EVENTSEL_ENABLE | ARCH_PERFMON_EVENTSEL_OS |
+	      ARCH_PERFMON_EVENTSEL_ENABLE | gp_cpl |
 	      pmu_info.BRANCHES_RETIRED);
 
 	if (this_pmu_has(X86_PMU_FEATURE_INSNS_RETIRED_FIXED)) {
 		wrmsr(MSR_CORE_PERF_FIXED_CTR_CTRL,
-		      FIXED_PMC_CTRL(0, FIXED_PMC_KERNEL));
+		      FIXED_PMC_CTRL(0, fixed_cpl));
 		mask |= FIXED_PMC_GLOBAL_CTRL_ENABLE(0);
 	}
 
@@ -146,7 +173,12 @@ static void guest_code(void)
 	/* PIO instruction exiting all the way to userspace. */
 	GUEST_TEST_PMU_EXITS(mask, "OUT",
 			     "outb %%al, $" __stringify(TEST_PIO_PORT));
+}
 
+static void guest_code(void)
+{
+	guest_run_pmu_exit_tests(COUNT_KERNEL);
+	guest_run_pmu_exit_tests(COUNT_USER);
 	GUEST_DONE();
 }
 
@@ -186,7 +218,7 @@ int main(int argc, char *argv[])
 	}
 
 done:
-	TEST_ASSERT_EQ(nr_pio_exits, NUM_LOOPS);
+	TEST_ASSERT_EQ(nr_pio_exits, 2 * NUM_LOOPS);
 	kvm_vm_free(vm);
 	return 0;
 }
