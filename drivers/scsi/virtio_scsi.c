@@ -243,6 +243,12 @@ static int virtscsi_kick_event(struct virtio_scsi *vscsi,
 
 	spin_lock_irqsave(&vscsi->event_vq.vq_lock, flags);
 
+	/* The virtqueues are gone if a resume failed. */
+	if (!vscsi->event_vq.vq) {
+		spin_unlock_irqrestore(&vscsi->event_vq.vq_lock, flags);
+		return -EIO;
+	}
+
 	err = virtqueue_add_inbuf_cache_clean(vscsi->event_vq.vq, &sg, 1, event_node,
 					      GFP_ATOMIC);
 	if (!err)
@@ -481,7 +487,7 @@ static void virtscsi_kick_vq(struct virtio_scsi_vq *vq)
 	unsigned long flags;
 
 	spin_lock_irqsave(&vq->vq_lock, flags);
-	needs_kick = virtqueue_kick_prepare(vq->vq);
+	needs_kick = vq->vq && virtqueue_kick_prepare(vq->vq);
 	spin_unlock_irqrestore(&vq->vq_lock, flags);
 
 	if (needs_kick)
@@ -506,7 +512,8 @@ static int virtscsi_add_cmd(struct virtio_scsi_vq *vq,
 	bool needs_kick = false;
 
 	spin_lock_irqsave(&vq->vq_lock, flags);
-	err = __virtscsi_add_cmd(vq->vq, cmd, req_size, resp_size);
+	/* Fail like a broken virtqueue if a resume failed. */
+	err = vq->vq ? __virtscsi_add_cmd(vq->vq, cmd, req_size, resp_size) : -EIO;
 	if (!err && kick)
 		needs_kick = virtqueue_kick_prepare(vq->vq);
 
@@ -765,7 +772,8 @@ static int virtscsi_mq_poll(struct Scsi_Host *shost, unsigned int queue_num)
 
 	spin_lock_irqsave(&virtscsi_vq->vq_lock, flags);
 
-	while ((buf = virtqueue_get_buf(virtscsi_vq->vq, &len)) != NULL) {
+	while (virtscsi_vq->vq &&
+	       (buf = virtqueue_get_buf(virtscsi_vq->vq, &len)) != NULL) {
 		virtscsi_complete_cmd(vscsi, buf);
 		found++;
 	}
@@ -834,9 +842,23 @@ static void virtscsi_init_vq(struct virtio_scsi_vq *virtscsi_vq,
 
 static void virtscsi_remove_vqs(struct virtio_device *vdev)
 {
+	struct Scsi_Host *shost = virtio_scsi_host(vdev);
+	struct virtio_scsi *vscsi = shost_priv(shost);
+	int i;
+
 	/* Stop all the virtqueues. */
 	virtio_reset_device(vdev);
+
+	/* None are left if this follows a failed resume. */
+	if (!vscsi->ctrl_vq.vq)
+		return;
+
 	vdev->config->del_vqs(vdev);
+
+	vscsi->ctrl_vq.vq = NULL;
+	vscsi->event_vq.vq = NULL;
+	for (i = 0; i < vscsi->num_queues; i++)
+		vscsi->req_vqs[i].vq = NULL;
 }
 
 static int virtscsi_init(struct virtio_device *vdev,
