@@ -82,6 +82,7 @@ struct rpc_task {
 	struct rpc_clnt *	tk_client;	/* RPC client */
 	struct rpc_xprt *	tk_xprt;	/* Transport */
 	struct rpc_cred *	tk_op_cred;	/* cred being operated on */
+	struct rpc_cred		*tk_wait_cred;	/* cred it waited for */
 
 	struct rpc_rqst *	tk_rqstp;	/* RPC request */
 

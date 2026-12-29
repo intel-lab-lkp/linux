@@ -15,6 +15,7 @@
 
 #include <linux/refcount.h>
 #include <linux/sunrpc/auth.h>
+#include <linux/security.h>
 #include <linux/sunrpc/svc.h>
 #include <linux/sunrpc/gss_api.h>
 
@@ -87,9 +88,13 @@ struct gss_cl_ctx {
 	u32			gc_win;
 	unsigned long		gc_expiry;
 	struct rcu_head		gc_rcu;
+	u32			gc_v;		/* RPCSEC_GSS version */
+	struct gss_cl_ctx	*gc_parent;	/* of a child: owns gc_gss_ctx */
 };
 
 struct gss_upcall_msg;
+struct gss3_setup;
+struct gss3_create;
 struct gss_cred {
 	struct rpc_cred		gc_base;
 	enum rpc_gss_svc	gc_service;
@@ -97,6 +102,15 @@ struct gss_cred {
 	struct gss_upcall_msg	*gc_upcall;
 	const char		*gc_principal;
 	unsigned long		gc_upcall_timestamp;
+
+	/* RPCSEC_GSSv3 label assertions, where gc_ctx is a child handle: */
+	struct lsm_prop		gc_lsmprop;	/* the subject it stands for */
+	char			*gc_label;	/* the label it asserts */
+	u32			gc_label_len;
+	struct gss_cl_ctx	*gc_owned[2];	/* contexts gc_ctx was made on */
+	struct gss3_setup	*gc_setup;
+	/* Set in the copy of a cred that makes an RPCSEC_GSS_CREATE */
+	struct gss3_create	*gc_create;
 };
 
 #endif /* _LINUX_SUNRPC_AUTH_GSS_H */

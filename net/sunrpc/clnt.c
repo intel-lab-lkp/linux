@@ -63,6 +63,7 @@ static void	call_status(struct rpc_task *task);
 static void	call_transmit_status(struct rpc_task *task);
 static void	call_refresh(struct rpc_task *task);
 static void	call_refreshresult(struct rpc_task *task);
+static void	call_refreshwaited(struct rpc_task *task);
 static void	call_connect(struct rpc_task *task);
 static void	call_connect_status(struct rpc_task *task);
 
@@ -295,11 +296,13 @@ static void rpc_clnt_set_nodename(struct rpc_clnt *clnt, const char *nodename)
 
 static int rpc_client_register(struct rpc_clnt *clnt,
 			       rpc_authflavor_t pseudoflavor,
-			       const char *client_name)
+			       const char *client_name,
+			       enum rpc_gss3_label gss3_label)
 {
 	struct rpc_auth_create_args auth_args = {
 		.pseudoflavor = pseudoflavor,
 		.target_name = client_name,
+		.gss3_label = gss3_label,
 	};
 	struct rpc_auth *auth;
 	struct net *net = rpc_net_ns(clnt);
@@ -434,7 +437,8 @@ static struct rpc_clnt * rpc_new_client(const struct rpc_create_args *args,
 	rpc_clnt_set_nodename(clnt, nodename);
 
 	rpc_sysfs_client_setup(clnt, xps, rpc_net_ns(clnt));
-	err = rpc_client_register(clnt, args->authflavor, args->client_name);
+	err = rpc_client_register(clnt, args->authflavor, args->client_name,
+				  RPC_GSS3_LABEL_NONE);
 	if (err)
 		goto out_no_path;
 	if (parent)
@@ -742,6 +746,7 @@ int rpc_switch_client_transport(struct rpc_clnt *clnt,
 		const struct rpc_timeout *timeout)
 {
 	const struct rpc_timeout *old_timeo;
+	enum rpc_gss3_label gss3_label;
 	rpc_authflavor_t pseudoflavor;
 	struct rpc_xprt_switch *xps, *oldxps;
 	struct rpc_xprt *xprt, *old;
@@ -760,6 +765,7 @@ int rpc_switch_client_transport(struct rpc_clnt *clnt,
 	}
 
 	pseudoflavor = clnt->cl_auth->au_flavor;
+	gss3_label = clnt->cl_auth->au_gss3_label;
 
 	old_timeo = clnt->cl_timeout;
 	old = rpc_clnt_set_transport(clnt, xprt, timeout);
@@ -783,7 +789,7 @@ int rpc_switch_client_transport(struct rpc_clnt *clnt,
 	 * contexts in particular are between a single
 	 * client and server.
 	 */
-	err = rpc_client_register(clnt, pseudoflavor, NULL);
+	err = rpc_client_register(clnt, pseudoflavor, NULL, gss3_label);
 	if (err)
 		goto out_revert;
 
@@ -799,7 +805,7 @@ out_revert:
 	xps = xprt_iter_xchg_switch(&clnt->cl_xpi, oldxps);
 	rpc_clnt_set_transport(clnt, old, old_timeo);
 	clnt->cl_parent = parent;
-	rpc_client_register(clnt, pseudoflavor, NULL);
+	rpc_client_register(clnt, pseudoflavor, NULL, gss3_label);
 	xprt_switch_put(xps);
 	xprt_put(xprt);
 	trace_rpc_clnt_replace_xprt_err(clnt);
@@ -1918,29 +1924,24 @@ call_refresh(struct rpc_task *task)
 	task->tk_action = call_refreshresult;
 	task->tk_status = 0;
 	task->tk_client->cl_stats->rpcauthrefresh++;
-	rpcauth_refreshcred(task);
+	if (rpcauth_refreshcred(task) > 0) {
+		/* The set-up sends an RPC: free the slot for it, but keep the cred */
+		put_rpccred(task->tk_wait_cred);
+		task->tk_wait_cred = get_rpccred(task->tk_rqstp->rq_cred);
+		xprt_release(task);
+		task->tk_action = call_refreshwaited;
+	}
 }
 
-/*
- * 2a.	Process the results of a credential refresh
- */
+/* Retry a credential refresh that failed with @status, or end the call */
 static void
-call_refreshresult(struct rpc_task *task)
+rpc_refresh_failed(struct rpc_task *task, int status)
 {
-	int status = task->tk_status;
-
-	task->tk_status = 0;
-	task->tk_action = call_refresh;
 	switch (status) {
 	case 0:
-		if (rpcauth_uptodatecred(task)) {
-			task->tk_action = call_allocate;
-			return;
-		}
 		/* Use rate-limiting and a max number of retries if refresh
 		 * had status 0 but failed to update the cred.
 		 */
-		fallthrough;
 	case -ETIMEDOUT:
 		rpc_delay(task, 3*HZ);
 		fallthrough;
@@ -1959,6 +1960,43 @@ call_refreshresult(struct rpc_task *task)
 	}
 	trace_rpc_refresh_status(task);
 	rpc_call_rpcerror(task, status);
+}
+
+/*
+ * 2a.	Process the results of a credential refresh
+ */
+static void
+call_refreshresult(struct rpc_task *task)
+{
+	int status = task->tk_status;
+
+	task->tk_status = 0;
+	task->tk_action = call_refresh;
+	if (status == 0 && rpcauth_uptodatecred(task)) {
+		task->tk_action = call_allocate;
+		return;
+	}
+	rpc_refresh_failed(task, status);
+}
+
+/*
+ * 2a'.	Woken, without a slot, after the credential was set up
+ */
+static void
+call_refreshwaited(struct rpc_task *task)
+{
+	int status = task->tk_status;
+
+	task->tk_status = 0;
+	task->tk_action = call_reserve;
+	/* The server did not answer the set-up: as if it was this call */
+	if (status == -ETIMEDOUT && !RPC_IS_SOFT(task))
+		rpc_delay(task, 3 * HZ);
+	else if (status == -ETIMEDOUT)
+		rpc_call_rpcerror(task, task->tk_flags & RPC_TASK_TIMEOUT ?
+					-ETIMEDOUT : -EIO);
+	else if (status)
+		rpc_refresh_failed(task, status);
 }
 
 /*

@@ -243,6 +243,31 @@ out:
 }
 EXPORT_SYMBOL_GPL(rpcauth_create);
 
+/**
+ * rpcauth_set_gss3_label - Assert callers' LSM labels with RPCSEC_GSSv3
+ * @clnt: RPC client that uses an RPCSEC_GSS flavor
+ * @mode: how the labels are asserted
+ *
+ * Replaces @clnt's auth with one of the same flavor whose creds assert
+ * the LSM label of the subject each request is made as (RFC 7861).
+ *
+ * Return: zero, or a negative errno.
+ */
+int rpcauth_set_gss3_label(struct rpc_clnt *clnt, enum rpc_gss3_label mode)
+{
+	struct rpc_auth_create_args args = {
+		.pseudoflavor	= clnt->cl_auth->au_flavor,
+		.gss3_label	= mode,
+	};
+	struct rpc_auth *auth;
+
+	if (pseudoflavor_to_flavor(args.pseudoflavor) != RPC_AUTH_GSS)
+		return -EINVAL;
+	auth = rpcauth_create(&args, clnt);
+	return PTR_ERR_OR_ZERO(auth);
+}
+EXPORT_SYMBOL_GPL(rpcauth_set_gss3_label);
+
 void
 rpcauth_release(struct rpc_auth *auth)
 {
@@ -650,15 +675,22 @@ rpcauth_bindcred(struct rpc_task *task, const struct cred *cred, int flags)
 	struct rpc_cred *new = NULL;
 	int lookupflags = 0;
 	struct rpc_auth *auth = task->tk_client->cl_auth;
+	struct rpc_cred *wait_cred = task->tk_wait_cred;
 	struct auth_cred acred = {
 		.cred = cred,
 	};
 
 	if (flags & RPC_TASK_ASYNC)
 		lookupflags |= RPCAUTH_LOOKUP_NEW | RPCAUTH_LOOKUP_ASYNC;
+	/* Leave the set-up to crrefresh: cr_init would wait with the slot held */
+	else if (auth->au_gss3_label != RPC_GSS3_LABEL_NONE)
+		lookupflags |= RPCAUTH_LOOKUP_NEW;
 	if (task->tk_op_cred)
 		/* Task must use exactly this rpc_cred */
 		new = get_rpccred(task->tk_op_cred);
+	else if (wait_cred && wait_cred->cr_auth == auth)
+		/* Set up for this task, which gave up its slot for it */
+		new = get_rpccred(wait_cred);
 	else if (cred != NULL && cred != &machine_cred)
 		new = auth->au_ops->lookup_cred(auth, &acred, lookupflags);
 	else if (cred == &machine_cred)
@@ -673,6 +705,9 @@ rpcauth_bindcred(struct rpc_task *task, const struct cred *cred, int flags)
 		new = authnull_ops.lookup_cred(NULL, NULL, 0);
 	else
 		new = rpcauth_bind_new_cred(task, lookupflags);
+	/* Only once: a retry or a restart looks its cred up again */
+	task->tk_wait_cred = NULL;
+	put_rpccred(wait_cred);
 	if (IS_ERR(new))
 		return PTR_ERR(new);
 	put_rpccred(req->rq_cred);

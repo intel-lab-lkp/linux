@@ -868,6 +868,7 @@ void rpc_signal_task(struct rpc_task *task)
 	if (queue)
 		rpc_wake_up_queued_task(queue, task);
 }
+EXPORT_SYMBOL_GPL(rpc_signal_task);
 
 void rpc_task_try_cancel(struct rpc_task *task, int error)
 {
@@ -1203,6 +1204,9 @@ static void rpc_release_resources_task(struct rpc_task *task)
 			put_cred(task->tk_msg.rpc_cred);
 		task->tk_msg.rpc_cred = NULL;
 	}
+	/* Destroying the cred may send an RPC on the client */
+	put_rpccred(task->tk_wait_cred);
+	task->tk_wait_cred = NULL;
 	rpc_task_release_client(task);
 }
 

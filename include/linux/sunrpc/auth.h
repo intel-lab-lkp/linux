@@ -65,6 +65,13 @@ struct rpc_cred {
 
 const struct cred *rpc_machine_cred(void);
 
+/* How an RPCSEC_GSS auth asserts LSM labels with RPCSEC_GSSv3 (RFC 7861) */
+enum rpc_gss3_label {
+	RPC_GSS3_LABEL_NONE = 0,
+	RPC_GSS3_LABEL_USER,		/* the user's own context asserts it */
+	RPC_GSS3_LABEL_HOST,		/* the host's: multi-principal */
+};
+
 /*
  * Client authentication handle
  */
@@ -82,6 +89,7 @@ struct rpc_auth {
 						 * differ from the flavor in
 						 * au_ops->au_flavor in gss
 						 * case) */
+	enum rpc_gss3_label	au_gss3_label;	/* kept across migration */
 	refcount_t		au_count;	/* Reference counter */
 
 	struct rpc_cred_cache *	au_credcache;
@@ -95,6 +103,7 @@ struct rpc_auth {
 struct rpc_auth_create_args {
 	rpc_authflavor_t pseudoflavor;
 	const char *target_name;
+	enum rpc_gss3_label gss3_label;
 };
 
 /* Flags for rpcauth_lookupcred() */
@@ -157,6 +166,8 @@ int			rpcauth_unregister(const struct rpc_authops *);
 struct rpc_auth *	rpcauth_create(const struct rpc_auth_create_args *,
 				struct rpc_clnt *);
 void			rpcauth_release(struct rpc_auth *);
+int			rpcauth_set_gss3_label(struct rpc_clnt *clnt,
+				enum rpc_gss3_label mode);
 rpc_authflavor_t	rpcauth_get_pseudoflavor(rpc_authflavor_t,
 				struct rpcsec_gss_info *);
 int			rpcauth_get_gssinfo(rpc_authflavor_t,
