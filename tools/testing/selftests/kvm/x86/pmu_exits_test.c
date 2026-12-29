@@ -182,20 +182,15 @@ static void guest_code(void)
 	GUEST_DONE();
 }
 
-int main(int argc, char *argv[])
+static void test_pmu_exits(u8 nr_guest_gp_counters)
 {
 	unsigned int nr_pio_exits = 0;
 	struct kvm_vcpu *vcpu;
 	struct kvm_vm *vm;
 	struct ucall uc;
 
-	TEST_REQUIRE(kvm_is_pmu_enabled());
-	TEST_REQUIRE(kvm_pmu_has_global_ctrl());
-	TEST_REQUIRE(kvm_pmu_nr_gp_counters() >= MIN_GP_COUNTERS);
-	TEST_REQUIRE(kvm_pmu_has_insns_retired());
-	TEST_REQUIRE(kvm_pmu_has_branches_retired());
-
 	vm = vm_create_with_one_vcpu(&vcpu, guest_code);
+	vcpu_set_pmu_nr_gp_counters(vcpu, nr_guest_gp_counters);
 
 	for (;;) {
 		vcpu_run(vcpu);
@@ -220,5 +215,27 @@ int main(int argc, char *argv[])
 done:
 	TEST_ASSERT_EQ(nr_pio_exits, 2 * NUM_LOOPS);
 	kvm_vm_free(vm);
+}
+
+int main(int argc, char *argv[])
+{
+	u8 nr_host_gp_counters;
+
+	TEST_REQUIRE(kvm_is_pmu_enabled());
+	TEST_REQUIRE(kvm_pmu_has_global_ctrl());
+	TEST_REQUIRE(kvm_pmu_nr_gp_counters() >= MIN_GP_COUNTERS);
+	TEST_REQUIRE(kvm_pmu_has_insns_retired());
+	TEST_REQUIRE(kvm_pmu_has_branches_retired());
+
+	nr_host_gp_counters = kvm_pmu_nr_gp_counters();
+	test_pmu_exits(nr_host_gp_counters);
+
+	/*
+	 * Rerun with fewer GP counters than are supported, which forces a
+	 * mediated PMU to intercept writes to the global control MSR.
+	 */
+	if (nr_host_gp_counters > MIN_GP_COUNTERS)
+		test_pmu_exits(MIN_GP_COUNTERS);
+
 	return 0;
 }
