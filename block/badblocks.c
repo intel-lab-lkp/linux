@@ -1533,8 +1533,6 @@ retry:
 				(unsigned long long)bb_start << bb->shift,
 				(unsigned long long)bb_length << bb->shift);
 	}
-	if (unack && len == 0)
-		bb->unacked_exist = 0;
 
 	if (read_seqretry(&bb->lock, seq))
 		goto retry;

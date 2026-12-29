@@ -34,9 +34,9 @@
 struct badblocks {
 	struct device *dev;	/* set by devm_init_badblocks */
 	int count;		/* count of bad blocks */
-	int unacked_exist;	/* there probably are unacknowledged
-				 * bad blocks.  This is only cleared
-				 * when a read discovers none
+	int unacked_exist;	/* There may be unacknowledged bad
+				 * blocks. Updated under the write
+				 * seqlock.
 				 */
 	int shift;		/* shift from sectors to block size
 				 * a -ve shift means badblocks are
