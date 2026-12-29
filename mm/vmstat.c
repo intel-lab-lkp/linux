@@ -1131,7 +1131,9 @@ static int __fragmentation_index(unsigned int order, struct contig_page_info *in
 	 * 0 => allocation would fail due to lack of memory
 	 * 1 => allocation would fail due to fragmentation
 	 */
-	return 1000 - div_u64( (1000+(div_u64(info->free_pages * 1000ULL, requested))), info->free_blocks_total);
+	return 1000 - div64_ul(1000 + div_u64(info->free_pages * 1000ULL,
+					      requested),
+			       info->free_blocks_total);
 }
 
 /*
@@ -1147,8 +1149,8 @@ unsigned int extfrag_for_order(struct zone *zone, unsigned int order)
 	if (info.free_pages == 0)
 		return 0;
 
-	return div_u64((info.free_pages -
-			(info.free_blocks_suitable << order)) * 100,
+	return div64_ul((info.free_pages -
+			 (info.free_blocks_suitable << order)) * 100ULL,
 			info.free_pages);
 }
 
@@ -2342,7 +2344,9 @@ static int unusable_free_index(unsigned int order,
 	 * 0 => no fragmentation
 	 * 1 => high fragmentation
 	 */
-	return div_u64((info->free_pages - (info->free_blocks_suitable << order)) * 1000ULL, info->free_pages);
+	return div64_ul((info->free_pages -
+			 (info->free_blocks_suitable << order)) * 1000ULL,
+			info->free_pages);
 
 }
 
