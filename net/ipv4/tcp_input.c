@@ -3909,6 +3909,13 @@ static void tcp_cong_control(struct sock *sk, u32 ack, u32 acked_sacked,
 	const struct inet_connection_sock *icsk = inet_csk(sk);
 
 	if (icsk->icsk_ca_ops->cong_control) {
+		/*
+		 * The private area is zeroed until ->init() runs.  ACKs can
+		 * reach this path before that, for example the SYN-ACK before
+		 * tcp_finish_connect().
+		 */
+		if (!icsk->icsk_ca_initialized)
+			return;
 		icsk->icsk_ca_ops->cong_control(sk, ack, flag, rs);
 		return;
 	}

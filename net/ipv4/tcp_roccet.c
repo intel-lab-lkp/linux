@@ -241,6 +241,8 @@ static void param_precompute(void)
 	do_div(cube_factor, bic_scale * 10);
 }
 
+static void roccet_update_pacing_rate(struct sock *sk);
+
 static void roccet_reset(struct sock *sk, struct roccettcp *ca)
 {
 	/* Save previous state for parameters that should not be reset */
@@ -293,6 +295,11 @@ static void roccet_init(struct sock *sk)
 
 	if (initial_ssthresh)
 		WRITE_ONCE(tcp_sk(sk)->snd_ssthresh, initial_ssthresh);
+
+	/* The control path does not run before ->init() has finished, so the
+	 * pacing rate for the first flight has to be set here.
+	 */
+	roccet_update_pacing_rate(sk);
 
 	cmpxchg(&sk->sk_pacing_status, SK_PACING_NONE, SK_PACING_NEEDED);
 }
@@ -1250,6 +1257,7 @@ static void roccet_update_pacing_rate(struct sock *sk)
 {
 	struct roccettcp *ca = inet_csk_ca(sk);
 	struct tcp_sock *tp = tcp_sk(sk);
+	u32 srtt_us;
 	u64 rate;
 
 	/* set sk_pacing_rate to 200 % of current rate (mss * cwnd / srtt) */
@@ -1278,8 +1286,11 @@ static void roccet_update_pacing_rate(struct sock *sk)
 
 	rate *= max(tcp_snd_cwnd(tp), tp->packets_out);
 
-	if (likely(tp->srtt_us))
-		do_div(rate, tp->srtt_us);
+	/* Fall back to a nominal RTT if no sample is available yet, like
+	 * bbr_init_pacing_rate_from_rtt() does.
+	 */
+	srtt_us = tp->srtt_us ? tp->srtt_us : USEC_PER_MSEC << 3;
+	do_div(rate, srtt_us);
 
 	/* WRITE_ONCE() is needed because sch_fq fetches sk_pacing_rate
 	 * without any lock. We want to make sure compiler won't store
