@@ -161,10 +161,6 @@ static void native_stop_other_cpus(int wait)
 	if (!atomic_try_cmpxchg(&stopping_cpu, &old_cpu, this_cpu))
 		return;
 
-	/* For kexec, ensure that offline CPUs are out of MWAIT and in HLT */
-	if (kexec_in_progress)
-		smp_kick_mwait_play_dead();
-
 	/*
 	 * 1) Send an IPI on the reboot vector to all other CPUs.
 	 *
@@ -229,6 +225,15 @@ static void native_stop_other_cpus(int wait)
 		while (!cpumask_empty(&cpus_stop_mask) && (wait || timeout--))
 			udelay(1);
 	}
+
+	/*
+	 * For kexec, ensure offline CPUs are out of MWAIT and in HLT. Run
+	 * after stopping other online CPUs so a concurrent flush caller
+	 * cannot observe the HLT transition and proceed assuming an offline
+	 * CPU with deferred WBINVD flushed its caches.
+	 */
+	if (kexec_in_progress)
+		smp_kick_mwait_play_dead();
 
 	local_irq_save(flags);
 	disable_local_APIC();

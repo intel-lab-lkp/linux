@@ -139,6 +139,9 @@ static DEFINE_PER_CPU_ALIGNED(struct mwait_cpu_dead, mwait_cpu_dead);
 #define MWAIT_DEAD_TIMEOUT_US		(30 * USEC_PER_SEC)
 /* Coarse post-timeout poll; avoids hrtimer churn if an AP stays wedged. */
 #define MWAIT_DEAD_STUCK_POLL_MS	20
+/* Per-CPU poll step and wait budget while kicking MWAIT CPUs on kexec. */
+#define MWAIT_DEAD_KEXEC_POLL_US	5
+#define MWAIT_DEAD_KEXEC_WAIT_US	(5 * USEC_PER_MSEC)
 
 static DEFINE_STATIC_KEY_FALSE(mwait_wbinvd_supported);
 /*
@@ -1834,24 +1837,55 @@ noinstr void __noreturn mwait_play_dead(unsigned int eax_hint)
 void smp_kick_mwait_play_dead(void)
 {
 	u32 newstate = CPUDEAD_MWAIT_KEXEC_HLT;
+	unsigned int cpu, st, waited_us = 0;
 	struct mwait_cpu_dead *md;
-	unsigned int cpu, i;
 
 	for_each_cpu_andnot(cpu, cpu_present_mask, cpu_online_mask) {
 		md = per_cpu_ptr(&mwait_cpu_dead, cpu);
-
-		/* Does it sit in mwait_play_dead() ? */
-		if (READ_ONCE(md->status) != CPUDEAD_MWAIT_WAIT)
-			continue;
-
-		/* Wait up to 5ms */
-		for (i = 0; READ_ONCE(md->status) != newstate && i < 1000; i++) {
-			/* Bring it out of mwait */
+		/*
+		 * Order after the AP's release store so KEXEC_HLT cannot
+		 * precede and be clobbered by its md->control = WAIT store.
+		 */
+		st = smp_load_acquire(&md->status);
+		if (st == CPUDEAD_MWAIT_WAIT || st == CPUDEAD_MWAIT_DEFER)
 			WRITE_ONCE(md->control, newstate);
-			udelay(5);
+	}
+
+	for_each_cpu_andnot(cpu, cpu_present_mask, cpu_online_mask) {
+		unsigned int limit_us = waited_us + MWAIT_DEAD_KEXEC_WAIT_US;
+
+		md = per_cpu_ptr(&mwait_cpu_dead, cpu);
+		for (;;) {
+			/* Same ordering as above before re-writing control. */
+			st = smp_load_acquire(&md->status);
+			if (st != CPUDEAD_MWAIT_WAIT && st != CPUDEAD_MWAIT_DEFER)
+				break;
+			/*
+			 * Catch an AP that published status after the first
+			 * pass without re-dirtying md while it flushes.
+			 */
+			if (READ_ONCE(md->control) != newstate)
+				WRITE_ONCE(md->control, newstate);
+			/*
+			 * Share one timeout across non-stuck deferred CPUs so
+			 * an in-flight WBINVD can finish without waiting that
+			 * full timeout on CPUs already marked stuck.
+			 */
+			if (st == CPUDEAD_MWAIT_DEFER &&
+			    !READ_ONCE(per_cpu(mwait_dead_stuck, cpu))) {
+				limit_us = max_t(unsigned int, limit_us,
+						 MWAIT_DEAD_TIMEOUT_US);
+			}
+			if (waited_us >= limit_us)
+				break;
+			/* syscore_shutdown() already ran, so avoid ktime. */
+			udelay(MWAIT_DEAD_KEXEC_POLL_US);
+			waited_us += MWAIT_DEAD_KEXEC_POLL_US;
+			if (!(waited_us % USEC_PER_MSEC))
+				touch_nmi_watchdog();
 		}
 
-		if (READ_ONCE(md->status) != newstate)
+		if (st == CPUDEAD_MWAIT_WAIT || st == CPUDEAD_MWAIT_DEFER)
 			pr_err_once("CPU%u is stuck in mwait_play_dead()\n", cpu);
 	}
 }
