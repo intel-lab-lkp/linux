@@ -1957,9 +1957,11 @@ void intel_tc_port_get_link(struct intel_digital_port *dig_port,
 void intel_tc_port_put_link(struct intel_digital_port *dig_port)
 {
 	struct intel_tc_port *tc = to_tc_port(dig_port);
+	bool sink_gone;
 
 	intel_tc_port_lock(dig_port);
 	__intel_tc_port_put_link(tc);
+	sink_gone = !tc->link_refcount && intel_tc_port_needs_reset(tc);
 	intel_tc_port_unlock(dig_port);
 
 	/*
@@ -1967,8 +1969,14 @@ void intel_tc_port_put_link(struct intel_digital_port *dig_port)
 	 * that are active in DP-alt mode with their sink disconnected, until
 	 * this port is disabled and its PHY gets disconnected. Make sure this
 	 * happens in a timely manner by disconnecting the PHY synchronously.
+	 *
+	 * A port whose sink is still connected doesn't block anything, so
+	 * leave its PHY to the delayed disconnect. A modeset enabling the port
+	 * again right away then keeps the PHY connected, instead of resetting
+	 * the TypeC mode, which some sinks take a long time to recover from.
 	 */
-	intel_tc_port_flush_work(dig_port);
+	if (sink_gone)
+		intel_tc_port_flush_work(dig_port);
 }
 
 int intel_tc_port_init(struct intel_digital_port *dig_port, bool is_legacy)
