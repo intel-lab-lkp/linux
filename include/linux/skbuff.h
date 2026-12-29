@@ -3265,6 +3265,58 @@ static inline unsigned char *skb_checksum_start(const struct sk_buff *skb)
 	return skb->head + skb->csum_start;
 }
 
+/**
+ * skb_csum_is_seed - does @sum hold a pseudo-header checksum seed?
+ * @skb: the socket buffer
+ * @sum: checksum field within the packet data
+ *
+ * Under CHECKSUM_PARTIAL, the device folds the pseudo-header seed into the
+ * final checksum it computes.  Two kinds of checksum fields hold such a
+ * seed:
+ *
+ * - the offload target, the field at csum_start + csum_offset;
+ * - the outer UDP checksum of a GSO tunnel (SKB_GSO_UDP_TUNNEL_CSUM),
+ *   which lies before csum_start.  After a partial segmentation
+ *   (SKB_GSO_PARTIAL) it holds a complete checksum instead, and so does
+ *   a transport header at or after csum_start of a packet aggregated by
+ *   fraglist GRO, which carries the same GSO type.
+ *
+ * Any other checksum field of a CHECKSUM_PARTIAL packet holds a complete
+ * checksum: the LCO checksum of a locally generated encapsulated packet, a
+ * transport header aggregated by GRO, or a header embedded in an ICMP
+ * error.  The helpers update it in place, as on the non-CHECKSUM_PARTIAL
+ * path.  Zero is a valid complete checksum value, and a caller that chains
+ * updates relies on a zero intermediate result being updated by the next
+ * call.  A zero UDP checksum means that the checksum is disabled and cannot
+ * be told apart from a complete checksum of zero, so a caller that may
+ * rewrite a disabled UDP checksum has to test for zero itself, as
+ * udp_manip_pkt() and __udpv4_gso_segment_csum() already do.  A valid
+ * UDP seed is never zero: it is stored as the complement of the folded
+ * pseudo-header sum, which is never 0xffff for a non-zero pseudo-header.
+ *
+ * Return: true if @sum holds a pseudo-header seed, false otherwise.
+ */
+static inline bool skb_csum_is_seed(const struct sk_buff *skb,
+				    const __sum16 *sum)
+{
+	const unsigned char *start;
+	const unsigned char *p = (const unsigned char *)sum;
+
+	if (skb->ip_summed != CHECKSUM_PARTIAL)
+		return false;
+
+	start = (const unsigned char *)skb_checksum_start(skb);
+	if (p == start + skb->csum_offset)
+		return true;
+
+	if (p >= start)
+		return false;
+
+	return (skb_shinfo(skb)->gso_type &
+		(SKB_GSO_UDP_TUNNEL_CSUM | SKB_GSO_PARTIAL)) ==
+		SKB_GSO_UDP_TUNNEL_CSUM;
+}
+
 static inline int skb_transport_offset(const struct sk_buff *skb)
 {
 	return skb_transport_header(skb) - skb->data;

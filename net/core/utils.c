@@ -426,7 +426,7 @@ EXPORT_SYMBOL(inet_addr_is_any);
 void inet_proto_csum_replace4(__sum16 *sum, struct sk_buff *skb,
 			      __be32 from, __be32 to, bool pseudohdr)
 {
-	if (skb->ip_summed != CHECKSUM_PARTIAL) {
+	if (!skb_csum_is_seed(skb, sum)) {
 		csum_replace4(sum, from, to);
 		if (skb->ip_summed == CHECKSUM_COMPLETE && pseudohdr)
 			skb->csum = ~csum_add(csum_sub(~(skb->csum),
@@ -455,6 +455,9 @@ EXPORT_SYMBOL(inet_proto_csum_replace4);
  * update skb->csum, because update in 3 fields a.) IPv4 src/dst address,
  * b.) IPv4 Header checksum and c.) L4 header checksum results in same diff as
  * L4 Header checksum for skb->csum calculation.
+ *
+ * See skb_csum_is_seed() for the fields that hold a pseudo-header seed
+ * under CHECKSUM_PARTIAL.
  */
 void inet_proto_csum_replace16(__sum16 *sum, struct sk_buff *skb,
 			       const __be32 *from, const __be32 *to,
@@ -464,7 +467,7 @@ void inet_proto_csum_replace16(__sum16 *sum, struct sk_buff *skb,
 		~from[0], ~from[1], ~from[2], ~from[3],
 		to[0], to[1], to[2], to[3],
 	};
-	if (skb->ip_summed != CHECKSUM_PARTIAL) {
+	if (!skb_csum_is_seed(skb, sum)) {
 		*sum = csum_fold(csum_partial(diff, sizeof(diff),
 				 ~csum_unfold(*sum)));
 	} else if (pseudohdr)
@@ -476,7 +479,7 @@ EXPORT_SYMBOL(inet_proto_csum_replace16);
 void inet_proto_csum_replace_by_diff(__sum16 *sum, struct sk_buff *skb,
 				     __wsum diff, bool pseudohdr, bool ipv6)
 {
-	if (skb->ip_summed != CHECKSUM_PARTIAL) {
+	if (!skb_csum_is_seed(skb, sum)) {
 		csum_replace_by_diff(sum, diff);
 		if (skb->ip_summed == CHECKSUM_COMPLETE && pseudohdr && !ipv6)
 			skb->csum = ~csum_sub(diff, skb->csum);
