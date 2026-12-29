@@ -4028,6 +4028,14 @@ static int __f2fs_commit_super(struct f2fs_sb_info *sbi, struct folio *folio,
 	return ret;
 }
 
+/* sbi->log_blocksize and sb->s_blocksize_bits are not initialized yet */
+static u64 raw_super_dev_blocks(struct f2fs_sb_info *sbi,
+				struct f2fs_super_block *raw_super)
+{
+	return bdev_nr_bytes(sbi->sb->s_bdev) >>
+				le32_to_cpu(raw_super->log_blocksize);
+}
+
 static inline bool sanity_check_area_boundary(struct f2fs_sb_info *sbi,
 					struct folio *folio, pgoff_t index)
 {
@@ -4094,7 +4102,18 @@ static inline bool sanity_check_area_boundary(struct f2fs_sb_info *sbi,
 			  main_blkaddr, seg_end_blkaddr,
 			  segment_count_main << log_blocks_per_seg);
 		return true;
-	} else if (main_end_blkaddr < seg_end_blkaddr) {
+	}
+
+	/* multi-device image is checked in f2fs_scan_devices() */
+	if (!RDEV(0).path[0] &&
+	    main_end_blkaddr > raw_super_dev_blocks(sbi, raw_super)) {
+		f2fs_info(sbi, "MAIN_AREA end (%llu) exceeds device size (%llu blocks)",
+			  main_end_blkaddr,
+			  raw_super_dev_blocks(sbi, raw_super));
+		return true;
+	}
+
+	if (main_end_blkaddr < seg_end_blkaddr) {
 		int err = 0;
 		char *res;
 
@@ -4235,6 +4254,16 @@ static int sanity_check_raw_super(struct f2fs_sb_info *sbi,
 	if (segment_count > (le64_to_cpu(raw_super->block_count) >> 9)) {
 		f2fs_info(sbi, "Wrong segment_count / block_count (%u > %llu)",
 			  segment_count, le64_to_cpu(raw_super->block_count));
+		return -EFSCORRUPTED;
+	}
+
+	/* multi-device image is checked in f2fs_scan_devices() */
+	if (!RDEV(0).path[0] &&
+	    le64_to_cpu(raw_super->block_count) >
+				raw_super_dev_blocks(sbi, raw_super)) {
+		f2fs_info(sbi, "block_count (%llu) exceeds device size (%llu blocks)",
+			  le64_to_cpu(raw_super->block_count),
+			  raw_super_dev_blocks(sbi, raw_super));
 		return -EFSCORRUPTED;
 	}
 
@@ -5085,6 +5114,7 @@ static int f2fs_scan_devices(struct f2fs_sb_info *sbi)
 	unsigned int max_devices = MAX_DEVICES;
 	unsigned int logical_blksize;
 	blk_mode_t mode = sb_open_mode(sbi->sb->s_flags);
+	u64 total_dev_blocks = 0;
 	int i;
 
 	/* Initialize single device information */
@@ -5157,6 +5187,24 @@ static int f2fs_scan_devices(struct f2fs_sb_info *sbi)
 		/* to release errored devices */
 		sbi->s_ndevs = i + 1;
 
+		if (max_devices > 1) {
+			u64 bdev_blocks = bdev_nr_bytes(FDEV(i).bdev) >>
+					sbi->log_blocksize;
+			u64 expected_blocks =
+				((u64)FDEV(i).total_segments <<
+					sbi->log_blocks_per_seg) +
+				(i == 0 ?
+				 le32_to_cpu(raw_super->segment0_blkaddr) : 0);
+
+			if (expected_blocks > bdev_blocks) {
+				f2fs_info(sbi, "Device [%2d] (%s) expected blocks (%llu) exceeds device size (%llu blocks)",
+					  i, FDEV(i).path, expected_blocks,
+					  bdev_blocks);
+				return -EFSCORRUPTED;
+			}
+			total_dev_blocks += bdev_blocks;
+		}
+
 		if (logical_blksize != bdev_logical_block_size(FDEV(i).bdev))
 			sbi->aligned_blksize = false;
 
@@ -5183,6 +5231,13 @@ static int f2fs_scan_devices(struct f2fs_sb_info *sbi)
 			  i, FDEV(i).path,
 			  FDEV(i).total_segments,
 			  FDEV(i).start_blk, FDEV(i).end_blk);
+	}
+	if (max_devices > 1 &&
+	    le64_to_cpu(raw_super->block_count) > total_dev_blocks) {
+		f2fs_info(sbi, "block_count (%llu) exceeds total device size (%llu blocks)",
+			  le64_to_cpu(raw_super->block_count),
+			  total_dev_blocks);
+		return -EFSCORRUPTED;
 	}
 	return 0;
 }
