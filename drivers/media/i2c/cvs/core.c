@@ -1413,13 +1413,23 @@ static int __maybe_unused cvs_runtime_resume(struct device *dev)
  * Called when the streaming reference is dropped by cvs_csi_disable_streams
  * via pm_runtime_put_autosuspend. Returns CSI-2 link ownership to CVS firmware.
  *
- * Return: 0 on success or negative errno.
+ * A failure is only logged. Returning it would make the runtime PM core store
+ * it as runtime_error, after which neither this device nor the IPU, its
+ * consumer, could be resumed again. The request line stays at CVS, so the
+ * firmware can still take the link later.
+ *
+ * Return: 0.
  */
 static int __maybe_unused cvs_runtime_suspend(struct device *dev)
 {
 	struct icvs *ctx = dev_get_drvdata(dev);
+	int ret;
 
-	return cvs_set_link_owner(ctx, ICVS_CSI_LINK_CVS);
+	ret = cvs_set_link_owner(ctx, ICVS_CSI_LINK_CVS);
+	if (ret)
+		dev_warn(dev, "failed to return the CSI-2 link: %d\n", ret);
+
+	return 0;
 }
 
 static const struct dev_pm_ops __maybe_unused cvs_pm_ops = {
