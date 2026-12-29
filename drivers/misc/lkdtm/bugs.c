@@ -7,9 +7,13 @@
  */
 #include "lkdtm.h"
 #include <linux/cpu.h>
+#include <linux/cpuhotplug.h>
+#include <linux/delay.h>
 #include <linux/efi.h>
+#include <linux/limits.h>
 #include <linux/list.h>
 #include <linux/hrtimer.h>
+#include <linux/nmi.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task_stack.h>
@@ -336,6 +340,162 @@ static void lkdtm_HARDLOCKUP(void)
 	local_irq_disable();
 	for (;;)
 		cpu_relax();
+}
+
+static void lkdtm_HARDLOCKUP_TOUCH(void)
+{
+	local_irq_disable();
+	for (;;) {
+		touch_nmi_watchdog();
+		mdelay(100);
+	}
+}
+
+static void lkdtm_HARDLOCKUP_DAIF(void)
+{
+#ifdef CONFIG_ARM64
+	/* Mask both PSTATE.I and PSTATE.F to preserve the arm64 DAIF invariant. */
+	asm volatile("msr daifset, #3" ::: "memory");
+	for (;;)
+		cpu_relax();
+#else
+	pr_info("XFAIL: this test is arm64-only\n");
+#endif
+}
+
+static void lkdtm_HARDLOCKUP_WFI(void)
+{
+#ifdef CONFIG_ARM64
+	/*
+	 * Use local_irq_disable() rather than raw DAIF masking so that on
+	 * CONFIG_ARM64_PSEUDO_NMI kernels normal IRQs are masked via
+	 * ICC_PMR_EL1 (preventing pending timer ticks from waking WFI into a
+	 * busy spin while leaving pseudo-NMIs unmasked).
+	 */
+	local_irq_disable();
+	for (;;) {
+		dsb(sy);
+		wfi();
+	}
+#else
+	pr_info("XFAIL: this test is arm64-only\n");
+#endif
+}
+
+static void lkdtm_allcpu_lockup_fn(void *unused)
+{
+	local_irq_disable();
+	for (;;)
+		cpu_relax();
+}
+
+static void lkdtm_HARDLOCKUP_ALLCPU(void)
+{
+	on_each_cpu(lkdtm_allcpu_lockup_fn, NULL, 0);
+}
+
+static DEFINE_MUTEX(lkdtm_cpuhp_stall_lock);
+static unsigned int lkdtm_cpuhp_stall_target = UINT_MAX;
+
+static int lkdtm_cpuhp_stall_cb(unsigned int cpu)
+{
+	unsigned long flags;
+
+	if (cpu != READ_ONCE(lkdtm_cpuhp_stall_target))
+		return 0;
+
+	local_irq_save(flags);
+	pr_info("CPU%u stalling inside cpuhp AP callback for 17s\n", cpu);
+	mdelay(17000);
+	local_irq_restore(flags);
+	return 0;
+}
+
+static void lkdtm_CPUHP_AP_STALL(void)
+{
+	unsigned int target;
+	int state;
+
+	mutex_lock(&lkdtm_cpuhp_stall_lock);
+	cpus_read_lock();
+	migrate_disable();
+	target = cpumask_any_but(cpu_online_mask, smp_processor_id());
+	if (target >= nr_cpu_ids) {
+		migrate_enable();
+		cpus_read_unlock();
+		pr_info("XFAIL: requires at least 2 online CPUs\n");
+		mutex_unlock(&lkdtm_cpuhp_stall_lock);
+		return;
+	}
+
+	WRITE_ONCE(lkdtm_cpuhp_stall_target, target);
+	state = cpuhp_setup_state_cpuslocked(CPUHP_AP_ONLINE_DYN,
+					     "lkdtm/cpuhp_ap_stall:online",
+					     lkdtm_cpuhp_stall_cb, NULL);
+	WRITE_ONCE(lkdtm_cpuhp_stall_target, UINT_MAX);
+	migrate_enable();
+	cpus_read_unlock();
+	if (state < 0) {
+		pr_err("failed to register cpuhp stall state (%d)\n", state);
+		mutex_unlock(&lkdtm_cpuhp_stall_lock);
+		return;
+	}
+	cpuhp_remove_state_nocalls(state);
+	mutex_unlock(&lkdtm_cpuhp_stall_lock);
+}
+
+static DEFINE_MUTEX(lkdtm_nohz_hb_stall_lock);
+
+static void lkdtm_nohz_hb_kick_fn(void *unused)
+{
+	watchdog_nohz_heartbeat_kick();
+}
+
+static void lkdtm_NOHZ_HB_STALL(void)
+{
+	unsigned int thresh, cpu;
+	int i, ret;
+
+	if (!IS_ENABLED(CONFIG_LOCKUP_DETECTOR)) {
+		pr_info("XFAIL: CONFIG_LOCKUP_DETECTOR is disabled\n");
+		return;
+	}
+
+	mutex_lock(&lkdtm_nohz_hb_stall_lock);
+
+	thresh = watchdog_nohz_heartbeat_thresh();
+	if (!thresh) {
+		pr_info("XFAIL: watchdog_nohz_thresh is 0\n");
+		mutex_unlock(&lkdtm_nohz_hb_stall_lock);
+		return;
+	}
+
+	cpu = task_cpu(current);
+	ret = watchdog_nohz_heartbeat_register(cpu);
+	if (ret) {
+		if (ret == -EBUSY)
+			pr_info("XFAIL: CPU%u already has a live nohz heartbeat monitor\n",
+				cpu);
+		else
+			pr_err("failed to register nohz_full heartbeat on CPU%u (%d)\n",
+			       cpu, ret);
+		mutex_unlock(&lkdtm_nohz_hb_stall_lock);
+		return;
+	}
+
+	pr_info("registering nohz_full heartbeat on CPU%u (thresh=%us)\n",
+		cpu, thresh);
+	for (i = 0; i < 20; i++) {
+		smp_call_function_single(cpu, lkdtm_nohz_hb_kick_fn, NULL, 1);
+		msleep(50);
+	}
+
+	pr_info("stopping nohz_full heartbeat kicks on CPU%u for %us\n",
+		cpu, thresh + 2);
+	msleep_interruptible((thresh + 2) * 1000);
+	watchdog_nohz_heartbeat_unregister(cpu);
+	pr_info("unregistered nohz_full heartbeat on CPU%u cleanly\n", cpu);
+	mutex_unlock(&lkdtm_nohz_hb_stall_lock);
 }
 
 static void __lkdtm_SMP_CALL_LOCKUP(void *unused)
@@ -894,6 +1054,12 @@ static struct crashtype crashtypes[] = {
 	CRASHTYPE(UNALIGNED_LOAD_STORE_WRITE),
 	CRASHTYPE(SOFTLOCKUP),
 	CRASHTYPE(HARDLOCKUP),
+	CRASHTYPE(HARDLOCKUP_TOUCH),
+	CRASHTYPE(HARDLOCKUP_DAIF),
+	CRASHTYPE(HARDLOCKUP_WFI),
+	CRASHTYPE(HARDLOCKUP_ALLCPU),
+	CRASHTYPE(CPUHP_AP_STALL),
+	CRASHTYPE(NOHZ_HB_STALL),
 	CRASHTYPE(SMP_CALL_LOCKUP),
 	CRASHTYPE(SPINLOCKUP),
 	CRASHTYPE(HUNG_TASK),
