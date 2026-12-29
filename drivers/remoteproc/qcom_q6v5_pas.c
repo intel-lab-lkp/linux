@@ -318,6 +318,11 @@ static int qcom_pas_assign_memory_region(struct qcom_pas *pas)
 	for (offset = 0; offset < pas->region_assign_count; ++offset) {
 		struct resource res;
 
+		/* Nothing to do for a region that was handed over before */
+		if (pas->region_assign_owners[offset] &&
+		    !(pas->region_assign_owners[offset] & BIT(QCOM_SCM_VMID_HLOS)))
+			continue;
+
 		ret = of_reserved_mem_region_to_resource(pas->dev->of_node,
 							 pas->region_assign_idx + offset,
 							 &res);
@@ -356,16 +361,22 @@ static int qcom_pas_assign_memory_region(struct qcom_pas *pas)
 	return 0;
 }
 
-static void qcom_pas_unassign_memory_region(struct qcom_pas *pas)
+static int qcom_pas_unassign_memory_region(struct qcom_pas *pas)
 {
 	struct qcom_scm_vmperm perm;
+	int err = 0;
 	int offset;
 	int ret;
 
 	if (!pas->region_assign_idx || pas->region_assign_shared)
-		return;
+		return 0;
 
 	for (offset = 0; offset < pas->region_assign_count; ++offset) {
+		/* Skip a region that was never handed over, or is back already */
+		if (!pas->region_assign_owners[offset] ||
+		    pas->region_assign_owners[offset] & BIT(QCOM_SCM_VMID_HLOS))
+			continue;
+
 		perm.vmid = QCOM_SCM_VMID_HLOS;
 		perm.perm = QCOM_SCM_PERM_RW;
 
@@ -373,9 +384,13 @@ static void qcom_pas_unassign_memory_region(struct qcom_pas *pas)
 					  pas->region_assign_size[offset],
 					  &pas->region_assign_owners[offset],
 					  &perm, 1);
-		if (ret < 0)
+		if (ret < 0) {
 			dev_err(pas->dev, "unassign memory %d failed\n", offset);
+			err = ret;
+		}
 	}
+
+	return err;
 }
 
 static int qcom_pas_start(struct rproc *rproc)
@@ -386,6 +401,13 @@ static int qcom_pas_start(struct rproc *rproc)
 	ret = qcom_q6v5_prepare(&pas->q6v5);
 	if (ret)
 		return ret;
+
+	/* Shared regions stay assigned from probe to remove */
+	if (!pas->region_assign_shared) {
+		ret = qcom_pas_assign_memory_region(pas);
+		if (ret)
+			goto disable_irqs;
+	}
 
 	ret = qcom_pas_pds_enable(pas, pas->proxy_pds, pas->proxy_pd_count);
 	if (ret < 0)
@@ -505,8 +527,10 @@ static void qcom_pas_handover(struct qcom_q6v5 *q6v5)
 static int qcom_pas_stop(struct rproc *rproc)
 {
 	struct qcom_pas *pas = rproc->priv;
+	bool stopped;
 	int handover;
 	int dtb_ret;
+	int err;
 	int ret;
 
 	ret = qcom_q6v5_request_stop(&pas->q6v5, pas->sysmon);
@@ -533,12 +557,24 @@ static int qcom_pas_stop(struct rproc *rproc)
 
 	qcom_pas_unmap_carveout(rproc, pas->mem_phys, pas->mem_size);
 
+	stopped = !ret;
+
 	handover = qcom_q6v5_unprepare(&pas->q6v5);
 	if (handover)
 		qcom_pas_handover(&pas->q6v5);
 
 	if (pas->smem_host_id)
 		ret = qcom_smem_bust_hwspin_lock_by_host(pas->smem_host_id);
+
+	/*
+	 * Take the memory back only from a remote processor that is off. It is
+	 * handed over again at the next start.
+	 */
+	if (stopped) {
+		err = qcom_pas_unassign_memory_region(pas);
+		if (err)
+			ret = err;
+	}
 
 	return ret;
 }
