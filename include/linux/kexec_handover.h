@@ -38,6 +38,7 @@ void kho_memory_init_early(void);
 
 void kho_populate(phys_addr_t fdt_phys, u64 fdt_len, phys_addr_t bootmem_phys,
 		  u64 bootmem_len);
+void kho_set_incoming_failed(void);
 
 bool kho_bootmem_overlap(phys_addr_t phys, size_t size);
 
@@ -126,6 +127,8 @@ static inline void kho_populate(phys_addr_t fdt_phys, u64 fdt_len,
 				phys_addr_t bootmem_phys, u64 bootmem_len)
 {
 }
+
+static inline void kho_set_incoming_failed(void) { }
 
 static inline bool kho_bootmem_overlap(phys_addr_t phys, size_t size)
 {

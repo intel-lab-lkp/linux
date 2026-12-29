@@ -102,11 +102,13 @@ struct kho_in {
 	phys_addr_t bootmem_phys;
 	char previous_release[__NEW_UTS_LEN + 1];
 	u32 kexec_count;
+	enum kho_incoming_state state;
 	struct kho_debugfs dbg;
 	struct kho_radix_tree radix_tree;
 };
 
 static struct kho_in kho_in = {
+	.state = KHO_INCOMING_NONE,
 };
 
 static const void *kho_get_fdt(void)
@@ -1782,6 +1784,11 @@ static __init int kho_out_fdt_setup(void)
 	return err;
 }
 
+enum kho_incoming_state kho_in_state(void)
+{
+	return kho_in.state;
+}
+
 static void __init kho_in_kexec_metadata(void)
 {
 	struct kho_kexec_metadata *metadata;
@@ -1918,6 +1925,10 @@ static __init int kho_init(void)
 	if (kho_in.bootmem_phys)
 		kho_account_incoming_bootmem();
 
+	/* A handover still needs to be reported when KHO is disabled */
+	if (kho_sysfs_init())
+		pr_warn("failed to create /sys/kernel/kho\n");
+
 	if (!kho_enable)
 		return 0;
 
@@ -2037,6 +2048,9 @@ void __init kho_memory_init(void)
 
 	if (is_kho_boot()) {
 		kho_mem_retrieve();
+		/* kho_mem_retrieve() drops the handover if it fails */
+		if (is_kho_boot())
+			kho_in.state = KHO_INCOMING_REVIVED;
 		return;
 	}
 
@@ -2048,6 +2062,11 @@ void __init kho_memory_init(void)
 		kho_reserve_bootmem();
 }
 
+void __init kho_set_incoming_failed(void)
+{
+	kho_in.state = KHO_INCOMING_FAILED;
+}
+
 void __init kho_populate(phys_addr_t fdt_phys, u64 fdt_len,
 			 phys_addr_t bootmem_phys, u64 bootmem_len)
 {
@@ -2057,6 +2076,12 @@ void __init kho_populate(phys_addr_t fdt_phys, u64 fdt_len,
 	void *fdt = NULL;
 	bool populated = false;
 	int err;
+
+	/*
+	 * A handover was passed, so report it as failed until
+	 * kho_memory_init() has reserved the preserved memory.
+	 */
+	kho_set_incoming_failed();
 
 	/* Validate the input FDT */
 	fdt = early_memremap(fdt_phys, fdt_len);

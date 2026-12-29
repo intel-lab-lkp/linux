@@ -469,6 +469,7 @@ static void __init add_kho(u64 phys_addr, u32 data_len)
 	if (!kho) {
 		pr_warn("setup: failed to memremap kho data (0x%llx, 0x%llx)\n",
 			addr, size);
+		kho_set_incoming_failed();
 		return;
 	}
 

@@ -5,6 +5,7 @@ kho-y :=								\
 		kho_block.o
 
 kho-$(CONFIG_KEXEC_HANDOVER_DEBUGFS) += kho_debugfs.o
+kho-$(CONFIG_SYSFS)			+= kho_sysfs.o
 
 obj-$(CONFIG_KEXEC_HANDOVER)		+= kho.o
 
