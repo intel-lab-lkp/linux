@@ -31,6 +31,8 @@ KASAN_SANITIZE_paravirt.o				:= n
 KCSAN_SANITIZE := n
 KMSAN_SANITIZE_head$(BITS).o				:= n
 KMSAN_SANITIZE_nmi.o					:= n
+# GCC still emits gcov updates for always-inline helpers inside noinstr code.
+GCOV_PROFILE_smpboot.o					:= n
 
 # If instrumentation of the following files is enabled, boot hangs during
 # first second.

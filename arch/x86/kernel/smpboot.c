@@ -1416,9 +1416,9 @@ void play_dead_common(void)
  * We need to flush the caches before going to sleep, lest we have
  * dirty data in our caches when we come back up.
  */
-void __noreturn mwait_play_dead(unsigned int eax_hint)
+noinstr void __noreturn mwait_play_dead(unsigned int eax_hint)
 {
-	struct mwait_cpu_dead *md = this_cpu_ptr(&mwait_cpu_dead);
+	struct mwait_cpu_dead *md = raw_cpu_ptr(&mwait_cpu_dead);
 
 	/* Set up state for the kexec() hack below */
 	md->status = CPUDEAD_MWAIT_WAIT;
@@ -1490,9 +1490,9 @@ void smp_kick_mwait_play_dead(void)
 	}
 }
 
-void __noreturn hlt_play_dead(void)
+noinstr void __noreturn hlt_play_dead(void)
 {
-	if (__this_cpu_read(cpu_info.x86) >= 4)
+	if (raw_cpu_read(cpu_info.x86) >= 4)
 		wbinvd();
 
 	while (1)
