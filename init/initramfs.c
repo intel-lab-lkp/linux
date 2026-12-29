@@ -670,8 +670,13 @@ void __weak __init free_initrd_mem(unsigned long start, unsigned long end)
 #ifdef CONFIG_CRASH_RESERVE
 static bool __init kexec_free_initrd(void)
 {
-	unsigned long crashk_start = (unsigned long)__va(crashk_res.start);
-	unsigned long crashk_end   = (unsigned long)__va(crashk_res.end);
+	unsigned long crashk_start, crashk_end;
+
+	if (!crashk_res.end)
+		return false;
+
+	crashk_start = (unsigned long)__va(crashk_res.start);
+	crashk_end   = (unsigned long)__va(crashk_res.end) + 1;
 
 	/*
 	 * If the initrd region is overlapped with crashkernel reserved region,
