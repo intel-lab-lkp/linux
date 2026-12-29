@@ -2026,8 +2026,19 @@ void __dl_server_attach_root(struct sched_dl_entity *dl_se, struct rq *rq)
 	if (!dl_se->dl_bw_attached)
 		return;
 
-	dl_b = dl_bw_of(cpu_of(rq));
+	dl_b = dl_bw_of(cpu);
 	guard(raw_spinlock)(&dl_b->lock);
+
+	if (IS_ENABLED(CONFIG_CPUSETS)) {
+		/*
+		 * Keep total_bw populated while rq->online is set so concurrent
+		 * dl_server updates (debugfs, sched_ext) cannot observe zero
+		 * bandwidth before dl_rebuild_rd_accounting() updates extra_bw.
+		 */
+		if (cpu_active(cpu))
+			dl_b->total_bw += new_bw;
+		return;
+	}
 
 	if (!dl_bw_cpus(cpu))
 		return;
@@ -2094,8 +2105,9 @@ static int __dl_server_attach_bw_locked(struct sched_dl_entity *dl_se,
 	 * Always update @rq->dl.this_bw, but only update @dl_b->total_bw
 	 * (and run the overflow check it gates) while this CPU is active.
 	 *
-	 * This mirrors dl_server_add_bw() during root-domain rebuilds, which
-	 * only publishes bandwidth from active CPUs into @dl_b.
+	 * This mirrors dl_clear_root_domain() / dl_server_sum_bw() during
+	 * root-domain rebuilds, which only publishes bandwidth from active
+	 * CPUs into @dl_b.
 	 */
 	if (cpu_active(cpu_of(rq))) {
 		cap = dl_bw_capacity(cpu_of(rq));
@@ -2134,7 +2146,8 @@ static void __dl_server_detach_bw_locked(struct sched_dl_entity *dl_se,
 
 	/*
 	 * Update @dl_b only while this CPU is active, matching
-	 * dl_server_add_bw() during root-domain rebuilds.
+	 * dl_clear_root_domain() / dl_server_sum_bw() during root-domain
+	 * rebuilds.
 	 *
 	 * If this CPU is inactive, its bandwidth is not currently accounted in
 	 * @dl_b->total_bw: either attach skipped adding it, or a rebuild
@@ -3591,18 +3604,22 @@ void dl_add_task_root_domain(struct task_struct *p)
 	raw_spin_unlock_irqrestore(&p->pi_lock, rf.flags);
 }
 
-static void dl_server_add_bw(struct root_domain *rd, int cpu)
+static void dl_server_sum_bw(int cpu, int cpus, u64 *total_bw, s64 *extra_bw)
 {
 	struct sched_dl_entity *dl_se;
 
 	dl_se = &cpu_rq(cpu)->fair_server;
-	if (dl_server(dl_se) && dl_se->dl_bw_attached && cpu_active(cpu))
-		__dl_add(&rd->dl_bw, dl_se->dl_bw, dl_bw_cpus(cpu));
+	if (dl_server(dl_se) && dl_se->dl_bw_attached) {
+		*total_bw += dl_se->dl_bw;
+		*extra_bw -= (s32)dl_se->dl_bw / cpus;
+	}
 
 #ifdef CONFIG_SCHED_CLASS_EXT
 	dl_se = &cpu_rq(cpu)->ext_server;
-	if (dl_server(dl_se) && dl_se->dl_bw_attached && cpu_active(cpu))
-		__dl_add(&rd->dl_bw, dl_se->dl_bw, dl_bw_cpus(cpu));
+	if (dl_server(dl_se) && dl_se->dl_bw_attached) {
+		*total_bw += dl_se->dl_bw;
+		*extra_bw -= (s32)dl_se->dl_bw / cpus;
+	}
 #endif
 }
 
@@ -3623,26 +3640,33 @@ static u64 dl_server_read_bw(int cpu)
 	return dl_bw;
 }
 
-void dl_clear_root_domain(struct root_domain *rd)
+static void dl_clear_root_domain(struct root_domain *rd)
 {
-	int i;
+	u64 total_bw = 0;
+	s64 extra_bw = 0;
+	int i, cpus;
 
 	guard(raw_spinlock_irqsave)(&rd->dl_bw.lock);
-
-	/*
-	 * Reset total_bw to zero and extra_bw to max_bw so that next
-	 * loop will add dl-servers contributions back properly,
-	 */
-	rd->dl_bw.total_bw = 0;
-	for_each_cpu(i, rd->span)
-		cpu_rq(i)->dl.extra_bw = cpu_rq(i)->dl.max_bw;
 
 	/*
 	 * dl_servers are not tasks. Since dl_add_task_root_domain ignores
 	 * them, we need to account for them here explicitly.
 	 */
-	for_each_cpu(i, rd->span)
-		dl_server_add_bw(rd, i);
+	cpus = cpumask_weight_and(rd->span, cpu_active_mask);
+	if (cpus) {
+		for_each_cpu_and(i, rd->span, cpu_active_mask)
+			dl_server_sum_bw(i, cpus, &total_bw, &extra_bw);
+	}
+
+	rd->dl_bw.total_bw = total_bw;
+	for_each_cpu(i, rd->span) {
+		struct rq *rq = cpu_rq(i);
+		u64 bw = rq->dl.max_bw;
+
+		if (cpu_active(i))
+			bw += extra_bw;
+		WRITE_ONCE(rq->dl.extra_bw, bw);
+	}
 }
 
 void dl_clear_root_domain_cpu(int cpu)
