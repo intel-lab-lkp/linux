@@ -209,7 +209,7 @@ int ntfs_map_runlist_nolock(struct ntfs_inode *ni, s64 vcn, struct ntfs_attr_sea
 	if (IS_ERR(rl))
 		err = PTR_ERR(rl);
 	else {
-		ni->runlist.rl = rl;
+		ntfs_runlist_install(&ni->runlist, rl);
 		ni->runlist.count = new_rl_count;
 	}
 err_out:
@@ -2250,7 +2250,7 @@ static int __ntfs_attr_make_non_resident(struct ntfs_inode *ni, const u32 data_s
 	}
 
 	/* Setup the in-memory attribute structure to be non-resident. */
-	ni->runlist.rl = rl;
+	ntfs_runlist_install(&ni->runlist, rl);
 	if (rl) {
 		for (ni->runlist.count = 1; rl->length != 0; rl++)
 			ni->runlist.count++;
@@ -2371,7 +2371,7 @@ err_out:
 	if (m)
 		unmap_mft_record(base_ni);
 	down_write(&ni->runlist.lock);
-	ni->runlist.rl = NULL;
+	ntfs_runlist_install(&ni->runlist, NULL);
 	up_write(&ni->runlist.lock);
 
 	if (err == -EINVAL)
@@ -3202,7 +3202,7 @@ err_out:
 static void __ntfs_attr_init(struct ntfs_inode *ni,
 		const __le32 type, __le16 *name, const u32 name_len)
 {
-	ni->runlist.rl = NULL;
+	ntfs_runlist_install(&ni->runlist, NULL);
 	ni->type = type;
 	ni->name = name;
 	if (name)
@@ -3505,7 +3505,7 @@ int ntfs_attr_map_whole_runlist(struct ntfs_inode *ni)
 				err = PTR_ERR(rl);
 				goto err_out;
 			}
-			ni->runlist.rl = rl;
+			ntfs_runlist_install(&ni->runlist, rl);
 			ni->runlist.count = new_rl_count;
 		}
 
@@ -4441,7 +4441,7 @@ static int ntfs_attr_make_resident(struct ntfs_inode *ni, struct ntfs_attr_searc
 
 	/* Throw away the now unused runlist. */
 	kvfree(ni->runlist.rl);
-	ni->runlist.rl = NULL;
+	ntfs_runlist_install(&ni->runlist, NULL);
 	ni->runlist.count = 0;
 	/* Update in-memory struct ntfs_attr. */
 	NInoClearNonResident(ni);
@@ -4614,7 +4614,7 @@ static int ntfs_non_resident_attr_shrink(struct ntfs_inode *ni,
 			 * away, it will be mapped afresh on next use.
 			 */
 			kvfree(ni->runlist.rl);
-			ni->runlist.rl = NULL;
+			ntfs_runlist_install(&ni->runlist, NULL);
 			ntfs_error(vol->sb, "Eeek! Run list truncation failed.\n");
 			err = -EIO;
 			goto unlock_runlist;
@@ -4808,7 +4808,7 @@ static int ntfs_non_resident_attr_expand(struct ntfs_inode *ni, const s64 newsiz
 				rl[last].lcn = LCN_ENOENT;
 				rl[last].length = 0;
 
-				ni->runlist.rl = rl;
+				ntfs_runlist_install(&ni->runlist, rl);
 				ni->runlist.count += more_entries;
 			} else {
 				rl = kmalloc(sizeof(struct runlist_element) * 2, GFP_NOFS);
@@ -4904,7 +4904,7 @@ static int ntfs_non_resident_attr_expand(struct ntfs_inode *ni, const s64 newsiz
 				err = -EIO;
 				goto unlock_runlist;
 			}
-			ni->runlist.rl = rln;
+			ntfs_runlist_install(&ni->runlist, rln);
 			ni->runlist.count = new_rl_count;
 		}
 
@@ -4993,7 +4993,7 @@ rollback_locked:
 		 * will be mapped afresh on next use.
 		 */
 		kvfree(ni->runlist.rl);
-		ni->runlist.rl = NULL;
+		ntfs_runlist_install(&ni->runlist, NULL);
 		ntfs_error(sb, "Couldn't truncate runlist. Rollback failed");
 	} else {
 		/*
@@ -5632,7 +5632,7 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
 		kvfree(rlc);
 		goto out;
 	}
-	ni->runlist.rl = rl;
+	ntfs_runlist_install(&ni->runlist, rl);
 	ni->runlist.count = new_rl_count;
 
 	if (!update_mp) {
@@ -5662,7 +5662,7 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
 			 * mapping pairs.
 			 */
 			kvfree(ni->runlist.rl);
-			ni->runlist.rl = old_rl;
+			ntfs_runlist_install(&ni->runlist, old_rl);
 			ni->runlist.count = old_rl_count;
 			old_rl = NULL;
 			if (ntfs_attr_update_mapping_pairs_locked(
@@ -5985,7 +5985,7 @@ int ntfs_non_resident_attr_collapse_range(struct ntfs_inode *ni, s64 start_vcn, 
 		up_write(&ni->runlist.lock);
 		return PTR_ERR(rl);
 	}
-	ni->runlist.rl = rl;
+	ntfs_runlist_install(&ni->runlist, rl);
 	ni->runlist.count = new_rl_cnt;
 
 	ni->allocated_size -= ntfs_cluster_to_bytes(vol, len);
@@ -6103,7 +6103,7 @@ int ntfs_non_resident_attr_punch_hole(struct ntfs_inode *ni, s64 start_vcn, s64 
 		up_write(&ni->runlist.lock);
 		return PTR_ERR(rl);
 	}
-	ni->runlist.rl = rl;
+	ntfs_runlist_install(&ni->runlist, rl);
 	ni->runlist.count = new_rl_count;
 
 	ret = ntfs_attr_update_mapping_pairs_locked(ni, 0, ni);

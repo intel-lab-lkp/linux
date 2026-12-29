@@ -135,7 +135,7 @@ static int ntfs_attrlist_repack(struct inode *attr_vi,
 	old_rl = attr_ni->runlist.rl;
 	old_rl_count = attr_ni->runlist.count;
 	down_write(&attr_ni->runlist.lock);
-	attr_ni->runlist.rl = new_rl;
+	ntfs_runlist_install(&attr_ni->runlist, new_rl);
 	attr_ni->runlist.count = new_rl_count;
 	up_write(&attr_ni->runlist.lock);
 
@@ -174,7 +174,7 @@ restore_old_runlist:
 	 * falls past the end of the runlist.
 	 */
 	down_write(&attr_ni->runlist.lock);
-	attr_ni->runlist.rl = old_rl;
+	ntfs_runlist_install(&attr_ni->runlist, old_rl);
 	attr_ni->runlist.count = old_rl_count;
 	write_lock_irqsave(&attr_ni->size_lock, flags);
 	attr_ni->allocated_size = old_alloc_size;
