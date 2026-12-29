@@ -5459,7 +5459,7 @@ void free_ftrace_func_mapper(struct ftrace_func_mapper *mapper,
 			hhd = &mapper->hash.buckets[i];
 			hlist_for_each_entry(entry, hhd, hlist) {
 				map = (struct ftrace_func_map *)entry;
-				free_func(map);
+				free_func(map->data);
 			}
 		}
 	}
