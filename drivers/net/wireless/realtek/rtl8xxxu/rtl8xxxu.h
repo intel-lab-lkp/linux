@@ -1756,7 +1756,6 @@ struct rtl8xxxu_ra_info {
 	u16 retry[5];
 	u16 drop;
 	u16 rpt_time;
-	u16 pre_min_rpt_time;
 	u8 ra_waiting_counter;
 	u8 ra_pending_counter;
 	u8 ra_drop_after_down;
@@ -1925,8 +1924,8 @@ struct rtl8xxxu_priv {
 	struct rtl8xxxu_btcoex bt_coex;
 	struct rtl8xxxu_ra_report ra_report;
 	struct rtl8xxxu_cfo_tracking cfo_tracking;
-	struct rtl8xxxu_ra_info ra_info; /* 8188e specific */
 	u8 dynamic_tx_rpt_timing_counter; /* 8188e specific */
+	u16 pre_min_rpt_time; /* 8188e specific */
 
 	bool led_registered;
 	char led_name[32];
@@ -1945,6 +1944,7 @@ struct rtl8xxxu_sta_info {
 	struct ewma_rssi avg_rssi;
 	u8 rssi_level;
 	DECLARE_BITMAP(tx_aggr_started, IEEE80211_NUM_TIDS);
+	struct rtl8xxxu_ra_info ra_info; /* 8188e specific */
 };
 
 struct rtl8xxxu_vif {
