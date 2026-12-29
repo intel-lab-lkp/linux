@@ -1856,7 +1856,7 @@ static bool intel_dp_can_link_train_fallback_for_edp(struct intel_dp *intel_dp,
 						  INTEL_OUTPUT_FORMAT_RGB,
 						  fxp_q4_from_int(18), 0);
 	max_rate = intel_dp_max_link_data_rate(intel_dp, link_rate, lane_count);
-	if (mode_rate > max_rate)
+	if (mode_rate < 0 || mode_rate > max_rate)
 		return false;
 
 	return true;
