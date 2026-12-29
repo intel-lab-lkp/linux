@@ -6,6 +6,7 @@
 #include <linux/i2c-mux.h>
 #include <linux/mfd/syscon.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
@@ -68,10 +69,13 @@ struct rtl9300_i2c_drv_data {
 	struct rtl9300_i2c_reg_field field_desc[F_NUM_FIELDS];
 	int (*select_scl)(struct rtl9300_i2c_ctrl *ctrl, u8 scl);
 	int (*config_chan)(struct rtl9300_i2c_ctrl *ctrl, struct rtl9300_i2c_chan *chan);
-	void (*config_clock)(u32 clock_freq, struct rtl9300_i2c_chan *chan);
+	int (*config_clock)(u32 clock_freq, struct rtl9300_i2c_chan *chan);
 	int (*misc_init)(struct rtl9300_i2c_ctrl *ctrl);
 	u32 rd_reg;
 	u32 wd_reg;
+	u8 num_ctrls;
+	u8 ctrl_stride;
+	u8 data_stride;
 	u8 max_nchan;
 	u8 max_data_len;
 	u8 reg_addr_8bit_len;
@@ -89,7 +93,8 @@ struct rtl9300_i2c {
 	struct device *dev;
 	struct clk *clk;
 	u32 reg_base;
-	struct rtl9300_i2c_ctrl *ctrl;
+	unsigned int num_ctrls;
+	struct rtl9300_i2c_ctrl *ctrls[] __counted_by(num_ctrls);
 };
 
 struct rtl9300_i2c_ctrl {
@@ -97,11 +102,13 @@ struct rtl9300_i2c_ctrl {
 	struct regmap_field *fields[F_NUM_FIELDS];
 	u32 rd_reg;
 	u32 wd_reg;
+	u8 id;
 	u8 scl_num;
 	u8 sda_num;
 	/* Serialize channels sharing this controller, not other controllers. */
 	struct mutex lock;
-	struct rtl9300_i2c_chan chans[RTL9310_I2C_MUX_NCHAN];
+	unsigned int num_chans;
+	struct rtl9300_i2c_chan chans[] __counted_by(num_chans);
 };
 
 DEFINE_GUARD(rtl9300_i2c_ctrl, struct rtl9300_i2c_ctrl *,
@@ -145,7 +152,6 @@ struct rtl9300_i2c_xfer {
 #define RTL9607_I2C_IND_CMD				0x10
 #define RTL9607_I2C_IND_RD				0x18
 #define RTL9607_REG_ADDR_8BIT_LEN			0
-
 
 static int rtl9300_i2c_reg_addr_set(struct rtl9300_i2c_ctrl *ctrl, u32 reg, u16 len)
 {
@@ -223,7 +229,7 @@ static int rtl9607_i2c_config_chan(struct rtl9300_i2c_ctrl *ctrl,
 	return 0;
 }
 
-static void rtl9300_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
+static int rtl9300_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
 {
 	struct rtl9300_i2c *i2c = chan->ctrl->i2c;
 
@@ -245,13 +251,17 @@ static void rtl9300_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *ch
 			 chan->sda_num, clock_freq);
 		break;
 	}
+
+	return 0;
 }
 
-static void rtl9607_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
+static int rtl9607_i2c_config_clock(u32 clock_freq, struct rtl9300_i2c_chan *chan)
 {
 	struct rtl9300_i2c *i2c = chan->ctrl->i2c;
 
 	chan->clk_div = clk_get_rate(i2c->clk) / clock_freq - 1;
+
+	return 0;
 }
 
 static int rtl9300_i2c_read(struct rtl9300_i2c_ctrl *ctrl, u8 *buf, u8 len)
@@ -486,6 +496,55 @@ static int rtl9607_i2c_init(struct rtl9300_i2c_ctrl *ctrl)
 	return regmap_field_write(ctrl->fields[F_EXT_SCK_5MS], 1);
 }
 
+static int rtl9300_i2c_add_ctrl(struct rtl9300_i2c *i2c, u32 id, u32 scl_num)
+{
+	const struct rtl9300_i2c_drv_data *drv_data = device_get_match_data(i2c->dev);
+	struct reg_field fields[F_NUM_FIELDS];
+	struct rtl9300_i2c_ctrl *ctrl;
+	struct device *dev = i2c->dev;
+	u32 reg_base;
+	int ret, i;
+
+	if (id >= i2c->num_ctrls)
+		return dev_err_probe(dev, -EINVAL, "Invalid controller number %u\n", id);
+	if (i2c->ctrls[id])
+		return dev_err_probe(dev, -EINVAL, "Duplicate controller number %u\n", id);
+
+	ctrl = devm_kzalloc_flex(dev, *ctrl, chans, drv_data->max_nchan);
+	if (!ctrl)
+		return -ENOMEM;
+
+	ctrl->num_chans = drv_data->max_nchan;
+	ctrl->i2c = i2c;
+	ctrl->id = id;
+	ctrl->scl_num = scl_num;
+	/* Client probing may transfer as soon as its adapter is registered. */
+	ctrl->sda_num = 0xff;
+	mutex_init(&ctrl->lock);
+
+	reg_base = i2c->reg_base + id * drv_data->ctrl_stride;
+	ctrl->rd_reg = i2c->reg_base + drv_data->rd_reg + id * drv_data->data_stride;
+	ctrl->wd_reg = i2c->reg_base + drv_data->wd_reg + id * drv_data->data_stride;
+	/* The shared field descriptions need per-controller address adjustments. */
+	for (i = 0; i < F_NUM_FIELDS; i++) {
+		fields[i] = drv_data->field_desc[i].field;
+		if (drv_data->field_desc[i].scope == REG_SCOPE_CTRL)
+			fields[i].reg += reg_base;
+	}
+	ret = devm_regmap_field_bulk_alloc(dev, i2c->regmap, ctrl->fields,
+					  fields, F_NUM_FIELDS);
+	if (ret)
+		return ret;
+
+	ret = drv_data->misc_init(ctrl);
+	if (ret)
+		return ret;
+
+	i2c->ctrls[id] = ctrl;
+
+	return 0;
+}
+
 static int rtl9300_i2c_add_adapter(struct rtl9300_i2c_ctrl *ctrl,
 				   struct rtl9300_i2c_chan *chan,
 				   struct device_node *node, u32 sda_num)
@@ -503,7 +562,9 @@ static int rtl9300_i2c_add_adapter(struct rtl9300_i2c_ctrl *ctrl,
 
 	chan->sda_num = sda_num;
 	chan->ctrl = ctrl;
-	drv_data->config_clock(clock_freq, chan);
+	ret = drv_data->config_clock(clock_freq, chan);
+	if (ret)
+		return ret;
 
 	adap->owner = THIS_MODULE;
 	adap->algo = &rtl9300_i2c_algo;
@@ -512,7 +573,11 @@ static int rtl9300_i2c_add_adapter(struct rtl9300_i2c_ctrl *ctrl,
 	adap->dev.parent = dev;
 	i2c_set_adapdata(adap, chan);
 	adap->dev.of_node = node;
-	snprintf(adap->name, sizeof(adap->name), "%s SDA%d\n", dev_name(dev), sda_num);
+	if (i2c->num_ctrls > 1)
+		snprintf(adap->name, sizeof(adap->name), "%s controller %u",
+			 dev_name(dev), ctrl->id);
+	else
+		snprintf(adap->name, sizeof(adap->name), "%s SDA%d\n", dev_name(dev), sda_num);
 
 	return devm_i2c_add_adapter(dev, adap);
 }
@@ -523,33 +588,21 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	struct rtl9300_i2c *i2c;
 	const struct rtl9300_i2c_drv_data *drv_data;
 	struct rtl9300_i2c_ctrl *ctrl;
-	struct reg_field fields[F_NUM_FIELDS];
-	u32 scl_num, sda_num;
+	u32 scl_num, bus_num;
 	int ret, i = 0;
 
-	i2c = devm_kzalloc_obj(dev, *i2c);
+	drv_data = device_get_match_data(dev);
+	i2c = devm_kzalloc_flex(dev, *i2c, ctrls, drv_data->num_ctrls);
 	if (!i2c)
 		return -ENOMEM;
-
-	ctrl = devm_kzalloc_obj(dev, *ctrl);
-	if (!ctrl)
-		return -ENOMEM;
-	ctrl->i2c = i2c;
-	i2c->ctrl = ctrl;
-
-	/*
-	 * No channel is configured yet. Adapter registration probes the client
-	 * drivers, and their first transfers must configure the controller.
-	 */
-	ctrl->sda_num = 0xff;
+	i2c->num_ctrls = drv_data->num_ctrls;
 
 	i2c->regmap = syscon_node_to_regmap(dev->parent->of_node);
 	if (IS_ERR(i2c->regmap))
 		return PTR_ERR(i2c->regmap);
 	i2c->dev = dev;
 
-	mutex_init(&ctrl->lock);
-
+	/* The syscon regmap uses switch-core-relative register offsets. */
 	ret = device_property_read_u32(dev, "reg", &i2c->reg_base);
 	if (ret)
 		return ret;
@@ -557,46 +610,57 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	ret = device_property_read_u32(dev, "realtek,scl", &scl_num);
 	if (ret || scl_num != 1)
 		scl_num = 0;
-	ctrl->scl_num = scl_num;
 
 	platform_set_drvdata(pdev, i2c);
 
-	drv_data = device_get_match_data(dev);
-	if (device_get_child_node_count(dev) > drv_data->max_nchan)
+	if (i2c->num_ctrls == 1 &&
+	    device_get_child_node_count(dev) > drv_data->max_nchan)
 		return dev_err_probe(dev, -EINVAL, "Too many channels\n");
-
-	ctrl->rd_reg = i2c->reg_base + drv_data->rd_reg;
-	ctrl->wd_reg = i2c->reg_base + drv_data->wd_reg;
-	for (i = 0; i < F_NUM_FIELDS; i++) {
-		fields[i] = drv_data->field_desc[i].field;
-		if (drv_data->field_desc[i].scope == REG_SCOPE_CTRL)
-			fields[i].reg += i2c->reg_base;
-	}
-	ret = devm_regmap_field_bulk_alloc(dev, i2c->regmap, ctrl->fields,
-					  fields, F_NUM_FIELDS);
-	if (ret)
-		return ret;
 
 	i2c->clk = devm_clk_get_optional_enabled(dev, NULL);
 	if (IS_ERR(i2c->clk))
 		return dev_err_probe(dev, PTR_ERR(i2c->clk), "Failed to enable i2c clock\n");
 
-	ret = drv_data->misc_init(ctrl);
-	if (ret)
-		return ret;
+	if (i2c->num_ctrls == 1) {
+		ret = rtl9300_i2c_add_ctrl(i2c, 0, scl_num);
+		if (ret)
+			return ret;
+	} else {
+		for_each_available_child_of_node_scoped(dev->of_node, child) {
+			ret = of_property_read_u32(child, "reg", &bus_num);
+			if (ret)
+				return ret;
 
-	i = 0;
+			ret = rtl9300_i2c_add_ctrl(i2c, bus_num, 0);
+			if (ret)
+				return ret;
+		}
+	}
+
+	/* All controller state must outlive the adapters and their client devices. */
 	for_each_available_child_of_node_scoped(dev->of_node, child) {
-		struct rtl9300_i2c_chan *chan = &ctrl->chans[i];
+		struct rtl9300_i2c_chan *chan;
 
-		ret = of_property_read_u32(child, "reg", &sda_num);
+		ret = of_property_read_u32(child, "reg", &bus_num);
 		if (ret)
 			return ret;
 
-		ret = rtl9300_i2c_add_adapter(ctrl, chan, child, sda_num);
+		if (i2c->num_ctrls > 1) {
+			if (bus_num >= i2c->num_ctrls || !i2c->ctrls[bus_num])
+				return dev_err_probe(dev, -EINVAL,
+						     "Controller %u was not initialized\n",
+						     bus_num);
+			ctrl = i2c->ctrls[bus_num];
+			chan = &ctrl->chans[0];
+			bus_num = 0;
+		} else {
+			ctrl = i2c->ctrls[0];
+			chan = &ctrl->chans[i++];
+		}
+
+		ret = rtl9300_i2c_add_adapter(ctrl, chan, child, bus_num);
 		if (ret)
 			return ret;
-		i++;
 	}
 
 	return 0;
@@ -629,6 +693,7 @@ static const struct rtl9300_i2c_drv_data rtl9300_i2c_drv_data = {
 	.misc_init = rtl9300_i2c_init,
 	.rd_reg = RTL9300_I2C_MST_DATA_WORD0,
 	.wd_reg = RTL9300_I2C_MST_DATA_WORD0,
+	.num_ctrls = 1,
 	.max_nchan = RTL9300_I2C_MUX_NCHAN,
 	.max_data_len = RTL9300_I2C_MAX_DATA_LEN,
 	.reg_addr_8bit_len = RTL9300_REG_ADDR_8BIT_LEN,
@@ -656,6 +721,7 @@ static const struct rtl9300_i2c_drv_data rtl9310_i2c_drv_data = {
 	.misc_init = rtl9300_i2c_init,
 	.rd_reg = RTL9310_I2C_MST_DATA_CTRL,
 	.wd_reg = RTL9310_I2C_MST_DATA_CTRL,
+	.num_ctrls = 1,
 	.max_nchan = RTL9310_I2C_MUX_NCHAN,
 	.max_data_len = RTL9300_I2C_MAX_DATA_LEN,
 	.reg_addr_8bit_len = RTL9300_REG_ADDR_8BIT_LEN,
@@ -681,6 +747,7 @@ static const struct rtl9300_i2c_drv_data rtl9607_i2c_drv_data = {
 	.misc_init = rtl9607_i2c_init,
 	.rd_reg = RTL9607_I2C_IND_RD,
 	.wd_reg = RTL9607_I2C_IND_WD,
+	.num_ctrls = 1,
 	.max_nchan = RTL9607_I2C_MUX_NCHAN,
 	.max_data_len = RTL9607_I2C_MAX_DATA_LEN,
 	.reg_addr_8bit_len = RTL9607_REG_ADDR_8BIT_LEN,
