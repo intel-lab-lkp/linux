@@ -101,6 +101,11 @@ static struct sk_buff *gre_gso_segment(struct sk_buff *skb,
 			partial_adj = skb->len + skb_headroom(skb) -
 				      SKB_GSO_CB(skb)->data_offset -
 				      skb_shinfo(skb)->gso_size;
+
+			/* __udp_gso_segment() already uses the MSS size */
+			if (skb_shinfo(skb)->gso_type & SKB_GSO_UDP_L4)
+				partial_adj = 0;
+
 			*pcsum = ~csum_fold((__force __wsum)htonl(partial_adj));
 		} else {
 			*pcsum = 0;
