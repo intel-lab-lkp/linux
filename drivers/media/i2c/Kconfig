@@ -681,10 +681,10 @@ config VIDEO_OV5670
 	  module will be called ov5670.
 
 config VIDEO_OV5675
-	tristate "OmniVision OV5675 sensor support"
+	tristate "OmniVision OV5675 and OV5678 sensor support"
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
-	  OV5675 camera.
+	  OV5675 and OV5678 cameras.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov5675.
