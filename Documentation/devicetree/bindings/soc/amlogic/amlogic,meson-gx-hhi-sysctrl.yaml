@@ -24,6 +24,12 @@ properties:
   reg:
     maxItems: 1
 
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 1
+
   clock-controller:
     type: object
 
@@ -35,6 +41,10 @@ properties:
 
   phy:
     type: object
+
+patternProperties:
+  "^video-dac@[0-9a-f]+$":
+    $ref: /schemas/phy/amlogic,meson-cvbs-dac.yaml#
 
 allOf:
   - if:
@@ -77,6 +87,11 @@ allOf:
 
         power-controller: false
         phy: false
+        "#address-cells": false
+        "#size-cells": false
+
+      patternProperties:
+        "^video-dac@[0-9a-f]+$": false
 
   - if:
       properties:
@@ -99,6 +114,12 @@ allOf:
             - $ref: /schemas/phy/amlogic,g12a-mipi-dphy-analog.yaml
             - $ref: /schemas/phy/amlogic,meson-axg-mipi-pcie-analog.yaml
 
+        "#address-cells": false
+        "#size-cells": false
+
+      patternProperties:
+        "^video-dac@[0-9a-f]+$": false
+
 required:
   - compatible
   - reg
@@ -118,6 +139,8 @@ examples:
         sysctrl: system-controller@0 {
             compatible = "amlogic,meson-gx-hhi-sysctrl", "simple-mfd", "syscon";
             reg = <0 0x400>;
+            #address-cells = <1>;
+            #size-cells = <1>;
 
             clock-controller {
                 compatible = "amlogic,gxbb-clkc";
@@ -148,6 +171,12 @@ examples:
                               "vencl", "vid_lock";
                 clocks = <&clk_vpu>, <&clk_vapb>;
                 clock-names = "vpu", "vapb";
+            };
+
+            video-dac@2f4 {
+                compatible = "amlogic,meson-gxbb-cvbs-dac";
+                reg = <0x2f4 0x8>;
+                #phy-cells = <0>;
             };
         };
     };
