@@ -134,7 +134,9 @@ static DEFINE_PER_CPU_ALIGNED(struct mwait_cpu_dead, mwait_cpu_dead);
  * serializing WBINVD on a big shared LLC plus SMI latency, without hanging
  * forever if a CPU is stuck or gone.
  */
-#define MWAIT_DEAD_TIMEOUT_US	(30 * USEC_PER_SEC)
+#define MWAIT_DEAD_TIMEOUT_US		(30 * USEC_PER_SEC)
+/* Coarse post-timeout poll; avoids hrtimer churn if an AP stays wedged. */
+#define MWAIT_DEAD_STUCK_POLL_MS	20
 
 static DEFINE_STATIC_KEY_FALSE(mwait_wbinvd_supported);
 /*
@@ -1544,6 +1546,90 @@ void smp_call_with_mwait_wbinvd(const struct cpumask *mask,
 		mwait_dead_wait_wbinvd(offline_mask);
 	if (lock)
 		up_read(&mwait_dead_rwsem);
+}
+
+bool arch_cpuhp_offline_lock(unsigned int cpu)
+{
+	struct mwait_cpu_dead *md = per_cpu_ptr(&mwait_cpu_dead, cpu);
+
+	if (!static_branch_unlikely(&mwait_wbinvd_supported))
+		return false;
+	down_write(&mwait_dead_rwsem);
+	if (cpuhp_tasks_frozen ||
+	    READ_ONCE(per_cpu(cache_state_incoherent, cpu))) {
+		up_write(&mwait_dead_rwsem);
+		return false;
+	}
+	WRITE_ONCE(md->status, 0);
+	WRITE_ONCE(per_cpu(mwait_dead_stuck, cpu), false);
+	/* Clear status/stuck before DEFER so it cannot wipe the AP's reply. */
+	smp_store_release(&md->control, CPUDEAD_MWAIT_DEFER);
+	return true;
+}
+
+void arch_cpuhp_offline_unlock(unsigned int cpu, bool dead)
+{
+	struct mwait_cpu_dead *md = per_cpu_ptr(&mwait_cpu_dead, cpu);
+	unsigned int waited_us = 0;
+	ktime_t start = 0;
+
+	if (!dead) {
+		WRITE_ONCE(md->control, 0);
+		up_write(&mwait_dead_rwsem);
+		return;
+	}
+	/* Pairs with mwait_play_dead_enter() / hlt_play_dead() status store. */
+	while (!smp_load_acquire(&md->status)) {
+		if (waited_us >= MWAIT_DEAD_TIMEOUT_US) {
+			unsigned int ctrl = CPUDEAD_MWAIT_DEFER;
+
+			pr_err_once("CPU%u failed to reach play_dead()\n", cpu);
+			if (try_cmpxchg(&md->control, &ctrl, 0))
+				break;
+			/*
+			 * AP already updated control with IRQs off and is one
+			 * store away from writing status; keep waiting because
+			 * dropping the rwsem early could let a flusher miss a
+			 * DEFER reply if the AP is only delayed by an SMI.
+			 */
+			while (!smp_load_acquire(&md->status))
+				msleep(MWAIT_DEAD_STUCK_POLL_MS);
+			break;
+		}
+		if (waited_us < USEC_PER_MSEC) {
+			/* AP is already in play_dead_common(); avoid sleep. */
+			udelay(1);
+			waited_us++;
+		} else {
+			mwait_dead_wait_step(&start, &waited_us);
+		}
+	}
+	up_write(&mwait_dead_rwsem);
+}
+
+bool arch_cpuhp_online_lock(unsigned int cpu)
+{
+	struct mwait_cpu_dead *md = per_cpu_ptr(&mwait_cpu_dead, cpu);
+
+	if (!static_branch_unlikely(&mwait_wbinvd_supported) ||
+	    READ_ONCE(md->status) != CPUDEAD_MWAIT_DEFER)
+		return false;
+	down_write(&mwait_dead_rwsem);
+	if (READ_ONCE(md->status) != CPUDEAD_MWAIT_DEFER) {
+		up_write(&mwait_dead_rwsem);
+		return false;
+	}
+	return true;
+}
+
+void arch_cpuhp_online_unlock(unsigned int cpu)
+{
+	/*
+	 * On a failed boot before ap_starting(), leave DEFER and
+	 * mwait_dead_stuck intact so an AP still parked in MWAIT completes the
+	 * next flush, while a hung AP is marked stuck once a flush times out.
+	 */
+	up_write(&mwait_dead_rwsem);
 }
 
 /* Called only once intel_idle registers (Intel-only, always mwait_play_dead). */
