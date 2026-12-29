@@ -916,6 +916,16 @@ static bool check_dp_table(const struct RESTART_TABLE *dptbl)
 	u32 rsize = le16_to_cpu(dptbl->size);
 	struct DIR_PAGE_ENTRY *dp = NULL;
 
+	/*
+	 * log_replay() creates new entries in this table and fills the
+	 * fixed DIR_PAGE_ENTRY header, deriving lcns_follow from
+	 * (rsize - sizeof(struct DIR_PAGE_ENTRY)) / sizeof(u64).  A smaller
+	 * entry size makes that wrap and the header overrun the entry,
+	 * even when no entry is allocated yet.
+	 */
+	if (rsize < sizeof(struct DIR_PAGE_ENTRY))
+		return false;
+
 	while ((dp = enum_rstbl((struct RESTART_TABLE *)dptbl, dp))) {
 		if (struct_size(dp, page_lcns, le32_to_cpu(dp->lcns_follow)) >
 		    rsize)
@@ -1094,6 +1104,9 @@ static inline void *alloc_rsttbl_from_idx(struct RESTART_TABLE **tbl, u32 vbo)
 	 * interested and the previous entry.
 	 */
 	off = le32_to_cpu(rt->first_free);
+	if (!off)
+		return NULL;
+
 	e = Add2Ptr(rt, off);
 
 	if (off == vbo) {
@@ -1115,6 +1128,15 @@ static inline void *alloc_rsttbl_from_idx(struct RESTART_TABLE **tbl, u32 vbo)
 
 		/* Lookup up the next entry the list. */
 		off = le32_to_cpu(*last_e);
+
+		/*
+		 * The on-disk table may hold free entries that are not on
+		 * the free list.  Do not walk past the end of the list or
+		 * outside of the table.
+		 */
+		if (!off || off > bytes_per_rt(rt) - esize)
+			return NULL;
+
 		e = Add2Ptr(rt, off);
 
 		/* If this is our match we are done. */
