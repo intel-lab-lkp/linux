@@ -3,6 +3,7 @@
 
 #include <linux/module.h>
 #include <linux/device.h>
+#include <linux/math64.h>
 #include <linux/pci.h>
 #include <linux/ptp_classify.h>
 
@@ -492,11 +493,11 @@ static int igb_ptp_feature_enable_82580(struct ptp_clock_info *ptp,
 	struct igb_adapter *igb =
 		container_of(ptp, struct igb_adapter, ptp_caps);
 	u32 tsauxc, tsim, tsauxc_mask, tsim_mask, trgttiml, trgttimh, systiml,
-		systimh, level_mask, level, rem;
+		systimh, level_mask, level;
 	struct e1000_hw *hw = &igb->hw;
 	struct timespec64 ts, start;
+	u64 systim, now, rem;
 	unsigned long flags;
-	u64 systim, now;
 	int pin = -1;
 	s64 ns;
 
@@ -594,11 +595,11 @@ static int igb_ptp_feature_enable_82580(struct ptp_clock_info *ptp,
 				level = (rd32(E1000_CTRL_EXT) & level_mask) ? 1 : 0;
 			}
 
-			div_u64_rem(now, ns, &rem);
+			div64_u64_rem(now, ns, &rem);
 			systim = systim + (ns - rem);
 
 			/* synchronize pin level with rising/falling edges */
-			div_u64_rem(now, ns << 1, &rem);
+			div64_u64_rem(now, (u64)ns << 1, &rem);
 			if (rem < ns) {
 				/* first half of period */
 				if (level == 0) {

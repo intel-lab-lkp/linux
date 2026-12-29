@@ -37,6 +37,7 @@
 #include <linux/dca.h>
 #endif
 #include <linux/i2c.h>
+#include <linux/math64.h>
 #include "igb.h"
 
 enum queue_mode {
@@ -7094,8 +7095,8 @@ static void igb_perout(struct igb_adapter *adapter, int tsintr_tt)
 	    hw->mac.type == e1000_i354 ||
 	    hw->mac.type == e1000_i350) {
 		s64 ns = timespec64_to_ns(&adapter->perout[tsintr_tt].period);
-		u32 systiml, systimh, level_mask, level, rem;
-		u64 systim, now;
+		u32 systiml, systimh, level_mask, level;
+		u64 systim, now, rem;
 
 		/* read systim registers in sequence */
 		rd32(E1000_SYSTIMR);
@@ -7112,11 +7113,11 @@ static void igb_perout(struct igb_adapter *adapter, int tsintr_tt)
 			level = (rd32(E1000_CTRL_EXT) & level_mask) ? 1 : 0;
 		}
 
-		div_u64_rem(now, ns, &rem);
+		div64_u64_rem(now, ns, &rem);
 		systim = systim + (ns - rem);
 
 		/* synchronize pin level with rising/falling edges */
-		div_u64_rem(now, ns << 1, &rem);
+		div64_u64_rem(now, (u64)ns << 1, &rem);
 		if (rem < ns) {
 			/* first half of period */
 			if (level == 0) {
