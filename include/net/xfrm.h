@@ -2312,7 +2312,12 @@ static inline int xfrm_tunnel_check(struct sk_buff *skb, struct xfrm_state *x,
 			tunnel = true;
 		break;
 	}
-	if (tunnel && !(x->outer_mode.flags & XFRM_MODE_FLAG_TUNNEL))
+	if (!tunnel)
+		return 0;
+	if (!(x->outer_mode.flags & XFRM_MODE_FLAG_TUNNEL))
+		return -EINVAL;
+	/* IPTFS queues packets, the tunnel may be gone afterwards */
+	if (x->props.mode == XFRM_MODE_IPTFS)
 		return -EINVAL;
 
 	return 0;
