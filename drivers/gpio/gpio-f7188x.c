@@ -678,36 +678,6 @@ err:
 
 static struct platform_device *f7188x_gpio_pdev;
 
-static int __init
-f7188x_gpio_device_add(const struct f7188x_sio *sio)
-{
-	int err;
-
-	f7188x_gpio_pdev = platform_device_alloc(DRVNAME, -1);
-	if (!f7188x_gpio_pdev)
-		return -ENOMEM;
-
-	err = platform_device_add_data(f7188x_gpio_pdev,
-				       sio, sizeof(*sio));
-	if (err) {
-		pr_err("Platform data allocation failed\n");
-		goto err;
-	}
-
-	err = platform_device_add(f7188x_gpio_pdev);
-	if (err) {
-		pr_err("Device addition failed\n");
-		goto err;
-	}
-
-	return 0;
-
-err:
-	platform_device_put(f7188x_gpio_pdev);
-
-	return err;
-}
-
 /*
  * Try to match a supported Fintek device by reading the (hard-wired)
  * configuration I/O ports. If available, then register both the platform
@@ -731,13 +701,17 @@ static int __init f7188x_gpio_init(void)
 		return -ENODEV;
 
 	err = platform_driver_register(&f7188x_gpio_driver);
-	if (!err) {
-		err = f7188x_gpio_device_add(&sio);
-		if (err)
-			platform_driver_unregister(&f7188x_gpio_driver);
+	if (err)
+		return err;
+
+	f7188x_gpio_pdev = platform_device_register_data(
+		NULL, DRVNAME, PLATFORM_DEVID_NONE, &sio, sizeof(sio));
+	if (IS_ERR(f7188x_gpio_pdev)) {
+		platform_driver_unregister(&f7188x_gpio_driver);
+		return PTR_ERR(f7188x_gpio_pdev);
 	}
 
-	return err;
+	return 0;
 }
 subsys_initcall(f7188x_gpio_init);
 
