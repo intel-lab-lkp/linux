@@ -1484,9 +1484,11 @@ static ssize_t dbc_poll_interval_ms_store(struct device *dev,
 	xhci = hcd_to_xhci(dev_get_drvdata(dev));
 	dbc = xhci->dbc;
 
+	mutex_lock(&dbc->enable_mutex);
 	dbc->poll_interval = value;
-
-	mod_delayed_work(system_percpu_wq, &dbc->event_work, 0);
+	if (dbc->state != DS_DISABLED)
+		mod_delayed_work(system_percpu_wq, &dbc->event_work, 0);
+	mutex_unlock(&dbc->enable_mutex);
 
 	return size;
 }
@@ -1559,12 +1561,12 @@ void xhci_dbc_remove(struct xhci_dbc *dbc)
 {
 	if (!dbc)
 		return;
+	/* remove sysfs files before stopping so callbacks cannot restart DbC */
+	sysfs_remove_groups(&dbc->dev->kobj, dbc_dev_groups);
 	/* stop hw, stop wq and call dbc->ops->stop() */
 	mutex_lock(&dbc->enable_mutex);
 	xhci_dbc_stop(dbc);
 	mutex_unlock(&dbc->enable_mutex);
-	/* remove sysfs files */
-	sysfs_remove_groups(&dbc->dev->kobj, dbc_dev_groups);
 
 	kfree(dbc);
 }
