@@ -75,7 +75,17 @@ MAKEFLAGS += --no-print-directory
 endif
 
 ifeq ($(KHDR_INCLUDES),)
-KHDR_INCLUDES := -isystem $(top_srcdir)/usr/include
+# Direct subdirectory builds bypass the selftests Makefile. Resolve
+# relative output paths from the kernel source root as it does.
+ifeq ($(origin O),command line)
+khdr_dir := $(O)
+else
+khdr_dir := $(KBUILD_OUTPUT)
+endif
+ifeq ($(filter /%,$(khdr_dir)),)
+khdr_dir := $(top_srcdir)/$(khdr_dir)
+endif
+KHDR_INCLUDES := -isystem $(abspath $(khdr_dir))/usr/include
 endif
 
 # In order to use newer items that haven't yet been added to the user's system
