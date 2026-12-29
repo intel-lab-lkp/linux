@@ -54,8 +54,8 @@ function main() {
 	for device_bdf in "${device_bdfs[@]}"; do
 		device_dir=${DEVICES_DIR}/${device_bdf}
 		if [ -d "${device_dir}" ]; then
-			echo "${device_bdf} has already been set up, exiting."
-			exit 0
+			echo "${device_bdf} has already been set up, skipping."
+			continue
 		fi
 
 		mkdir -p ${device_dir}
