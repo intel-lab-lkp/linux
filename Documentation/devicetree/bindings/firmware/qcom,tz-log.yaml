@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/firmware/qcom,tz-log.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm TrustZone diagnostic log pointer
+
+maintainers:
+  - Kuldeep Singh <kuldeep.singh@oss.qualcomm.com>
+
+description: |
+  Qualcomm secure firmware publishes the physical address of its TrustZone
+  diagnostic buffer in a 64-bit little-endian word in IMEM. The diagnostic
+  buffer is owned and populated by secure firmware.
+
+  This node is a child of the IMEM SRAM node. It describes the pointer slot
+  and the size of the firmware-owned buffer it points to.
+
+properties:
+  $nodename:
+    pattern: "^tz-log@[0-9a-f]+$"
+
+  compatible:
+    const: qcom,tz-log
+
+  reg:
+    description: IMEM pointer slot, relative to the parent SRAM.
+    items:
+      - items:
+          - description: Offset within IMEM.
+          - const: 8
+
+  qcom,tz-log-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size in bytes of the firmware-owned TZ diagnostic buffer.
+    minimum: 1
+
+required:
+  - compatible
+  - reg
+  - qcom,tz-log-size
+
+additionalProperties: false
+
+examples:
+  - |
+    sram@14680000 {
+        compatible = "qcom,kaanapali-imem", "mmio-sram", "simple-mfd";
+        reg = <0x14680000 0x1000>;
+        ranges = <0 0x14680000 0x1000>;
+        no-memory-wc;
+
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        tz-log@720 {
+            compatible = "qcom,tz-log";
+            reg = <0x720 0x8>;
+            qcom,tz-log-size = <0x3000>;
+        };
+    };

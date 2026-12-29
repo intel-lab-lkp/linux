@@ -75,6 +75,9 @@ properties:
     type: boolean
 
 patternProperties:
+  "^tz-log@[0-9a-f]+$":
+    $ref: /schemas/firmware/qcom,tz-log.yaml#
+
   "^([a-z0-9]+-)*sram(-section)?@[a-f0-9]+$":
     type: object
     description:

@@ -66,6 +66,9 @@ properties:
     $ref: /schemas/power/reset/syscon-reboot-mode.yaml#
 
 patternProperties:
+  "^tz-log@[0-9a-f]+$":
+    $ref: /schemas/firmware/qcom,tz-log.yaml#
+
   "^minidump-sram@[0-9a-f]+$":
     type: object
     description:
