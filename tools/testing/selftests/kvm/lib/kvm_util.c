@@ -721,7 +721,7 @@ void kvm_print_vcpu_pinning_help(void)
 	       "     (default: no pinning)\n", name, name);
 }
 
-int kvm_pick_random_cpu(cpu_set_t *possible_cpus)
+static int __kvm_pick_random_cpu(const cpu_set_t *possible_cpus)
 {
 	int target_idx;
 	int nr_cpus;
@@ -738,6 +738,35 @@ int kvm_pick_random_cpu(cpu_set_t *possible_cpus)
 	}
 	TEST_FAIL("Failed to find random CPU in possible_cpus");
 	return -1;
+}
+
+/*
+ * Pick up to @nr_cpus distinct random CPUs from @possible_cpus into @cpus
+ * without modifying @possible_cpus, returning the number of CPUs picked.
+ */
+int __kvm_pick_random_cpus(const cpu_set_t *possible_cpus, int *cpus,
+			   int nr_cpus)
+{
+	cpu_set_t mask = *possible_cpus;
+	int i;
+
+	for (i = 0; i < nr_cpus && CPU_COUNT(&mask); i++) {
+		cpus[i] = __kvm_pick_random_cpu(&mask);
+		CPU_CLR(cpus[i], &mask);
+	}
+	return i;
+}
+
+/*
+ * Pick up to @nr_cpus distinct random CPUs from the task's allowed CPU mask
+ * into @cpus, returning the number of CPUs picked.
+ */
+int kvm_pick_random_cpus(int *cpus, int nr_cpus)
+{
+	cpu_set_t mask;
+
+	kvm_sched_getaffinity(0, sizeof(mask), &mask);
+	return __kvm_pick_random_cpus(&mask, cpus, nr_cpus);
 }
 
 void kvm_parse_vcpu_pinning(const char *pcpus_string, u32 vcpu_to_pcpu[],

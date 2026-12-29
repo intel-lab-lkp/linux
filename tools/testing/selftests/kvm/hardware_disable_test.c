@@ -126,20 +126,16 @@ void wait_for_child_setup(pid_t pid)
 
 int main(int argc, char **argv)
 {
-	cpu_set_t allowed_cpu_set;
-	int s, r, cpu, i;
+	int cpus[NR_VCPUS];
+	int s, r, nr_cpus, i;
 	pid_t pid;
 
 	/* PowerPC PAPR L0 cannot guarantee 512 overlapping H_GUEST_CREATE from fork+SIGKILL. */
 	TEST_REQUIRE(!kvm_is_ppc_pseries_lpar());
 
-	kvm_sched_getaffinity(0, sizeof(cpu_set_t), &allowed_cpu_set);
-
-	for (i = 0; i < NR_VCPUS && CPU_COUNT(&allowed_cpu_set); i++) {
-		cpu = kvm_pick_random_cpu(&allowed_cpu_set);
-		CPU_CLR(cpu, &allowed_cpu_set);
-		CPU_SET(cpu, &threads_cpu_set);
-	}
+	nr_cpus = kvm_pick_random_cpus(cpus, NR_VCPUS);
+	for (i = 0; i < nr_cpus; i++)
+		CPU_SET(cpus[i], &threads_cpu_set);
 
 	sem = sem_open("vm_sem", O_CREAT | O_EXCL, 0644, 0);
 	sem_unlink("vm_sem");
