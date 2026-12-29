@@ -403,6 +403,17 @@ void btrfs_wait_nocow_writers(struct btrfs_block_group *bg)
 	wait_var_event(&bg->nocow_writers, !atomic_read(&bg->nocow_writers));
 }
 
+void btrfs_inc_block_group_reservations(struct btrfs_block_group *bg)
+{
+	atomic_inc(&bg->reservations);
+}
+
+void btrfs_dec_block_group_reservations_bg(struct btrfs_block_group *bg)
+{
+	if (atomic_dec_and_test(&bg->reservations))
+		wake_up_var(&bg->reservations);
+}
+
 void btrfs_dec_block_group_reservations(struct btrfs_fs_info *fs_info,
 					const u64 start)
 {
@@ -410,8 +421,7 @@ void btrfs_dec_block_group_reservations(struct btrfs_fs_info *fs_info,
 
 	bg = btrfs_lookup_block_group(fs_info, start);
 	ASSERT(bg);
-	if (atomic_dec_and_test(&bg->reservations))
-		wake_up_var(&bg->reservations);
+	btrfs_dec_block_group_reservations_bg(bg);
 	btrfs_put_block_group(bg);
 }
 
@@ -421,22 +431,32 @@ void btrfs_wait_block_group_reservations(struct btrfs_block_group *bg)
 
 	ASSERT(bg->ro);
 
-	if (!(bg->flags & BTRFS_BLOCK_GROUP_DATA))
-		return;
+	if (bg->flags & BTRFS_BLOCK_GROUP_DATA) {
+		/*
+		 * Our block group is read only but before we set it to read only,
+		 * some task might have had allocated an extent from it already, but it
+		 * has not yet created a respective ordered extent (and added it to a
+		 * root's list of ordered extents).
+		 * Therefore wait for any task currently allocating extents, since the
+		 * block group's reservations counter is incremented while a read lock
+		 * on the groups' semaphore is held and decremented after releasing
+		 * the read access on that semaphore and creating the ordered extent.
+		 *
+		 * The barrier is only needed for data block groups: data
+		 * reservations are held past the groups_sem read lock until the
+		 * ordered extent is created. Metadata allocations drop their
+		 * reservation immediately, while trimming increments it under the
+		 * block group lock together with the read-only check.
+		 */
+		down_write(&space_info->groups_sem);
+		up_write(&space_info->groups_sem);
+	}
 
 	/*
-	 * Our block group is read only but before we set it to read only,
-	 * some task might have had allocated an extent from it already, but it
-	 * has not yet created a respective ordered extent (and added it to a
-	 * root's list of ordered extents).
-	 * Therefore wait for any task currently allocating extents, since the
-	 * block group's reservations counter is incremented while a read lock
-	 * on the groups' semaphore is held and decremented after releasing
-	 * the read access on that semaphore and creating the ordered extent.
+	 * Also wait for trimming reservations, which are held across the discard
+	 * and the free space accounting for all block group types, see
+	 * do_trimming().
 	 */
-	down_write(&space_info->groups_sem);
-	up_write(&space_info->groups_sem);
-
 	wait_var_event(&bg->reservations, !atomic_read(&bg->reservations));
 }
 

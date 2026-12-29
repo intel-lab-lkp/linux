@@ -230,6 +230,11 @@ struct btrfs_block_group {
 	 * root's list of ordered extents) or immediately after the allocation
 	 * if it's a metadata extent or fallocate extent (for these cases we
 	 * don't create ordered extents).
+	 *
+	 * Also incremented by do_trimming() while holding a read lock on the
+	 * space_info's groups_sem semaphore, and decremented after the trimmed
+	 * range is added back to the free space cache and the reservation is
+	 * released, for both data and metadata block groups.
 	 */
 	atomic_t reservations;
 
@@ -322,6 +327,8 @@ struct btrfs_block_group *btrfs_next_block_group(
 		struct btrfs_block_group *cache);
 void btrfs_get_block_group(struct btrfs_block_group *cache);
 void btrfs_put_block_group(struct btrfs_block_group *cache);
+void btrfs_inc_block_group_reservations(struct btrfs_block_group *bg);
+void btrfs_dec_block_group_reservations_bg(struct btrfs_block_group *bg);
 void btrfs_dec_block_group_reservations(struct btrfs_fs_info *fs_info,
 					const u64 start);
 void btrfs_wait_block_group_reservations(struct btrfs_block_group *bg);

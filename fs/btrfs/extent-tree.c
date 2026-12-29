@@ -2797,12 +2797,6 @@ int btrfs_exclude_logged_extents(struct extent_buffer *eb)
 	return ret;
 }
 
-static void
-btrfs_inc_block_group_reservations(struct btrfs_block_group *bg)
-{
-	atomic_inc(&bg->reservations);
-}
-
 /*
  * Returns the free cluster for the given space info and sets empty_cluster to
  * what it should be based on the mount options.

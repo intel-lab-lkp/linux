@@ -2416,17 +2416,26 @@ static int do_trimming(struct btrfs_block_group *block_group,
 	enum btrfs_trim_state trim_state = BTRFS_TRIM_STATE_UNTRIMMED;
 	u64 trimmed = 0;
 
+	/*
+	 * Take the reservation under the groups_sem read lock and keep it
+	 * counted until the trimmed range is added back and the accounting
+	 * is undone, so relocation and unused block group removal wait for
+	 * the in-flight trim.
+	 */
+	down_read(&space_info->groups_sem);
 	spin_lock(&space_info->lock);
 	spin_lock(&block_group->lock);
 	bg_ro = block_group->ro;
 	if (!bg_ro) {
 		block_group->reserved += reserved_bytes;
+		btrfs_inc_block_group_reservations(block_group);
 		spin_unlock(&block_group->lock);
 		space_info->bytes_reserved += reserved_bytes;
 	} else {
 		spin_unlock(&block_group->lock);
 	}
 	spin_unlock(&space_info->lock);
+	up_read(&space_info->groups_sem);
 
 	ret = btrfs_discard_extent(fs_info, start, bytes, &trimmed, false);
 	if (!ret) {
@@ -2454,6 +2463,7 @@ static int do_trimming(struct btrfs_block_group *block_group,
 		if (bg_ro)
 			space_info->bytes_readonly += reserved_bytes;
 		spin_unlock(&space_info->lock);
+		btrfs_dec_block_group_reservations_bg(block_group);
 	}
 
 	return ret;

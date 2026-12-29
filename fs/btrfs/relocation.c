@@ -4454,7 +4454,9 @@ end:
 	if (mutex_taken)
 		mutex_unlock(&fs_info->remap_mutex);
 
-	btrfs_dec_block_group_reservations(fs_info, dest_addr);
+	/* Metadata reservations are dropped by btrfs_reserve_extent(). */
+	if (is_data)
+		btrfs_dec_block_group_reservations(fs_info, dest_addr);
 
 	if (unlikely(ret)) {
 		btrfs_free_reserved_extent(fs_info, dest_addr, dest_length, 0);
@@ -5206,7 +5208,8 @@ next:
 	if (dest_bg)
 		btrfs_put_block_group(dest_bg);
 
-	if (made_reservation)
+	/* Metadata reservations are dropped by btrfs_reserve_extent(). */
+	if (made_reservation && is_data)
 		btrfs_dec_block_group_reservations(fs_info, new_addr);
 
 	mutex_unlock(&fs_info->remap_mutex);
