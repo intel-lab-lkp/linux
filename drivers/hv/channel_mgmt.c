@@ -1291,7 +1291,7 @@ static void vmbus_onoffer_rescind(struct vmbus_channel_message_header *hdr)
 			 */
 			hv_process_channel_removal(channel);
 		} else {
-			complete(&channel->rescind_event);
+			complete_all(&channel->rescind_event);
 		}
 		mutex_unlock(&vmbus_connection.channel_mutex);
 	}

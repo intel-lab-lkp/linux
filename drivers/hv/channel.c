@@ -1119,7 +1119,7 @@ static int vmbus_close_internal(struct vmbus_channel *channel)
 	if (channel->state != CHANNEL_OPENED_STATE)
 		return -EINVAL;
 
-	channel->state = CHANNEL_OPEN_STATE;
+	channel->state = CHANNEL_CLOSING_STATE;
 
 	/* Send a closing message */
 
@@ -1143,7 +1143,14 @@ static int vmbus_close_internal(struct vmbus_channel *channel)
 
 	/* Tear down the gpadl for the channel's ring buffer */
 	else if (channel->ringbuffer_gpadlhandle.gpadl_handle) {
+		/*
+		 * Release channel_mutex while waiting for GPADL_TORNDOWN;
+		 * otherwise vmbus_onoffer_rescind() could block on it and
+		 * fail to signal the completion if the channel is rescinded.
+		 */
+		mutex_unlock(&vmbus_connection.channel_mutex);
 		ret = vmbus_teardown_gpadl(channel, &channel->ringbuffer_gpadlhandle);
+		mutex_lock(&vmbus_connection.channel_mutex);
 		if (ret) {
 			pr_err("Close failed: teardown gpadl return %d\n", ret);
 			/*
@@ -1153,8 +1160,21 @@ static int vmbus_close_internal(struct vmbus_channel *channel)
 		}
 	}
 
+	/*
+	 * If a rescind for a sub-channel is in progress, wait for
+	 * vmbus_onoffer_rescind() to finish before transitioning to
+	 * CHANNEL_OPEN_STATE and letting vmbus_disconnect_ring() free it.
+	 */
+	if (channel->primary_channel && channel->rescind_ref) {
+		mutex_unlock(&vmbus_connection.channel_mutex);
+		wait_for_completion(&channel->rescind_event);
+		mutex_lock(&vmbus_connection.channel_mutex);
+	}
+
 	if (!ret)
 		vmbus_free_requestor(&channel->requestor);
+
+	channel->state = CHANNEL_OPEN_STATE;
 
 	return ret;
 }
