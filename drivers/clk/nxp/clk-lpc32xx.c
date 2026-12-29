@@ -983,14 +983,16 @@ static int clk_divider_set_rate(struct clk_hw *hw, unsigned long rate,
 				unsigned long parent_rate)
 {
 	struct lpc32xx_clk_div *divider = to_lpc32xx_div(hw);
-	unsigned int value;
+	int value;
 
 	value = divider_get_val(rate, parent_rate, divider->table,
 				divider->width, divider->flags);
+	if (value < 0)
+		return value;
 
 	return regmap_update_bits(clk_regmap, divider->reg,
 				  div_mask(divider->width) << divider->shift,
-				  value << divider->shift);
+				  (unsigned int)value << divider->shift);
 }
 
 static const struct clk_ops lpc32xx_clk_divider_ops = {
