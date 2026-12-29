@@ -24,6 +24,7 @@
 #include <linux/tty.h>
 #include <linux/time.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/serial_core.h>
 #include <linux/serial_8250.h>
 #include <linux/of_fdt.h>
@@ -928,6 +929,8 @@ void __init prom_init(void)
 
 	_machine_restart = octeon_restart;
 	_machine_halt = octeon_halt;
+	/* turns the watchdogs off, unlike the generic MIPS hang */
+	pm_power_off = octeon_halt;
 
 #ifdef CONFIG_KEXEC
 	_machine_kexec_shutdown = octeon_shutdown;
