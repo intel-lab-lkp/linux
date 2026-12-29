@@ -218,6 +218,15 @@ static void rtw_rx_fill_rx_status(struct rtw_dev *rtwdev,
 	else if (pkt_stat->rate >= DESC_RATEMCS0)
 		rx_status->encoding = RX_ENC_HT;
 
+	if (pkt_stat->rate >= DESC_RATEMCS0) {
+		if (pkt_stat->sgi)
+			rx_status->enc_flags |= RX_ENC_FLAG_SHORT_GI;
+		if (pkt_stat->ldpc)
+			rx_status->enc_flags |= RX_ENC_FLAG_LDPC;
+		if (pkt_stat->stbc)
+			rx_status->enc_flags |= u8_encode_bits(1, RX_ENC_FLAG_STBC_MASK);
+	}
+
 	if (rx_status->band == NL80211_BAND_5GHZ &&
 	    pkt_stat->rate >= DESC_RATE6M &&
 	    pkt_stat->rate <= DESC_RATE54M) {
@@ -261,6 +270,20 @@ static void rtw_rx_fill_rx_status(struct rtw_dev *rtwdev,
 	    (rtwdev->chip->id == RTW_CHIP_TYPE_8703B || rtw_is_8723bs(rtwdev))) {
 		rx_status->flag |= RX_FLAG_NO_PSDU;
 		rtw_dbg(rtwdev, RTW_DBG_RX, "zero length packet");
+	}
+}
+
+static void rtw_rx_remember_enc(struct rtw_dev *rtwdev,
+				struct rtw_rx_pkt_stat *pkt_stat)
+{
+	/* only the first frame of an a-mpdu has the phy status */
+	if (pkt_stat->phy_status) {
+		rtwdev->rx_enc.tsf_low = pkt_stat->tsf_low;
+		rtwdev->rx_enc.ldpc = pkt_stat->ldpc;
+		rtwdev->rx_enc.stbc = pkt_stat->stbc;
+	} else if (pkt_stat->tsf_low == rtwdev->rx_enc.tsf_low) {
+		pkt_stat->ldpc = rtwdev->rx_enc.ldpc;
+		pkt_stat->stbc = rtwdev->rx_enc.stbc;
 	}
 }
 
@@ -327,6 +350,8 @@ int rtw_rx_query_rx_desc(struct rtw_dev *rtwdev, void *rx_desc8,
 
 	if (pkt_stat->phy_status)
 		rtwdev->chip->ops->query_phy_status(rtwdev, phy_status, pkt_stat);
+
+	rtw_rx_remember_enc(rtwdev, pkt_stat);
 
 	rtw_rx_fill_rx_status(rtwdev, pkt_stat, hdr, rx_status);
 

@@ -646,6 +646,9 @@ struct rtw_rx_pkt_stat {
 	bool decrypted;
 	bool is_c2h;
 	bool channel_invalid;
+	bool sgi;
+	bool ldpc;
+	bool stbc;
 
 	s32 signal_power;
 	u16 pkt_len;
@@ -1245,6 +1248,7 @@ struct rtw_chip_info {
 	bool hw_feature_report;
 	u8 c2h_ra_report_size;
 	bool old_datarate_fb_limit;
+	bool rx_enc_flags;
 
 	u8 default_1ss_tx_path;
 
@@ -2124,6 +2128,13 @@ struct rtw_dev {
 		u8 last_box_num;
 		u32 seq;
 	} h2c;
+
+	/* from the last phy status */
+	struct {
+		u32 tsf_low;
+		bool ldpc;
+		bool stbc;
+	} rx_enc;
 
 	/* lps power state & handler work */
 	struct rtw_lps_conf lps_conf;
