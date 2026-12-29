@@ -1468,6 +1468,78 @@ static void dmaengine_destroy_unmap_pool(void)
 	}
 }
 
+static void dma_chan_bh_entry(struct tasklet_struct *tasklet)
+{
+	struct dma_chan *chan = from_tasklet(chan, tasklet, bh_tasklet);
+	dmaengine_bh_work_fn fn = READ_ONCE(chan->bh_work_fn);
+
+	if (fn)
+		fn(chan);
+}
+
+/**
+ * dmaengine_init_bh - set up the bottom half of a channel
+ * @chan: channel to set up, zero-initialized
+ * @fn: callback to run from the bottom half
+ *
+ * @fn runs in softirq context and must not sleep. Call this once per
+ * channel, before the first dmaengine_schedule_bh(), and call
+ * dmaengine_kill_bh() before the channel is freed.
+ */
+void dmaengine_init_bh(struct dma_chan *chan, dmaengine_bh_work_fn fn)
+{
+	if (WARN_ON(!fn))
+		return;
+
+	if (WARN_ON(chan->bh_work_initialized))
+		return;
+
+	chan->bh_work_fn = fn;
+	tasklet_setup(&chan->bh_tasklet, dma_chan_bh_entry);
+	chan->bh_work_initialized = true;
+}
+EXPORT_SYMBOL_GPL(dmaengine_init_bh);
+
+/**
+ * dmaengine_schedule_bh - schedule the bottom half of a channel
+ * @chan: channel whose BH was set up with dmaengine_init_bh()
+ *
+ * Can be called from any context, including hard interrupt context and
+ * with spinlocks held. As with tasklet_schedule(), scheduling a BH that
+ * is already pending does not make it run twice.
+ *
+ * Return: %false if the BH was not set up, %true otherwise.
+ */
+bool dmaengine_schedule_bh(struct dma_chan *chan)
+{
+	if (WARN_ON(!chan->bh_work_initialized))
+		return false;
+
+	tasklet_schedule(&chan->bh_tasklet);
+	return true;
+}
+EXPORT_SYMBOL_GPL(dmaengine_schedule_bh);
+
+/**
+ * dmaengine_kill_bh - wait for the bottom half of a channel to finish
+ * @chan: channel whose BH may have been set up with dmaengine_init_bh()
+ *
+ * When this returns, a BH that was pending has run and the BH is not
+ * running. Schedules made meanwhile may be dropped, as with
+ * tasklet_kill(). The BH can be scheduled again afterwards. Does nothing
+ * if the BH was never set up.
+ *
+ * Context: May sleep. Must not be called from the BH callback.
+ */
+void dmaengine_kill_bh(struct dma_chan *chan)
+{
+	if (!chan->bh_work_initialized)
+		return;
+
+	tasklet_kill(&chan->bh_tasklet);
+}
+EXPORT_SYMBOL_GPL(dmaengine_kill_bh);
+
 static int __init dmaengine_init_unmap_pool(void)
 {
 	int i;
