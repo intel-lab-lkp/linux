@@ -789,6 +789,7 @@ static bool wacom_compare_device_paths(struct hid_device *hdev_a,
 
 static LIST_HEAD(wacom_udev_list);
 static DEFINE_MUTEX(wacom_udev_list_lock);
+static DEFINE_MUTEX(wacom_mode_change_lock);
 
 static bool wacom_are_sibling(struct hid_device *hdev,
 		struct wacom_hdev_data *data)
@@ -2879,14 +2880,23 @@ static void wacom_remote_work(struct work_struct *work)
 static void wacom_mode_change_work(struct work_struct *work)
 {
 	struct wacom *wacom = container_of(work, struct wacom, mode_change_work);
-	struct wacom_shared *shared = wacom->wacom_wac.shared;
 	struct wacom *wacom1 = NULL;
 	struct wacom *wacom2 = NULL;
-	bool is_direct = wacom->wacom_wac.is_direct_mode;
-	int error = 0;
+	struct hid_device *pen, *touch;
+	struct wacom_shared *shared;
+	bool is_direct;
+	int error;
 
-	struct hid_device *pen = rcu_access_pointer(shared->pen);
-	struct hid_device *touch = rcu_access_pointer(shared->touch);
+	guard(mutex)(&wacom_mode_change_lock);
+
+	/* A previous mode change may have failed to re-register us. */
+	shared = wacom->wacom_wac.shared;
+	if (!shared)
+		return;
+
+	pen = rcu_access_pointer(shared->pen);
+	touch = rcu_access_pointer(shared->touch);
+	is_direct = wacom->wacom_wac.is_direct_mode;
 
 	if (pen) {
 		wacom1 = hid_get_drvdata(pen);
@@ -3004,6 +3014,16 @@ static void wacom_remove(struct hid_device *hdev)
 	struct wacom_wac *wacom_wac = &wacom->wacom_wac;
 	struct wacom_features *features = &wacom_wac->features;
 
+	/* Our own worker may be waiting for the mutex. */
+	disable_work_sync(&wacom->mode_change_work);
+
+	/*
+	 * A sibling's worker can restart this interface and rearm init_work.
+	 * Exclude it from hid_hw_stop() until wacom_release_resources()
+	 * clears our entry in the shared data.
+	 */
+	guard(mutex)(&wacom_mode_change_lock);
+
 	if (features->device_type & WACOM_DEVICETYPE_WL_MONITOR)
 		hid_hw_close(hdev);
 
@@ -3014,7 +3034,6 @@ static void wacom_remove(struct hid_device *hdev)
 	cancel_work_sync(&wacom->wireless_work);
 	cancel_work_sync(&wacom->battery_work);
 	cancel_work_sync(&wacom->remote_work);
-	cancel_work_sync(&wacom->mode_change_work);
 	timer_delete_sync(&wacom->idleprox_timer);
 	if (hdev->bus == BUS_BLUETOOTH)
 		device_remove_file(&hdev->dev, &dev_attr_speed);
