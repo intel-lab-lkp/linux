@@ -917,18 +917,32 @@ re_insert:
 		goto update_sectors;
 	}
 
-	/* in case p[prev-1] can be merged with p[prev] */
+	/*
+	 * Increment 'added' only when the recorded bad ranges or
+	 * their acknowledgment states change. Merging existing
+	 * records alone does not change the recorded bad ranges.
+	 */
 	if (can_combine_front(bb, prev, &bad)) {
 		front_combine(bb, prev);
 		bb->count--;
-		added++;
 		hint = prev;
 		goto update_sectors;
 	}
 
 	if (can_merge_front(bb, prev, &bad)) {
+		u64 old = p[prev];
+
 		len = front_merge(bb, prev, &bad);
-		added++;
+		/*
+		 * If the request starts in p[prev] and has the same ACK
+		 * state, front_merge() returns the number of overlapping
+		 * blocks without modifying p[prev]. In this case, avoid
+		 * incrementing 'added'. Otherwise, bb->changed may be
+		 * unnecessarily set even when the entire request is
+		 * already covered by existing bad block records.
+		 */
+		if (p[prev] != old)
+			added++;
 		hint = prev;
 		goto update_sectors;
 	}
