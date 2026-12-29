@@ -121,6 +121,8 @@ int cpu_list_iterate(const char *cpu_list, int (*callback)(int, void *), void *d
 	int i, cpu, end_cpu, count = 0, retval;
 
 	for (p = cpu_list; *p && *p != '\n'; ) {
+		if (!isdigit(*p))
+			return -1;
 		cpu = atoi(p);
 		if (cpu < 0 || (!cpu && *p != '0'))
 			return -1;
@@ -129,6 +131,8 @@ int cpu_list_iterate(const char *cpu_list, int (*callback)(int, void *), void *d
 			p++;
 		if (*p == '-') {
 			p++;
+			if (!isdigit(*p))
+				return -1;
 			end_cpu = atoi(p);
 			if (end_cpu < cpu || (!end_cpu && *p != '0'))
 				return -1;

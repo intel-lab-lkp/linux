@@ -133,6 +133,8 @@ START_TEST(test_parse_cpu_set)
 	ck_assert_int_eq(parse_cpu_set("-1", &set), 1);
 	ck_assert_int_eq(parse_cpu_set("abc", &set), 1);
 	ck_assert_int_eq(parse_cpu_set("9999", &set), 1);
+	ck_assert_int_eq(parse_cpu_set("0, 1", &set), 1);
+	ck_assert_int_eq(parse_cpu_set("0- 3", &set), 1);
 }
 END_TEST
 
