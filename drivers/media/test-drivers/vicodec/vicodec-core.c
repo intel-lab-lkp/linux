@@ -252,6 +252,16 @@ static void update_state_from_header(struct vicodec_ctx *ctx)
 	ctx->state.quantization = ntohl(p_hdr->quantization);
 }
 
+/* Bytes written by v4l2_fwht_decode() for the current decoder state */
+static unsigned int vicodec_decoded_size(struct vicodec_ctx *ctx)
+{
+	const struct v4l2_fwht_pixfmt_info *info =
+		get_q_data(ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE)->info;
+
+	return ctx->state.coded_width * ctx->state.coded_height *
+	       info->sizeimage_mult / info->sizeimage_div;
+}
+
 static int device_process(struct vicodec_ctx *ctx,
 			  struct vb2_v4l2_buffer *src_vb,
 			  struct vb2_v4l2_buffer *dst_vb)
@@ -291,6 +301,9 @@ static int device_process(struct vicodec_ctx *ctx,
 				return -EINVAL;
 			if (ref_vb2_buf->state == VB2_BUF_STATE_ERROR)
 				ret = -EINVAL;
+			if (vb2_plane_size(ref_vb2_buf, 0) <
+			    vicodec_decoded_size(ctx))
+				return -EINVAL;
 			ctx->state.ref_frame.buf =
 				vb2_plane_vaddr(ref_vb2_buf, 0);
 		} else {
@@ -322,6 +335,16 @@ static int device_process(struct vicodec_ctx *ctx,
 		if (comp_frame_size > ctx->comp_max_size)
 			return -EINVAL;
 		state->info = q_dst->info;
+		/*
+		 * The decoder writes a full coded_width x coded_height frame
+		 * from the state, but the CAPTURE buffers may have been
+		 * allocated for a smaller format before the coded size was
+		 * updated from a stream header. Do not decode into a buffer
+		 * that cannot hold the frame.
+		 */
+		if (vb2_plane_size(&dst_vb->vb2_buf, 0) <
+		    vicodec_decoded_size(ctx))
+			return -EINVAL;
 		ret = v4l2_fwht_decode(state, p_src, p_dst);
 		if (ret < 0)
 			return ret;
