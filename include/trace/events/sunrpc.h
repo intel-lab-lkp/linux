@@ -543,6 +543,46 @@ DEFINE_RPC_REPLY_EVENT(stale_creds);
 DEFINE_RPC_REPLY_EVENT(bad_creds);
 DEFINE_RPC_REPLY_EVENT(auth_tooweak);
 
+TRACE_DEFINE_ENUM(RPCSEC_GSS_INNER_CREDPROBLEM);
+TRACE_DEFINE_ENUM(RPCSEC_GSS_LABEL_PROBLEM);
+TRACE_DEFINE_ENUM(RPCSEC_GSS_PRIVILEGE_PROBLEM);
+TRACE_DEFINE_ENUM(RPCSEC_GSS_UNKNOWN_MESSAGE);
+
+TRACE_EVENT(rpc__gss3_refused,
+	TP_PROTO(
+		const struct rpc_task *task,
+		u32 auth_stat
+	),
+
+	TP_ARGS(task, auth_stat),
+
+	TP_STRUCT__entry(
+		__field(unsigned int, task_id)
+		__field(unsigned int, client_id)
+		__field(u32, xid)
+		__field(u32, auth_stat)
+		__string(servername, task->tk_xprt->servername)
+	),
+
+	TP_fast_assign(
+		__entry->task_id = task->tk_pid;
+		__entry->client_id = task->tk_client->cl_clid;
+		__entry->xid = be32_to_cpu(task->tk_rqstp->rq_xid);
+		__entry->auth_stat = auth_stat;
+		__assign_str(servername);
+	),
+
+	TP_printk(SUNRPC_TRACE_TASK_SPECIFIER
+		  " server=%s xid=0x%08x auth_stat=%s",
+		__entry->task_id, __entry->client_id, __get_str(servername),
+		__entry->xid,
+		__print_symbolic(__entry->auth_stat,
+			{ RPCSEC_GSS_INNER_CREDPROBLEM,	"INNER_CREDPROBLEM" },
+			{ RPCSEC_GSS_LABEL_PROBLEM,	"LABEL_PROBLEM" },
+			{ RPCSEC_GSS_PRIVILEGE_PROBLEM,	"PRIVILEGE_PROBLEM" },
+			{ RPCSEC_GSS_UNKNOWN_MESSAGE,	"UNKNOWN_MESSAGE" }))
+);
+
 #define DEFINE_RPCB_ERROR_EVENT(name)					\
 	DEFINE_EVENT(rpc_reply_event, rpcb_##name##_err,		\
 			TP_PROTO(					\

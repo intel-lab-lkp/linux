@@ -2911,6 +2911,13 @@ out_msg_denied:
 		pr_warn("RPC: server %s requires stronger authentication.\n",
 			task->tk_xprt->servername);
 		break;
+	case rpcsec_gsserr_inner_credproblem:
+	case rpcsec_gsserr_label_problem:
+	case rpcsec_gsserr_privilege_problem:
+	case rpcsec_gsserr_unknown_message:
+		/* RPCSEC_GSSv3 refused an RPCSEC_GSS_CREATE (RFC 7861) */
+		trace_rpc__gss3_refused(task, be32_to_cpup(p - 1));
+		break;
 	default:
 		goto out_unparsable;
 	}
