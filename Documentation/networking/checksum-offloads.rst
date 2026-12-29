@@ -116,6 +116,14 @@ This does mean that the 'middle' header will get summed multiple times, but
 there doesn't seem to be a way to avoid that without incurring bigger costs
 (e.g. in SKB bloat).
 
+LCO and checksum rewriting helpers
+----------------------------------
+
+For locally generated encapsulated packets carrying a complete outer
+UDP checksum (LCO), inet_proto_csum_replace*() uses skb_csum_is_seed()
+to tell that checksum apart from a pseudo-header seed and updates it in
+place.  See the kernel-doc of skb_csum_is_seed() for the seed rule and
+the caller contract on zero UDP checksums.
 
 RCO: Remote Checksum Offload
 ============================
