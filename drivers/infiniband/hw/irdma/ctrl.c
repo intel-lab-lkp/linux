@@ -4575,7 +4575,6 @@ int irdma_sc_aeq_init(struct irdma_sc_aeq *aeq,
 	if (info->virtual_map && info->first_pm_pbl_idx >= pble_obj_cnt)
 		return -EINVAL;
 
-	aeq->size = sizeof(*aeq);
 	aeq->polarity = 1;
 	aeq->aeqe_base = (struct irdma_sc_aeqe *)info->aeqe_base;
 	aeq->dev = info->dev;

@@ -208,6 +208,7 @@ struct irdma_aeq {
 	struct irdma_dma_mem mem;
 	struct irdma_pble_alloc palloc;
 	bool virtual_map;
+	bool enabled;
 };
 
 struct irdma_arp_entry {

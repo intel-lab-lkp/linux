@@ -299,7 +299,8 @@ static void irdma_process_aeq(struct irdma_pci_f *rf)
 
 	u32 aeqcnt = 0;
 
-	if (!sc_aeq->size)
+	/* Pairs with smp_store_release() in irdma_setup_aeq() */
+	if (!smp_load_acquire(&aeq->enabled))
 		return;
 
 	do {
@@ -755,11 +756,16 @@ static void irdma_destroy_aeq(struct irdma_pci_f *rf)
 			rf->sc_dev.irq_ops->irdma_cfg_aeq(&rf->sc_dev,
 							  rf->iw_msixtbl->idx, false);
 		irdma_destroy_irq(rf, rf->iw_msixtbl, rf);
+		WRITE_ONCE(aeq->enabled, false);
+	} else {
+		/* Quiesce shared CEQ0/AEQ tasklet before freeing AEQ memory */
+		tasklet_disable(&rf->dpc_tasklet);
+		WRITE_ONCE(aeq->enabled, false);
+		tasklet_enable(&rf->dpc_tasklet);
 	}
 	if (rf->reset)
 		goto exit;
 
-	aeq->sc_aeq.size = 0;
 	status = irdma_cqp_aeq_cmd(dev, &aeq->sc_aeq, IRDMA_OP_AEQ_DESTROY);
 	if (status)
 		ibdev_dbg(to_ibdev(dev), "ERR: Destroy AEQ failed %d\n", status);
@@ -1612,6 +1618,9 @@ static int irdma_setup_aeq(struct irdma_pci_f *rf)
 	status = irdma_create_aeq(rf);
 	if (status)
 		return status;
+
+	/* Pairs with smp_load_acquire() in irdma_process_aeq() */
+	smp_store_release(&rf->aeq.enabled, true);
 
 	status = irdma_cfg_aeq_vector(rf);
 	if (status) {

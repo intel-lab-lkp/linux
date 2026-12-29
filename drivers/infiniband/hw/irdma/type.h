@@ -474,7 +474,6 @@ struct irdma_sc_cqp {
 };
 
 struct irdma_sc_aeq {
-	u32 size;
 	u64 aeq_elem_pa;
 	struct irdma_sc_dev *dev;
 	struct irdma_sc_aeqe *aeqe_base;
