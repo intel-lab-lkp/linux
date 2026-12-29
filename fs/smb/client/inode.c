@@ -235,6 +235,12 @@ cifs_fattr_to_inode(struct inode *inode, struct cifs_fattr *fattr,
 
 	netfs_write_remote_i_size(inode, fattr->cf_eof);
 	/*
+	 * If the server reports a larger EOF than netfs's zero_point, raise
+	 * zero_point so netfs does not zero-fill existing server data locally.
+	 */
+	if (!from_readdir && fattr->cf_eof > netfs_read_zero_point(inode))
+		netfs_write_zero_point(inode, fattr->cf_eof);
+	/*
 	 * Can't safely change the file size here if the client is writing to
 	 * it due to potential races.
 	 */
