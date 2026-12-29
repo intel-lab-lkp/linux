@@ -46,17 +46,19 @@ int sprd_div_helper_set_rate(const struct sprd_clk_common *common,
 			     unsigned long rate,
 			     unsigned long parent_rate)
 {
-	unsigned long val;
+	int val;
 	unsigned int reg;
 
 	val = divider_get_val(rate, parent_rate, NULL,
 			      div->width, 0);
+	if (val < 0)
+		return val;
 
 	regmap_read(common->regmap, common->reg + div->offset, &reg);
 	reg &= ~GENMASK(div->width + div->shift - 1, div->shift);
 
 	regmap_write(common->regmap, common->reg + div->offset,
-			  reg | (val << div->shift));
+			  reg | ((unsigned int)val << div->shift));
 
 	return 0;
 
