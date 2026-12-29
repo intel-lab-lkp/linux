@@ -2,9 +2,14 @@
 /*
  * Bad block management
  *
- * - Heavily based on MD badblocks code from Neil Brown
- *
  * Copyright (c) 2015, Intel Corporation.
+ * Copyright (c) 2023-2026, Coly Li <colyli@fygo.io>
+ *
+ * Originally based on the MD badblocks implementation by Neil Brown.
+ * Generalized into a common badblocks library by Vishal Verma in 2015.
+ *
+ * The badblocks range-handling algorithms were largely rewritten
+ * by Coly Li in 2023 and further improved in 2026.
  */
 
 #include <linux/badblocks.h>
