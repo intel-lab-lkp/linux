@@ -1693,6 +1693,7 @@ next:
  * Return: File name attribute with given type.
  */
 struct ATTR_FILE_NAME *ni_fname_type(struct ntfs_inode *ni, u8 name_type,
+				     const struct MFT_REF *home_dir,
 				     struct mft_inode **mi,
 				     struct ATTR_LIST_ENTRY **le)
 {
@@ -1712,7 +1713,8 @@ struct ATTR_FILE_NAME *ni_fname_type(struct ntfs_inode *ni, u8 name_type,
 			return NULL;
 
 		fname = resident_data_ex(attr, SIZEOF_ATTRIBUTE_FILENAME);
-		if (fname && name_type == fname->type)
+		if (fname && name_type == fname->type &&
+		    !memcmp(home_dir, &fname->home, sizeof(*home_dir)))
 			return fname;
 	}
 }
@@ -2718,7 +2720,7 @@ int ni_remove_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 	*undo_step = 2;
 
 	/* Get paired name. */
-	fname = ni_fname_type(ni, name_type, &mi, &le);
+	fname = ni_fname_type(ni, name_type, &de_name->home, &mi, &le);
 	if (fname) {
 		u16 de2_key_size = fname_full_size(fname);
 
