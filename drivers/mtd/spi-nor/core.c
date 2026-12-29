@@ -3169,7 +3169,6 @@ static int spi_nor_init(struct spi_nor *nor)
 	 * protection bits are volatile. The latter is indicated by
 	 * SNOR_F_SWP_IS_VOLATILE.
 	 */
-	spi_nor_cache_sr_lock_bits(nor, NULL);
 	if (IS_ENABLED(CONFIG_MTD_SPI_NOR_SWP_DISABLE) ||
 	    (IS_ENABLED(CONFIG_MTD_SPI_NOR_SWP_DISABLE_ON_VOLATILE) &&
 	     params->flags & SNOR_F_SWP_IS_VOLATILE)) {
@@ -3531,6 +3530,12 @@ int spi_nor_scan(struct spi_nor *nor, const char *name,
 	ret = spi_nor_setup(nor, hwcaps);
 	if (ret)
 		return ret;
+
+	/*
+	 * Only debugfs uses this cache, so fill it once here. spi_nor_init() also
+	 * runs on resume, where a busy controller stalls the read for 5 seconds.
+	 */
+	spi_nor_cache_sr_lock_bits(nor, NULL);
 
 	/* Send all the required SPI flash commands to initialize device */
 	ret = spi_nor_init(nor);
