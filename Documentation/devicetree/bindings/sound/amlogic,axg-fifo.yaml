@@ -18,6 +18,7 @@ properties:
       - items:
           - enum:
               - amlogic,g12a-toddr
+              - amlogic,s7-toddr
               - amlogic,sm1-toddr
           - const: amlogic,axg-toddr
       - items:
@@ -68,6 +69,7 @@ allOf:
           contains:
             enum:
               - amlogic,g12a-toddr
+              - amlogic,s7-toddr
               - amlogic,sm1-toddr
               - amlogic,g12a-frddr
               - amlogic,sm1-frddr
