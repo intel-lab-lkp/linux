@@ -121,8 +121,12 @@ enum pmu_errata {
 };
 
 struct x86_pmu_info {
+	u64 INSTRUCTIONS_RETIRED;
+	u64 BRANCHES_RETIRED;
+
 	/* Guest-only callbacks querying the guest's CPUID and MSRs. */
 	u32 (*guest_gp_pmc_msr)(u8 idx);
+	u32 (*guest_eventsel_msr)(u8 idx);
 
 	/* Host-only callbacks; never call from guest. */
 	void (*init)(void);
@@ -157,6 +161,12 @@ static inline u32 guest_pmc_msr(u32 pmc)
 	if (is_fixed_pmc(pmc))
 		return MSR_CORE_PERF_FIXED_CTR0 + pmc - PMU_FIXED_PMC_BASE;
 	return pmu_info.guest_gp_pmc_msr(pmc);
+}
+
+static inline u32 guest_eventsel_msr(u32 pmc)
+{
+	GUEST_ASSERT(!is_fixed_pmc(pmc));
+	return pmu_info.guest_eventsel_msr(pmc);
 }
 
 #endif /* SELFTEST_KVM_PMU_H */

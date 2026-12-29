@@ -89,52 +89,35 @@ static void check_msr(u32 msr, u64 bits_to_flip)
 		GUEST_SYNC(-EIO);
 }
 
-static void run_and_measure_loop(u32 msr_base)
+static void run_and_measure_loop(u32 branches_pmc_msr, u32 insns_pmc_msr)
 {
-	const u64 branches_retired = rdmsr(msr_base + 0);
-	const u64 insn_retired = rdmsr(msr_base + 1);
+	const u64 branches_retired = rdmsr(branches_pmc_msr);
+	const u64 insn_retired = rdmsr(insns_pmc_msr);
 
 	__asm__ __volatile__("loop ." : "+c"((int){NUM_BRANCHES}));
 
-	pmc_results.branches_retired = rdmsr(msr_base + 0) - branches_retired;
-	pmc_results.instructions_retired = rdmsr(msr_base + 1) - insn_retired;
+	pmc_results.branches_retired = rdmsr(branches_pmc_msr) - branches_retired;
+	pmc_results.instructions_retired = rdmsr(insns_pmc_msr) - insn_retired;
 }
 
-static void intel_guest_code(void)
+static void guest_code(void)
 {
-	check_msr(MSR_P6_EVNTSEL0, 0xffff);
-	check_msr(MSR_IA32_PMC0, 0xffff);
+	u32 branches_pmc_msr = guest_pmc_msr(0);
+	u32 branches_eventsel_msr = guest_eventsel_msr(0);
+	u32 insns_pmc_msr = guest_pmc_msr(1);
+	u32 insns_eventsel_msr = guest_eventsel_msr(1);
+
+	check_msr(branches_eventsel_msr, 0xffff);
+	check_msr(branches_pmc_msr, 0xffff);
 	GUEST_SYNC(0);
 
-	wrmsr(MSR_P6_EVNTSEL0, ARCH_PERFMON_EVENTSEL_ENABLE |
-	      ARCH_PERFMON_EVENTSEL_OS | INTEL_ARCH_BRANCHES_RETIRED);
-	wrmsr(MSR_P6_EVNTSEL1, ARCH_PERFMON_EVENTSEL_ENABLE |
-	      ARCH_PERFMON_EVENTSEL_OS | INTEL_ARCH_INSTRUCTIONS_RETIRED);
+	wrmsr(branches_eventsel_msr, ARCH_PERFMON_EVENTSEL_ENABLE |
+	      ARCH_PERFMON_EVENTSEL_OS | pmu_info.BRANCHES_RETIRED);
+	wrmsr(insns_eventsel_msr, ARCH_PERFMON_EVENTSEL_ENABLE |
+	      ARCH_PERFMON_EVENTSEL_OS | pmu_info.INSTRUCTIONS_RETIRED);
 
 	for (;;) {
-		run_and_measure_loop(MSR_IA32_PMC0);
-		GUEST_SYNC(0);
-	}
-}
-
-/*
- * To avoid needing a check for CPUID.80000001:ECX.PerfCtrExtCore[bit 23],
- * this code uses the always-available, legacy K7 PMU MSRs, which alias to
- * the first four of the six extended core PMU MSRs.
- */
-static void amd_guest_code(void)
-{
-	check_msr(MSR_K7_EVNTSEL0, 0xffff);
-	check_msr(MSR_K7_PERFCTR0, 0xffff);
-	GUEST_SYNC(0);
-
-	wrmsr(MSR_K7_EVNTSEL0, ARCH_PERFMON_EVENTSEL_ENABLE |
-	      ARCH_PERFMON_EVENTSEL_OS | AMD_ZEN_BRANCHES_RETIRED);
-	wrmsr(MSR_K7_EVNTSEL1, ARCH_PERFMON_EVENTSEL_ENABLE |
-	      ARCH_PERFMON_EVENTSEL_OS | AMD_ZEN_INSTRUCTIONS_RETIRED);
-
-	for (;;) {
-		run_and_measure_loop(MSR_K7_PERFCTR0);
+		run_and_measure_loop(branches_pmc_msr, insns_pmc_msr);
 		GUEST_SYNC(0);
 	}
 }
@@ -317,7 +300,7 @@ static void test_not_member_allow_list(struct kvm_vcpu *vcpu)
  *
  * Note that KVM_CAP_PMU_CAPABILITY must be invoked prior to creating VCPUs.
  */
-static void test_pmu_config_disable(void (*guest_code)(void))
+static void test_pmu_config_disable(void)
 {
 	struct kvm_vcpu *vcpu;
 	int r;
@@ -447,7 +430,7 @@ static void intel_masked_events_guest_code(void)
 
 		wrmsr(MSR_CORE_PERF_GLOBAL_CTRL, 0x7);
 
-		masked_events_guest_test(MSR_IA32_PMC0);
+		masked_events_guest_test(guest_pmc_msr(0));
 		GUEST_SYNC(0);
 	}
 }
@@ -837,7 +820,6 @@ static void test_fixed_counter_bitmap(void)
 
 int main(int argc, char *argv[])
 {
-	void (*guest_code)(void);
 	struct kvm_vcpu *vcpu, *vcpu2 = NULL;
 	struct kvm_vm *vm;
 
@@ -846,7 +828,6 @@ int main(int argc, char *argv[])
 	TEST_REQUIRE(kvm_has_cap(KVM_CAP_PMU_EVENT_MASKED_EVENTS));
 
 	TEST_REQUIRE(use_intel_pmu() || use_amd_pmu());
-	guest_code = use_intel_pmu() ? intel_guest_code : amd_guest_code;
 
 	vm = vm_create_with_one_vcpu(&vcpu, guest_code);
 
@@ -876,7 +857,7 @@ int main(int argc, char *argv[])
 
 	kvm_vm_free(vm);
 
-	test_pmu_config_disable(guest_code);
+	test_pmu_config_disable();
 	test_fixed_counter_bitmap();
 
 	return 0;

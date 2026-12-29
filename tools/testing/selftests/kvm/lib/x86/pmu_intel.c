@@ -71,13 +71,22 @@ static u32 intel_guest_gp_pmc_msr(u8 idx)
 		return MSR_IA32_PERFCTR0 + idx;
 }
 
+static u32 intel_guest_eventsel_msr(u8 idx)
+{
+	return MSR_P6_EVNTSEL0 + idx;
+}
+
 static void intel_init_pmu(void)
 {
 	pmu_errata_mask = intel_get_pmu_errata();
 }
 
 const struct x86_pmu_info intel_pmu_info = {
+	.INSTRUCTIONS_RETIRED = INTEL_ARCH_INSTRUCTIONS_RETIRED,
+	.BRANCHES_RETIRED = INTEL_ARCH_BRANCHES_RETIRED,
+
 	.guest_gp_pmc_msr = intel_guest_gp_pmc_msr,
+	.guest_eventsel_msr = intel_guest_eventsel_msr,
 
 	.init = intel_init_pmu,
 };

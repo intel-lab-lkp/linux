@@ -25,6 +25,18 @@ static u32 amd_guest_gp_pmc_msr(u8 idx)
 		return MSR_K7_PERFCTR0 + idx;
 }
 
+static u32 amd_guest_eventsel_msr(u8 idx)
+{
+	if (this_cpu_has(X86_FEATURE_PERFCTR_CORE))
+		return MSR_F15H_PERF_CTL0 + 2 * idx;
+	else
+		return MSR_K7_EVNTSEL0 + idx;
+}
+
 const struct x86_pmu_info amd_pmu_info = {
+	.INSTRUCTIONS_RETIRED = AMD_ZEN_INSTRUCTIONS_RETIRED,
+	.BRANCHES_RETIRED = AMD_ZEN_BRANCHES_RETIRED,
+
 	.guest_gp_pmc_msr = amd_guest_gp_pmc_msr,
+	.guest_eventsel_msr = amd_guest_eventsel_msr,
 };
