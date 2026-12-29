@@ -592,6 +592,7 @@ static int amdgpu_dm_init(struct amdgpu_device *adev)
 
 	mutex_init(&adev->dm.dpia_aux_lock);
 	mutex_init(&adev->dm.dc_lock);
+	mutex_init(&adev->dm.i2c_lock);
 	mutex_init(&adev->dm.audio_lock);
 
 	spin_lock_init(&adev->dm.dmub_lock);
@@ -1081,6 +1082,7 @@ static void amdgpu_dm_fini(struct amdgpu_device *adev)
 		adev->dm.power_module = NULL;
 	}
 	mutex_destroy(&adev->dm.audio_lock);
+	mutex_destroy(&adev->dm.i2c_lock);
 	mutex_destroy(&adev->dm.dc_lock);
 	mutex_destroy(&adev->dm.dpia_aux_lock);
 }

@@ -490,6 +490,14 @@ struct amdgpu_display_manager {
 	struct mutex dc_lock;
 
 	/**
+	 * @i2c_lock:
+	 *
+	 * Serializes I2C transfers on all connectors. Each connector has its
+	 * own i2c_adapter and bus lock, but they share one hardware engine.
+	 */
+	struct mutex i2c_lock;
+
+	/**
 	 * @sw_counter_lock:
 	 *
 	 * Guards sw_vblank counter.

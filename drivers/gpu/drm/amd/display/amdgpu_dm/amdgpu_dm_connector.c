@@ -3511,6 +3511,7 @@ STATIC_IFN_KUNIT int amdgpu_dm_i2c_xfer(struct i2c_adapter *i2c_adap,
 {
 	struct amdgpu_i2c_adapter *i2c = i2c_get_adapdata(i2c_adap);
 	struct ddc_service *ddc_service = i2c->ddc_service;
+	struct amdgpu_device *adev;
 	struct i2c_command cmd;
 	int i;
 	int result = -EIO;
@@ -3556,6 +3557,9 @@ STATIC_IFN_KUNIT int amdgpu_dm_i2c_xfer(struct i2c_adapter *i2c_adap,
 		cmd.payloads[i].data = msgs[i].buf;
 	}
 
+	adev = ddc_service->ctx->driver_context;
+
+	mutex_lock(&adev->dm.i2c_lock);
 	if (i2c->oem) {
 		if (dc_submit_i2c_oem(
 			    ddc_service->ctx->dc,
@@ -3568,6 +3572,7 @@ STATIC_IFN_KUNIT int amdgpu_dm_i2c_xfer(struct i2c_adapter *i2c_adap,
 			    &cmd))
 			result = num;
 	}
+	mutex_unlock(&adev->dm.i2c_lock);
 
 out:
 	kfree(cmd.payloads);

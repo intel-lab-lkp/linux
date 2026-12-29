@@ -6499,6 +6499,7 @@ static void dm_test_i2c_xfer_no_ddc_pin(struct kunit *test)
 
 /* Fake i2c adapter chain used by the amdgpu_dm_i2c_xfer() tests. */
 struct dm_test_i2c_ctx {
+	struct amdgpu_device *adev;
 	struct amdgpu_i2c_adapter *i2c;
 	struct ddc_service *ddc;
 	struct dc_context *dc_ctx;
@@ -6520,6 +6521,8 @@ static struct dm_test_i2c_ctx *dm_test_i2c_setup(struct kunit *test)
 
 	ctx = kunit_kzalloc(test, sizeof(*ctx), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ctx);
+	ctx->adev = kunit_kzalloc(test, sizeof(*ctx->adev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ctx->adev);
 	ctx->i2c = kunit_kzalloc(test, sizeof(*ctx->i2c), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ctx->i2c);
 	ctx->ddc = kunit_kzalloc(test, sizeof(*ctx->ddc), GFP_KERNEL);
@@ -6539,6 +6542,8 @@ static struct dm_test_i2c_ctx *dm_test_i2c_setup(struct kunit *test)
 	ctx->ddc->ctx = ctx->dc_ctx;
 	ctx->ddc->link = ctx->link;
 	ctx->dc_ctx->dc = ctx->dc;
+	ctx->dc_ctx->driver_context = ctx->adev;
+	mutex_init(&ctx->adev->dm.i2c_lock);
 	ctx->link->link_index = 0;
 	ctx->link->ddc = link_ddc;
 	ctx->dc->links[0] = ctx->link;
