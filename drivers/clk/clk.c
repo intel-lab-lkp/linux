@@ -4162,6 +4162,13 @@ static int __clk_core_init(struct clk_core *core)
 		if (ret) {
 			pr_warn("%s: critical clk '%s' failed to enable\n",
 			       __func__, core->name);
+			/*
+			 * clk_core_unprepare() refuses to drop the last
+			 * prepare count of a critical clk. This clk was never
+			 * enabled and is about to be freed, so stop treating
+			 * it as critical.
+			 */
+			core->flags &= ~CLK_IS_CRITICAL;
 			clk_core_unprepare(core);
 			goto out;
 		}
