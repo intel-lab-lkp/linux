@@ -35,6 +35,9 @@ properties:
   vdda-supply:
     description: 3.3V analog power supply.
 
+  vddcorereg-supply:
+    description: Supply of the internal core regulator (VDDCOREREG pin).
+
   clocks:
     description: External 24MHz clock connected to the CLKIN pin.
     maxItems: 1
@@ -61,6 +64,15 @@ allOf:
     then:
       properties:
         vdda-supply: false
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: usb424,4604
+    then:
+      properties:
+        vddcorereg-supply: false
 
 unevaluatedProperties: false
 
