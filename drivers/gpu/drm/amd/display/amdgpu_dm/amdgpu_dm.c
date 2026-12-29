@@ -2779,7 +2779,16 @@ static ssize_t s3_debug_store(struct device *device,
 	return ret == 0 ? count : 0;
 }
 
-DEVICE_ATTR_WO(s3_debug);
+static DEVICE_ATTR_WO(s3_debug);
+
+static struct attribute *s3_debug_attrs[] = {
+	&dev_attr_s3_debug.attr,
+	NULL
+};
+
+static const struct attribute_group s3_debug_group = {
+	.attrs = s3_debug_attrs,
+};
 
 #endif
 
@@ -2925,9 +2934,8 @@ STATIC_IFN_KUNIT int dm_early_init(struct amdgpu_ip_block *ip_block)
 	 * amdgpu_device_init()
 	 */
 #if defined(CONFIG_DEBUG_KERNEL_DC)
-	device_create_file(
-		adev_to_drm(adev)->dev,
-		&dev_attr_s3_debug);
+	if (devm_device_add_group(adev_to_drm(adev)->dev, &s3_debug_group))
+		drm_warn(adev_to_drm(adev), "failed to create the s3_debug file\n");
 #endif
 	adev->dc_enabled = true;
 
