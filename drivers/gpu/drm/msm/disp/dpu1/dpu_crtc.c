@@ -10,6 +10,7 @@
 #include <linux/sort.h>
 #include <linux/debugfs.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/bits.h>
 
 #include <drm/drm_atomic.h>
@@ -1657,8 +1658,8 @@ static enum drm_mode_status dpu_crtc_mode_valid(struct drm_crtc *crtc,
 	adjusted_mode_clk = dpu_core_perf_adjusted_mode_clk(mode->clock,
 							    dpu_kms->perf.perf_cfg);
 
-	if (dpu_kms->catalog->caps->has_3d_merge)
-		adjusted_mode_clk /= 2;
+	adjusted_mode_clk = div_u64(adjusted_mode_clk,
+				    dpu_crtc_num_lm_for_mode(dpu_kms, mode));
 
 	/*
 	 * The given mode, adjusted for the perf clock factor, should not exceed
