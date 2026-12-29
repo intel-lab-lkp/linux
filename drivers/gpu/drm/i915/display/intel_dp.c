@@ -1314,8 +1314,8 @@ bool intel_dp_use_symbol_tg(const struct intel_connector *connector,
 	return false;
 }
 
-static int
-intel_dp_get_max_m_n_ratio(struct intel_display *display)
+/* The max Link M/N ratio with the pixel based timing generator */
+static int intel_dp_pixel_tg_max_m_n_ratio(struct intel_display *display)
 {
 	if (DISPLAY_VER(display) >= 35)
 		return 22;
@@ -1324,6 +1324,18 @@ intel_dp_get_max_m_n_ratio(struct intel_display *display)
 		return 4;
 
 	return 10;
+}
+
+static int
+intel_dp_get_max_m_n_ratio(const struct intel_connector *connector, bool is_mst, int link_rate)
+{
+	struct intel_display *display = to_intel_display(connector);
+
+	/* No Link M/N ratio limit with the symbol based timing generator */
+	if (intel_dp_use_symbol_tg(connector, is_mst, drm_dp_is_uhbr_rate(link_rate)))
+		return INT_MAX;
+
+	return intel_dp_pixel_tg_max_m_n_ratio(display);
 }
 
 static int intel_dp_link_m_n_ratio(u32 link_m, u32 link_n)
@@ -1342,11 +1354,14 @@ intel_dp_can_bypass_m_n_limit(struct intel_display *display, int link_rate,
 		intel_display_can_bypass_m_n_limit(display, m_n_ratio, cpu_transcoder);
 }
 
-bool intel_dp_can_support_m_n(struct intel_display *display,
+bool intel_dp_can_support_m_n(const struct intel_connector *connector,
 			      const struct intel_crtc_state *crtc_state,
 			      int pixel_clock, int link_rate)
 {
-	int max_m_n_ratio = intel_dp_get_max_m_n_ratio(display);
+	struct intel_display *display = to_intel_display(connector);
+	bool is_mst = crtc_state ? intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DP_MST) :
+				   !!connector->mst.dp;
+	int max_m_n_ratio = intel_dp_get_max_m_n_ratio(connector, is_mst, link_rate);
 	enum transcoder cpu_transcoder = TRANSCODER_A;
 	u32 link_m, link_n;
 	int m_n_ratio;
@@ -1365,11 +1380,15 @@ bool intel_dp_can_support_m_n(struct intel_display *display,
 	return intel_dp_can_bypass_m_n_limit(display, link_rate, m_n_ratio, cpu_transcoder);
 }
 
-void intel_dp_check_m_n_ratio(const struct intel_crtc_state *crtc_state,
+void intel_dp_check_m_n_ratio(const struct intel_connector *connector,
+			      const struct intel_crtc_state *crtc_state,
 			      struct intel_link_m_n *m_n)
 {
 	struct intel_display *display = to_intel_display(crtc_state);
-	int max_m_n_ratio = intel_dp_get_max_m_n_ratio(display);
+	int max_m_n_ratio =
+		intel_dp_get_max_m_n_ratio(connector,
+					   intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DP_MST),
+					   crtc_state->port_clock);
 	int m_n_ratio;
 
 	m_n->bypass_m_n_ratio_limit = false;
@@ -1436,9 +1455,9 @@ bool intel_dp_dotclk_valid(struct intel_display *display,
 	return target_clock <= effective_dotclk_limit;
 }
 
-static bool intel_dp_mode_valid_m_n(struct intel_dp *intel_dp, int pixel_clock)
+static bool intel_dp_mode_valid_m_n(struct intel_connector *connector, int pixel_clock)
 {
-	struct intel_display *display = to_intel_display(intel_dp);
+	struct intel_dp *intel_dp = intel_attached_dp(connector);
 	int m_n_pixel_clock = intel_dp_mso_pixel_clock(intel_dp, pixel_clock);
 	struct intel_dp_link_caps_order order = {
 		.key = INTEL_DP_LINK_CAPS_ORDER_KEY_RATE_LANE,
@@ -1451,7 +1470,7 @@ static bool intel_dp_mode_valid_m_n(struct intel_dp *intel_dp, int pixel_clock)
 	intel_dp_link_caps_iter_start(&iter, intel_dp->link.caps, order,
 				      INTEL_DP_LINK_CAPS_FILTER_ALL);
 	for_each_dp_link_config(&iter, &link_config) {
-		if (intel_dp_can_support_m_n(display, NULL, m_n_pixel_clock,
+		if (intel_dp_can_support_m_n(connector, NULL, m_n_pixel_clock,
 					     link_config.rate)) {
 			found = true;
 
@@ -1658,7 +1677,7 @@ intel_dp_mode_valid(struct drm_connector *_connector,
 			return status;
 	}
 
-	if (!intel_dp_mode_valid_m_n(intel_dp, target_clock))
+	if (!intel_dp_mode_valid_m_n(connector, target_clock))
 		return MODE_CLOCK_HIGH;
 
 	/*
@@ -2936,7 +2955,7 @@ intel_dp_compute_m_n_ratio_limits(struct intel_dp *intel_dp,
 
 	intel_dp_link_caps_iter_start(&iter, link_caps, order, limits->link_config_filter);
 	for_each_dp_link_config(&iter, &link_config) {
-		if (!intel_dp_can_support_m_n(display, crtc_state, pixel_clock,
+		if (!intel_dp_can_support_m_n(connector, crtc_state, pixel_clock,
 					      link_config.rate))
 			continue;
 
@@ -2949,7 +2968,7 @@ intel_dp_compute_m_n_ratio_limits(struct intel_dp *intel_dp,
 		drm_dbg_kms(display->drm,
 			    "[CONNECTOR:%d:%s] No link config with a Link M/N ratio <= %d\n",
 			    connector->base.base.id, connector->base.name,
-			    intel_dp_get_max_m_n_ratio(display));
+			    intel_dp_pixel_tg_max_m_n_ratio(display));
 
 		return false;
 	}
@@ -4313,7 +4332,7 @@ intel_dp_compute_config(struct intel_atomic_state *state,
 				       intel_dp_bw_fec_overhead(pipe_config->fec_enable),
 				       &pipe_config->dp_m_n);
 
-		intel_dp_check_m_n_ratio(pipe_config, &pipe_config->dp_m_n);
+		intel_dp_check_m_n_ratio(connector, pipe_config, &pipe_config->dp_m_n);
 	}
 
 	ret = intel_dp_compute_symbol_tg(intel_dp, pipe_config, conn_state);
