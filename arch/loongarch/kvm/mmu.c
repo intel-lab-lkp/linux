@@ -300,12 +300,14 @@ static void kvm_flush_range(struct kvm *kvm, gfn_t start_gfn, gfn_t end_gfn)
 	INIT_LIST_HEAD(&ctx.list);
 
 	spin_lock(&kvm->mmu_lock);
-	ret = kvm_ptw_top(kvm->arch.pgd, start_gfn << PAGE_SHIFT,
-			  end_gfn << PAGE_SHIFT, &ctx);
+	if (kvm->arch.pgd) {
+		ret = kvm_ptw_top(kvm->arch.pgd, start_gfn << PAGE_SHIFT,
+				  end_gfn << PAGE_SHIFT, &ctx);
 
-	/* Flush vpid for each vCPU individually */
-	if (ret)
-		kvm_flush_remote_tlbs(kvm);
+		/* Flush vpid for each vCPU individually */
+		if (ret)
+			kvm_flush_remote_tlbs(kvm);
+	}
 	spin_unlock(&kvm->mmu_lock);
 
 	/*
@@ -337,6 +339,9 @@ static int kvm_mkclean_gpa_pt(struct kvm *kvm, gfn_t start_gfn, gfn_t end_gfn)
 {
 	kvm_ptw_ctx ctx;
 
+	if (!kvm->arch.pgd)
+		return false;
+
 	ctx.ops = kvm_mkclean_pte;
 	ctx.flag = 0;
 	kvm_ptw_prepare(kvm, &ctx);
@@ -361,6 +366,9 @@ void kvm_arch_mmu_enable_log_dirty_pt_masked(struct kvm *kvm,
 	gfn_t base_gfn = slot->base_gfn + gfn_offset;
 	gfn_t start = base_gfn + __ffs(mask);
 	gfn_t end = base_gfn + __fls(mask) + 1;
+
+	if (!kvm->arch.pgd)
+		return;
 
 	ctx.ops = kvm_mkclean_pte;
 	ctx.flag = _KVM_HAS_PGMASK;
@@ -491,6 +499,7 @@ void kvm_arch_commit_memory_region(struct kvm *kvm,
 
 void kvm_arch_flush_shadow_all(struct kvm *kvm)
 {
+	kvm_pte_t *pgd;
 	kvm_ptw_ctx ctx;
 	struct list_head *pos, *temp;
 
@@ -500,8 +509,15 @@ void kvm_arch_flush_shadow_all(struct kvm *kvm)
 	INIT_LIST_HEAD(&ctx.list);
 
 	spin_lock(&kvm->mmu_lock);
-	kvm_ptw_top(kvm->arch.pgd, 0, kvm->arch.gpa_size, &ctx);
+	pgd = kvm->arch.pgd;
+	if (pgd)
+		kvm->arch.pgd = NULL;
 	spin_unlock(&kvm->mmu_lock);
+
+	if (pgd) {
+		kvm_ptw_top(pgd, 0, kvm->arch.gpa_size, &ctx);
+		free_page((unsigned long)pgd);
+	}
 
 	/*
 	 * free pte table page after mmu_lock
@@ -526,6 +542,9 @@ bool kvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	kvm_ptw_ctx ctx;
 
+	if (!kvm->arch.pgd)
+		return false;
+
 	ctx.flag = 0;
 	ctx.ops = kvm_flush_pte;
 	kvm_ptw_prepare(kvm, &ctx);
@@ -539,6 +558,9 @@ bool kvm_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	kvm_ptw_ctx ctx;
 
+	if (!kvm->arch.pgd)
+		return false;
+
 	ctx.flag = 0;
 	ctx.ops = kvm_mkold_pte;
 	kvm_ptw_prepare(kvm, &ctx);
@@ -550,8 +572,12 @@ bool kvm_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
 bool kvm_test_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	gpa_t gpa = range->start << PAGE_SHIFT;
-	kvm_pte_t *ptep = kvm_populate_gpa(kvm, NULL, gpa, 0);
+	kvm_pte_t *ptep;
 
+	if (!kvm->arch.pgd)
+		return false;
+
+	ptep = kvm_populate_gpa(kvm, NULL, gpa, 0);
 	if (ptep && kvm_pte_present(NULL, ptep) && kvm_pte_young(*ptep))
 		return true;
 
