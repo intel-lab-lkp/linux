@@ -377,11 +377,31 @@ static const struct clk_ops aspeed_g6_clk_gate_ops = {
 	.is_enabled = aspeed_g6_clk_is_enabled,
 };
 
+/*
+ * ast2600-clock.h swapped the PCIe reset output and output-enable IDs relative
+ * to SCU040 bits 18..21; translate them here to preserve the DT binding ABI.
+ */
+static u32 aspeed_g6_reset_bit(unsigned long id)
+{
+	switch (id) {
+	case ASPEED_RESET_PCIE_DEV_O:
+		return BIT(20);
+	case ASPEED_RESET_PCIE_DEV_OEN:
+		return BIT(21);
+	case ASPEED_RESET_PCIE_RC_O:
+		return BIT(18);
+	case ASPEED_RESET_PCIE_RC_OEN:
+		return BIT(19);
+	default:
+		return get_bit(id);
+	}
+}
+
 static int aspeed_g6_reset_deassert(struct reset_controller_dev *rcdev,
 				    unsigned long id)
 {
 	struct aspeed_reset *ar = to_aspeed_reset(rcdev);
-	u32 rst = get_bit(id);
+	u32 rst = aspeed_g6_reset_bit(id);
 	u32 reg = id >= 32 ? ASPEED_G6_RESET_CTRL2 : ASPEED_G6_RESET_CTRL;
 
 	/* Use set to clear register */
@@ -392,7 +412,7 @@ static int aspeed_g6_reset_assert(struct reset_controller_dev *rcdev,
 				  unsigned long id)
 {
 	struct aspeed_reset *ar = to_aspeed_reset(rcdev);
-	u32 rst = get_bit(id);
+	u32 rst = aspeed_g6_reset_bit(id);
 	u32 reg = id >= 32 ? ASPEED_G6_RESET_CTRL2 : ASPEED_G6_RESET_CTRL;
 
 	return regmap_write(ar->map, reg, rst);
@@ -404,7 +424,7 @@ static int aspeed_g6_reset_status(struct reset_controller_dev *rcdev,
 	struct aspeed_reset *ar = to_aspeed_reset(rcdev);
 	int ret;
 	u32 val;
-	u32 rst = get_bit(id);
+	u32 rst = aspeed_g6_reset_bit(id);
 	u32 reg = id >= 32 ? ASPEED_G6_RESET_CTRL2 : ASPEED_G6_RESET_CTRL;
 
 	ret = regmap_read(ar->map, reg, &val);
