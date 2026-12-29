@@ -4150,6 +4150,7 @@ int log_replay(struct ntfs_inode *ni, bool *initialized)
 	const struct LOG_REC_HDR *lrh;
 	bool is_mapped;
 	bool is_ro = sb_rdonly(sbi->sb);
+	u32 r_page_size;
 	u64 t64;
 	u16 t16;
 	u32 t32;
@@ -4294,6 +4295,13 @@ check_restart_area:
 	}
 
 	/*
+	 * rst_info.r_page was allocated and read by read_log_page() with
+	 * the page size in effect at that time, which is not necessarily
+	 * the on-disk sys_page_size adopted below.
+	 */
+	r_page_size = log->page_size;
+
+	/*
 	 * If the log page or the system page sizes have changed, we can't
 	 * use the log file. We must use the system page size instead of the
 	 * default size if there is not a clean shutdown.
@@ -4355,6 +4363,16 @@ check_restart_area:
 	log->data_off = le16_to_cpu(ra2->data_off);
 	log->data_size = log->page_size - log->data_off;
 	log->reserved = log->data_size - log->record_header_len;
+
+	/*
+	 * is_rst_area_valid() bounds ra_off + ra_len by the on-disk
+	 * sys_page_size only.  The restart area is copied out of r_page
+	 * below, so it must also fit in the bytes that were actually read.
+	 */
+	if (log->ra_off + log->ra_size > r_page_size) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	vbo = lsn_to_vbo(log, log->last_lsn);
 
