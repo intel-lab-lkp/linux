@@ -187,6 +187,8 @@ static struct qcom_icc_node mas_ampss_m0 = {
 	.buswidth = 8,
 	.mas_rpm_id = 0,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 };
 
 static struct qcom_icc_node mas_ampss_m1 = {
@@ -195,6 +197,8 @@ static struct qcom_icc_node mas_ampss_m1 = {
 	.buswidth = 8,
 	.mas_rpm_id = 0,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 };
 
 static struct qcom_icc_node mas_mss_proc = {
@@ -215,6 +219,8 @@ static struct qcom_icc_node bimc_to_mnoc = {
 	.buswidth = 8,
 	.mas_rpm_id = 2,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 	.num_links = ARRAY_SIZE(bimc_to_mnoc_links),
 	.links = bimc_to_mnoc_links,
 };
@@ -623,6 +629,8 @@ static struct qcom_icc_node mas_graphics_3d = {
 	.buswidth = 16,
 	.mas_rpm_id = 6,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 	.num_links = ARRAY_SIZE(mas_graphics_3d_links),
 	.links = mas_graphics_3d_links,
 };
@@ -637,6 +645,8 @@ static struct qcom_icc_node mas_jpeg = {
 	.buswidth = 16,
 	.mas_rpm_id = 7,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 	.num_links = ARRAY_SIZE(mas_jpeg_links),
 	.links = mas_jpeg_links,
 };
@@ -651,6 +661,8 @@ static struct qcom_icc_node mas_mdp_port0 = {
 	.buswidth = 16,
 	.mas_rpm_id = 8,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 	.num_links = ARRAY_SIZE(mas_mdp_port0_links),
 	.links = mas_mdp_port0_links,
 };
@@ -681,6 +693,8 @@ static struct qcom_icc_node mas_vfe = {
 	.buswidth = 16,
 	.mas_rpm_id = 11,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 	.num_links = ARRAY_SIZE(mas_vfe_links),
 	.links = mas_vfe_links,
 };
@@ -703,6 +717,8 @@ static struct qcom_icc_node mnoc_to_bimc = {
 	.buswidth = 16,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = 16,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 	.num_links = ARRAY_SIZE(mnoc_to_bimc_links),
 	.links = mnoc_to_bimc_links,
 };
@@ -860,7 +876,7 @@ static struct qcom_icc_node ocmem_noc_to_ocmem_vnoc = {
 	.id = MSM8974_OCMEM_NOC_TO_OCMEM_VNOC,
 	.buswidth = 16,
 	.mas_rpm_id = 54,
-	.slv_rpm_id = 78,
+	.slv_rpm_id = -1,
 	.num_links = ARRAY_SIZE(ocmem_noc_to_ocmem_vnoc_links),
 	.links = ocmem_noc_to_ocmem_vnoc_links,
 };
@@ -938,8 +954,8 @@ static struct qcom_icc_node ocmem_vnoc_to_onoc = {
 	.name = "ocmem_vnoc_to_onoc",
 	.id = MSM8974_OCMEM_VNOC_TO_OCMEM_NOC,
 	.buswidth = 16,
-	.mas_rpm_id = 56,
-	.slv_rpm_id = 79,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
 	.num_links = ARRAY_SIZE(ocmem_vnoc_to_onoc_links),
 	.links = ocmem_vnoc_to_onoc_links,
 };
@@ -960,7 +976,7 @@ static struct qcom_icc_node mas_v_ocmem_gfx3d = {
 	.name = "mas_v_ocmem_gfx3d",
 	.id = MSM8974_OCMEM_VNOC_MAS_GFX3D,
 	.buswidth = 8,
-	.mas_rpm_id = 55,
+	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
 	.num_links = ARRAY_SIZE(mas_v_ocmem_gfx3d_links),
 	.links = mas_v_ocmem_gfx3d_links,
@@ -1380,8 +1396,8 @@ static struct qcom_icc_node snoc_to_ocmem_vnoc = {
 	.name = "snoc_to_ocmem_vnoc",
 	.id = MSM8974_SNOC_TO_OCMEM_VNOC,
 	.buswidth = 8,
-	.mas_rpm_id = 53,
-	.slv_rpm_id = 77,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
 	.num_links = ARRAY_SIZE(snoc_to_ocmem_vnoc_links),
 	.links = snoc_to_ocmem_vnoc_links,
 };
@@ -1396,6 +1412,8 @@ static struct qcom_icc_node mas_crypto_core0 = {
 	.buswidth = 8,
 	.mas_rpm_id = 23,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 	.num_links = ARRAY_SIZE(mas_crypto_core0_links),
 	.links = mas_crypto_core0_links,
 };
@@ -1472,6 +1490,8 @@ static struct qcom_icc_node mas_usb3 = {
 	.buswidth = 8,
 	.mas_rpm_id = 32,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_INVALID,
 	.num_links = ARRAY_SIZE(mas_usb3_links),
 	.links = mas_usb3_links,
 };
