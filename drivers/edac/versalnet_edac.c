@@ -5,8 +5,10 @@
  */
 
 #include <linux/cdx/edac_cdx_pcol.h>
+#include <linux/completion.h>
 #include <linux/edac.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of_device.h>
 #include <linux/ras.h>
 #include <linux/remoteproc.h>
@@ -148,8 +150,11 @@ struct ecc_status {
  * @regs:		The registers sent on the rpmsg.
  * @adec:		Address decode registers.
  * @mci:		Memory controller interface.
- * @ept:		rpmsg endpoint.
+ * @ept_lock:		Protects concurrent endpoint access.
+ * @rpmsg_ready:	Completion signaled once rpmsg_probe() has completed successfully.
  * @mcdi:		The mcdi handle.
+ * @dev:		Platform device backing this driver instance.
+ * @ready:		Flag set once VersalNet edac is initialised.
  */
 struct mc_priv {
 	char message[256];
@@ -162,8 +167,11 @@ struct mc_priv {
 	u32 regs[REG_MAX];
 	u32 adec[ADEC_MAX];
 	struct mem_ctl_info *mci[NUM_CONTROLLERS];
-	struct rpmsg_endpoint *ept;
+	struct mutex ept_lock; /* Protects endpoint */
+	struct completion rpmsg_ready;
 	struct cdx_mcdi *mcdi;
+	struct device *dev;
+	bool ready;
 };
 
 /*
@@ -512,6 +520,12 @@ static void mc_init(struct mem_ctl_info *mci, struct device *dev)
 
 #define to_mci(k) container_of(k, struct mem_ctl_info, dev)
 
+static struct rpmsg_device_id amd_rpmsg_id_table[] = {
+	{ .name = RPMSG_CHAN_NAME },
+	{ },
+};
+MODULE_DEVICE_TABLE(rpmsg, amd_rpmsg_id_table);
+
 static unsigned int mcdi_rpc_timeout(struct cdx_mcdi *cdx, unsigned int cmd)
 {
 	return MCDI_RPC_TIMEOUT;
@@ -521,8 +535,22 @@ static void mcdi_request(struct cdx_mcdi *cdx,
 			 const struct cdx_dword *hdr, size_t hdr_len,
 			 const struct cdx_dword *sdu, size_t sdu_len)
 {
+	struct mc_priv *mc_priv = (struct mc_priv *)amd_rpmsg_id_table[0].driver_data;
 	void *send_buf;
 	int ret;
+
+	guard(mutex)(&mc_priv->ept_lock);
+
+	/*
+	 * The rpmsg channel can be torn down asynchronously (e.g. the R5
+	 * remote processor crashing or being shut down) by rpmsg_remove(),
+	 * which clears the endpoint under this same lock. Bail out instead
+	 * of sending on a destroyed endpoint.
+	 */
+	if (!cdx->ept) {
+		dev_err(mc_priv->dev, "Dropping rpmsg send, channel is down\n");
+		return;
+	}
 
 	send_buf = kzalloc(hdr_len + sdu_len, GFP_KERNEL);
 	if (!send_buf)
@@ -533,7 +561,7 @@ static void mcdi_request(struct cdx_mcdi *cdx,
 
 	ret = rpmsg_send(cdx->ept, send_buf, hdr_len + sdu_len);
 	if (ret)
-		dev_err(&cdx->rpdev->dev, "Failed to send rpmsg data: %d\n", ret);
+		dev_err(mc_priv->dev, "Failed to send rpmsg data: %d\n", ret);
 
 	kfree(send_buf);
 }
@@ -563,7 +591,7 @@ static void get_ddr_config(u32 index, u32 *buffer, struct cdx_mcdi *amd_mcdi)
 static int setup_mcdi(struct mc_priv *mc_priv)
 {
 	struct cdx_mcdi *amd_mcdi;
-	int ret, i;
+	int ret;
 
 	amd_mcdi = kzalloc_obj(*amd_mcdi);
 	if (!amd_mcdi)
@@ -576,11 +604,7 @@ static int setup_mcdi(struct mc_priv *mc_priv)
 		return ret;
 	}
 
-	amd_mcdi->ept = mc_priv->ept;
 	mc_priv->mcdi = amd_mcdi;
-
-	for (i = 0; i < NUM_CONTROLLERS; i++)
-		get_ddr_config(i, &mc_priv->adec[ADEC_NUM * i], amd_mcdi);
 
 	return 0;
 }
@@ -590,9 +614,12 @@ static const guid_t amd_versalnet_guid = GUID_INIT(0x82678888, 0xa556, 0x44f2,
 						 0x8c, 0x5b, 0xec);
 
 static bool msg_is_valid(struct rpmsg_device *rpdev, struct mc_priv *mc_priv,
-			 const u32 *result, int len)
+			 const u32 *result, int len,
+			 u32 *out_total, u32 *out_length, u32 *out_offset,
+			 u32 *out_error_id)
 {
 	u32 total, length, offset, error_id, expected;
+	bool ready;
 
 	if (len < ERROR_DATA * sizeof(u32)) {
 		dev_warn_ratelimited(&rpdev->dev,
@@ -620,6 +647,15 @@ static bool msg_is_valid(struct rpmsg_device *rpdev, struct mc_priv *mc_priv,
 	}
 
 	if (error_id == MC5_ERR_ID_CE || error_id == MC5_ERR_ID_UE) {
+		/* Wait for memory controller initialization before handling CE/UE errors. */
+		ready = smp_load_acquire(&mc_priv->ready);
+		if (!ready) {
+			dev_warn_ratelimited(&rpdev->dev,
+					     "Rejecting error ID %u: memory controllers not initialized yet\n",
+					     error_id);
+			return false;
+		}
+
 		expected = mc_priv->num_ctrl * REGS_PER_CONTROLLER;
 		if (total < expected) {
 			dev_warn_ratelimited(&rpdev->dev,
@@ -629,15 +665,20 @@ static bool msg_is_valid(struct rpmsg_device *rpdev, struct mc_priv *mc_priv,
 		}
 	}
 
+	*out_total    = total;
+	*out_length   = length;
+	*out_offset   = offset;
+	*out_error_id = error_id;
+
 	return true;
 }
 
 static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		    int len, void *priv, u32 src)
 {
-	struct mc_priv *mc_priv = dev_get_drvdata(&rpdev->dev);
+	struct mc_priv *mc_priv = (struct mc_priv *)amd_rpmsg_id_table[0].driver_data;
+	u32 total, length, offset, error_id;
 	const guid_t *sec_type = &guid_null;
-	u32 length, offset, error_id;
 	u32 *result = (u32 *)data;
 	struct ecc_status *p;
 	int i, j, k, sec_sev;
@@ -655,15 +696,13 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		return 0;
 	}
 
-	if (!msg_is_valid(rpdev, mc_priv, result, len)) {
+	if (!msg_is_valid(rpdev, mc_priv, result, len,
+			  &total, &length, &offset, &error_id)) {
 		mc_priv->part_len = 0;
 		return 0;
 	}
 
 	sec_sev = result[ERROR_LEVEL];
-	error_id = result[ERROR_ID];
-	length = result[MSG_ERR_LENGTH];
-	offset = result[MSG_ERR_OFFSET];
 
 	/*
 	 * The data can come in two stretches. Construct the regs from two
@@ -676,13 +715,13 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		mc_priv->regs[k] = result[j];
 	}
 
-	if (result[TOTAL_ERR_LENGTH] > length) {
+	if (total > length) {
 		if (!mc_priv->part_len)
 			mc_priv->part_len = length;
 		else
 			mc_priv->part_len += length;
 
-		if (mc_priv->part_len < result[TOTAL_ERR_LENGTH])
+		if (mc_priv->part_len < total)
 			return 0;
 		mc_priv->part_len = 0;
 	}
@@ -765,46 +804,33 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 		 "[VERSAL_EDAC_ERR_ID: %d] Error type: %s", error_id, err_str);
 
 	/* Convert to bytes */
-	length = result[TOTAL_ERR_LENGTH] * 4;
+	length = total * 4;
 	log_non_standard_event(sec_type, &amd_versalnet_guid, mc_priv->message,
 			       sec_sev, (void *)&mc_priv->regs, length);
 
 	return 0;
 }
 
-static struct rpmsg_device_id amd_rpmsg_id_table[] = {
-	{ .name = RPMSG_CHAN_NAME },
-	{ },
-};
-MODULE_DEVICE_TABLE(rpmsg, amd_rpmsg_id_table);
-
 static int rpmsg_probe(struct rpmsg_device *rpdev)
 {
-	struct rpmsg_channel_info chinfo = {
-		.src	= RPMSG_ADDR_ANY,
-		.dst	= rpdev->dst,
-		.name	= RPMSG_CHAN_NAME,
-	};
-	struct mc_priv *pg;
+	struct mc_priv *pg = (struct mc_priv *)amd_rpmsg_id_table[0].driver_data;
 
-	pg = (struct mc_priv *)amd_rpmsg_id_table[0].driver_data;
+	scoped_guard(mutex, &pg->ept_lock) {
+		pg->mcdi->ept = rpdev->ept;
+	}
 
-	pg->ept = rpmsg_create_ept(rpdev, rpmsg_cb, NULL, chinfo);
-	if (!pg->ept)
-		return dev_err_probe(&rpdev->dev, -ENXIO, "Failed to create ept for channel %s\n",
-				     chinfo.name);
-
-	dev_set_drvdata(&rpdev->dev, pg);
+	complete_all(&pg->rpmsg_ready);
 
 	return 0;
 }
 
 static void rpmsg_remove(struct rpmsg_device *rpdev)
 {
-	struct mc_priv *mc_priv = dev_get_drvdata(&rpdev->dev);
+	struct mc_priv *mc_priv = (struct mc_priv *)amd_rpmsg_id_table[0].driver_data;
 
-	rpmsg_destroy_ept(mc_priv->ept);
-	dev_set_drvdata(&rpdev->dev, NULL);
+	scoped_guard(mutex, &mc_priv->ept_lock) {
+		mc_priv->mcdi->ept = NULL;
+	}
 }
 
 static struct rpmsg_driver amd_rpmsg_driver = {
@@ -981,21 +1007,31 @@ static int mc_probe(struct platform_device *pdev)
 		goto err_alloc;
 	}
 
+	priv->dev = &pdev->dev;
+	mutex_init(&priv->ept_lock);
+	init_completion(&priv->rpmsg_ready);
 	amd_rpmsg_id_table[0].driver_data = (kernel_ulong_t)priv;
+
+	rc = setup_mcdi(priv);
+	if (rc)
+		goto err_alloc;
 
 	rc = register_rpmsg_driver(&amd_rpmsg_driver);
 	if (rc) {
 		edac_printk(KERN_ERR, EDAC_MC, "Failed to register RPMsg driver: %d\n", rc);
-		goto err_alloc;
+		goto err_reg;
 	}
 
-	rc = setup_mcdi(priv);
-	if (rc)
-		goto err_unreg;
+	if (!wait_for_completion_timeout(&priv->rpmsg_ready, MCDI_RPC_TIMEOUT)) {
+		dev_err(&pdev->dev, "Timed out waiting for RPMsg endpoint\n");
+		rc = -ENODEV;
+		goto err_init;
+	}
 
 	priv->mcdi->r5_rproc = rp;
 
 	for (i = 0; i < NUM_CONTROLLERS; i++) {
+		get_ddr_config(i, &priv->adec[ADEC_NUM * i], priv->mcdi);
 		dtype = get_dtype(priv, i);
 		if (dtype == DEV_UNKNOWN)
 			break;
@@ -1012,14 +1048,17 @@ static int mc_probe(struct platform_device *pdev)
 	if (rc)
 		goto err_init;
 
+	/* Flag the driver is initialised and ready to process DDR events */
+	smp_store_release(&priv->ready, true);
+
 	return 0;
 
 err_init:
+	unregister_rpmsg_driver(&amd_rpmsg_driver);
+
+err_reg:
 	cdx_mcdi_finish(priv->mcdi);
 	kfree(priv->mcdi);
-
-err_unreg:
-	unregister_rpmsg_driver(&amd_rpmsg_driver);
 
 err_alloc:
 	rproc_shutdown(rp);
