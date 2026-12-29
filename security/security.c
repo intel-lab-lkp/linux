@@ -2681,6 +2681,7 @@ int security_file_lock(struct file *file, unsigned int cmd)
 {
 	return call_int_hook(file_lock, file, cmd);
 }
+EXPORT_SYMBOL_GPL(security_file_lock);
 
 /**
  * security_file_fcntl() - Check if fcntl() op is allowed

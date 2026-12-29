@@ -40,6 +40,7 @@
 #include <linux/pagemap.h>
 #include <linux/ratelimit.h>
 #include <linux/sunrpc/svcauth_gss.h>
+#include <linux/security.h>
 #include <linux/sunrpc/addr.h>
 #include <linux/jhash.h>
 #include <linux/string_helpers.h>
@@ -9832,6 +9833,34 @@ out:
 }
 
 /*
+ * nfsd sets and tests byte-range locks with vfs_lock_file() and
+ * vfs_test_lock(), which leave the LSM out: ask it whether the request
+ * may lock, as fcntl() does, as the subject the request acts as. @nf
+ * may be an nfs4_file's file, opened as another subject; the LSM is then
+ * asked with one of our own, opened with @may, or it would see us use
+ * that subject's file.
+ */
+static __be32
+nfsd4_lock_permission(struct svc_rqst *rqstp, struct svc_fh *fhp,
+		      struct nfsd_file *nf, int may, unsigned int type)
+{
+	struct nfsd_file *own = NULL;
+	__be32 status;
+	int err;
+
+	if (!nfsd_file_same_subject(nf)) {
+		status = nfsd_file_acquire(rqstp, fhp, may, &own);
+		if (status)
+			return status;
+		nf = own;
+	}
+	err = security_file_lock(nf->nf_file, type);
+	if (own)
+		nfsd_file_put(own);
+	return nfserrno(err);
+}
+
+/*
  *  LOCK operation 
  */
 __be32
@@ -9954,6 +9983,12 @@ nfsd4_lock(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		status = nfserr_openmode;
 		goto out;
 	}
+
+	status = nfsd4_lock_permission(rqstp, &cstate->current_fh, nf,
+				       type == F_WRLCK ? NFSD_MAY_WRITE :
+							 NFSD_MAY_READ, type);
+	if (status)
+		goto out;
 
 	if ((lock->lk_type == NFS4_READW_LT ||
 	     lock->lk_type == NFS4_WRITEW_LT) &&
@@ -10086,6 +10121,12 @@ static __be32 nfsd_test_lock(struct svc_rqst *rqstp, struct svc_fh *fhp, struct 
 	err = nfsd_file_acquire(rqstp, fhp, NFSD_MAY_READ, &nf);
 	if (err)
 		return err;
+	err = nfsd4_lock_permission(rqstp, fhp, nf, NFSD_MAY_READ,
+				    lock->c.flc_type);
+	if (err) {
+		nfsd_file_put(nf);
+		return err;
+	}
 	inode = fhp->fh_dentry->d_inode;
 	inode_lock(inode); /* to block new leases till after test_lock: */
 	err = nfserrno(nfsd_open_break_lease(inode, NFSD_MAY_READ));
