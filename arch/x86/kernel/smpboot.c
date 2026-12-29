@@ -67,6 +67,7 @@
 #include <linux/mc146818rtc.h>
 #include <linux/acpi.h>
 #include <linux/rwsem.h>
+#include <linux/syscore_ops.h>
 
 #include <asm/acpi.h>
 #include <asm/cacheinfo.h>
@@ -1685,6 +1686,20 @@ void arch_cpuhp_online_unlock(unsigned int cpu)
 	up_write(&mwait_dead_rwsem);
 }
 
+static int mwait_dead_syscore_suspend(void *data)
+{
+	/* Sole online CPU with IRQs off; no lock needed, polls via udelay(). */
+	return __smp_wbinvd_mwait_play_dead(NULL);
+}
+
+static const struct syscore_ops mwait_dead_syscore_ops = {
+	.suspend = mwait_dead_syscore_suspend,
+};
+
+static struct syscore mwait_dead_syscore = {
+	.ops = &mwait_dead_syscore_ops,
+};
+
 /* Called only once intel_idle registers (Intel-only, always mwait_play_dead). */
 void __init smp_mwait_wbinvd_init(void)
 {
@@ -1698,6 +1713,8 @@ void __init smp_mwait_wbinvd_init(void)
 	    !cpu_feature_enabled(X86_FEATURE_SELFSNOOP))
 		return;
 
+	if (IS_ENABLED(CONFIG_PM_SLEEP))
+		register_syscore(&mwait_dead_syscore);
 	static_branch_enable(&mwait_wbinvd_supported);
 }
 
