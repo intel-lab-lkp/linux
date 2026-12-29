@@ -80,6 +80,7 @@ struct emac_board_info {
 	u16			tx_fifo_stat;
 
 	int			emacrx_completed_flag;
+	int			emactx_completed_flag;
 
 	struct device_node	*phy_node;
 	unsigned int		link;
@@ -88,15 +89,20 @@ struct emac_board_info {
 
 	phy_interface_t		phy_interface;
 	struct dma_chan	*rx_chan;
+	struct dma_chan	*tx_chan;
 	phys_addr_t emac_rx_fifo;
+	phys_addr_t emac_tx_fifo;
 };
 
 struct emac_dma_req {
 	struct emac_board_info *db;
-	struct dma_async_tx_descriptor *desc;
+	struct dma_chan *chan;
 	struct sk_buff *skb;
-	dma_addr_t rxbuf;
+	void *buf;
+	dma_addr_t mapped_buf;
 	int count;
+	enum dma_data_direction dir;
+	int channel;
 };
 
 static void emac_update_speed(struct net_device *dev)
@@ -217,9 +223,9 @@ static void emac_inblk_32bit(void __iomem *reg, void *data, int count)
 }
 
 static struct emac_dma_req *
-emac_alloc_dma_req(struct emac_board_info *db,
-		   struct dma_async_tx_descriptor *desc, struct sk_buff *skb,
-		   dma_addr_t rxbuf, int count)
+emac_alloc_dma_req(struct emac_board_info *db, struct dma_chan *chan,
+		   struct sk_buff *skb, void *buf, dma_addr_t mapped_buf,
+		   int count, enum dma_data_direction dir, int channel)
 {
 	struct emac_dma_req *req;
 
@@ -228,10 +234,13 @@ emac_alloc_dma_req(struct emac_board_info *db,
 		return NULL;
 
 	req->db = db;
-	req->desc = desc;
+	req->chan = chan;
 	req->skb = skb;
-	req->rxbuf = rxbuf;
+	req->buf = buf;
+	req->mapped_buf = mapped_buf;
 	req->count = count;
+	req->dir = dir;
+	req->channel = channel;
 	return req;
 }
 
@@ -240,7 +249,7 @@ static void emac_free_dma_req(struct emac_dma_req *req)
 	kfree(req);
 }
 
-static void emac_dma_done_callback(void *arg)
+static void emac_dma_rx_done_callback(void *arg)
 {
 	struct emac_dma_req *req = arg;
 	struct emac_board_info *db = req->db;
@@ -249,20 +258,17 @@ static void emac_dma_done_callback(void *arg)
 	int rxlen = req->count;
 	u32 reg_val;
 
-	dma_unmap_single(db->dev, req->rxbuf, rxlen, DMA_FROM_DEVICE);
+	dma_unmap_single(db->dev, req->mapped_buf, rxlen, DMA_FROM_DEVICE);
 
 	skb->protocol = eth_type_trans(skb, dev);
 	netif_rx(skb);
 	dev->stats.rx_bytes += rxlen;
-	/* Pass to upper layer */
 	dev->stats.rx_packets++;
 
-	/* re enable cpu receive */
 	reg_val = readl(db->membase + EMAC_RX_CTL_REG);
 	reg_val &= ~EMAC_RX_CTL_DMA_EN;
 	writel(reg_val, db->membase + EMAC_RX_CTL_REG);
 
-	/* re enable interrupt */
 	reg_val = readl(db->membase + EMAC_INT_CTL_REG);
 	reg_val |= EMAC_INT_CTL_RX_EN;
 	writel(reg_val, db->membase + EMAC_INT_CTL_REG);
@@ -271,57 +277,137 @@ static void emac_dma_done_callback(void *arg)
 	emac_free_dma_req(req);
 }
 
-static int emac_dma_inblk_32bit(struct emac_board_info *db,
-		struct sk_buff *skb, void *rdptr, int count)
+static void emac_transfer_to_phy(struct emac_board_info *db, int channel)
 {
+	u32 reg = channel == 0 ? EMAC_TX_CTL0_REG : EMAC_TX_CTL1_REG;
+
+	writel(readl(db->membase + reg) | 1, db->membase + reg);
+	netif_trans_update(db->ndev);
+}
+
+static void emac_maybe_wake_tx(struct emac_board_info *db)
+{
+	u16 channel = db->tx_fifo_stat & 3;
+
+	if (channel == 3 || !db->emactx_completed_flag)
+		return;
+
+	if (netif_queue_stopped(db->ndev))
+		netif_wake_queue(db->ndev);
+}
+
+static void emac_dma_tx_done_callback(void *arg)
+{
+	struct emac_dma_req *req = arg;
+	struct emac_board_info *db = req->db;
+	struct sk_buff *skb = req->skb;
+	unsigned long flags;
+	u32 reg_val;
+
+	spin_lock_irqsave(&db->lock, flags);
+	emac_transfer_to_phy(db, req->channel);
+
+	reg_val = readl(db->membase + EMAC_TX_MODE_REG);
+	writel(reg_val & ~EMAC_TX_MODE_DMA_EN, db->membase + EMAC_TX_MODE_REG);
+	spin_unlock_irqrestore(&db->lock, flags);
+
+	dma_unmap_single(db->dev, req->mapped_buf, req->count, req->dir);
+	dev_dbg(db->dev, "emac xmit with dma done: channel = %d, len = %d\n",
+		req->channel, req->count);
+	emac_free_dma_req(req);
+	dev_consume_skb_any(skb);
+
+	spin_lock_irqsave(&db->lock, flags);
+	db->emactx_completed_flag = 1;
+	emac_maybe_wake_tx(db);
+	spin_unlock_irqrestore(&db->lock, flags);
+}
+
+static int emac_dma_submit_request(struct emac_board_info *db,
+				   struct sk_buff *skb, void *buf, int count,
+				   enum dma_transfer_direction dir, int channel)
+{
+	int ret = 0;
 	struct dma_async_tx_descriptor *desc;
 	dma_cookie_t cookie;
-	dma_addr_t rxbuf;
+	dma_addr_t mapped_buf;
+	enum dma_data_direction data_dir;
+	struct dma_chan *chan;
 	struct emac_dma_req *req;
-	int ret = 0;
+	dma_async_tx_callback callback;
 
-	rxbuf = dma_map_single(db->dev, rdptr, count, DMA_FROM_DEVICE);
-	ret = dma_mapping_error(db->dev, rxbuf);
+	if (dir == DMA_DEV_TO_MEM) {
+		data_dir = DMA_FROM_DEVICE;
+		chan = db->rx_chan;
+		callback = emac_dma_rx_done_callback;
+	} else if (dir == DMA_MEM_TO_DEV) {
+		data_dir = DMA_TO_DEVICE;
+		chan = db->tx_chan;
+		callback = emac_dma_tx_done_callback;
+	} else {
+		dev_err(db->dev, "emac dma transfer direction must be "
+				"DMA_FROM_DEVICE or DMA_TO_DEVICE\n");
+		return -EINVAL;
+	}
+
+	mapped_buf = dma_map_single(db->dev, buf, count, data_dir);
+	ret = dma_mapping_error(db->dev, mapped_buf);
 	if (ret) {
-		dev_err(db->dev, "dma mapping error.\n");
+		dev_err(db->dev, "dma mapping error\n");
 		return ret;
 	}
 
-	desc = dmaengine_prep_slave_single(db->rx_chan, rxbuf, count,
-					   DMA_DEV_TO_MEM,
+	req = emac_alloc_dma_req(db, chan, skb, buf, mapped_buf, count,
+				 data_dir, channel);
+	if (!req) {
+		dev_err(db->dev, "alloc emac dma req error.\n");
+		ret = -ENOMEM;
+		goto dma_unmap_exit;
+	}
+
+	desc = dmaengine_prep_slave_single(chan, mapped_buf, count, dir,
 					   DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
 	if (!desc) {
 		dev_err(db->dev, "prepare slave single failed\n");
 		ret = -ENOMEM;
-		goto prepare_err;
-	}
-
-	req = emac_alloc_dma_req(db, desc, skb, rxbuf, count);
-	if (!req) {
-		dev_err(db->dev, "alloc emac dma req error.\n");
-		ret = -ENOMEM;
-		goto prepare_err;
+		goto free_dma_req_exit;
 	}
 
 	desc->callback_param = req;
-	desc->callback = emac_dma_done_callback;
+	desc->callback = callback;
 
 	cookie = dmaengine_submit(desc);
 	ret = dma_submit_error(cookie);
 	if (ret) {
 		dev_err(db->dev, "dma submit error.\n");
-		goto submit_err;
+		goto free_dma_req_exit;
 	}
 
-	dma_async_issue_pending(db->rx_chan);
+	if (dir == DMA_MEM_TO_DEV) {
+		db->emactx_completed_flag = 0;
+	}
+	dma_async_issue_pending(chan);
 	return ret;
 
-submit_err:
+free_dma_req_exit:
 	emac_free_dma_req(req);
-
-prepare_err:
-	dma_unmap_single(db->dev, rxbuf, count, DMA_FROM_DEVICE);
+dma_unmap_exit:
+	dma_unmap_single(db->dev, mapped_buf, count, data_dir);
 	return ret;
+}
+
+static int emac_dma_inblk_32bit(struct emac_board_info *db, struct sk_buff *skb,
+				void *rdptr, int count)
+{
+	return emac_dma_submit_request(db, skb, rdptr, count, DMA_DEV_TO_MEM,
+				       -1);
+}
+
+static int emac_dma_outblk_32bit(struct emac_board_info *db,
+				 struct sk_buff *skb, int channel)
+{
+	return emac_dma_submit_request(db, skb, skb->data, ALIGN(skb->len, 4),
+				       DMA_MEM_TO_DEV, channel);
 }
 
 /* ethtool ops */
@@ -493,9 +579,9 @@ static void emac_init_device(struct net_device *dev)
 
 	spin_lock_irqsave(&db->lock, flags);
 
+	emac_reset(db);
 	emac_update_speed(dev);
 	emac_update_duplex(dev);
-
 	/* enable RX/TX */
 	reg_val = readl(db->membase + EMAC_CTL_REG);
 	writel(reg_val | EMAC_CTL_RESET | EMAC_CTL_TX_EN | EMAC_CTL_RX_EN,
@@ -518,18 +604,32 @@ static void emac_timeout(struct net_device *dev, unsigned int txqueue)
 	if (netif_msg_timer(db))
 		dev_err(db->dev, "tx time out.\n");
 
-	/* Save previous register address */
-	spin_lock_irqsave(&db->lock, flags);
+	if (db->tx_chan)
+		dmaengine_terminate_all(db->tx_chan);
+
+	if (db->rx_chan)
+		dmaengine_terminate_all(db->rx_chan);
 
 	netif_stop_queue(dev);
-	emac_reset(db);
 	emac_init_device(dev);
+
+	spin_lock_irqsave(&db->lock, flags);
+	db->emacrx_completed_flag = 1;
+	db->emactx_completed_flag = 1;
+	db->tx_fifo_stat = 0;
+	spin_unlock_irqrestore(&db->lock, flags);
+
 	/* We can accept TX packets again */
 	netif_trans_update(dev);
 	netif_wake_queue(dev);
+}
 
-	/* Restore previous register address */
-	spin_unlock_irqrestore(&db->lock, flags);
+static void emac_set_packet_len(struct emac_board_info *db, int channel,
+				int len)
+{
+	u32 reg = channel == 0 ? EMAC_TX_PL0_REG : EMAC_TX_PL1_REG;
+
+	writel(len, db->membase + reg);
 }
 
 /* Hardware start transmission.
@@ -540,52 +640,56 @@ static netdev_tx_t emac_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	struct emac_board_info *db = netdev_priv(dev);
 	unsigned long channel;
 	unsigned long flags;
+	u32 reg_val;
+	int len = skb->len;
+	int ret = 0;
 
+	spin_lock_irqsave(&db->lock, flags);
 	channel = db->tx_fifo_stat & 3;
-	if (channel == 3)
+	if (channel == 3 || !db->emactx_completed_flag) {
+		netif_stop_queue(db->ndev);
+		spin_unlock_irqrestore(&db->lock, flags);
 		return NETDEV_TX_BUSY;
+	}
 
 	channel = (channel == 1 ? 1 : 0);
 
-	spin_lock_irqsave(&db->lock, flags);
-
 	writel(channel, db->membase + EMAC_TX_INS_REG);
+	emac_set_packet_len(db, channel, len);
 
-	emac_outblk_32bit(db->membase + EMAC_TX_IO_DATA_REG,
-			skb->data, skb->len);
-	dev->stats.tx_bytes += skb->len;
-
-	db->tx_fifo_stat |= 1 << channel;
-	/* TX control: First packet immediately send, second packet queue */
-	if (channel == 0) {
-		/* set TX len */
-		writel(skb->len, db->membase + EMAC_TX_PL0_REG);
-		/* start translate from fifo to phy */
-		writel(readl(db->membase + EMAC_TX_CTL0_REG) | 1,
-		       db->membase + EMAC_TX_CTL0_REG);
-
-		/* save the time stamp */
-		netif_trans_update(dev);
-	} else if (channel == 1) {
-		/* set TX len */
-		writel(skb->len, db->membase + EMAC_TX_PL1_REG);
-		/* start translate from fifo to phy */
-		writel(readl(db->membase + EMAC_TX_CTL1_REG) | 1,
-		       db->membase + EMAC_TX_CTL1_REG);
-
-		/* save the time stamp */
-		netif_trans_update(dev);
-	}
-
-	if ((db->tx_fifo_stat & 3) == 3) {
-		/* Second packet */
+	if (db->tx_chan) {
+		reg_val = readl(db->membase + EMAC_TX_MODE_REG);
+		writel(reg_val | EMAC_TX_MODE_DMA_EN,
+		       db->membase + EMAC_TX_MODE_REG);
+		ret = emac_dma_outblk_32bit(db, skb, channel);
+		if (ret) {
+			netdev_err(dev, "TX DMA submit failed (%d), fallback to PIO\n",
+				   ret);
+			goto pio_fallback;
+		}
+		/* Stop the queue until the DMA callback frees this request. */
 		netif_stop_queue(dev);
+		dev_dbg(db->dev, "xmit with dma: channel = %lu, len = %d\n",
+			channel, len);
+		goto dma_done;
 	}
+
+pio_fallback:
+	/* Restore CPU TX mode before PIO fallback. */
+	reg_val = readl(db->membase + EMAC_TX_MODE_REG);
+	writel(reg_val & ~EMAC_TX_MODE_DMA_EN, db->membase + EMAC_TX_MODE_REG);
+	emac_outblk_32bit(db->membase + EMAC_TX_IO_DATA_REG, skb->data, len);
+	emac_transfer_to_phy(db, channel);
+	dev_consume_skb_any(skb);
+
+dma_done:
+	dev->stats.tx_bytes += len;
+	db->tx_fifo_stat |= 1 << channel;
+
+	if ((db->tx_fifo_stat & 3) == 3)
+		netif_stop_queue(dev);
 
 	spin_unlock_irqrestore(&db->lock, flags);
-
-	/* free this SKB */
-	dev_consume_skb_any(skb);
 
 	return NETDEV_TX_OK;
 }
@@ -594,10 +698,9 @@ static netdev_tx_t emac_start_xmit(struct sk_buff *skb, struct net_device *dev)
  * receive the packet to upper layer, free the transmitted packet
  */
 static void emac_tx_done(struct net_device *dev, struct emac_board_info *db,
-			  unsigned int tx_status)
+			 unsigned int tx_status)
 {
 	/* One packet sent complete */
-	db->tx_fifo_stat &= ~(tx_status & 3);
 	if (3 == (tx_status & 3))
 		dev->stats.tx_packets += 2;
 	else
@@ -606,7 +709,8 @@ static void emac_tx_done(struct net_device *dev, struct emac_board_info *db,
 	if (netif_msg_tx_done(db))
 		dev_dbg(db->dev, "tx done, NSR %02x\n", tx_status);
 
-	netif_wake_queue(dev);
+	db->tx_fifo_stat &= ~(tx_status & 3);
+	emac_maybe_wake_tx(db);
 }
 
 /* Received a packet and pass to upper layer
@@ -630,7 +734,6 @@ static void emac_rx(struct net_device *dev)
 
 		if (netif_msg_rx_status(db))
 			dev_dbg(db->dev, "RXCount: %x\n", rxcount);
-
 		if (!rxcount) {
 			db->emacrx_completed_flag = 1;
 			reg_val = readl(db->membase + EMAC_INT_CTL_REG);
@@ -789,7 +892,6 @@ static irqreturn_t emac_interrupt(int irq, void *dev_id)
 
 	if (int_status & EMAC_INT_STA_TX_ABRT)
 		netdev_info(dev, " ab : %x\n", int_status);
-
 	/* Re-enable interrupt mask */
 	if (db->emacrx_completed_flag == 1) {
 		reg_val = readl(db->membase + EMAC_INT_CTL_REG);
@@ -833,7 +935,6 @@ static int emac_open(struct net_device *dev)
 		return -EAGAIN;
 
 	/* Initialize EMAC board */
-	emac_reset(db);
 	emac_init_device(dev);
 
 	ret = emac_mdio_probe(dev);
@@ -905,56 +1006,71 @@ static const struct net_device_ops emac_netdev_ops = {
 #endif
 };
 
-static int emac_configure_dma(struct emac_board_info *db)
+static int emac_configure_dma_channel(struct device *dev, const char *name,
+				      phys_addr_t fifo, struct dma_chan **chan)
+{
+	int ret = 0;
+	struct dma_slave_config conf = {
+		.dst_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES,
+		.src_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES,
+		.dst_maxburst = 4,
+		.src_maxburst = 4,
+		.device_fc = false
+	};
+
+	if (!strcmp(name, "rx")) {
+		conf.direction = DMA_DEV_TO_MEM;
+		conf.src_addr = fifo;
+	} else if (!strcmp(name, "tx")) {
+		conf.direction = DMA_MEM_TO_DEV;
+		conf.dst_addr = fifo;
+	} else {
+		dev_err(dev, "emac dma channel must be rx or tx\n");
+		return -EINVAL;
+	}
+
+	*chan = dma_request_chan(dev, name);
+	ret = IS_ERR(*chan);
+	if (ret) {
+		dev_err(dev, "request dma channel %s failed, ret = %d.\n", name,
+			ret);
+		*chan = NULL;
+		return ret;
+	}
+
+	ret = dmaengine_slave_config(*chan, &conf);
+	if (ret) {
+		dev_err(dev, "config %s dma slave failed, ret = %d.\n", name,
+			ret);
+		dma_release_channel(*chan);
+		*chan = NULL;
+	}
+
+	return ret;
+}
+
+static void emac_configure_dma(struct emac_board_info *db)
 {
 	struct platform_device *pdev = db->pdev;
-	struct net_device *ndev = db->ndev;
-	struct dma_slave_config conf = {};
+	struct device *dev = db->dev;
 	struct resource *regs;
-	int err = 0;
+
+	db->rx_chan = NULL;
+	db->tx_chan = NULL;
 
 	regs = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!regs) {
-		netdev_err(ndev, "get io resource from device failed.\n");
-		err = -ENOMEM;
-		goto out_clear_chan;
+		dev_err(dev, "get io resource from device failed.\n");
+		return;
 	}
 
-	netdev_info(ndev, "get io resource from device: %pa, size = %u\n",
-		    &regs->start, (unsigned int)resource_size(regs));
+	dev_info(dev, "get io resource from device: %pa, size = %u\n",
+		 &regs->start, (unsigned int)resource_size(regs));
 	db->emac_rx_fifo = regs->start + EMAC_RX_IO_DATA_REG;
+	db->emac_tx_fifo = regs->start + EMAC_TX_IO_DATA_REG;
 
-	db->rx_chan = dma_request_chan(&pdev->dev, "rx");
-	if (IS_ERR(db->rx_chan)) {
-		netdev_err(ndev,
-			   "failed to request dma channel. dma is disabled\n");
-		err = PTR_ERR(db->rx_chan);
-		goto out_clear_chan;
-	}
-
-	conf.direction = DMA_DEV_TO_MEM;
-	conf.dst_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
-	conf.src_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
-	conf.src_addr = db->emac_rx_fifo;
-	conf.dst_maxburst = 4;
-	conf.src_maxburst = 4;
-	conf.device_fc = false;
-
-	err = dmaengine_slave_config(db->rx_chan, &conf);
-	if (err) {
-		netdev_err(ndev, "config dma slave failed\n");
-		err = -EINVAL;
-		goto out_slave_configure_err;
-	}
-
-	return err;
-
-out_slave_configure_err:
-	dma_release_channel(db->rx_chan);
-
-out_clear_chan:
-	db->rx_chan = NULL;
-	return err;
+	emac_configure_dma_channel(dev, "rx", db->emac_rx_fifo, &db->rx_chan);
+	emac_configure_dma_channel(dev, "tx", db->emac_tx_fifo, &db->tx_chan);
 }
 
 /* Search EMAC board, allocate space and register it
@@ -999,8 +1115,7 @@ static int emac_probe(struct platform_device *pdev)
 		goto out_iounmap;
 	}
 
-	if (emac_configure_dma(db))
-		netdev_info(ndev, "configure dma failed. disable dma.\n");
+	emac_configure_dma(db);
 
 	db->clk = devm_clk_get(&pdev->dev, NULL);
 	if (IS_ERR(db->clk)) {
@@ -1039,6 +1154,7 @@ static int emac_probe(struct platform_device *pdev)
 	}
 
 	db->emacrx_completed_flag = 1;
+	db->emactx_completed_flag = 1;
 	emac_powerup(ndev);
 	emac_reset(db);
 
@@ -1091,6 +1207,11 @@ static void emac_remove(struct platform_device *pdev)
 		dma_release_channel(db->rx_chan);
 	}
 
+	if (db->tx_chan) {
+		dmaengine_terminate_all(db->tx_chan);
+		dma_release_channel(db->tx_chan);
+	}
+
 	unregister_netdev(ndev);
 	of_node_put(db->phy_node);
 	sunxi_sram_release(&pdev->dev);
@@ -1118,7 +1239,6 @@ static int emac_resume(struct platform_device *dev)
 	struct net_device *ndev = platform_get_drvdata(dev);
 	struct emac_board_info *db = netdev_priv(ndev);
 
-	emac_reset(db);
 	emac_init_device(ndev);
 	netif_device_attach(ndev);
 
