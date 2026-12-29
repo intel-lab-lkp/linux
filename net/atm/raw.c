@@ -33,12 +33,27 @@ static void atm_push_raw(struct atm_vcc *vcc, struct sk_buff *skb)
 static void atm_pop_raw(struct atm_vcc *vcc, struct sk_buff *skb)
 {
 	struct sock *sk = sk_atm(vcc);
+	unsigned int len = ATM_SKB(skb)->acct_truesize;
 
 	pr_debug("(%d) %d -= %d\n",
-		 vcc->vci, sk_wmem_alloc_get(sk), ATM_SKB(skb)->acct_truesize);
-	atm_return_tx(vcc, skb);
+		 vcc->vci, sk_wmem_alloc_get(sk), len);
 	dev_kfree_skb_any(skb);
+
+	if (sock_flag(sk, SOCK_DEAD)) {
+		if (refcount_sub_and_test(len, &sk->sk_wmem_alloc))
+			__sk_free(sk);
+		return;
+	}
+
+	/*
+	 * Keep one unit of sk_wmem_alloc so that __sk_free() cannot
+	 * run until after the sk_write_space() callback returns,
+	 * following the same pattern as sock_wfree().
+	 */
+	WARN_ON_ONCE(refcount_sub_and_test(len - 1, &sk->sk_wmem_alloc));
 	sk->sk_write_space(sk);
+	if (refcount_sub_and_test(1, &sk->sk_wmem_alloc))
+		__sk_free(sk);
 }
 
 static int atm_send_aal0(struct atm_vcc *vcc, struct sk_buff *skb)
