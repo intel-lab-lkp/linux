@@ -1520,7 +1520,7 @@ retry:
 	len = 0;
 	i = 0;
 
-	while (len < PAGE_SIZE && i < bb->count) {
+	while (len < (PAGE_SIZE - 1) && i < bb->count) {
 		sector_t bb_start = BB_OFFSET(p[i]);
 		sector_t bb_length = BB_LEN(p[i]);
 		int ack = BB_ACK(p[i]);
@@ -1530,9 +1530,9 @@ retry:
 		if (unack && ack)
 			continue;
 
-		len += snprintf(page + len, PAGE_SIZE - len, "%llu %llu\n",
-				(unsigned long long)bb_start << bb->shift,
-				(unsigned long long)bb_length << bb->shift);
+		len += scnprintf(page + len, PAGE_SIZE - len, "%llu %llu\n",
+				 (unsigned long long)bb_start << bb->shift,
+				 (unsigned long long)bb_length << bb->shift);
 	}
 
 	if (read_seqretry(&bb->lock, seq))
