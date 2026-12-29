@@ -789,6 +789,9 @@ static int insert_at(struct badblocks *bb, int at, struct badblocks_context *bad
 		memmove(p + at + 1, p + at, (bb->count - at) * 8);
 	p[at] = BB_MAKE(bad->start, len, bad->ack);
 
+	if (!bad->ack && !bb->unacked_exist)
+		bb->unacked_exist = 1;
+
 	return len;
 }
 
@@ -985,9 +988,7 @@ out:
 	if (added) {
 		set_changed(bb);
 
-		if (!acknowledged)
-			bb->unacked_exist = 1;
-		else
+		if (acknowledged)
 			badblocks_update_unacked(bb);
 	}
 
