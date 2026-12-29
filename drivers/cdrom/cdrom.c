@@ -555,7 +555,8 @@ static int cdrom_mrw_set_lba_space(struct cdrom_device_info *cdi, int space)
 	struct packet_command cgc;
 	struct mode_page_header *mph;
 	char buffer[16];
-	int ret, offset, size;
+	unsigned int offset, size;
+	int ret;
 
 	init_cdrom_command(&cgc, buffer, sizeof(buffer), CGC_DATA_READ);
 
@@ -570,8 +571,14 @@ static int cdrom_mrw_set_lba_space(struct cdrom_device_info *cdi, int space)
 	offset = be16_to_cpu(mph->desc_length);
 	size = be16_to_cpu(mph->mode_data_length) + 2;
 
+	/* the device picks the offset, so it has to land in the buffer */
+	if (offset + 3 >= sizeof(buffer))
+		return -EINVAL;
+
 	buffer[offset + 3] = space;
-	cgc.buflen = size;
+
+	/* MODE SENSE reports what is available, we only read this much */
+	cgc.buflen = min_t(unsigned int, size, sizeof(buffer));
 
 	ret = cdrom_mode_select(cdi, &cgc);
 	if (ret)
