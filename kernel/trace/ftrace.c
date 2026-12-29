@@ -5741,15 +5741,24 @@ unregister_ftrace_function_probe_func(char *glob, struct trace_array *tr,
 
 	mutex_lock(&ftrace_lock);
 
-	WARN_ON(probe->ref < count);
-
-	probe->ref -= count;
-
 	if (ftrace_hash_empty(hash))
 		ftrace_shutdown(&probe->ops, 0);
 
 	ret = ftrace_hash_move_and_update_ops(&probe->ops, orig_hash,
 					      hash, 1);
+	if (ret < 0) {
+		/* The functions are still traced and keep their data */
+		hlist_for_each_entry_safe(entry, tmp, &hhd, hlist) {
+			hlist_del(&entry->hlist);
+			kfree(entry);
+		}
+		mutex_unlock(&ftrace_lock);
+		goto out_unlock;
+	}
+
+	WARN_ON(probe->ref < count);
+
+	probe->ref -= count;
 
 	/* still need to update the function call sites */
 	if (ftrace_enabled && !ftrace_hash_empty(hash))
