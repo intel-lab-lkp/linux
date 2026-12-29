@@ -1329,6 +1329,44 @@ static const struct file_operations i915_joiner_fops = {
 	.write = i915_joiner_write
 };
 
+static int i915_dp_disable_symbol_tg_show(struct seq_file *m, void *data)
+{
+	struct intel_connector *connector = m->private;
+
+	seq_printf(m, "%d\n", connector->dp.disable_symbol_tg);
+
+	return 0;
+}
+
+static ssize_t i915_dp_disable_symbol_tg_write(struct file *file,
+					       const char __user *ubuf,
+					       size_t len, loff_t *offp)
+{
+	struct seq_file *m = file->private_data;
+	struct intel_connector *connector = m->private;
+	struct intel_display *display = to_intel_display(connector);
+	bool disable;
+	int ret;
+
+	ret = kstrtobool_from_user(ubuf, len, &disable);
+	if (ret < 0)
+		return ret;
+
+	/* Serialize against the atomic checks, which read the flag in several steps. */
+	ret = drm_modeset_lock_single_interruptible(&display->drm->mode_config.connection_mutex);
+	if (ret)
+		return ret;
+
+	connector->dp.disable_symbol_tg = disable;
+
+	drm_modeset_unlock(&display->drm->mode_config.connection_mutex);
+
+	*offp += len;
+
+	return len;
+}
+DEFINE_SHOW_STORE_ATTRIBUTE(i915_dp_disable_symbol_tg);
+
 /**
  * intel_connector_debugfs_add - add i915 specific connector debugfs files
  * @connector: pointer to a registered intel_connector
@@ -1376,6 +1414,10 @@ void intel_connector_debugfs_add(struct intel_connector *connector)
 	    connector_type == DRM_MODE_CONNECTOR_eDP) {
 		debugfs_create_file("i915_joiner_force_enable", 0644, root,
 				    connector, &i915_joiner_fops);
+
+		if (HAS_DP_SYMBOL_TG(display))
+			debugfs_create_file("i915_dp_disable_symbol_tg", 0644, root,
+					    connector, &i915_dp_disable_symbol_tg_fops);
 	}
 
 	if (connector_type == DRM_MODE_CONNECTOR_DSI ||
