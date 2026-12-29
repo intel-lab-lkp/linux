@@ -736,7 +736,7 @@ static struct qcom_pdm_data *qcom_pdm_start(void)
 
 	INIT_LIST_HEAD(&data->services);
 
-	ret = qmi_handle_init(&data->handle, SERVREG_GET_DOMAIN_LIST_REQ_MAX_LEN,
+	ret = qmi_handle_init(&data->handle, SERVREG_LOC_PFR_REQ_MAX_LEN,
 			      NULL, qcom_pdm_msg_handlers);
 	if (ret) {
 		kfree(data);
