@@ -397,7 +397,10 @@ static void cpa_flush_all(unsigned long cache)
 {
 	BUG_ON(irqs_disabled() && !early_boot_irqs_disabled);
 
-	on_each_cpu(__cpa_flush_all, (void *) cache, 1);
+	if (cache && boot_cpu_data.x86 >= 4)
+		smp_call_with_mwait_wbinvd(NULL, __cpa_flush_all, (void *)cache);
+	else
+		on_each_cpu(__cpa_flush_all, (void *)cache, 1);
 }
 
 static void __cpa_flush_tlb(void *data)

@@ -178,6 +178,20 @@ static inline struct cpumask *cpu_llc_shared_mask(int cpu)
 static inline void __noreturn mwait_play_dead(unsigned int eax_hint) { BUG(); }
 #endif /* CONFIG_SMP */
 
+#ifdef CONFIG_HOTPLUG_CPU
+void smp_mwait_wbinvd_init(void);
+void smp_call_with_mwait_wbinvd(const struct cpumask *mask,
+				void (*func)(void *), void *info);
+#else
+static inline void smp_mwait_wbinvd_init(void) { }
+#define smp_call_with_mwait_wbinvd(mask, func, info) do {	\
+	const struct cpumask *__m = (mask);			\
+								\
+	on_each_cpu_mask(__m ? __m : cpu_online_mask,		\
+			 (func), (info), 1);			\
+} while (0)
+#endif
+
 #ifdef CONFIG_DEBUG_NMI_SELFTEST
 extern void nmi_selftest(void);
 #else

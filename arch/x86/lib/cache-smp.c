@@ -8,6 +8,10 @@ static void __wbinvd(void *dummy)
 	wbinvd();
 }
 
+/*
+ * May run from a sched-in notifier, so it must not sleep or reuse the task's
+ * IPI wait mask. Does not flush offline CPUs with deferred WBINVD.
+ */
 void wbinvd_on_cpu(int cpu)
 {
 	smp_call_function_single(cpu, __wbinvd, NULL, 1);
@@ -16,13 +20,13 @@ EXPORT_SYMBOL_FOR_KVM(wbinvd_on_cpu);
 
 void wbinvd_on_all_cpus(void)
 {
-	on_each_cpu(__wbinvd, NULL, 1);
+	smp_call_with_mwait_wbinvd(NULL, __wbinvd, NULL);
 }
 EXPORT_SYMBOL(wbinvd_on_all_cpus);
 
 void wbinvd_on_cpus_mask(struct cpumask *cpus)
 {
-	on_each_cpu_mask(cpus, __wbinvd, NULL, 1);
+	smp_call_with_mwait_wbinvd(cpus, __wbinvd, NULL);
 }
 EXPORT_SYMBOL_FOR_KVM(wbinvd_on_cpus_mask);
 
@@ -33,12 +37,12 @@ static void __wbnoinvd(void *dummy)
 
 void wbnoinvd_on_all_cpus(void)
 {
-	on_each_cpu(__wbnoinvd, NULL, 1);
+	smp_call_with_mwait_wbinvd(NULL, __wbnoinvd, NULL);
 }
 EXPORT_SYMBOL_FOR_KVM(wbnoinvd_on_all_cpus);
 
 void wbnoinvd_on_cpus_mask(struct cpumask *cpus)
 {
-	on_each_cpu_mask(cpus, __wbnoinvd, NULL, 1);
+	smp_call_with_mwait_wbinvd(cpus, __wbnoinvd, NULL);
 }
 EXPORT_SYMBOL_FOR_KVM(wbnoinvd_on_cpus_mask);

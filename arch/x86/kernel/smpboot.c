@@ -59,8 +59,13 @@
 #include <linux/overflow.h>
 #include <linux/stackprotector.h>
 #include <linux/cpuhotplug.h>
+#include <linux/atomic.h>
+#include <linux/delay.h>
+#include <linux/ktime.h>
+#include <linux/jump_label.h>
 #include <linux/mc146818rtc.h>
 #include <linux/acpi.h>
+#include <linux/rwsem.h>
 
 #include <asm/acpi.h>
 #include <asm/cacheinfo.h>
@@ -113,12 +118,32 @@ struct mwait_cpu_dead {
 
 #define CPUDEAD_MWAIT_WAIT	0xDEADBEEF
 #define CPUDEAD_MWAIT_KEXEC_HLT	0x4A17DEAD
+#define CPUDEAD_MWAIT_DEFER	0xDEFEDEAD
+#define CPUDEAD_MWAIT_WBINVD	0x5B1DDEAD
 
 /*
  * Cache line aligned data for mwait_play_dead(). Separate on purpose so
  * that it's unlikely to be touched by other CPUs.
  */
 static DEFINE_PER_CPU_ALIGNED(struct mwait_cpu_dead, mwait_cpu_dead);
+
+#ifdef CONFIG_HOTPLUG_CPU
+/*
+ * Shared wait cap across all offline CPUs waiting on WBINVD (and for a single
+ * AP reaching play_dead()). Large enough to cover hundreds of offline CPUs
+ * serializing WBINVD on a big shared LLC plus SMI latency, without hanging
+ * forever if a CPU is stuck or gone.
+ */
+#define MWAIT_DEAD_TIMEOUT_US	(30 * USEC_PER_SEC)
+
+static DEFINE_STATIC_KEY_FALSE(mwait_wbinvd_supported);
+/*
+ * Outside mwait_cpu_dead so writes do not wake MWAIT. Cleared under
+ * mwait_dead_rwsem write before arming DEFER; readers only set true.
+ */
+static DEFINE_PER_CPU(bool, mwait_dead_stuck);
+static DECLARE_RWSEM(mwait_dead_rwsem);
+#endif
 
 /* Maximum number of SMT threads on any online core */
 int __read_mostly __max_smt_threads = 1;
@@ -1412,19 +1437,190 @@ void play_dead_common(void)
 	local_irq_disable();
 }
 
+static void mwait_dead_request_wbinvd(struct mwait_cpu_dead *md)
+{
+	unsigned int ctrl = CPUDEAD_MWAIT_WAIT;
+
+	/* Never overwrite CPUDEAD_MWAIT_KEXEC_HLT; avoid repeated RMWs. */
+	if (READ_ONCE(md->control) == ctrl)
+		try_cmpxchg(&md->control, &ctrl, CPUDEAD_MWAIT_WBINVD);
+}
+
+static void mwait_dead_wait_step(ktime_t *start, unsigned int *waited_us)
+{
+	if (preemptible()) {
+		if (!*start)
+			*start = ktime_sub_us(ktime_get(), *waited_us);
+		if (*waited_us < USEC_PER_MSEC)
+			usleep_range(50, 100);
+		else
+			usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
+		*waited_us = clamp_t(s64, ktime_us_delta(ktime_get(), *start),
+				     *waited_us, MWAIT_DEAD_TIMEOUT_US);
+		return;
+	}
+	udelay(10);
+	*waited_us += 10;
+	if (!(*waited_us % USEC_PER_MSEC))
+		touch_nmi_watchdog();
+}
+
+static bool mwait_dead_kick_wbinvd(const struct cpumask *mask)
+{
+	bool dirty = false;
+	unsigned int cpu;
+
+	for_each_cpu_and(cpu, mask, cpu_present_mask) {
+		struct mwait_cpu_dead *md = per_cpu_ptr(&mwait_cpu_dead, cpu);
+
+		if (cpu_online(cpu))
+			continue;
+		/* Pairs with smp_store_release() in mwait_play_dead(). */
+		if (smp_load_acquire(&md->status) == CPUDEAD_MWAIT_DEFER) {
+			mwait_dead_request_wbinvd(md);
+			dirty = true;
+		}
+	}
+	return dirty;
+}
+
+static int mwait_dead_wait_wbinvd(const struct cpumask *mask)
+{
+	unsigned int cpu, waited_us = 0;
+	ktime_t start = 0;
+	int ret = 0;
+
+	for_each_cpu_and(cpu, mask, cpu_present_mask) {
+		struct mwait_cpu_dead *md = per_cpu_ptr(&mwait_cpu_dead, cpu);
+
+		if (cpu_online(cpu))
+			continue;
+		/* Pairs with smp_store_release() in mwait_play_dead(). */
+		while (smp_load_acquire(&md->status) == CPUDEAD_MWAIT_DEFER) {
+			if (READ_ONCE(per_cpu(mwait_dead_stuck, cpu))) {
+				ret = -ETIMEDOUT;
+				break;
+			}
+			if (waited_us >= MWAIT_DEAD_TIMEOUT_US) {
+				/*
+				 * Leave DEFER so a late-resuming CPU still
+				 * flushes and kexec still halts it, but skip
+				 * re-waiting on later flushes.
+				 */
+				WRITE_ONCE(per_cpu(mwait_dead_stuck, cpu), true);
+				pr_err_once("CPU%u stuck in mwait_play_dead()\n",
+					    cpu);
+				ret = -ETIMEDOUT;
+				break;
+			}
+			mwait_dead_wait_step(&start, &waited_us);
+		}
+	}
+	return ret;
+}
+
+void smp_call_with_mwait_wbinvd(const struct cpumask *mask,
+				void (*func)(void *), void *info)
+{
+	/*
+	 * Callers must be able to sleep. Atomic and reclaim callers must
+	 * inhibit deferral with smp_mwait_wbinvd_disable() and use
+	 * smp_call_function_single() or on_each_cpu() directly instead.
+	 */
+	bool lock = static_branch_unlikely(&mwait_wbinvd_supported);
+	const struct cpumask *offline_mask = mask ? mask : cpu_present_mask;
+	bool wait = false;
+
+	if (lock) {
+		down_read(&mwait_dead_rwsem);
+		wait = mwait_dead_kick_wbinvd(offline_mask);
+	}
+	if (mask)
+		on_each_cpu_mask(mask, func, info, 1);
+	else
+		on_each_cpu(func, info, 1);
+	/* Callers are void like on_each_cpu(); -ETIMEDOUT is already logged. */
+	if (wait)
+		mwait_dead_wait_wbinvd(offline_mask);
+	if (lock)
+		up_read(&mwait_dead_rwsem);
+}
+
+/* Called only once intel_idle registers (Intel-only, always mwait_play_dead). */
+void __init smp_mwait_wbinvd_init(void)
+{
+	if (!IS_ENABLED(CONFIG_X86_64) ||
+	    IS_ENABLED(CONFIG_CPU_HOTPLUG_STATE_CONTROL) ||
+	    smp_ops.play_dead != native_play_dead ||
+	    smp_ops.kick_ap_alive != native_kick_ap || tboot_enabled() ||
+	    cpu_feature_enabled(X86_FEATURE_HYPERVISOR) ||
+	    boot_cpu_has_bug(X86_BUG_MONITOR) ||
+	    !cpu_feature_enabled(X86_FEATURE_CLFLUSH) ||
+	    !cpu_feature_enabled(X86_FEATURE_SELFSNOOP))
+		return;
+
+	static_branch_enable(&mwait_wbinvd_supported);
+}
+
+static __always_inline void mwait_play_dead_enter(struct mwait_cpu_dead *md)
+{
+	unsigned int ctrl = CPUDEAD_MWAIT_DEFER;
+
+	/*
+	 * 1. Deferral was not armed (feature disabled, inhibited, or already
+	 *    excluded during offline setup). Nothing is waiting on md->status,
+	 *    so publish WAIT before WBINVD so kexec can observe this CPU while
+	 *    WBINVD runs. Pairs with smp_store_release() in
+	 *    arch_cpuhp_offline_lock().
+	 */
+	if (smp_load_acquire(&md->control) != CPUDEAD_MWAIT_DEFER) {
+		WRITE_ONCE(md->control, CPUDEAD_MWAIT_WAIT);
+		/* Avoid clobbering KEXEC_HLT once kexec observes WAIT. */
+		smp_store_release(&md->status, CPUDEAD_MWAIT_WAIT);
+		wbinvd();
+		return;
+	}
+
+	/*
+	 * 2. Deferral was armed, but suspend or local cache incoherence (such
+	 *    as a TDX SEAMCALL) took effect before we got here, or
+	 *    arch_cpuhp_offline_unlock() already timed out and cleared DEFER
+	 *    back to 0. Flush before publishing WAIT so a waiting offline path
+	 *    knows our caches are clean before releasing mwait_dead_rwsem.
+	 */
+	if (cpuhp_tasks_frozen || raw_cpu_read(cache_state_incoherent) ||
+	    !raw_try_cmpxchg(&md->control, &ctrl, CPUDEAD_MWAIT_WAIT)) {
+		wbinvd();
+		WRITE_ONCE(md->control, CPUDEAD_MWAIT_WAIT);
+		/* Finish WBINVD before unlock; avoid clobbering KEXEC_HLT. */
+		smp_store_release(&md->status, CPUDEAD_MWAIT_WAIT);
+		return;
+	}
+
+	/*
+	 * 3. Claimed DEFER -> WAIT atomically, preventing the timeout path
+	 *    from resetting md->control to 0 underneath us. Skip WBINVD and
+	 *    publish DEFER so a later global flush knows to wake us.
+	 */
+	smp_store_release(&md->status, CPUDEAD_MWAIT_DEFER);
+}
+
 /*
  * We need to flush the caches before going to sleep, lest we have
- * dirty data in our caches when we come back up.
+ * dirty data in our caches when we come back up (or during a global
+ * cache flush, suspend, or kexec). When deferral is armed via
+ * CPUDEAD_MWAIT_DEFER, skip the upfront WBINVD and publish
+ * CPUDEAD_MWAIT_DEFER instead; the loop below runs WBINVD on demand
+ * when woken with CPUDEAD_MWAIT_WBINVD, then transitions to
+ * CPUDEAD_MWAIT_WAIT and flushes the mailbox cache line on the next
+ * iteration.
  */
 noinstr void __noreturn mwait_play_dead(unsigned int eax_hint)
 {
 	struct mwait_cpu_dead *md = raw_cpu_ptr(&mwait_cpu_dead);
+	unsigned int ctrl;
 
-	/* Set up state for the kexec() hack below */
-	md->status = CPUDEAD_MWAIT_WAIT;
-	md->control = CPUDEAD_MWAIT_WAIT;
-
-	wbinvd();
+	mwait_play_dead_enter(md);
 
 	while (1) {
 		/*
@@ -1439,9 +1635,23 @@ noinstr void __noreturn mwait_play_dead(unsigned int eax_hint)
 		mb();
 		__monitor(md, 0, 0);
 		mb();
-		__mwait(eax_hint, 0);
 
-		if (READ_ONCE(md->control) == CPUDEAD_MWAIT_KEXEC_HLT) {
+		/* Pairs with try_cmpxchg()/WRITE_ONCE() on md->control. */
+		ctrl = smp_load_acquire(&md->control);
+		if (ctrl != CPUDEAD_MWAIT_KEXEC_HLT &&
+		    !(ctrl == CPUDEAD_MWAIT_WBINVD &&
+		      READ_ONCE(md->status) == CPUDEAD_MWAIT_DEFER)) {
+			__mwait(eax_hint, 0);
+			/* Reload after MWAIT wake; pairs with try_cmpxchg(). */
+			ctrl = smp_load_acquire(&md->control);
+		}
+
+		if (ctrl == CPUDEAD_MWAIT_WBINVD &&
+		    READ_ONCE(md->status) == CPUDEAD_MWAIT_DEFER) {
+			wbinvd();
+			/* Order WBINVD before WAIT; next loop runs clflush(md). */
+			smp_store_release(&md->status, CPUDEAD_MWAIT_WAIT);
+		} else if (ctrl == CPUDEAD_MWAIT_KEXEC_HLT) {
 			/*
 			 * Kexec is about to happen. Don't go back into mwait() as
 			 * the kexec kernel might overwrite text and data including
@@ -1492,8 +1702,29 @@ void smp_kick_mwait_play_dead(void)
 
 noinstr void __noreturn hlt_play_dead(void)
 {
+	struct mwait_cpu_dead *md = raw_cpu_ptr(&mwait_cpu_dead);
+	unsigned int ctrl = CPUDEAD_MWAIT_DEFER;
+
 	if (raw_cpu_read(cpu_info.x86) >= 4)
 		wbinvd();
+
+	if (READ_ONCE(md->control) == CPUDEAD_MWAIT_DEFER) {
+		if (raw_try_cmpxchg(&md->control, &ctrl, 0)) {
+			/*
+			 * Report HLT only after WBINVD so offline unlock cannot
+			 * drop mwait_dead_rwsem while our caches are still
+			 * dirty, and so kexec skips this already-halting CPU.
+			 */
+			smp_store_release(&md->status, CPUDEAD_MWAIT_KEXEC_HLT);
+		}
+		/*
+		 * Storing status -- or a failed LOCK CMPXCHG write cycle -- can
+		 * leave md dirty after WBINVD, and the HLT loop never flushes
+		 * it again; evict it so no dirty line stays trapped.
+		 */
+		clflush(md);
+		mb(); /* Drain weakly ordered clflush before HLT parks the CPU. */
+	}
 
 	while (1)
 		native_halt();
