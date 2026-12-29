@@ -440,10 +440,16 @@ static int f_owner_sig(struct file *filp, int signum, bool setsig)
 	}
 
 	f_owner = file_f_owner(filp);
-	if (setsig)
+	if (setsig) {
+		write_lock_irq(&f_owner->lock);
+		security_file_set_fowner(filp);
+		put_cred(f_owner->cred);
+		f_owner->cred = get_current_cred();
 		f_owner->signum = signum;
-	else if (f_owner)
+		write_unlock_irq(&f_owner->lock);
+	} else if (f_owner) {
 		ret = f_owner->signum;
+	}
 	return ret;
 }
 
