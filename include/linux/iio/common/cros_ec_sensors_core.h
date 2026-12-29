@@ -10,6 +10,7 @@
 
 #include <linux/iio/iio.h>
 #include <linux/irqreturn.h>
+#include <linux/notifier.h>
 #include <linux/platform_data/cros_ec_commands.h>
 #include <linux/platform_data/cros_ec_proto.h>
 #include <linux/platform_data/cros_ec_sensorhub.h>
@@ -37,8 +38,18 @@ typedef irqreturn_t (*cros_ec_sensors_capture_t)(int irq, void *p);
  * @type:			type of motion sensor
  * @range_updated:		True if the range of the sensor has been
  *				updated.
+ * @calib_offset_updated:	True if the calibration offset has been
+ *				updated.
+ * @calib_scale_updated:	True if the calibration scale has been
+ *				updated.
  * @curr_range:			If updated, the current range value.
  *				It will be reapplied at every resume.
+ * @curr_freq:			Current sampling frequency in mHz, reapplied
+ *				after a sensor hub reset.
+ * @curr_ec_rate:		Current report latency in ms, reapplied after
+ *				a sensor hub reset.
+ * @notifier:			Notifier to restore sensor state after a
+ *				sensor hub reset.
  * @calib:			calibration parameters. Note that trigger
  *				captured data will always provide the calibrated
  *				data
@@ -61,7 +72,12 @@ struct cros_ec_sensors_core_state {
 	enum motionsensor_type type;
 
 	bool range_updated;
+	bool calib_offset_updated;
+	bool calib_scale_updated;
 	int curr_range;
+	int curr_freq;
+	int curr_ec_rate;
+	struct notifier_block notifier;
 
 	struct calib_data {
 		s16 offset;

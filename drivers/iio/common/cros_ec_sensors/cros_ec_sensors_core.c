@@ -17,6 +17,7 @@
 #include <linux/iio/triggered_buffer.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/notifier.h>
 #include <linux/slab.h>
 #include <linux/platform_data/cros_ec_commands.h>
 #include <linux/platform_data/cros_ec_proto.h>
@@ -30,6 +31,7 @@
  * byte fifo and will trigger an interrupt when fifo is 2/3 full.
  */
 #define CROS_EC_FIFO_SIZE (2048 * 2 / 3)
+#define CROS_EC_SENSOR_RESET_RETRIES 50
 
 static int cros_ec_get_host_cmd_version_mask(struct cros_ec_device *ec_dev,
 					     u16 cmd_offset, u16 cmd, u32 *mask)
@@ -115,6 +117,8 @@ static ssize_t cros_ec_sensor_set_report_latency(struct device *dev,
 		mutex_unlock(&st->cmd_lock);
 		return ret;
 	}
+	if (st->param.ec_rate.data >= 0)
+		st->curr_ec_rate = st->param.ec_rate.data;
 
 	/*
 	 * Flush samples currently in the FIFO, especially when the new latency
@@ -206,6 +210,141 @@ int cros_ec_sensors_push_data(struct iio_dev *indio_dev,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(cros_ec_sensors_push_data);
+
+static int cros_ec_motion_send_host_cmd_retry(struct cros_ec_sensors_core_state *st)
+{
+	int retries = CROS_EC_SENSOR_RESET_RETRIES;
+	int ret;
+
+	do {
+		ret = cros_ec_motion_send_host_cmd(st, 0);
+		if (ret != -EBUSY)
+			break;
+		usleep_range(5000, 6000);
+	} while (--retries);
+
+	return ret;
+}
+
+static int cros_ec_sensors_set_range(struct cros_ec_sensors_core_state *st)
+{
+	st->param.cmd = MOTIONSENSE_CMD_SENSOR_RANGE;
+	st->param.sensor_range.data = st->curr_range;
+	st->param.sensor_range.roundup = 1;
+	return cros_ec_motion_send_host_cmd_retry(st);
+}
+
+static int cros_ec_sensors_set_offset(struct cros_ec_sensors_core_state *st)
+{
+	int i;
+
+	st->param.cmd = MOTIONSENSE_CMD_SENSOR_OFFSET;
+	st->param.sensor_offset.flags = MOTION_SENSE_SET_OFFSET;
+	for (i = CROS_EC_SENSOR_X; i < CROS_EC_SENSOR_MAX_AXIS; i++)
+		st->param.sensor_offset.offset[i] = st->calib[i].offset;
+	st->param.sensor_offset.temp = EC_MOTION_SENSE_INVALID_CALIB_TEMP;
+	return cros_ec_motion_send_host_cmd_retry(st);
+}
+
+static int cros_ec_sensors_set_scale(struct cros_ec_sensors_core_state *st)
+{
+	int i;
+
+	st->param.cmd = MOTIONSENSE_CMD_SENSOR_SCALE;
+	st->param.sensor_scale.flags = MOTION_SENSE_SET_OFFSET;
+	for (i = CROS_EC_SENSOR_X; i < CROS_EC_SENSOR_MAX_AXIS; i++)
+		st->param.sensor_scale.scale[i] = st->calib[i].scale;
+	st->param.sensor_scale.temp = EC_MOTION_SENSE_INVALID_CALIB_TEMP;
+	return cros_ec_motion_send_host_cmd_retry(st);
+}
+
+/*
+ * Restore cached sensor configuration after an in-place sensor hub reset.
+ * When the sensor hub restarts, its firmware resets sensors to default range,
+ * calibration, zero report latency (EC rate), and sampling disabled (ODR = 0),
+ * then emits EC_HOST_EVENT_INTERFACE_READY. Wait for the sensor to finish
+ * initializing, then reapply range, calibration, and EC rate before ODR so the
+ * sensor resumes streaming with the expected settings.
+ */
+static int cros_ec_sensors_reset_event(struct notifier_block *nb,
+				       unsigned long queued_during_suspend,
+				       void *_notify)
+{
+	struct cros_ec_sensors_core_state *st =
+		container_of(nb, struct cros_ec_sensors_core_state, notifier);
+	u32 host_event = cros_ec_get_host_event(st->ec);
+	int ret;
+
+	if (!(host_event & EC_HOST_EVENT_MASK(EC_HOST_EVENT_INTERFACE_READY)))
+		return NOTIFY_DONE;
+
+	mutex_lock(&st->cmd_lock);
+	if (!st->range_updated && !st->calib_offset_updated &&
+	    !st->calib_scale_updated && st->curr_ec_rate <= 0 &&
+	    st->curr_freq <= 0)
+		goto unlock;
+
+	/*
+	 * EC_HOST_EVENT_INTERFACE_READY may arrive while physical sensors are
+	 * still initializing on the sensor hub. Poll MOTIONSENSE_CMD_INFO
+	 * until the sensor is ready before replaying configuration.
+	 */
+	st->param.cmd = MOTIONSENSE_CMD_INFO;
+	ret = cros_ec_motion_send_host_cmd_retry(st);
+	if (ret) {
+		dev_warn(st->ec->dev,
+			 "Sensor %u not ready after reset: %d\n",
+			 st->param.info.sensor_num, ret);
+		goto unlock;
+	}
+
+	if (st->range_updated) {
+		ret = cros_ec_sensors_set_range(st);
+		if (ret) {
+			dev_warn(st->ec->dev,
+				 "Failed to restore sensor %u range: %d\n",
+				 st->param.info.sensor_num, ret);
+			goto unlock;
+		}
+	}
+	if (st->calib_offset_updated) {
+		ret = cros_ec_sensors_set_offset(st);
+		if (ret)
+			dev_warn(st->ec->dev,
+				 "Failed to restore sensor %u offset: %d\n",
+				 st->param.info.sensor_num, ret);
+	}
+	if (st->calib_scale_updated) {
+		ret = cros_ec_sensors_set_scale(st);
+		if (ret)
+			dev_warn(st->ec->dev,
+				 "Failed to restore sensor %u scale: %d\n",
+				 st->param.info.sensor_num, ret);
+	}
+	if (st->curr_ec_rate > 0) {
+		st->param.cmd = MOTIONSENSE_CMD_EC_RATE;
+		st->param.ec_rate.data = st->curr_ec_rate;
+		ret = cros_ec_motion_send_host_cmd_retry(st);
+		if (ret)
+			dev_warn(st->ec->dev,
+				 "Failed to restore sensor %u EC rate: %d\n",
+				 st->param.info.sensor_num, ret);
+	}
+	if (st->curr_freq > 0) {
+		st->param.cmd = MOTIONSENSE_CMD_SENSOR_ODR;
+		st->param.sensor_odr.data = st->curr_freq;
+		st->param.sensor_odr.roundup = 1;
+		ret = cros_ec_motion_send_host_cmd_retry(st);
+		if (ret)
+			dev_warn(st->ec->dev,
+				 "Failed to restore sensor %u ODR: %d\n",
+				 st->param.info.sensor_num, ret);
+	}
+unlock:
+	mutex_unlock(&st->cmd_lock);
+
+	return NOTIFY_OK;
+}
 
 static void cros_ec_sensors_core_clean(void *arg)
 {
@@ -365,25 +504,41 @@ int cros_ec_sensors_core_register(struct device *dev,
 {
 	struct cros_ec_sensor_platform *sensor_platform = dev_get_platdata(dev);
 	struct cros_ec_sensorhub *sensor_hub = dev_get_drvdata(dev->parent);
+	struct cros_ec_sensors_core_state *st = iio_priv(indio_dev);
 	struct cros_ec_dev *ec = sensor_hub->ec;
 	int ret;
 
-	ret = devm_iio_device_register(dev, indio_dev);
-	if (ret)
-		return ret;
+	if (push_data &&
+	    cros_ec_check_features(ec, EC_FEATURE_MOTION_SENSE_FIFO)) {
+		ret = cros_ec_sensorhub_register_push_data(sensor_hub,
+							   sensor_platform->sensor_num,
+							   indio_dev,
+							   push_data);
+		if (ret)
+			return ret;
 
-	if (!push_data ||
-	    !cros_ec_check_features(ec, EC_FEATURE_MOTION_SENSE_FIFO))
-		return 0;
+		ret = devm_add_action_or_reset(dev, cros_ec_sensors_core_clean,
+					       dev);
+		if (ret)
+			return ret;
 
-	ret = cros_ec_sensorhub_register_push_data(
-			sensor_hub, sensor_platform->sensor_num,
-			indio_dev, push_data);
-	if (ret)
-		return ret;
+		/*
+		 * Register before exposing sysfs via devm_iio_device_register()
+		 * so early configuration is not lost on a reset. Run after
+		 * cros_ec_ready_event() (priority 0) and
+		 * cros_ec_sensorhub_event() (priority -1) so protocol state
+		 * and FIFO interrupts are restored before re-enabling sensors.
+		 */
+		st->notifier.notifier_call = cros_ec_sensors_reset_event;
+		st->notifier.priority = -2;
+		ret = devm_blocking_notifier_chain_register(dev,
+							    &st->ec->event_notifier,
+							    &st->notifier);
+		if (ret)
+			return ret;
+	}
 
-	return devm_add_action_or_reset(
-			dev, cros_ec_sensors_core_clean, dev);
+	return devm_iio_device_register(dev, indio_dev);
 }
 EXPORT_SYMBOL_GPL(cros_ec_sensors_core_register);
 
@@ -445,6 +600,7 @@ static ssize_t cros_ec_sensors_calibrate(struct iio_dev *indio_dev,
 		/* Save values */
 		for (i = CROS_EC_SENSOR_X; i < CROS_EC_SENSOR_MAX_AXIS; i++)
 			st->calib[i].offset = st->resp->perform_calib.offset[i];
+		st->calib_offset_updated = true;
 	}
 	mutex_unlock(&st->cmd_lock);
 
@@ -835,6 +991,8 @@ int cros_ec_sensors_core_write(struct cros_ec_sensors_core_state *st,
 		ret = cros_ec_motion_send_host_cmd(st, 0);
 		if (ret)
 			break;
+		if (frequency >= 0)
+			st->curr_freq = frequency;
 
 		/* Flush the FIFO when a sensor is stopped.
 		 * If the FIFO has just been emptied, pending samples will be
@@ -862,10 +1020,7 @@ static int cros_ec_sensors_resume(struct device *dev)
 
 	if (st->range_updated) {
 		mutex_lock(&st->cmd_lock);
-		st->param.cmd = MOTIONSENSE_CMD_SENSOR_RANGE;
-		st->param.sensor_range.data = st->curr_range;
-		st->param.sensor_range.roundup = 1;
-		ret = cros_ec_motion_send_host_cmd(st, 0);
+		ret = cros_ec_sensors_set_range(st);
 		mutex_unlock(&st->cmd_lock);
 	}
 	return ret;
