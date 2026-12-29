@@ -36,6 +36,29 @@ static bool list_has_xattr(const char *list, ssize_t len, const char *name)
 	return false;
 }
 
+/*
+ * Creates a tmpfs-backed memfd holding a trusted.* xattr.  Using a memfd
+ * avoids overmounting /tmp, which would hide the test binary when run from
+ * under /tmp and break audit_cleanup().
+ */
+static int
+create_tmpfs_trusted_xattr_file(struct __test_metadata *const _metadata)
+{
+	int fd, err;
+
+	fd = memfd_create("landlock_test", MFD_CLOEXEC);
+	ASSERT_LE(0, fd);
+
+	err = fsetxattr(fd, "trusted.landlock_test", "x", 1, 0);
+	if (err) {
+		TH_LOG("Failed to set trusted xattr: %s", strerror(errno));
+		EXPECT_EQ(0, close(fd));
+		ASSERT_EQ(0, err);
+	}
+
+	return fd;
+}
+
 static int create_cap_ruleset(void)
 {
 	const struct landlock_ruleset_attr attr = {
@@ -1414,16 +1437,11 @@ TEST_F(cap_audit, noaudit_probe_not_logged)
 	ssize_t len;
 
 	/*
-	 * Private tmpfs holding a trusted.* xattr so its listxattr(2)
+	 * tmpfs-backed memfd holding a trusted.* xattr so its listxattr(2)
 	 * visibility depends only on the CAP_SYS_ADMIN noaudit probe.
 	 */
 	set_cap(_metadata, CAP_SYS_ADMIN);
-	ASSERT_EQ(0, unshare(CLONE_NEWNS));
-	ASSERT_EQ(0, mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL));
-	ASSERT_EQ(0, mount("test", "/tmp", "tmpfs", 0, NULL));
-	fd = open("/tmp/f", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
-	ASSERT_LE(0, fd);
-	ASSERT_EQ(0, fsetxattr(fd, "trusted.landlock_test", "x", 1, 0));
+	fd = create_tmpfs_trusted_xattr_file(_metadata);
 
 	/* Baseline: with CAP_SYS_ADMIN, the trusted xattr is listed. */
 	len = flistxattr(fd, list, sizeof(list));
@@ -1638,10 +1656,7 @@ static void exercise_cap_trace_denial(struct __test_metadata *const _metadata,
 	if (kind == CAP_TRACE_DENY_NOAUDIT) {
 		set_cap(_metadata, CAP_SYS_ADMIN);
 		set_cap(_metadata, CAP_SYS_CHROOT);
-		ASSERT_EQ(0, mount("test", "/tmp", "tmpfs", 0, NULL));
-		fd = open("/tmp/f", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
-		ASSERT_LE(0, fd);
-		ASSERT_EQ(0, fsetxattr(fd, "trusted.landlock_test", "x", 1, 0));
+		fd = create_tmpfs_trusted_xattr_file(_metadata);
 
 		/* Baseline: CAP_SYS_ADMIN exposes the trusted xattr. */
 		len = flistxattr(fd, list, sizeof(list));
