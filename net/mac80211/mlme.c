@@ -11697,6 +11697,20 @@ ieee80211_process_ml_reconf_resp(struct ieee80211_sub_if_data *sdata,
 	ieee80211_vif_set_links(sdata, valid_links, sdata->vif.dormant_links);
 	ieee80211_vif_cfg_change_notify(sdata, BSS_CHANGED_MLD_VALID_LINKS);
 
+	/*
+	 * The Reconfiguration Multi-Link element is only acted upon for
+	 * links in valid_links, so make sure the next beacon on each link
+	 * is fully processed again now that links were added, even if it
+	 * is unchanged.
+	 */
+	for (link_id = 0; link_id < IEEE80211_MLD_MAX_NUM_LINKS; link_id++) {
+		struct ieee80211_link_data *link;
+
+		link = sdata_dereference(sdata->link[link_id], sdata);
+		if (link)
+			link->u.mgd.beacon_crc_valid = false;
+	}
+
 	ieee80211_recalc_ps(local);
 	ieee80211_recalc_ps_vif(sdata);
 
