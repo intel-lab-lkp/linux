@@ -278,6 +278,7 @@ static int iptunnel_pmtud_build_icmp(struct sk_buff *skb, int mtu)
 
 	if (skb_valid_dst(skb))
 		skb_dst_drop(skb);
+	nf_reset_ct(skb);
 
 	return skb->len;
 }
@@ -384,6 +385,7 @@ static int iptunnel_pmtud_build_icmpv6(struct sk_buff *skb, int mtu)
 
 	if (skb_valid_dst(skb))
 		skb_dst_drop(skb);
+	nf_reset_ct(skb);
 
 	return skb->len;
 }
