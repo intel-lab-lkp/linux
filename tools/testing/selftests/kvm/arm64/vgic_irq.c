@@ -29,6 +29,7 @@ struct test_args {
 	bool level_sensitive; /* 1 is level, 0 is edge */
 	int kvm_max_routes; /* output of KVM_CAP_IRQ_ROUTING */
 	bool kvm_supports_irqfd; /* output of KVM_CAP_IRQFD */
+	bool kvm_supports_irqfd_resample; /* output of KVM_CAP_IRQFD_RESAMPLE */
 	u32 shared_data;
 };
 
@@ -58,6 +59,7 @@ typedef enum {
 	KVM_SET_IRQ_LINE_HIGH,
 	KVM_SET_LEVEL_INFO_HIGH,
 	KVM_INJECT_IRQFD,
+	KVM_INJECT_IRQFD_RESAMPLE,
 	KVM_WRITE_ISPENDR,
 	KVM_WRITE_ISACTIVER,
 } kvm_inject_cmd;
@@ -339,8 +341,7 @@ static void guest_restore_active(struct test_args *args,
 /*
  * Polls the IAR until it's not a spurious interrupt.
  *
- * This function should only be used in test_inject_preemption (with IRQs
- * masked).
+ * This function should only be used with IRQs masked.
  */
 static u32 wait_for_and_activate_irq(void)
 {
@@ -488,6 +489,22 @@ static void test_restore_active(struct test_args *args, struct kvm_inject_desc *
 		guest_restore_active(args, MIN_SPI, 31, f->cmd);
 }
 
+static void guest_irqfd_resample(void)
+{
+	u32 intid;
+
+	local_irq_disable();
+	KVM_INJECT(KVM_INJECT_IRQFD_RESAMPLE, MIN_SPI);
+
+	/* KVM must not see the SPI active, so don't exit before the EOI. */
+	intid = wait_for_and_activate_irq();
+	GUEST_ASSERT_EQ(intid, MIN_SPI);
+	gic_set_eoi(intid);
+	GUEST_SYNC(0);
+
+	GUEST_ASSERT_IAR_EMPTY();
+}
+
 static void guest_code(struct test_args *args)
 {
 	u32 i, nr_irqs = args->nr_irqs;
@@ -506,6 +523,11 @@ static void guest_code(struct test_args *args)
 
 	reset_priorities(args);
 	gic_set_priority_mask(CPU_PRIO_MASK);
+
+	/* An EOI write alone doesn't deactivate the SPI with split EOI. */
+	if (level_sensitive && !args->eoi_split &&
+	    args->kvm_supports_irqfd_resample)
+		guest_irqfd_resample();
 
 	inject_fns  = level_sensitive ? inject_level_fns
 				      : inject_edge_fns;
@@ -663,6 +685,41 @@ static void kvm_routing_and_irqfd_check(struct kvm_vm *vm,
 		kvm_close(fd[f]);
 }
 
+static void test_irqfd_resample(struct kvm_vcpu *vcpu, u32 intid, u32 max_routes)
+{
+	struct kvm_vm *vm = vcpu->vm;
+	struct kvm_irqfd irqfd = {
+		.fd = kvm_new_eventfd(),
+		.gsi = intid - MIN_SPI,
+		.flags = KVM_IRQFD_FLAG_RESAMPLE,
+	};
+	int resamplefd, ret;
+	eventfd_t count;
+	struct ucall uc;
+
+	resamplefd = eventfd(0, EFD_NONBLOCK);
+	TEST_ASSERT(resamplefd >= 0, __KVM_SYSCALL_ERROR("eventfd()", resamplefd));
+	irqfd.resamplefd = resamplefd;
+	kvm_set_gsi_routing_irqchip_check(vm, intid, 1, max_routes, false);
+	vm_ioctl(vm, KVM_IRQFD, &irqfd);
+
+	ret = eventfd_write(irqfd.fd, 1);
+	TEST_ASSERT(!ret, __KVM_SYSCALL_ERROR("eventfd_write()", ret));
+
+	vcpu_run(vcpu);
+	if (get_ucall(vcpu, &uc) == UCALL_ABORT)
+		REPORT_GUEST_ASSERT(uc);
+	TEST_ASSERT_EQ(uc.cmd, UCALL_SYNC);
+
+	ret = eventfd_read(resamplefd, &count);
+	TEST_ASSERT(!ret, "Missing resample notification for SPI %u", intid);
+	TEST_ASSERT_EQ(count, 1);
+
+	kvm_deassign_irqfd(vm, irqfd.gsi, irqfd.fd);
+	kvm_close(resamplefd);
+	kvm_close(irqfd.fd);
+}
+
 /* handles the valid case: intid=0xffffffff num=1 */
 #define for_each_intid(first, num, tmp, i)					\
 	for ((tmp) = (i) = (first);						\
@@ -714,6 +771,9 @@ static void run_guest_cmd(struct kvm_vcpu *vcpu, int gic_fd,
 					test_args->kvm_max_routes,
 					expect_failure);
 		break;
+	case KVM_INJECT_IRQFD_RESAMPLE:
+		test_irqfd_resample(vcpu, intid, test_args->kvm_max_routes);
+		break;
 	case KVM_WRITE_ISPENDR:
 		for (i = intid; i < intid + num; i++)
 			kvm_irq_write_ispendr_check(gic_fd, i, vcpu,
@@ -761,6 +821,7 @@ static void test_vgic(u32 nr_irqs, bool level_sensitive, bool eoi_split)
 		.eoi_split = eoi_split,
 		.kvm_max_routes = kvm_check_cap(KVM_CAP_IRQ_ROUTING),
 		.kvm_supports_irqfd = kvm_check_cap(KVM_CAP_IRQFD),
+		.kvm_supports_irqfd_resample = kvm_check_cap(KVM_CAP_IRQFD_RESAMPLE),
 	};
 
 	print_args(&args);
