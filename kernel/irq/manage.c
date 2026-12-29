@@ -1165,8 +1165,15 @@ static irqreturn_t irq_thread_fn(struct irq_desc *desc,	struct irqaction *action
 {
 	irqreturn_t ret = action->thread_fn(action->irq, action->dev_id);
 
-	if (ret == IRQ_HANDLED)
+	if (ret == IRQ_HANDLED) {
 		atomic_inc(&desc->threads_handled);
+	} else if (ret == IRQ_NONE) {
+		/*
+		 * Pairs with smp_load_acquire() in note_interrupt(). An
+		 * IRQ_HANDLED of an earlier run has to be visible first.
+		 */
+		smp_store_release(&desc->threads_unhandled, true);
+	}
 
 	irq_finalize_oneshot(desc, action);
 	return ret;
@@ -1821,6 +1828,9 @@ __setup_irq(unsigned int irq, struct irq_desc *desc, struct irqaction *new)
 	/* Reset broken irq detection when installing new handler */
 	desc->irq_count = 0;
 	desc->irqs_unhandled = 0;
+	desc->irqs_unsettled = 0;
+	/* A thread of another action can set it at any time */
+	WRITE_ONCE(desc->threads_unhandled, false);
 
 	/*
 	 * Check whether we disabled the irq via the spurious handler

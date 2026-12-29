@@ -221,7 +221,7 @@ static inline bool try_misrouted_irq(unsigned int irq, struct irq_desc *desc,
 
 void note_interrupt(struct irq_desc *desc, irqreturn_t action_ret)
 {
-	unsigned int irq;
+	unsigned int irq, unsettled = 0;
 
 	if (desc->istate & IRQS_POLL_INPROGRESS || irq_settings_is_polled(desc))
 		return;
@@ -246,6 +246,15 @@ void note_interrupt(struct irq_desc *desc, irqreturn_t action_ret)
 	 * handled an interrupt and we check whether that number
 	 * changed versus the last invocation.
 	 *
+	 * Edge type interrupts are not masked while the thread runs, so
+	 * any number of them can arrive before it returns. They are
+	 * counted as unhandled because it may never return. The part of
+	 * irqs_unhandled which still waits for a result is irqs_unsettled.
+	 * It is taken back when a thread returns IRQ_HANDLED and stays
+	 * counted for good when only IRQ_NONE was returned. With more than
+	 * one action nothing is taken back, as it is not known which
+	 * thread handled which interrupt.
+	 *
 	 * We could handle all interrupts with the delayed by one
 	 * mechanism, but for the non forced threaded case we'd just
 	 * add pointless overhead to the straight hardirq interrupts
@@ -259,6 +268,8 @@ void note_interrupt(struct irq_desc *desc, irqreturn_t action_ret)
 		 * interrupt.
 		 */
 		if (action_ret == IRQ_WAKE_THREAD) {
+			struct irqaction *action;
+			bool settled;
 			int handled;
 			/*
 			 * We use bit 31 of thread_handled_last to
@@ -271,6 +282,16 @@ void note_interrupt(struct irq_desc *desc, irqreturn_t action_ret)
 			if (!(desc->threads_handled_last & SPURIOUS_DEFERRED)) {
 				desc->threads_handled_last |= SPURIOUS_DEFERRED;
 				return;
+			}
+			/* Pairs with smp_store_release() in irq_thread_fn() */
+			settled = smp_load_acquire(&desc->threads_unhandled);
+			if (settled)
+				WRITE_ONCE(desc->threads_unhandled, false);
+			/* Counted for good unless there is exactly one action */
+			action = READ_ONCE(desc->action);
+			if (!action || READ_ONCE(action->next)) {
+				desc->irqs_unsettled = 0;
+				settled = true;
 			}
 			/*
 			 * Check whether one of the threaded handlers
@@ -297,10 +318,15 @@ void note_interrupt(struct irq_desc *desc, irqreturn_t action_ret)
 				 * account for it.
 				 */
 				desc->threads_handled_last = handled;
+				/* Can race with the reset in __setup_irq() */
+				desc->irqs_unhandled -= min(desc->irqs_unhandled,
+							    desc->irqs_unsettled);
+				desc->irqs_unsettled = 0;
 			} else {
 				/*
 				 * None of the threaded handlers felt
-				 * responsible for the last interrupt
+				 * responsible for the last interrupt, or
+				 * they are not done with it yet.
 				 *
 				 * We keep the SPURIOUS_DEFERRED bit
 				 * set in threads_handled_last as we
@@ -308,6 +334,10 @@ void note_interrupt(struct irq_desc *desc, irqreturn_t action_ret)
 				 * interrupt as well.
 				 */
 				action_ret = IRQ_NONE;
+				if (settled)
+					desc->irqs_unsettled = 0;
+				else
+					unsettled = 1;
 			}
 		} else {
 			/*
@@ -338,18 +368,24 @@ void note_interrupt(struct irq_desc *desc, irqreturn_t action_ret)
 		 * otherwise the counter becomes a doomsday timer for otherwise
 		 * working systems
 		 */
-		if (time_after(jiffies, desc->last_unhandled + HZ/10))
+		if (time_after(jiffies, desc->last_unhandled + HZ / 10)) {
 			desc->irqs_unhandled = 1;
-		else
+			desc->irqs_unsettled = unsettled;
+		} else {
 			desc->irqs_unhandled++;
+			desc->irqs_unsettled += unsettled;
+		}
 		desc->last_unhandled = jiffies;
 	}
 
 	irq = irq_desc_get_irq(desc);
 	if (unlikely(try_misrouted_irq(irq, desc, action_ret))) {
 		int ok = misrouted_irq(irq);
-		if (action_ret == IRQ_NONE)
+		if (action_ret == IRQ_NONE) {
 			desc->irqs_unhandled -= ok;
+			if (unsettled)
+				desc->irqs_unsettled -= ok;
+		}
 	}
 
 	if (likely(!desc->irqs_unhandled))
@@ -377,6 +413,7 @@ void note_interrupt(struct irq_desc *desc, irqreturn_t action_ret)
 		mod_timer(&poll_spurious_irq_timer, jiffies + POLL_SPURIOUS_IRQ_INTERVAL);
 	}
 	desc->irqs_unhandled = 0;
+	desc->irqs_unsettled = 0;
 }
 
 bool noirqdebug __read_mostly;
