@@ -32,12 +32,13 @@ static const struct devlink_param ena_devlink_params[] = {
 			      ena_devlink_enable_phc_validate),
 };
 
-void ena_devlink_params_get(struct devlink *devlink)
+static void ena_devlink_params_get(struct devlink *devlink)
 {
 	struct ena_adapter *adapter = ENA_DEVLINK_PRIV(devlink);
 	union devlink_param_value val;
 	int err;
 
+	devl_assert_locked(devlink);
 	err = devl_param_driverinit_value_get(devlink,
 					      DEVLINK_PARAM_GENERIC_ID_ENABLE_PHC,
 					      &val);
@@ -49,16 +50,15 @@ void ena_devlink_params_get(struct devlink *devlink)
 	ena_phc_enable(adapter, val.vbool);
 }
 
-void ena_devlink_disable_phc_param(struct devlink *devlink)
+static void ena_devlink_disable_phc_param(struct devlink *devlink)
 {
 	union devlink_param_value value;
 
-	devl_lock(devlink);
+	devl_assert_locked(devlink);
 	value.vbool = false;
 	devl_param_driverinit_value_set(devlink,
 					DEVLINK_PARAM_GENERIC_ID_ENABLE_PHC,
 					&value);
-	devl_unlock(devlink);
 }
 
 static void ena_devlink_port_register(struct devlink *devlink)
@@ -108,15 +108,28 @@ static int ena_devlink_reload_up(struct devlink *devlink,
 				 struct netlink_ext_ack *extack)
 {
 	struct ena_adapter *adapter = ENA_DEVLINK_PRIV(devlink);
+	bool old_enabled;
 	int err = 0;
 
 	rtnl_lock();
+	old_enabled = ena_phc_is_enabled(adapter);
+	ena_devlink_params_get(devlink);
+
 	/* Check that no other routine initialized the device (e.g.
 	 * ena_fw_reset_device()). Also we're under devlink_mutex here,
 	 * so devlink isn't freed under our feet.
 	 */
+	if (test_bit(ENA_FLAG_DEVICE_RUNNING, &adapter->flags) &&
+	    ena_phc_is_enabled(adapter) != old_enabled) {
+		clear_bit(ENA_FLAG_TRIGGER_RESET, &adapter->flags);
+		ena_destroy_device(adapter, false);
+	}
+
 	if (!test_bit(ENA_FLAG_DEVICE_RUNNING, &adapter->flags))
 		err = ena_restore_device(adapter);
+
+	if (!err && !ena_phc_is_enabled(adapter))
+		ena_devlink_disable_phc_param(devlink);
 
 	rtnl_unlock();
 
