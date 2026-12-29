@@ -8,6 +8,7 @@
 #include <linux/lockdep.h>
 #include <linux/random.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/unaligned.h>
 #include <linux/firmware/intel/socfpga-fcs.h>
 #include <linux/firmware/intel/stratix10-svc-client.h>
@@ -345,10 +346,8 @@ static int fcs_engine_step_locked(struct socfpga_fcs_priv *priv,
 	if (params->src) {
 		s_buf = stratix10_svc_allocate_memory(priv->chan,
 						      params->src_len);
-		if (IS_ERR(s_buf)) {
-			ret = PTR_ERR(s_buf);
-			goto out;
-		}
+		if (IS_ERR(s_buf))
+			return PTR_ERR(s_buf);
 		memcpy(s_buf, params->src, params->src_len);
 		svc.src = s_buf;
 	}
@@ -357,6 +356,7 @@ static int fcs_engine_step_locked(struct socfpga_fcs_priv *priv,
 		d_buf = stratix10_svc_allocate_memory(priv->chan, out_cap);
 		if (IS_ERR(d_buf)) {
 			ret = PTR_ERR(d_buf);
+			d_buf = NULL;
 			goto out;
 		}
 		svc.dst = d_buf;
@@ -383,10 +383,14 @@ static int fcs_engine_step_locked(struct socfpga_fcs_priv *priv,
 	}
 
 out:
-	if (d_buf)
+	if (d_buf) {
+		memzero_explicit(d_buf, out_cap);
 		stratix10_svc_free_memory(priv->chan, d_buf);
-	if (s_buf)
+	}
+	if (s_buf) {
+		memzero_explicit(s_buf, params->src_len);
 		stratix10_svc_free_memory(priv->chan, s_buf);
+	}
 	return ret;
 }
 

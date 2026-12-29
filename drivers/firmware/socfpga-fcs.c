@@ -120,9 +120,9 @@ relay_status:
 			ret = -EFAULT;
 	}
 free_dbuf:
-	kvfree(d_buf);
+	kvfree_sensitive(d_buf, output_size);
 free_sbuf:
-	kvfree(s_buf);
+	kvfree_sensitive(s_buf, u.src_size);
 
 	return ret;
 }
