@@ -531,23 +531,22 @@ static int sd_zbc_check_capacity(struct scsi_disk *sdkp, unsigned char *buf,
 static void sd_zbc_check_depop_supported(struct scsi_disk *sdkp,
 					 unsigned char *buf)
 {
-	/* Mandate support for reporting storage elements health. */
-	sdkp->depop_report_supported =
+	sdkp->early_zone_info.depop_report_supported =
 		scsi_report_opcode(sdkp->device, buf, SD_BUF_SIZE,
 				   SERVICE_ACTION_IN_16,
 				   SAI_GET_PHYSICAL_ELEMENT_STATUS) == 1;
-	if (!sdkp->depop_report_supported) {
-		sdkp->depop_modify_zones_supported = false;
-		sdkp->depop_restore_supported = false;
+	if (!sdkp->early_zone_info.depop_report_supported) {
+		sdkp->early_zone_info.depop_modify_zones_supported = false;
+		sdkp->early_zone_info.depop_restore_supported = false;
 		return;
 	}
 
-	sdkp->depop_modify_zones_supported =
+	sdkp->early_zone_info.depop_modify_zones_supported =
 		scsi_report_opcode(sdkp->device, buf, SD_BUF_SIZE,
 				   SERVICE_ACTION_IN_16,
 				   SAI_REMOVE_ELEMENT_AND_MODIFY_ZONES) == 1;
 
-	sdkp->depop_restore_supported =
+	sdkp->early_zone_info.depop_restore_supported =
 		scsi_report_opcode(sdkp->device, buf, SD_BUF_SIZE,
 				   SERVICE_ACTION_IN_16,
 				   SAI_RESTORE_ELEMENTS_AND_REBUILD) == 1;
@@ -558,9 +557,9 @@ static void sd_zbc_print_zones(struct scsi_disk *sdkp)
 	if (sdkp->device->type != TYPE_ZBC || !sdkp->capacity)
 		return;
 
-	if (sdkp->depop_modify_zones_supported)
+	if (sdkp->zone_info.depop_modify_zones_supported)
 		sd_printk(KERN_NOTICE, sdkp, "Depop modify zones supported\n");
-	if (sdkp->depop_restore_supported)
+	if (sdkp->zone_info.depop_restore_supported)
 		sd_printk(KERN_NOTICE, sdkp, "Depop restoration supported\n");
 
 	if (sdkp->capacity & (sdkp->zone_info.zone_blocks - 1))
@@ -791,7 +790,7 @@ static int sd_zbc_report_storage_elements(struct gendisk *disk,
 	struct sd_zbc_se_report rep;
 	int ret;
 
-	if (!sdkp->depop_report_supported)
+	if (!sdkp->zone_info.depop_report_supported)
 		return -EOPNOTSUPP;
 
 	ret = sd_zbc_alloc_se_report(elements, *nr_elements, false, &rep);
@@ -916,7 +915,7 @@ static int sd_zbc_remove_storage_element(struct gendisk *disk,
 	struct sd_zbc_se_report rep;
 	int ret;
 
-	if (!sdkp->depop_modify_zones_supported)
+	if (!sdkp->zone_info.depop_modify_zones_supported)
 		return -EOPNOTSUPP;
 
 	/*
@@ -1005,7 +1004,7 @@ static int sd_zbc_restore_storage_elements(struct gendisk *disk)
 	struct sd_zbc_se_report rep;
 	int ret;
 
-	if (!sdkp->depop_restore_supported)
+	if (!sdkp->zone_info.depop_restore_supported)
 		return -EOPNOTSUPP;
 
 	/*
@@ -1039,6 +1038,47 @@ const struct blk_se_ops sd_zbc_se_ops = {
 	.restore_elements	= sd_zbc_restore_storage_elements,
 };
 
+static bool sd_zbc_need_revalidate_zones(struct scsi_disk *sdkp,
+					 bool *geometry_change)
+{
+	struct gendisk *disk = sdkp->disk;
+
+	/*
+	 * If the zone size or number of zones has changed, revalidate.
+	 */
+	if (sdkp->zone_info.zone_blocks != sdkp->early_zone_info.zone_blocks ||
+	    sdkp->zone_info.nr_zones != sdkp->early_zone_info.nr_zones ||
+	    disk->nr_zones != sdkp->early_zone_info.nr_zones) {
+		*geometry_change = true;
+		return true;
+	}
+
+	/*
+	 * If there was a change in the depop feature support, revalidate so
+	 * that the block layer can adjust the support exposure.
+	 */
+	if (sdkp->zone_info.depop_report_supported !=
+	    sdkp->early_zone_info.depop_report_supported ||
+	    sdkp->zone_info.depop_modify_zones_supported !=
+	    sdkp->early_zone_info.depop_modify_zones_supported ||
+	    sdkp->zone_info.depop_restore_supported !=
+	    sdkp->early_zone_info.depop_restore_supported)
+		return true;
+
+	/*
+	 * If remove and modify zones is supported, always revalidate the zones
+	 * to catch changes in the zone conditions.
+	 */
+	if (sdkp->early_zone_info.depop_modify_zones_supported)
+		return true;
+
+	/*
+	 * Nothing of interest change, so skip the rather slow call to
+	 * blk_revalidate_disk_zones().
+	 */
+	return false;
+}
+
 /*
  * Call blk_revalidate_disk_zones() if any of the zoned disk properties have
  * changed that make it necessary to call that function. Called by
@@ -1047,38 +1087,22 @@ const struct blk_se_ops sd_zbc_se_ops = {
 int sd_zbc_revalidate_zones(struct scsi_disk *sdkp)
 {
 	struct gendisk *disk = sdkp->disk;
-	struct request_queue *q = disk->queue;
-	u32 zone_blocks = sdkp->early_zone_info.zone_blocks;
-	unsigned int nr_zones = sdkp->early_zone_info.nr_zones;
 	unsigned int flags;
-	bool print_zones;
+	bool print_zones = false;
 	int ret;
 
 	/*
 	 * There is nothing to do for regular disks, including host-aware disks
 	 * that have partitions.
 	 */
-	if (!blk_queue_is_zoned(q))
+	if (!blk_queue_is_zoned(disk->queue))
 		return 0;
 
-	/*
-	 * If the zone size and number of zones has not changed, and the disk
-	 * does not support depopulating heads, skip the rather slow call to
-	 * blk_revalidate_disk_zones().
-	 */
-	if (sdkp->zone_info.zone_blocks == zone_blocks &&
-	    sdkp->zone_info.nr_zones == nr_zones &&
-	    disk->nr_zones == nr_zones &&
-	    !sdkp->depop_modify_zones_supported)
+	if (!sd_zbc_need_revalidate_zones(sdkp, &print_zones))
 		return 0;
 
-	print_zones =
-		sdkp->zone_info.zone_blocks != zone_blocks ||
-		sdkp->zone_info.nr_zones != nr_zones ||
-		disk->nr_zones != nr_zones;
-
-	sdkp->zone_info.zone_blocks = zone_blocks;
-	sdkp->zone_info.nr_zones = nr_zones;
+	memcpy(&sdkp->zone_info, &sdkp->early_zone_info,
+	       sizeof(sdkp->zone_info));
 
 	flags = memalloc_noio_save();
 	ret = blk_revalidate_disk_zones(disk);
