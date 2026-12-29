@@ -5575,6 +5575,8 @@ rtl8xxxu_fill_txdesc_v3(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
 
 	seq_number = IEEE80211_SEQ_TO_SN(le16_to_cpu(hdr->seq_ctrl));
 
+	tx_desc->txdw1 |= le32_encode_bits(macid, TXDESC32_MACID_MASK_8188E);
+
 	if (ieee80211_is_data(hdr->frame_control)) {
 		if (sta_info) {
 			rate = sta_info->ra_info.decision_rate;
