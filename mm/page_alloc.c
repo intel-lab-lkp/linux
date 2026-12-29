@@ -1106,7 +1106,8 @@ static inline bool is_check_pages_enabled(void)
 	return static_branch_unlikely(&check_pages_enabled);
 }
 
-static int free_tail_page_prepare(struct page *head_page, struct page *page)
+static __always_inline int free_tail_page_prepare(struct page *head_page,
+						  struct page *page)
 {
 	struct folio *folio = (struct folio *)head_page;
 	int ret = 1;
