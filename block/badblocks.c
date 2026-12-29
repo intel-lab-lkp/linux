@@ -813,8 +813,10 @@ static void badblocks_update_acked(struct badblocks *bb)
 }
 
 /*
- * Return 'true' if the range indicated by 'bad' is exactly backward
- * overlapped with the bad range (from bad table) indexed by 'behind'.
+ * Merge the records at prev and prev + 1 if their ranges are
+ * adjacent, their acknowledgment states are the same and their
+ * combined length does not exceed BB_MAX_LEN. Return true if
+ * the records were merged.
  */
 static bool try_adjacent_combine(struct badblocks *bb, int prev)
 {
@@ -830,7 +832,7 @@ static bool try_adjacent_combine(struct badblocks *bb, int prev)
 
 		if ((prev + 2) < bb->count)
 			memmove(p + prev + 1, p + prev + 2,
-				(bb->count -  (prev + 2)) * 8);
+				(bb->count - prev - 2) * sizeof(*p));
 		bb->count--;
 		return true;
 	}
