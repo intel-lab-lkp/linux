@@ -834,6 +834,9 @@ void rtl92ee_tx_fill_cmddesc(struct ieee80211_hw *hw, u8 *pdesc8,
 {
 	struct rtl_priv *rtlpriv = rtl_priv(hw);
 	struct rtl_pci *rtlpci = rtl_pcidev(rtl_pcipriv(hw));
+	struct rtl8192_tx_ring *ring = &rtlpci->tx_ring[BEACON_QUEUE];
+	u8 *bd_desc = (u8 *)&ring->buffer_desc[0];
+	u8 temp_one = BEACON_QUEUE;
 	u8 fw_queue = QSLT_BEACON;
 	dma_addr_t mapping = dma_map_single(&rtlpci->pdev->dev, skb->data,
 					    skb->len, DMA_TO_DEVICE);
@@ -845,7 +848,11 @@ void rtl92ee_tx_fill_cmddesc(struct ieee80211_hw *hw, u8 *pdesc8,
 			"DMA mapping error\n");
 		return;
 	}
-	clear_pci_tx_desc_content(pdesc, txdesc_len);
+	/* The chip finds the frame through the buffer descriptor. Without this
+	 * it still points to the last beacon that was sent as an AP.
+	 */
+	rtl92ee_pre_fill_tx_bd_desc(hw, bd_desc, pdesc8, BEACON_QUEUE, skb,
+				    mapping);
 
 	set_tx_desc_offset(pdesc, txdesc_len);
 
@@ -877,6 +884,10 @@ void rtl92ee_tx_fill_cmddesc(struct ieee80211_hw *hw, u8 *pdesc8,
 	set_tx_desc_offset(pdesc, 40);
 
 	set_tx_desc_use_rate(pdesc, 1);
+
+	/* flushes the descriptors before the queue is started */
+	dma_wmb();
+	rtl92ee_set_desc(hw, bd_desc, true, HW_DESC_OWN, &temp_one);
 
 	RT_PRINT_DATA(rtlpriv, COMP_CMD, DBG_LOUD,
 		      "H2C Tx Cmd Content\n", pdesc, txdesc_len);
