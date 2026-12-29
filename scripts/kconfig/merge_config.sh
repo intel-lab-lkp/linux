@@ -74,8 +74,8 @@ while true; do
 		continue
 		;;
 	"-O")
-		if [ -d $2 ];then
-			OUTPUT=$(echo $2 | sed 's/\/*$//')
+		if [ -d "$2" ]; then
+			OUTPUT=$(printf '%s\n' "$2" | sed 's/\/*$//')
 		else
 			echo "output directory $2 does not exist" 1>&2
 			exit 1
@@ -120,20 +120,21 @@ if [ ! -r "$INITFILE" ]; then
 	touch "$INITFILE"
 fi
 
-MERGE_LIST=$*
-
 TMP_FILE=$(mktemp --tmpdir="$OUTPUT" .tmp.config.XXXXXXXXXX)
 
 echo "Using $INITFILE as base"
 
 trap clean_up EXIT
 
-cat $INITFILE > $TMP_FILE
+cat "$INITFILE" > "$TMP_FILE"
 
-PROCESSED_FILES=""
+# Separate file names with newlines so spaces are part of the name.
+NL='
+'
+PROCESSED_FILES="$NL"
 
 # Merge files, printing warnings on overridden values
-for ORIG_MERGE_FILE in $MERGE_LIST ; do
+for ORIG_MERGE_FILE in "$@"; do
 	echo "Merging $ORIG_MERGE_FILE"
 	if [ ! -r "$ORIG_MERGE_FILE" ]; then
 		echo "The merge file '$ORIG_MERGE_FILE' does not exist.  Exit." >&2
@@ -141,8 +142,8 @@ for ORIG_MERGE_FILE in $MERGE_LIST ; do
 	fi
 
 	# Check for duplicate input files
-	case " $PROCESSED_FILES " in
-		*" $ORIG_MERGE_FILE "*)
+	case "$PROCESSED_FILES" in
+		*"$NL$ORIG_MERGE_FILE$NL"*)
 			${WARNOVERRIDE} "WARNING: Input file provided multiple times: $ORIG_MERGE_FILE"
 			;;
 	esac
@@ -265,7 +266,7 @@ for ORIG_MERGE_FILE in $MERGE_LIST ; do
 		STRICT_MODE_VIOLATED=true
 	fi
 	mv "$TMP_FILE.new" "$TMP_FILE"
-	PROCESSED_FILES="$PROCESSED_FILES $ORIG_MERGE_FILE"
+	PROCESSED_FILES="$PROCESSED_FILES$ORIG_MERGE_FILE$NL"
 done
 if [ "$STRICT_MODE_VIOLATED" = "true" ]; then
 	echo "The fragment redefined a value and strict mode had been passed."
@@ -282,16 +283,16 @@ fi
 
 # If we have an output dir, setup the O= argument, otherwise leave
 # it blank, since O=. will create an unnecessary ./source softlink
-OUTPUT_ARG=""
+set --
 if [ "$OUTPUT" != "." ] ; then
-	OUTPUT_ARG="O=$OUTPUT"
+	set -- "O=$OUTPUT"
 fi
 
 
 # Use the merged file as the starting point for:
 # alldefconfig: Fills in any missing symbols with Kconfig default
 # allnoconfig: Fills in any missing symbols with # CONFIG_* is not set
-make KCONFIG_ALLCONFIG=$TMP_FILE $OUTPUT_ARG $ALLTARGET
+make KCONFIG_ALLCONFIG="$TMP_FILE" "$@" "$ALLTARGET"
 
 # Check all specified config values took effect (might have missed-dependency issues)
 if ! "$AWK" -v prefix="$CONFIG_PREFIX" \
