@@ -1640,15 +1640,50 @@ int dev_get_alias(const struct net_device *dev, char *name, size_t len)
 	return ret;
 }
 
+/* Devices locked by the context delivering their notifications, under RTNL */
+static struct netdev_notify_lock *netdev_notify_locks;
+
+void netdev_notify_lock_push(struct netdev_notify_lock *nl,
+			     const struct net_device *dev)
+{
+	ASSERT_RTNL();
+	netdev_assert_locked_ops(dev);
+
+	nl->dev = dev;
+	nl->outer = netdev_notify_locks;
+	netdev_notify_locks = nl;
+}
+
+void netdev_notify_lock_pop(struct netdev_notify_lock *nl)
+{
+	WARN_ON_ONCE(netdev_notify_locks != nl);
+	netdev_notify_locks = nl->outer;
+}
+
+static bool netdev_notify_locked(const struct net_device *dev)
+{
+	struct netdev_notify_lock *nl;
+
+	for (nl = netdev_notify_locks; nl; nl = nl->outer)
+		if (nl->dev == dev)
+			return true;
+	return false;
+}
+
 /**
  *	netdev_features_change - device changes features
  *	@dev: device to cause notification
  *
- *	Called to indicate a device has changed features.
+ *	Called to indicate a device has changed features. The caller must
+ *	hold RTNL and, for an ops locked @dev, its instance lock.
  */
 void netdev_features_change(struct net_device *dev)
 {
+	struct netdev_notify_lock nl;
+
+	netdev_notify_lock_push(&nl, dev);
 	call_netdevice_notifiers(NETDEV_FEAT_CHANGE, dev);
+	netdev_notify_lock_pop(&nl);
 }
 EXPORT_SYMBOL(netdev_features_change);
 
@@ -11280,13 +11315,18 @@ static void netdev_sync_lower_features(struct net_device *upper,
 	netdev_features_t upper_disables = NETIF_F_UPPER_DISABLES;
 	netdev_features_t feature;
 	int feature_bit;
+	bool locked;
+
+	/* Uppers reacting to @lower's notification run under @lower's lock */
+	locked = netdev_notify_locked(lower);
 
 	for_each_netdev_feature(upper_disables, feature_bit) {
 		feature = __NETIF_F_BIT(feature_bit);
 		if (!(features & feature) && (lower->features & feature)) {
 			netdev_dbg(upper, "Disabling feature %pNF on lower dev %s.\n",
 				   &feature, lower->name);
-			netdev_lock_ops(lower);
+			if (!locked)
+				netdev_lock_ops(lower);
 			lower->wanted_features &= ~feature;
 			__netdev_update_features(lower);
 
@@ -11295,7 +11335,8 @@ static void netdev_sync_lower_features(struct net_device *upper,
 					    &feature, lower->name);
 			else
 				netdev_features_change(lower);
-			netdev_unlock_ops(lower);
+			if (!locked)
+				netdev_unlock_ops(lower);
 		}
 	}
 }

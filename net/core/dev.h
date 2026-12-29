@@ -180,6 +180,16 @@ void netif_rx_mode_run(struct net_device *dev);
 void netif_rx_mode_sync(struct net_device *dev);
 void netif_rx_mode_cancel_retry(struct net_device *dev);
 
+/* An entry of the list of devices locked by the notifying context */
+struct netdev_notify_lock {
+	const struct net_device *dev;
+	struct netdev_notify_lock *outer;
+};
+
+void netdev_notify_lock_push(struct netdev_notify_lock *nl,
+			     const struct net_device *dev);
+void netdev_notify_lock_pop(struct netdev_notify_lock *nl);
+
 /* Events for the async netdev work, tracked in netdev->work_core_pending. */
 enum netdev_work_core {
 	NETDEV_WORK_RX_MODE	= BIT(0),	/* run the rx_mode update */
