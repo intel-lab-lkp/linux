@@ -547,7 +547,7 @@ int swiotlb_init_late(size_t size, gfp_t gfp_mask,
 {
 	struct io_tlb_pool *mem = &io_tlb_default_mem.defpool;
 	unsigned long nslabs = ALIGN(size >> IO_TLB_SHIFT, IO_TLB_SEGSIZE);
-	unsigned int order, area_order, slot_order;
+	unsigned int order, area_order;
 	bool leak_pages = false;
 	unsigned int nareas;
 	unsigned char *vstart = NULL;
@@ -618,9 +618,7 @@ retry:
 	if (!mem->areas)
 		goto error_area;
 
-	slot_order = get_order(array_size(sizeof(*mem->slots), nslabs));
-	mem->slots = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
-					      slot_order);
+	mem->slots = kvzalloc_objs(*mem->slots, nslabs);
 	if (!mem->slots)
 		goto error_slots;
 
@@ -641,7 +639,7 @@ retry:
 	return 0;
 
 error_decrypt:
-	free_pages((unsigned long)mem->slots, slot_order);
+	kvfree(mem->slots);
 error_slots:
 	free_pages((unsigned long)mem->areas, area_order);
 error_area:
@@ -691,7 +689,7 @@ void __init swiotlb_exit(void)
 		free_pages((unsigned long)mem->areas, area_order);
 		if (!leak_pages)
 			free_pages(tbl_vaddr, get_order(tbl_size));
-		free_pages((unsigned long)mem->slots, get_order(slots_size));
+		kvfree(mem->slots);
 	} else {
 		memblock_free(mem->areas,
 			array_size(sizeof(*mem->areas), mem->nareas));
@@ -845,7 +843,6 @@ static struct io_tlb_pool *swiotlb_alloc_pool(struct device *dev,
 		gfp_t gfp)
 {
 	struct io_tlb_pool *pool;
-	unsigned int slot_order;
 	void *tlb_vaddr;
 	struct page *tlb;
 	size_t pool_size;
@@ -873,9 +870,7 @@ static struct io_tlb_pool *swiotlb_alloc_pool(struct device *dev,
 		tlb_size = nslabs << IO_TLB_SHIFT;
 	}
 
-	slot_order = get_order(array_size(sizeof(*pool->slots), nslabs));
-	pool->slots = (struct io_tlb_slot *)
-		__get_free_pages(gfp, slot_order);
+	pool->slots = kvmalloc_objs(*pool->slots, nslabs, gfp);
 	if (!pool->slots)
 		goto error_slots;
 
@@ -915,10 +910,9 @@ static void swiotlb_dyn_free_work(struct work_struct *work)
 {
 	struct io_tlb_pool *pool =
 		container_of(to_rcu_work(work), struct io_tlb_pool, dyn_free);
-	size_t slots_size = array_size(sizeof(*pool->slots), pool->nslabs);
 	size_t tlb_size = pool->end - pool->start;
 
-	free_pages((unsigned long)pool->slots, get_order(slots_size));
+	kvfree(pool->slots);
 	swiotlb_free_tlb(pool->vaddr, tlb_size, pool->cc_shared);
 	kfree(pool);
 }
