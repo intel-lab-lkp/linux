@@ -612,6 +612,11 @@ static inline bool console_is_registered(const struct console *con)
 	lockdep_assert_console_list_lock_held();			\
 	hlist_for_each_entry(con, &console_list, node)
 
+static inline bool nbcon_is_braille(struct console *con)
+{
+	return con && (con->flags & CON_BRL);
+}
+
 #ifdef CONFIG_PRINTK
 extern void nbcon_cpu_emergency_enter(void);
 extern void nbcon_cpu_emergency_exit(void);
@@ -629,11 +634,6 @@ extern bool nbcon_write_context_is_braille(struct nbcon_write_context *wctxt);
 extern bool nbcon_braille_try_acquire(struct console *con,
 				      struct nbcon_write_context *wctxt);
 extern void nbcon_braille_release(struct nbcon_write_context *wctxt);
-
-static inline bool nbcon_is_braille(struct console *con)
-{
-	return con && (con->flags & CON_BRL);
-}
 
 /*
  * Check if the given console is currently capable and allowed to print
@@ -690,21 +690,33 @@ static inline void nbcon_cpu_emergency_enter(void) { }
 static inline void nbcon_cpu_emergency_exit(void) { }
 static inline bool nbcon_can_proceed(struct nbcon_write_context *wctxt) { return false; }
 static inline void nbcon_write_context_set_buf(struct nbcon_write_context *wctxt,
-					       char *buf, unsigned int len) { }
-static inline bool nbcon_enter_unsafe(struct nbcon_write_context *wctxt) { return false; }
-static inline bool nbcon_exit_unsafe(struct nbcon_write_context *wctxt) { return false; }
+					       char *buf, unsigned int len)
+{
+	wctxt->outbuf = buf;
+	wctxt->len = len;
+}
+
+/* Without printk there is no console ownership to lose. */
+static inline bool nbcon_enter_unsafe(struct nbcon_write_context *wctxt) { return true; }
+static inline bool nbcon_exit_unsafe(struct nbcon_write_context *wctxt) { return true; }
 static inline void nbcon_reacquire_nobuf(struct nbcon_write_context *wctxt) { }
 static inline bool nbcon_kdb_try_acquire(struct console *con,
 					 struct nbcon_write_context *wctxt) { return false; }
 static inline void nbcon_kdb_release(struct nbcon_write_context *wctxt) { }
 static inline
-bool nbcon_write_context_is_braille(struct nbcon_write_context *wctxt) { return false; }
+bool nbcon_write_context_is_braille(struct nbcon_write_context *wctxt)
+{
+	return nbcon_is_braille(ACCESS_PRIVATE(wctxt, ctxt).console);
+}
 static inline bool console_is_usable(struct console *con, short flags,
 				     bool use_atomic) { return false; }
 static inline bool nbcon_braille_try_acquire(struct console *con,
-					     struct nbcon_write_context *wctxt) { return false; }
+					     struct nbcon_write_context *wctxt)
+{
+	ACCESS_PRIVATE(wctxt, ctxt).console = con;
+	return true;
+}
 static inline void nbcon_braille_release(struct nbcon_write_context *wctxt) { }
-static inline bool nbcon_is_braille(struct console *con) { return false; }
 #endif
 
 extern int console_set_on_cmdline;
