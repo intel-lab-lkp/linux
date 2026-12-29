@@ -2431,7 +2431,8 @@ void rtw_hw_scan_complete(struct rtw_dev *rtwdev, struct ieee80211_vif *vif,
 	if (!vif)
 		return;
 
-	rtwdev->hal.rcr |= BIT_CBSSID_BCN;
+	if (!(rtwdev->hw->conf.flags & IEEE80211_CONF_MONITOR))
+		rtwdev->hal.rcr |= BIT_CBSSID_BCN;
 	rtw_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
 
 	rtw_core_scan_complete(rtwdev, vif, true);
