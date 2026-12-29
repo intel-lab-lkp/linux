@@ -24,8 +24,8 @@
 	(type *)((void *)(ptr) - offsetof(type, member)); })
 
 /*
- * __copy_pointee_const2 - copy const qualifier from a pointer
- *			   type onto two target pointee types
+ * __copy_pointee_quals2 - copy qualifiers from a pointer type
+ *			   onto two target pointee types
  * @src_ptr_t:	qualified pointer type to inspect.
  * @src_t:	qualified pointee type of @src_ptr_t.
  * @dst_t_1:	first target pointee type.
@@ -33,22 +33,31 @@
  *
  * Evaluates to type of an anonymous struct:
  * `struct {
- *   @dst_t_1 [const] *_1;
- *   @dst_t_2 [const] *_2;
+ *   @dst_t_1 [const] [volatile] *_1;
+ *   @dst_t_2 [const] [volatile] *_2;
  * }`
  */
-#define __copy_pointee_const2(src_ptr_t, src_t, dst_t_1, dst_t_2)		\
+#define __copy_pointee_quals2(src_ptr_t, src_t, dst_t_1, dst_t_2)		\
 	typeof(*_Generic(((src_ptr_t)0),					\
-	src_t const *: ((struct { dst_t_1 const *_1; dst_t_2 const *_2; } *)0),	\
-	default      : ((struct { dst_t_1       *_1; dst_t_2       *_2; } *)0)	\
-	))
+	src_t const *: _Generic(((src_ptr_t)0),					\
+		src_t volatile *: ((struct { dst_t_1 const volatile *_1;	\
+					     dst_t_2 const volatile *_2; } *)0),\
+		default         : ((struct { dst_t_1 const          *_1;	\
+					     dst_t_2 const          *_2; } *)0)	\
+	),									\
+	default      : _Generic(((src_ptr_t)0),					\
+		src_t volatile *: ((struct { dst_t_1       volatile *_1;	\
+					     dst_t_2       volatile *_2; } *)0),\
+		default         : ((struct { dst_t_1                *_1;	\
+					     dst_t_2                *_2; } *)0)	\
+	)))
 
 /*
  * __container_of_const - internal helper for container_of_const()
  *
  * Uses `1 ? _mptr : &__member_of(...)` to form the composite pointer type,
  * merging pointee qualifiers from both @mptr and @container (including void *).
- * __copy_pointee_const2 then propagates those qualifiers onto both the returned
+ * __copy_pointee_quals2 then propagates those qualifiers onto both the returned
  * container pointer (_1) and the intermediate void * (_2) so pointer
  * arithmetic preserves qualifiers cleanly under -Wcast-qual.
  */
@@ -64,7 +73,7 @@
 		_comp_mptr_t;							\
 	typedef typeof(*(_comp_mptr_t)0)					\
 		_comp_m_t;							\
-	typedef __copy_pointee_const2(_comp_mptr_t, _comp_m_t, _cont_t, void)	\
+	typedef __copy_pointee_quals2(_comp_mptr_t, _comp_m_t, _cont_t, void)	\
 		_qcont_qvoid_t;							\
 	(typeof_member(_qcont_qvoid_t, _1))(					\
 		(typeof_member(_qcont_qvoid_t, _2))_mptr			\
@@ -74,14 +83,14 @@
 
 /**
  * container_of_const - cast a member of a structure out to the containing
- *			structure and preserve the const-ness of the pointer
+ *			structure and preserve qualifiers of the pointer
  * @ptr:		the pointer to the member.
  * @type:		the type of the container struct this is embedded in,
  *			or an expression of that type.
  * @member:		the name of the member within the struct.
  *
- * Evaluates and expands @ptr and @type once, preserves const qualifiers
- * from both onto the returned pointer.
+ * Evaluates and expands @ptr and @type once, preserves qualifiers from both
+ * onto the returned pointer.
  *
  * Always prefer container_of_const() instead of container_of() in new code.
  */
