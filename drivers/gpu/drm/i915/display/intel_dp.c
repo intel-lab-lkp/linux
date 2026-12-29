@@ -26,6 +26,7 @@
  */
 
 #include <linux/export.h>
+#include <linux/gcd.h>
 #include <linux/i2c.h>
 #include <linux/iopoll.h>
 #include <linux/log2.h>
@@ -4047,6 +4048,145 @@ int intel_dp_stream_link_required(struct intel_connector *connector, bool is_mst
 	return intel_dp_effective_data_rate(mode_clock, bw_bpp_x16, bw_overhead);
 }
 
+/* 64 x 64 -> 128 bit multiplication, result as {lo, hi} */
+static void intel_dp_mul_u64_u64(u64 a, u64 b, u64 res[2])
+{
+	res[0] = a * b;
+	res[1] = mul_u64_u64_shr(a, b, 64);
+}
+
+/* Compare two {lo, hi} 128 bit values */
+static int intel_dp_cmp_u128(const u64 a[2], const u64 b[2])
+{
+	if (a[1] != b[1])
+		return a[1] > b[1] ? 1 : -1;
+
+	if (a[0] != b[0])
+		return a[0] > b[0] ? 1 : -1;
+
+	return 0;
+}
+
+/* Compute the DP link layer (LL) symbol based timing generator parameters */
+int intel_dp_compute_symbol_tg(struct intel_dp *intel_dp,
+			       struct intel_crtc_state *crtc_state,
+			       const struct drm_connector_state *conn_state)
+{
+	struct intel_display *display = to_intel_display(crtc_state);
+	const struct drm_display_mode *adjusted_mode =
+					&crtc_state->hw.adjusted_mode;
+	struct intel_connector *connector = to_intel_connector(conn_state->connector);
+	struct intel_dp_symbol_tg *tg = &crtc_state->dp_symbol_tg;
+	bool is_uhbr = intel_dp_is_uhbr(crtc_state);
+	int symbol_size = is_uhbr ? 32 : 8;
+	struct intel_dp_symbol_tg_cycles cycles;
+	int hactive_cycles, hblank_cycles, chunk_cycles;
+	int dsc_slices, link_bpp_x16;
+	u32 ch_num, ch_den, ssc_num, ssc_den, spread_x1000, link_rate_mbps;
+	u32 rate_gcd, ssc_gcd;
+	u64 data_m[2][2], data_n[2][2];
+	bool ssc_allowed;
+	int ssc;
+
+	memset(tg, 0, sizeof(*tg));
+
+	/* The symbol based timing generator is used for 8b/10b MST and 128b/132b SST/MST */
+	if (!intel_dp_use_symbol_tg(connector,
+				    intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DP_MST),
+				    is_uhbr))
+		return 0;
+
+	/* MSO is only used with 8b/10b SST, where the symbol TG isn't used */
+	if (drm_WARN_ON(display->drm, crtc_state->splitter.enable))
+		return -EINVAL;
+
+	intel_dp_compute_dsc_slices_and_link_bpp(crtc_state, &dsc_slices, &link_bpp_x16);
+
+	intel_dp_symbol_tg_calc_cycles(adjusted_mode->crtc_hdisplay,
+				       adjusted_mode->crtc_htotal, link_bpp_x16,
+				       dsc_slices, crtc_state->output_format,
+				       is_uhbr, &cycles);
+	hactive_cycles = cycles.hactive;
+	hblank_cycles = cycles.hblank;
+	chunk_cycles = cycles.chunk;
+
+	/* The link config search already checked that the timings fit. */
+	if (drm_WARN(display->drm, !intel_dp_symbol_tg_cycles_in_range(&cycles),
+		     "LL symbol timings out of range (hactive %d, hblank %d, chunk %d)\n",
+		     hactive_cycles, hblank_cycles, chunk_cycles))
+		return -EINVAL;
+
+	if (is_uhbr) {
+		ch_num = 1568768;
+		ch_den = 1622115;
+	} else if (crtc_state->fec_enable) {
+		ch_num = 51200;
+		ch_den = 65537;
+	} else {
+		ch_num = 8;
+		ch_den = 10;
+	}
+
+	/*
+	 * spread_x1000 is the spread in % multiplied by 1000, so 500 means 0.5%.
+	 * ssc_den * spread_x1000 / (200 * 1000) is ssc_den * (Spread_Amount / 200).
+	 *
+	 * With 0.5% spread: 100000 * 500 / 200000 = 250, so ssc_num = 99750.
+	 * The efficiency is 99750 / 100000 = 0.9975, which equals 1 - 0.5 / 200.
+	 * With no SSC the spread is 0, so ssc_num = ssc_den and the efficiency
+	 * is 1.
+	 *
+	 * SSC is used only if both the panel/VBT policy and the sink allow it,
+	 * same as for the PHY PLL programming. The PLL that will be used, and
+	 * with that if SSC is enabled, is only known when the PLLs are computed,
+	 * and for Type-C ports at the time of enabling the port, as the TBT PLL
+	 * is used without SSC. So compute the Data M/N for both the SSC enabled
+	 * and the SSC disabled case, intel_dp_symbol_tg_select_mn() selects the
+	 * one matching the PLL.
+	 */
+	ssc_den = 100000;
+	ssc_allowed = intel_dp_symbol_tg_ssc_allowed(intel_dp);
+
+	/* The link rate in Mbps, port_clock is in 10 kbps units */
+	link_rate_mbps = crtc_state->port_clock / 100;
+
+	rate_gcd = gcd(adjusted_mode->crtc_clock, link_rate_mbps);
+
+	for (ssc = 0; ssc < 2; ssc++) {
+		spread_x1000 = ssc && ssc_allowed ? 500 : 0;
+		ssc_num = ssc_den - DIV_ROUND_CLOSEST(ssc_den * spread_x1000, 200 * 1000);
+		ssc_gcd = gcd(ssc_num, ssc_den);
+
+		intel_dp_mul_u64_u64((u64)(adjusted_mode->crtc_clock / rate_gcd) *
+				     LL_SYMBOLS_PER_CYCLE * symbol_size * ch_den,
+				     (u64)(hactive_cycles + hblank_cycles) * (ssc_den / ssc_gcd),
+				     data_m[ssc]);
+		intel_dp_mul_u64_u64((u64)(link_rate_mbps / rate_gcd) * crtc_state->lane_count *
+				     adjusted_mode->crtc_htotal * 1000,
+				     (u64)ch_num * (ssc_num / ssc_gcd),
+				     data_n[ssc]);
+
+		/* The link config search already checked that the stream fits. */
+		if (drm_WARN(display->drm, intel_dp_cmp_u128(data_m[ssc], data_n[ssc]) > 0,
+			     "LL symbol data M/N ratio exceeds 1.0 (SSC %s)\n",
+			     str_enabled_disabled(ssc)))
+			return -EINVAL;
+	}
+
+	tg->enable = true;
+	tg->hactive = hactive_cycles;
+	tg->htotal = hactive_cycles + hblank_cycles;
+	tg->chunk_size = chunk_cycles;
+	for (ssc = 0; ssc < 2; ssc++) {
+		tg->mn[ssc].data_m[0] = data_m[ssc][0];
+		tg->mn[ssc].data_m[1] = data_m[ssc][1];
+		tg->mn[ssc].data_n[0] = data_n[ssc][0];
+		tg->mn[ssc].data_n[1] = data_n[ssc][1];
+	}
+
+	return 0;
+}
+
 int
 intel_dp_compute_config(struct intel_atomic_state *state,
 			struct intel_encoder *encoder,
@@ -4144,6 +4284,10 @@ intel_dp_compute_config(struct intel_atomic_state *state,
 
 		intel_dp_check_m_n_ratio(pipe_config, &pipe_config->dp_m_n);
 	}
+
+	ret = intel_dp_compute_symbol_tg(intel_dp, pipe_config, conn_state);
+	if (ret)
+		return ret;
 
 	intel_dp_compute_min_hblank(pipe_config);
 
