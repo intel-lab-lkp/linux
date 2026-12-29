@@ -182,6 +182,9 @@ static inline void __noreturn mwait_play_dead(unsigned int eax_hint) { BUG(); }
 void smp_mwait_wbinvd_init(void);
 void smp_call_with_mwait_wbinvd(const struct cpumask *mask,
 				void (*func)(void *), void *info);
+bool smp_mwait_wbinvd_active(void);
+void smp_mwait_wbinvd_disable(void);
+void smp_mwait_wbinvd_enable(void);
 #else
 static inline void smp_mwait_wbinvd_init(void) { }
 #define smp_call_with_mwait_wbinvd(mask, func, info) do {	\
@@ -190,6 +193,9 @@ static inline void smp_mwait_wbinvd_init(void) { }
 	on_each_cpu_mask(__m ? __m : cpu_online_mask,		\
 			 (func), (info), 1);			\
 } while (0)
+static inline bool smp_mwait_wbinvd_active(void) { return false; }
+static inline void smp_mwait_wbinvd_disable(void) { }
+static inline void smp_mwait_wbinvd_enable(void) { }
 #endif
 
 #ifdef CONFIG_DEBUG_NMI_SELFTEST

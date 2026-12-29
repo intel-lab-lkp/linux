@@ -62,6 +62,7 @@
 #include <linux/atomic.h>
 #include <linux/delay.h>
 #include <linux/ktime.h>
+#include <linux/kvm_types.h>
 #include <linux/jump_label.h>
 #include <linux/mc146818rtc.h>
 #include <linux/acpi.h>
@@ -145,6 +146,7 @@ static DEFINE_STATIC_KEY_FALSE(mwait_wbinvd_supported);
  */
 static DEFINE_PER_CPU(bool, mwait_dead_stuck);
 static DECLARE_RWSEM(mwait_dead_rwsem);
+static atomic_t mwait_wbinvd_inhibit;
 #endif
 
 /* Maximum number of SMT threads on any online core */
@@ -1521,6 +1523,15 @@ static int mwait_dead_wait_wbinvd(const struct cpumask *mask)
 	return ret;
 }
 
+static int __smp_wbinvd_mwait_play_dead(const struct cpumask *mask)
+{
+	if (!mask)
+		mask = cpu_present_mask;
+	if (!mwait_dead_kick_wbinvd(mask))
+		return 0;
+	return mwait_dead_wait_wbinvd(mask);
+}
+
 void smp_call_with_mwait_wbinvd(const struct cpumask *mask,
 				void (*func)(void *), void *info)
 {
@@ -1548,6 +1559,48 @@ void smp_call_with_mwait_wbinvd(const struct cpumask *mask,
 		up_read(&mwait_dead_rwsem);
 }
 
+/* True if deferred WBINVD was enabled at boot, even while inhibited. */
+bool smp_mwait_wbinvd_active(void)
+{
+	return static_branch_unlikely(&mwait_wbinvd_supported);
+}
+EXPORT_SYMBOL_FOR_KVM(smp_mwait_wbinvd_active);
+
+/*
+ * May sleep (takes mwait_dead_rwsem inside cpu_hotplug_lock and outside
+ * sparse_irq_lock). Pair 1:1 with smp_mwait_wbinvd_enable().
+ */
+void smp_mwait_wbinvd_disable(void)
+{
+	might_sleep();
+	if (atomic_inc_not_zero(&mwait_wbinvd_inhibit))
+		return;
+	down_write(&mwait_dead_rwsem);
+	/*
+	 * Ignore -ETIMEDOUT (already logged) and still increment below:
+	 * callers are infallible and future offlines must flush immediately.
+	 * Pairs with smp_mb__before_atomic() in smp_mwait_wbinvd_enable().
+	 */
+	if (!atomic_read_acquire(&mwait_wbinvd_inhibit) &&
+	    static_branch_unlikely(&mwait_wbinvd_supported))
+		__smp_wbinvd_mwait_play_dead(NULL);
+	/*
+	 * Publish after flushing so concurrent disable() callers cannot take
+	 * the atomic_inc_not_zero() fast path before DEFER CPUs finish.
+	 */
+	atomic_inc_return_release(&mwait_wbinvd_inhibit);
+	up_write(&mwait_dead_rwsem);
+}
+EXPORT_SYMBOL_FOR_KVM(smp_mwait_wbinvd_disable);
+
+void smp_mwait_wbinvd_enable(void)
+{
+	/* Lockless so teardown paths cannot invert against mwait_dead_rwsem. */
+	smp_mb__before_atomic();
+	atomic_dec(&mwait_wbinvd_inhibit);
+}
+EXPORT_SYMBOL_FOR_KVM(smp_mwait_wbinvd_enable);
+
 bool arch_cpuhp_offline_lock(unsigned int cpu)
 {
 	struct mwait_cpu_dead *md = per_cpu_ptr(&mwait_cpu_dead, cpu);
@@ -1555,7 +1608,7 @@ bool arch_cpuhp_offline_lock(unsigned int cpu)
 	if (!static_branch_unlikely(&mwait_wbinvd_supported))
 		return false;
 	down_write(&mwait_dead_rwsem);
-	if (cpuhp_tasks_frozen ||
+	if (cpuhp_tasks_frozen || atomic_read_acquire(&mwait_wbinvd_inhibit) ||
 	    READ_ONCE(per_cpu(cache_state_incoherent, cpu))) {
 		up_write(&mwait_dead_rwsem);
 		return false;
