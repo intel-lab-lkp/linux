@@ -178,12 +178,12 @@ static void virtscsi_complete_cmd(struct virtio_scsi *vscsi, void *buf)
 
 static void virtscsi_vq_done(struct virtio_scsi *vscsi,
 			     struct virtio_scsi_vq *virtscsi_vq,
+			     struct virtqueue *vq,
 			     void (*fn)(struct virtio_scsi *vscsi, void *buf))
 {
 	void *buf;
 	unsigned int len;
 	unsigned long flags;
-	struct virtqueue *vq = virtscsi_vq->vq;
 
 	spin_lock_irqsave(&virtscsi_vq->vq_lock, flags);
 	do {
@@ -202,7 +202,7 @@ static void virtscsi_req_done(struct virtqueue *vq)
 	int index = vq->index - VIRTIO_SCSI_VQ_BASE;
 	struct virtio_scsi_vq *req_vq = &vscsi->req_vqs[index];
 
-	virtscsi_vq_done(vscsi, req_vq, virtscsi_complete_cmd);
+	virtscsi_vq_done(vscsi, req_vq, vq, virtscsi_complete_cmd);
 };
 
 static void virtscsi_poll_requests(struct virtio_scsi *vscsi)
@@ -212,7 +212,7 @@ static void virtscsi_poll_requests(struct virtio_scsi *vscsi)
 	num_vqs = vscsi->num_queues;
 	for (i = 0; i < num_vqs; i++)
 		virtscsi_vq_done(vscsi, &vscsi->req_vqs[i],
-				 virtscsi_complete_cmd);
+				 vscsi->req_vqs[i].vq, virtscsi_complete_cmd);
 }
 
 static void virtscsi_complete_free(struct virtio_scsi *vscsi, void *buf)
@@ -228,7 +228,7 @@ static void virtscsi_ctrl_done(struct virtqueue *vq)
 	struct Scsi_Host *sh = virtio_scsi_host(vq->vdev);
 	struct virtio_scsi *vscsi = shost_priv(sh);
 
-	virtscsi_vq_done(vscsi, &vscsi->ctrl_vq, virtscsi_complete_free);
+	virtscsi_vq_done(vscsi, &vscsi->ctrl_vq, vq, virtscsi_complete_free);
 };
 
 
@@ -427,7 +427,7 @@ static void virtscsi_event_done(struct virtqueue *vq)
 	struct Scsi_Host *sh = virtio_scsi_host(vq->vdev);
 	struct virtio_scsi *vscsi = shost_priv(sh);
 
-	virtscsi_vq_done(vscsi, &vscsi->event_vq, virtscsi_complete_event);
+	virtscsi_vq_done(vscsi, &vscsi->event_vq, vq, virtscsi_complete_event);
 };
 
 static int __virtscsi_add_cmd(struct virtqueue *vq,
@@ -828,7 +828,6 @@ static const struct scsi_host_template virtscsi_host_template = {
 static void virtscsi_init_vq(struct virtio_scsi_vq *virtscsi_vq,
 			     struct virtqueue *vq)
 {
-	spin_lock_init(&virtscsi_vq->vq_lock);
 	virtscsi_vq->vq = vq;
 }
 
@@ -940,6 +939,12 @@ static int virtscsi_probe(struct virtio_device *vdev)
 	vscsi->vdev = vdev;
 	vscsi->num_queues = num_queues;
 	vdev->priv = shost;
+
+	/* The callbacks can run as soon as virtscsi_init() enables the vqs. */
+	spin_lock_init(&vscsi->ctrl_vq.vq_lock);
+	spin_lock_init(&vscsi->event_vq.vq_lock);
+	for (int i = 0; i < num_queues; i++)
+		spin_lock_init(&vscsi->req_vqs[i].vq_lock);
 
 	err = virtscsi_init(vdev, vscsi);
 	if (err)
