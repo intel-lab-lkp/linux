@@ -2376,6 +2376,12 @@ static int encap_bypass_if_local(struct sk_buff *skb, struct net_device *dev,
 
 			return -ENOENT;
 		}
+
+		/* As for a packet that goes through the tunnel, nothing that
+		 * the sending side attached may reach the receiving side.
+		 */
+		skb_scrub_packet(skb, !net_eq(dev_net(dev),
+					      dev_net(dst_vxlan->dev)));
 		vxlan_encap_bypass(skb, vxlan, dst_vxlan, cfg, vni, true);
 		return 1;
 	}
