@@ -2549,11 +2549,12 @@ error_param:
 static int i40e_ctrl_vf_tx_rings(struct i40e_vsi *vsi, unsigned long q_map,
 				 bool enable)
 {
+	u16 num_q = min(vsi->alloc_queue_pairs, I40E_MAX_VF_QUEUES);
 	struct i40e_pf *pf = vsi->back;
 	int ret = 0;
 	u16 q_id;
 
-	for_each_set_bit(q_id, &q_map, I40E_MAX_VF_QUEUES) {
+	for_each_set_bit(q_id, &q_map, num_q) {
 		ret = i40e_control_wait_tx_q(vsi->seid, pf,
 					     vsi->base_queue + q_id,
 					     false /*is xdp*/, enable);
@@ -2572,11 +2573,12 @@ static int i40e_ctrl_vf_tx_rings(struct i40e_vsi *vsi, unsigned long q_map,
 static int i40e_ctrl_vf_rx_rings(struct i40e_vsi *vsi, unsigned long q_map,
 				 bool enable)
 {
+	u16 num_q = min(vsi->alloc_queue_pairs, I40E_MAX_VF_QUEUES);
 	struct i40e_pf *pf = vsi->back;
 	int ret = 0;
 	u16 q_id;
 
-	for_each_set_bit(q_id, &q_map, I40E_MAX_VF_QUEUES) {
+	for_each_set_bit(q_id, &q_map, num_q) {
 		ret = i40e_control_wait_rx_q(pf, vsi->base_queue + q_id,
 					     enable);
 		if (ret)
@@ -2680,6 +2682,7 @@ static int i40e_vc_disable_queues_msg(struct i40e_vf *vf, u8 *msg)
 	    (struct virtchnl_queue_select *)msg;
 	struct i40e_pf *pf = vf->pf;
 	int aq_ret = 0;
+	int i;
 
 	if (!i40e_sync_vf_state(vf, I40E_VF_STATE_ACTIVE)) {
 		aq_ret = -EINVAL;
@@ -2707,6 +2710,13 @@ static int i40e_vc_disable_queues_msg(struct i40e_vf *vf, u8 *msg)
 		aq_ret = -EIO;
 		goto error_param;
 	}
+
+	if (vf->adq_enabled) {
+		/* zero belongs to LAN VSI */
+		for (i = 1; i < vf->num_tc; i++)
+			i40e_vsi_stop_rings(pf->vsi[vf->ch[i].vsi_idx]);
+	}
+
 error_param:
 	/* send the response to the VF */
 	return i40e_vc_send_resp_to_vf(vf, VIRTCHNL_OP_DISABLE_QUEUES,
