@@ -992,7 +992,31 @@ static bool pci_preserve_config(struct pci_host_bridge *host_bridge)
 	return false;
 }
 
-static int pci_register_host_bridge(struct pci_host_bridge *bridge)
+/**
+ * pci_register_host_bridge - Register a PCI host bridge and its root bus
+ * @bridge: host bridge from pci_alloc_host_bridge()
+ *
+ * Allocate the root bus, register @bridge and the root bus with the driver
+ * core, add the @bridge->windows resources to the root bus, and add it to
+ * the list of root buses.  Devices below the root bus are not scanned.
+ *
+ * The host bridge is visible to the rest of the system once it is
+ * registered, so set up all fields of @bridge, including the OS native
+ * feature flags such as @bridge->native_aer, before calling this.
+ * Built-in callers only (not exported to modules).
+ *
+ * Context: Process context; may sleep.  Takes pci_bus_sem.  Built-in
+ * callers must hold pci_lock_rescan_remove() to serialize host bridge
+ * registration against concurrent sysfs rescans and other serialized
+ * registrations (legacy pci_create_root_bus() and direct
+ * pci_scan_root_bus_bridge() callers predate this requirement).
+ *
+ * Return: 0 on success, with @bridge->bus pointing to the root bus.  On
+ * failure, a negative error code (e.g. -EEXIST if the bus number is already
+ * in use in the domain); @bridge is not registered and can be released as
+ * usual with pci_free_host_bridge().
+ */
+int pci_register_host_bridge(struct pci_host_bridge *bridge)
 {
 	struct device *parent = bridge->dev.parent;
 	struct resource_entry *window, *next, *n;

@@ -722,8 +722,10 @@ static int acpi_pci_root_add(struct acpi_device *device,
 	 * PCI namespace does not get created until this call is made (and
 	 * thus the root bridge's pci_dev does not exist).
 	 */
+	pci_lock_rescan_remove();
 	root->bus = pci_acpi_scan_root(root);
 	if (!root->bus) {
+		pci_unlock_rescan_remove();
 		dev_err(&device->dev,
 			"Bus %04x:%02x not present in PCI namespace\n",
 			root->segment, (unsigned int)root->secondary.start);
@@ -753,7 +755,6 @@ static int acpi_pci_root_add(struct acpi_device *device,
 		acpi_ioapic_add(root->device->handle);
 	}
 
-	pci_lock_rescan_remove();
 	pci_bus_add_devices(root->bus);
 	pci_unlock_rescan_remove();
 
@@ -970,6 +971,8 @@ static void __acpi_pci_root_release_info(struct acpi_pci_root_info *info)
 
 	resource_list_for_each_entry_safe(entry, tmp, &info->resources) {
 		res = entry->res;
+		if (res->flags & IORESOURCE_IO)
+			pci_unmap_iospace(res);
 		if (res->parent &&
 		    (res->flags & (IORESOURCE_MEM | IORESOURCE_IO)))
 			release_resource(res);
@@ -1014,6 +1017,7 @@ static void acpi_pci_root_release_info(struct pci_host_bridge *bridge)
 					 OSC_PCI_EXPRESS_AER_CONTROL | \
 					 OSC_PCI_EXPRESS_DPC_CONTROL)
 
+/* Caller must hold pci_lock_rescan_remove(). */
 struct pci_bus *acpi_pci_root_create(struct acpi_pci_root *root,
 				     struct acpi_pci_root_ops *ops,
 				     struct acpi_pci_root_info *info,
@@ -1044,12 +1048,14 @@ struct pci_bus *acpi_pci_root_create(struct acpi_pci_root *root,
 
 	pci_acpi_root_add_resources(info);
 	pci_add_resource(&info->resources, &root->secondary);
-	bus = pci_create_root_bus(NULL, busnum, ops->pci_ops,
-				  sysdata, &info->resources);
-	if (!bus)
+	host_bridge = pci_alloc_host_bridge(0);
+	if (!host_bridge)
 		goto out_release_info;
 
-	host_bridge = to_pci_host_bridge(bus->bridge);
+	list_splice_init(&info->resources, &host_bridge->windows);
+	host_bridge->sysdata = sysdata;
+	host_bridge->busnr = busnum;
+	host_bridge->ops = ops->pci_ops;
 
 	ctrl = root->osc_control_set;
 	ext_ctrl = root->osc_ext_control_set;
@@ -1098,6 +1104,13 @@ struct pci_bus *acpi_pci_root_create(struct acpi_pci_root *root,
 
 	OSC_OWNER(ext_ctrl, OSC_CXL_ERROR_REPORTING_CONTROL,
 		  host_bridge->native_cxl_error);
+
+	if (pci_register_host_bridge(host_bridge) < 0) {
+		list_splice_init(&host_bridge->windows, &info->resources);
+		pci_free_host_bridge(host_bridge);
+		goto out_release_info;
+	}
+	bus = host_bridge->bus;
 
 	dev_info(&root->device->dev, "OS native features: SHPCHotplug%c PCIeHotplug%c PME%c AER%c DPC%c LTR%c\n",
 		 FLAG(host_bridge->native_shpc_hotplug),
