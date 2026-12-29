@@ -116,8 +116,8 @@ static irqreturn_t mtk_gpueb_mbox_thread(int irq, void *data)
 
 		mtk_gpueb_mbox_read_rx(buf, ch);
 		writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
+		atomic_cmpxchg(&ch->rx_status, GPUEB_MBOX_FULL, 0);
 		mbox_chan_received_data(&ch->ebm->mbox.chans[ch->num], buf);
-		atomic_set(&ch->rx_status, 0);
 		return IRQ_HANDLED;
 	}
 
