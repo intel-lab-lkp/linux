@@ -498,8 +498,7 @@ xlog_recover_do_reg_buffer(
 		 * than copying past the end of it.
 		 */
 		if (XFS_IS_CORRUPT(mp, BBTOB(bp->b_length) <
-				((uint)bit << XFS_BLF_SHIFT) +
-				(nbits << XFS_BLF_SHIFT))) {
+				(((u64)bit + nbits) << XFS_BLF_SHIFT))) {
 			xfs_alert(mp,
 	"Bad buffer log item dirty bitmap (bit %d, nbits %d) for %d-byte buffer at daddr 0x%llx.",
 				bit, nbits, BBTOB(bp->b_length),
