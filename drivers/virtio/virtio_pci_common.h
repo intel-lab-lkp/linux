@@ -48,7 +48,7 @@ struct virtio_pci_vq_info {
 struct virtio_pci_admin_vq {
 	/* Virtqueue info associated with this admin queue. */
 	struct virtio_pci_vq_info *info;
-	/* Protects virtqueue access. */
+	/* Protects the info pointer and access to its virtqueue. */
 	spinlock_t lock;
 	u64 supported_cmds;
 	u64 supported_caps;
