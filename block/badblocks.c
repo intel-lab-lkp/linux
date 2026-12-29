@@ -1344,6 +1344,7 @@ int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 			sector_t *first_bad, sector_t *bad_sectors)
 {
 	sector_t bb_start, bb_length;
+	sector_t first_block, bad_blocks;
 	sector_t end;
 	unsigned int seq;
 	int rv;
@@ -1365,13 +1366,14 @@ int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 
 retry:
 	seq = read_seqbegin(&bb->lock);
-	rv = _badblocks_check(bb, bb_start, bb_length, first_bad, bad_sectors);
+	rv = _badblocks_check(bb, bb_start, bb_length,
+			      &first_block, &bad_blocks);
 	if (read_seqretry(&bb->lock, seq))
 		goto retry;
 
 	if (rv) {
-		*first_bad <<= bb->shift;
-		*bad_sectors <<= bb->shift;
+		*first_bad = first_block << bb->shift;
+		*bad_sectors = bad_blocks << bb->shift;
 	}
 
 	return rv;
