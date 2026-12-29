@@ -46,6 +46,7 @@ static void raid6_rvv1_gen_syndrome_real(int disks, unsigned long bytes, void **
 			      ".option	pop\n"
 			      : :
 			      [wp0]"r"(&dptr[z0][d + 0 * nsize])
+		      : "memory"
 		);
 
 		for (z = z0 - 1 ; z >= 0 ; z--) {
@@ -71,6 +72,7 @@ static void raid6_rvv1_gen_syndrome_real(int disks, unsigned long bytes, void **
 				      : :
 				      [wd0]"r"(&dptr[z][d + 0 * nsize]),
 				      [x1d]"r"(0x1d)
+			      : "memory"
 			);
 		}
 
@@ -86,6 +88,7 @@ static void raid6_rvv1_gen_syndrome_real(int disks, unsigned long bytes, void **
 			      : :
 			      [wp0]"r"(&p[d + nsize * 0]),
 			      [wq0]"r"(&q[d + nsize * 0])
+		      : "memory"
 		);
 	}
 }
@@ -121,6 +124,7 @@ static void raid6_rvv1_xor_syndrome_real(int disks, int start, int stop,
 			      ".option	pop\n"
 			      : :
 			      [wp0]"r"(&dptr[z0][d + 0 * nsize])
+		      : "memory"
 		);
 
 		/* P/Q data pages */
@@ -147,6 +151,7 @@ static void raid6_rvv1_xor_syndrome_real(int disks, int start, int stop,
 				      : :
 				      [wd0]"r"(&dptr[z][d + 0 * nsize]),
 				      [x1d]"r"(0x1d)
+			      : "memory"
 			);
 		}
 
@@ -187,6 +192,7 @@ static void raid6_rvv1_xor_syndrome_real(int disks, int start, int stop,
 			      : :
 			      [wp0]"r"(&p[d + nsize * 0]),
 			      [wq0]"r"(&q[d + nsize * 0])
+		      : "memory"
 		);
 	}
 }
@@ -227,6 +233,7 @@ static void raid6_rvv2_gen_syndrome_real(int disks, unsigned long bytes, void **
 			      : :
 			      [wp0]"r"(&dptr[z0][d + 0 * nsize]),
 			      [wp1]"r"(&dptr[z0][d + 1 * nsize])
+		      : "memory"
 		);
 
 		for (z = z0 - 1; z >= 0; z--) {
@@ -261,6 +268,7 @@ static void raid6_rvv2_gen_syndrome_real(int disks, unsigned long bytes, void **
 				      [wd0]"r"(&dptr[z][d + 0 * nsize]),
 				      [wd1]"r"(&dptr[z][d + 1 * nsize]),
 				      [x1d]"r"(0x1d)
+			      : "memory"
 			);
 		}
 
@@ -280,6 +288,7 @@ static void raid6_rvv2_gen_syndrome_real(int disks, unsigned long bytes, void **
 			      [wq0]"r"(&q[d + nsize * 0]),
 			      [wp1]"r"(&p[d + nsize * 1]),
 			      [wq1]"r"(&q[d + nsize * 1])
+		      : "memory"
 		);
 	}
 }
@@ -321,6 +330,7 @@ static void raid6_rvv2_xor_syndrome_real(int disks, int start, int stop,
 			      : :
 			      [wp0]"r"(&dptr[z0][d + 0 * nsize]),
 			      [wp1]"r"(&dptr[z0][d + 1 * nsize])
+		      : "memory"
 		);
 
 		/* P/Q data pages */
@@ -356,6 +366,7 @@ static void raid6_rvv2_xor_syndrome_real(int disks, int start, int stop,
 				      [wd0]"r"(&dptr[z][d + 0 * nsize]),
 				      [wd1]"r"(&dptr[z][d + 1 * nsize]),
 				      [x1d]"r"(0x1d)
+			      : "memory"
 			);
 		}
 
@@ -411,6 +422,7 @@ static void raid6_rvv2_xor_syndrome_real(int disks, int start, int stop,
 			      [wq0]"r"(&q[d + nsize * 0]),
 			      [wp1]"r"(&p[d + nsize * 1]),
 			      [wq1]"r"(&q[d + nsize * 1])
+		      : "memory"
 		);
 	}
 }
@@ -459,6 +471,7 @@ static void raid6_rvv4_gen_syndrome_real(int disks, unsigned long bytes, void **
 			      [wp1]"r"(&dptr[z0][d + 1 * nsize]),
 			      [wp2]"r"(&dptr[z0][d + 2 * nsize]),
 			      [wp3]"r"(&dptr[z0][d + 3 * nsize])
+		      : "memory"
 		);
 
 		for (z = z0 - 1; z >= 0; z--) {
@@ -511,6 +524,7 @@ static void raid6_rvv4_gen_syndrome_real(int disks, unsigned long bytes, void **
 				      [wd2]"r"(&dptr[z][d + 2 * nsize]),
 				      [wd3]"r"(&dptr[z][d + 3 * nsize]),
 				      [x1d]"r"(0x1d)
+			      : "memory"
 			);
 		}
 
@@ -538,6 +552,7 @@ static void raid6_rvv4_gen_syndrome_real(int disks, unsigned long bytes, void **
 			      [wq2]"r"(&q[d + nsize * 2]),
 			      [wp3]"r"(&p[d + nsize * 3]),
 			      [wq3]"r"(&q[d + nsize * 3])
+		      : "memory"
 		);
 	}
 }
@@ -587,6 +602,7 @@ static void raid6_rvv4_xor_syndrome_real(int disks, int start, int stop,
 			      [wp1]"r"(&dptr[z0][d + 1 * nsize]),
 			      [wp2]"r"(&dptr[z0][d + 2 * nsize]),
 			      [wp3]"r"(&dptr[z0][d + 3 * nsize])
+		      : "memory"
 		);
 
 		/* P/Q data pages */
@@ -640,6 +656,7 @@ static void raid6_rvv4_xor_syndrome_real(int disks, int start, int stop,
 				      [wd2]"r"(&dptr[z][d + 2 * nsize]),
 				      [wd3]"r"(&dptr[z][d + 3 * nsize]),
 				      [x1d]"r"(0x1d)
+			      : "memory"
 			);
 		}
 
@@ -725,6 +742,7 @@ static void raid6_rvv4_xor_syndrome_real(int disks, int start, int stop,
 			      [wq2]"r"(&q[d + nsize * 2]),
 			      [wp3]"r"(&p[d + nsize * 3]),
 			      [wq3]"r"(&q[d + nsize * 3])
+		      : "memory"
 		);
 	}
 }
@@ -789,6 +807,7 @@ static void raid6_rvv8_gen_syndrome_real(int disks, unsigned long bytes, void **
 			      [wp5]"r"(&dptr[z0][d + 5 * nsize]),
 			      [wp6]"r"(&dptr[z0][d + 6 * nsize]),
 			      [wp7]"r"(&dptr[z0][d + 7 * nsize])
+		      : "memory"
 		);
 
 		for (z = z0 - 1; z >= 0; z--) {
@@ -877,6 +896,7 @@ static void raid6_rvv8_gen_syndrome_real(int disks, unsigned long bytes, void **
 				      [wd6]"r"(&dptr[z][d + 6 * nsize]),
 				      [wd7]"r"(&dptr[z][d + 7 * nsize]),
 				      [x1d]"r"(0x1d)
+			      : "memory"
 			);
 		}
 
@@ -920,6 +940,7 @@ static void raid6_rvv8_gen_syndrome_real(int disks, unsigned long bytes, void **
 			      [wq6]"r"(&q[d + nsize * 6]),
 			      [wp7]"r"(&p[d + nsize * 7]),
 			      [wq7]"r"(&q[d + nsize * 7])
+		      : "memory"
 		);
 	}
 }
@@ -985,6 +1006,7 @@ static void raid6_rvv8_xor_syndrome_real(int disks, int start, int stop,
 			      [wp5]"r"(&dptr[z0][d + 5 * nsize]),
 			      [wp6]"r"(&dptr[z0][d + 6 * nsize]),
 			      [wp7]"r"(&dptr[z0][d + 7 * nsize])
+		      : "memory"
 		);
 
 		/* P/Q data pages */
@@ -1074,6 +1096,7 @@ static void raid6_rvv8_xor_syndrome_real(int disks, int start, int stop,
 				      [wd6]"r"(&dptr[z][d + 6 * nsize]),
 				      [wd7]"r"(&dptr[z][d + 7 * nsize]),
 				      [x1d]"r"(0x1d)
+			      : "memory"
 			);
 		}
 
@@ -1219,6 +1242,7 @@ static void raid6_rvv8_xor_syndrome_real(int disks, int start, int stop,
 			      [wq6]"r"(&q[d + nsize * 6]),
 			      [wp7]"r"(&p[d + nsize * 7]),
 			      [wq7]"r"(&q[d + nsize * 7])
+		      : "memory"
 		);
 	}
 }
