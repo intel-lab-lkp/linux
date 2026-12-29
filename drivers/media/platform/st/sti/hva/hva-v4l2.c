@@ -1336,10 +1336,10 @@ static void hva_unregister_device(struct hva_dev *hva)
 	if (!hva)
 		return;
 
+	video_unregister_device(hva->vdev);
+
 	if (hva->m2m_dev)
 		v4l2_m2m_release(hva->m2m_dev);
-
-	video_unregister_device(hva->vdev);
 }
 
 static int hva_probe(struct platform_device *pdev)
