@@ -27,6 +27,26 @@ enum pmi_type {
  * READ_ONCE/WRITE_ONCE prevents compiler hoisting across wait loops.
  */
 static u32 nr_pmis;
+static enum pmi_type active_pmi_type;
+
+extern char enable_pmc_wrmsr_end;
+
+/*
+ * Force guest_wrmsr_enable_pmc() to not be inlined to prevent
+ * enable_pmc_wrmsr_end from being defined multiple times.
+ */
+static noinline void guest_wrmsr_enable_pmc(u32 msr, u64 val)
+{
+	/*
+	 * Use an inline asm block instead of wrmsr() so enable_pmc_wrmsr_end
+	 * sits directly after wrmsr, allowing guest_pmi_handler() to verify
+	 * KVM injected EMUL_PMI on the emulated WRMSR itself rather than the
+	 * counter overflowing on a subsequent hardware instruction.
+	 */
+	__asm__ __volatile__("wrmsr; enable_pmc_wrmsr_end:" ::
+			     "a"((u32)val), "d"((u32)(val >> 32)),
+			     "c"(msr) : "memory");
+}
 
 static void guest_enable_pmc(u32 pmc)
 {
@@ -45,7 +65,7 @@ static void guest_enable_pmc(u32 pmc)
 		      pmu_info.INSTRUCTIONS_RETIRED;
 	}
 
-	wrmsr(msr, val);
+	guest_wrmsr_enable_pmc(msr, val);
 }
 
 static void guest_disable_pmc(u32 pmc)
@@ -74,6 +94,16 @@ static void guest_pmi_handler(struct ex_regs *regs)
 	/* Stop counting before clearing status. */
 	global_ctrl = rdmsr(pmu_global_ctrl_msr());
 	wrmsr(pmu_global_ctrl_msr(), 0);
+
+	/*
+	 * KVM injects EMUL_PMI on the next VM-Entry after emulating the
+	 * enabling WRMSR, before any subsequent guest instruction runs.  Verify
+	 * RIP so the test fails if KVM did not inject the PMI on emulation and
+	 * the counter instead overflowed on a following instruction in hardware.
+	 */
+	if (READ_ONCE(active_pmi_type) == EMUL_PMI)
+		GUEST_ASSERT_EQ(regs->rip,
+				(unsigned long)&enable_pmc_wrmsr_end);
 
 	/* Intel auto-masks LVTPC on PMI delivery; AMD leaves it unmasked. */
 	GUEST_ASSERT_EQ(!!(x2apic_read_reg(APIC_LVTPC) & APIC_LVT_MASKED),
@@ -120,6 +150,7 @@ static void __guest_trigger_emul_pmi(u32 pmc)
 static void guest_trigger_pmi(u32 pmc, enum pmi_type type)
 {
 	WRITE_ONCE(nr_pmis, 0);
+	WRITE_ONCE(active_pmi_type, type);
 	wrmsr(pmu_global_ctrl_msr(), 0);
 	wrmsr(pmu_global_status_clr_msr(), rdmsr(pmu_global_status_msr()));
 
