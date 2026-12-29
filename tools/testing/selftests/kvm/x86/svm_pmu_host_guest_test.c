@@ -35,7 +35,30 @@
 #define PMC_HG		3  /* Both bits set */
 #define NR_PMCS		4
 
-#define LOOP_INSNS	1000
+#define NR_LOOPS	1000
+
+/*
+ * Count NOPs in hardware, CPUIDs handled directly by KVM, and forced-emulation
+ * NOPs that exercise KVM's full instruction emulator.
+ */
+enum { MODE_NOP, MODE_CPUID, MODE_FEP_NOP, NR_MODES };
+
+static int mode;
+static uint64_t l2_deltas[NR_PMCS];
+
+/* Zero EAX/ECX so CPUID runs leaf/subleaf 0; clobber E[ABCD]X for CPUID. */
+#define RUN_INSN_LOOP(insn)						\
+do {									\
+	__asm__ __volatile__("mov $" __stringify(NR_LOOPS) ", %%r9d\n\t"\
+			     "1:\n\t"					\
+			     "xor %%eax, %%eax\n\t"			\
+			     "xor %%ecx, %%ecx\n\t"			\
+			     insn "\n\t"				\
+			     "dec %%r9d\n\t"				\
+			     "jnz 1b"					\
+			     ::: "eax", "ebx", "ecx", "edx", "r9", "cc");\
+} while (0)
+#define INSNS_PER_LOOP	5 /* 2 * xor + insn + dec + jnz */
 
 enum sync_cmd {
 	SYNC_SET_FILTER,
@@ -44,10 +67,12 @@ enum sync_cmd {
 
 static __always_inline void run_instruction_loop(void)
 {
-	unsigned int i;
-
-	for (i = 0; i < LOOP_INSNS; i++)
-		__asm__ __volatile__("nop");
+	if (mode == MODE_CPUID)
+		RUN_INSN_LOOP("cpuid");
+	else if (mode == MODE_FEP_NOP)
+		RUN_INSN_LOOP(KVM_FEP "nop");
+	else
+		RUN_INSN_LOOP("nop");
 }
 
 static __always_inline void read_counters(uint64_t *counts)
@@ -73,21 +98,34 @@ static __always_inline void run_and_measure(uint64_t *deltas)
 
 static void assert_pmc_counts(uint64_t *deltas, unsigned int expected_counting)
 {
+	uint64_t expected = NR_LOOPS * INSNS_PER_LOOP;
 	int i;
 
+	/*
+	 * On AMD, each VMRUN that resumes the guest after an intercepted
+	 * instruction also retires as a guest instruction.
+	 */
+	if (mode != MODE_NOP)
+		expected += NR_LOOPS;
+
+	/*
+	 * Bound overcounting below expected + NR_LOOPS to tolerate extra
+	 * instructions (e.g. host IRQs) while still catching double-counted
+	 * emulated instructions.
+	 */
 	for (i = 0; i < NR_PMCS; i++) {
 		if (expected_counting & BIT(i))
-			__GUEST_ASSERT(deltas[i] >= LOOP_INSNS,
-				       "PMC %d: expected >= %u, got %lu",
-				       i, LOOP_INSNS, deltas[i]);
+			__GUEST_ASSERT(deltas[i] >= expected &&
+				       deltas[i] < expected + NR_LOOPS,
+				       "mode %d, PMC %d: expected [%lu, %lu), got %lu",
+				       mode, i, expected, expected + NR_LOOPS,
+				       deltas[i]);
 		else
 			__GUEST_ASSERT(!deltas[i],
-				       "PMC %d: expected 0, got %lu",
-				       i, deltas[i]);
+				       "mode %d, PMC %d: expected 0, got %lu",
+				       mode, i, deltas[i]);
 	}
 }
-
-static uint64_t l2_deltas[NR_PMCS];
 
 static void l2_guest_code(void)
 {
@@ -95,7 +133,7 @@ static void l2_guest_code(void)
 	vmmcall();
 }
 
-static void l1_guest_code(struct svm_test_data *svm)
+static void __l1_guest_code(struct svm_test_data *svm)
 {
 	struct vmcb *vmcb = svm->vmcb;
 	uint64_t deltas[NR_PMCS];
@@ -166,7 +204,15 @@ static void l1_guest_code(struct svm_test_data *svm)
 	GUEST_SYNC1(SYNC_SET_SVME);
 	run_and_measure(deltas);
 	assert_pmc_counts(deltas, BIT(PMC_NONE) | BIT(PMC_H) | BIT(PMC_HG));
+}
 
+static void l1_guest_code(struct svm_test_data *svm)
+{
+	for (mode = MODE_NOP; mode < NR_MODES; mode++) {
+		if (mode == MODE_FEP_NOP && !is_forced_emulation_enabled)
+			continue;
+		__l1_guest_code(svm);
+	}
 	GUEST_DONE();
 }
 
