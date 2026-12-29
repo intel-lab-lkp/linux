@@ -621,7 +621,7 @@ static int mspro_block_issue_req(struct memstick_dev *card)
 {
 	struct mspro_block_data *msb = memstick_get_drvdata(card);
 	u64 t_off;
-	unsigned int count;
+	unsigned int count, i;
 
 	while (true) {
 		msb->current_page = 0;
@@ -639,6 +639,18 @@ static int mspro_block_issue_req(struct memstick_dev *card)
 				continue;
 			__blk_mq_end_request(msb->block_req,
 						BLK_STS_RESOURCE);
+			msb->block_req = NULL;
+			return -EAGAIN;
+		}
+
+		/* Each long data transfer uses one unit from a single segment. */
+		for (i = 0; i < msb->seg_count; i++) {
+			unsigned int len = msb->req_sg[i].length;
+
+			if (len && IS_ALIGNED(len, msb->page_size))
+				continue;
+
+			blk_mq_end_request(msb->block_req, BLK_STS_IOERR);
 			msb->block_req = NULL;
 			return -EAGAIN;
 		}
