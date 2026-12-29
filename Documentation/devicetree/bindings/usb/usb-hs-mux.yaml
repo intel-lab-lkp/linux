@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/usb-hs-mux.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: USB High Speed connector multiplexer
+
+maintainers:
+  - Qianhui Xu <xiaqinghuan@mail.ustc.edu.cn>
+
+description:
+  A multiplexer that selects which of two USB connectors is connected to the
+  shared High Speed D+/D- pair of one USB controller.  It sits in the middle of
+  the OF graph link that exists between the controller and a connector when no
+  multiplexer is present, so the controller and connector nodes keep their
+  usual shape.  The driver exposes one USB role switch per connector and
+  forwards the selected role to the controller's role switch.
+
+properties:
+  compatible:
+    const: usb-hs-mux
+
+  mux-controls:
+    $ref: /schemas/mux/mux-consumer.yaml#/properties/mux-controls
+    maxItems: 1
+    description:
+      Phandle to the multiplexer controller, for example a "gpio-mux"
+      controller.  State N of the multiplexer connects the controller to the
+      connector wired to port@N.
+
+  usb-role-switch:
+    $ref: /schemas/usb/usb-drd.yaml#/properties/usb-role-switch
+    description:
+      The multiplexer assigns the USB data role of each of its connectors,
+      one role switch per connector port.  A connector finds its own role
+      switch through the graph link to the port it is wired to.
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+    description:
+      Three ports.  The two connector ports carry the multiplexer state that
+      selects them in their reg value; the last port connects to the USB
+      controller.
+
+    patternProperties:
+      '^port@[0-9a-f]+$':
+        $ref: /schemas/graph.yaml#/properties/port
+        required:
+          - endpoint
+
+    required:
+      - port@0
+      - port@1
+      - port@2
+
+required:
+  - compatible
+  - mux-controls
+  - usb-role-switch
+  - ports
+
+additionalProperties: false
+
+examples:
+  - |
+    usb-hs-mux {
+        compatible = "usb-hs-mux";
+        mux-controls = <&usb_hs_mux_ctrl>;
+        usb-role-switch;
+
+        ports {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            /* reg is the multiplexer state that selects this connector */
+            port@0 {
+                reg = <0>;
+                usb_hs_mux_conn0: endpoint {
+                    remote-endpoint = <&connector0_hs>;
+                };
+            };
+
+            port@1 {
+                reg = <1>;
+                usb_hs_mux_conn1: endpoint {
+                    remote-endpoint = <&connector1_hs>;
+                };
+            };
+
+            port@2 {
+                reg = <2>;
+                usb_hs_mux_ctrl_hs: endpoint {
+                    remote-endpoint = <&usb_hs>;
+                };
+            };
+        };
+    };
+
+    usb_hs_mux_ctrl: mux-controller {
+        compatible = "gpio-mux";
+        #mux-control-cells = <0>;
+        mux-gpios = <&gpio1 15 0>;
+    };
+
+    usb@4a030000 {
+        compatible = "snps,dwc3";
+        reg = <0x4a030000 0xcfff>;
+        interrupts = <0 92 4>;
+        dr_mode = "otg";
+        usb-role-switch;
+
+        port {
+            usb_hs: endpoint {
+                remote-endpoint = <&usb_hs_mux_ctrl_hs>;
+            };
+        };
+    };
+
+    connector0: connector-0 {
+        compatible = "usb-c-connector";
+        data-role = "dual";
+
+        port {
+            connector0_hs: endpoint {
+                remote-endpoint = <&usb_hs_mux_conn0>;
+            };
+        };
+    };
+
+    connector1: connector-1 {
+        compatible = "usb-c-connector";
+        data-role = "dual";
+
+        port {
+            connector1_hs: endpoint {
+                remote-endpoint = <&usb_hs_mux_conn1>;
+            };
+        };
+    };
+...

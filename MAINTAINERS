@@ -29001,6 +29001,12 @@ B:	https://github.com/JacKeTUs/universal-pidff/issues
 F:	drivers/hid/usbhid/hid-pidff*
 F:	drivers/hid/hid-universal-pidff.c
 
+USB HIGH SPEED CONNECTOR MULTIPLEXER
+M:	Qianhui Xu <xiaqinghuan@mail.ustc.edu.cn>
+L:	linux-usb@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/usb/usb-hs-mux.yaml
+
 USB INTEL XHCI ROLE MUX DRIVER
 M:	Hans de Goede <hansg@kernel.org>
 L:	linux-usb@vger.kernel.org
