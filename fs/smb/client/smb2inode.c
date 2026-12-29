@@ -593,8 +593,8 @@ finished:
 		idata->fi.Directory = !!(le32_to_cpu(create_rsp->FileAttributes) & ATTR_DIRECTORY);
 
 		/* smb2_parse_contexts() fills idata->fi.IndexNumber */
-		rc = smb2_parse_contexts(server, &rsp_iov[0], &oparms->fid->epoch,
-					 oparms->fid->lease_key, &oplock, &idata->fi, NULL);
+		rc = smb2_parse_contexts(server, &rsp_iov[0], &fid.epoch,
+					 fid.lease_key, &oplock, &idata->fi, NULL);
 		if (rc) {
 			cifs_dbg(VFS, "rc: %d parsing context of compound op\n", rc);
 			tmp_rc = rc;
