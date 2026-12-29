@@ -120,6 +120,7 @@ enum pmu_errata {
 
 extern u64 pmu_errata_mask;
 
+u64 intel_get_pmu_errata(void);
 void kvm_init_pmu_errata(void);
 
 static inline bool this_pmu_has_errata(enum pmu_errata errata)
