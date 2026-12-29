@@ -60,7 +60,6 @@
 	.balign	PAGE_SIZE
 SYM_CODE_START(trampoline_start)
 	cli			# We should be safe anyway
-	wbinvd
 
 	LJMPW_RM(1f)
 1:
@@ -68,6 +67,16 @@ SYM_CODE_START(trampoline_start)
 	mov	%ax, %ds
 	mov	%ax, %es
 	mov	%ax, %ss
+
+	/*
+	 * Flush stale incoherent cache lines when requested (kdump capture or
+	 * non-coherent AMD SME), prior to acquiring tr_lock so parallel APs do
+	 * not serialize.
+	 */
+	btl	$TH_FLAGS_WBINVD_BIT, tr_flags
+	jnc	.Lno_wbinvd
+	wbinvd
+.Lno_wbinvd:
 
 	LOCK_AND_LOAD_REALMODE_ESP
 

@@ -8,6 +8,7 @@
 #include <asm/page_types.h>
 #include <asm/pgtable_types.h>
 #include <asm/processor-flags.h>
+#include <asm/realmode.h>
 #include "realmode.h"
 #include "wakeup.h"
 
@@ -133,6 +134,12 @@ SYM_CODE_START(wakeup_start)
 	ljmpl	$__KERNEL_CS, $pa_startup_32
 	/* -> jmp *%eax in trampoline_32.S */
 #else
+	/* Preserve S3 resume cache flush unless trampoline_start runs it. */
+	cli
+	btl	$TH_FLAGS_WBINVD_BIT, tr_flags
+	jc	2f
+	wbinvd
+2:
 	jmp	trampoline_start
 #endif
 SYM_CODE_END(wakeup_start)

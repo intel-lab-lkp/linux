@@ -3,7 +3,9 @@
 #include <linux/slab.h>
 #include <linux/memblock.h>
 #include <linux/cc_platform.h>
+#include <linux/crash_dump.h>
 #include <linux/pgtable.h>
+#include <linux/processor.h>
 
 #include <asm/set_memory.h>
 #include <asm/realmode.h>
@@ -171,6 +173,17 @@ static void __init setup_real_mode(void)
 	 */
 	for (i = pgd_index(__PAGE_OFFSET); i < PTRS_PER_PGD; i++)
 		trampoline_pgd[i] = init_top_pgt[i].pgd;
+
+	/*
+	 * Flush AP caches on entry when kdump halted them without flushing, or
+	 * on non-coherent SME (cache_state_incoherent also covers kexec from
+	 * SME-on into mem_encrypt=off, set from CPUID during early AMD init).
+	 */
+	if (is_kdump_kernel() ||
+	    ((cc_platform_has(CC_ATTR_HOST_MEM_ENCRYPT) ||
+	      raw_cpu_read(cache_state_incoherent)) &&
+	     !cpu_feature_enabled(X86_FEATURE_SME_COHERENT)))
+		trampoline_header->flags |= TH_FLAGS_WBINVD;
 #endif
 
 	sme_sev_setup_real_mode(trampoline_header);
