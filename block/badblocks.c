@@ -12,6 +12,7 @@
 #include <linux/device.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/overflow.h>
 #include <linux/stddef.h>
 #include <linux/types.h>
 #include <linux/slab.h>
@@ -844,6 +845,7 @@ static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 	int prev = -1, hint = -1;
 	unsigned long flags;
 	sector_t bb_start, bb_length;
+	sector_t end;
 	u64 *p;
 
 	if (bb->shift < 0)
@@ -854,13 +856,16 @@ static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 		/* Invalid sectors number */
 		return false;
 
+	if (check_add_overflow(s, sectors, &end))
+		return false;
+
 	/*
 	 * Convert the requested sector range to block units according
 	 * to the badblocks block size. Include every block touched by
 	 * the requested range.
 	 */
 	bb_start = s >> bb->shift;
-	bb_length = ((s + sectors - 1) >> bb->shift) - bb_start + 1;
+	bb_length = ((end - 1) >> bb->shift) - bb_start + 1;
 
 	write_seqlock_irqsave(&bb->lock, flags);
 
@@ -1051,6 +1056,7 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 	struct badblocks_context bad;
 	int prev = -1, hint = -1;
 	sector_t bb_start, bb_end, bb_length;
+	sector_t end;
 	sector_t len = 0;
 	int cleared = 0;
 	u64 *p;
@@ -1063,6 +1069,9 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 		/* Invalid sectors number */
 		return false;
 
+	if (check_add_overflow(s, sectors, &end))
+		return false;
+
 	/* The badblocks table can only clear whole blocks. Round the
 	 * start up and the exclusive end down when converting the
 	 * sector range to block units. Otherwise, clearing a partially
@@ -1070,7 +1079,7 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 	 * range appear good.
 	 */
 	bb_start = s ? ((s - 1) >> bb->shift) + 1 : 0;
-	bb_end = (s + sectors) >> bb->shift;
+	bb_end = end >> bb->shift;
 
 	/*
 	 * If the clearing range covers no complete block, the following
@@ -1326,10 +1335,14 @@ int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 			sector_t *first_bad, sector_t *bad_sectors)
 {
 	sector_t bb_start, bb_length;
+	sector_t end;
 	unsigned int seq;
 	int rv;
 
 	if (WARN_ON(bb->shift < 0 || sectors == 0))
+		return 0;
+
+	if (check_add_overflow(s, sectors, &end))
 		return 0;
 
 	/*
@@ -1339,7 +1352,7 @@ int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 	 * badblock block touched by the original sector range.
 	 */
 	bb_start = s >> bb->shift;
-	bb_length = ((s + sectors - 1) >> bb->shift) - bb_start + 1;
+	bb_length = ((end - 1) >> bb->shift) - bb_start + 1;
 
 retry:
 	seq = read_seqbegin(&bb->lock);
