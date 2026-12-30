@@ -866,25 +866,34 @@ static int __init numa_setup_drmem_lmb(struct drmem_lmb *lmb,
 	unsigned long base, size, sz;
 	int nid;
 
-	/*
-	 * Skip this block if the reserved bit is set in flags (0x80)
-	 * or if the block is not assigned to this partition (0x8)
-	 */
-	if ((lmb->flags & DRCONF_MEM_RESERVED)
-	    || !(lmb->flags & DRCONF_MEM_ASSIGNED))
-		return 0;
-
-	if (*usm)
-		is_kexec_kdump = 1;
-
 	base = lmb->base_addr;
 	size = drmem_lmb_size();
 	ranges = 1;
 
-	if (is_kexec_kdump) {
+	if (*usm) {
+		is_kexec_kdump = 1;
+
+		/*
+		 * For each LMB in ibm,dynamic-memory (or ibm,dynamic-memory-v2),
+		 * a corresponding entry in linux,drconf-usable-memory property
+		 * contains a counter 'p' followed by 'p' (base, size) duple.
+		 * Read the counter before any check that can skip this LMB.
+		 */
 		ranges = read_usm_ranges(usm);
 		if (!ranges) /* there are no (base, size) duple */
 			return 0;
+	}
+
+	/*
+	 * Skip this block if the reserved bit is set in flags (0x80)
+	 * or if the block is not assigned to this partition (0x8)
+	 */
+	if ((lmb->flags & DRCONF_MEM_RESERVED) || !(lmb->flags & DRCONF_MEM_ASSIGNED)) {
+		/* Skip the ranges associated with this LMB. */
+		if (is_kexec_kdump)
+			*usm += ranges * (n_mem_addr_cells + n_mem_size_cells);
+
+		return 0;
 	}
 
 	do {

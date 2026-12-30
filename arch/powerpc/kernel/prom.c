@@ -536,28 +536,30 @@ static int  __init early_init_drmem_lmb(struct drmem_lmb *lmb,
 	size = drmem_lmb_size();
 	rngs = 1;
 
-	/*
-	 * Skip this block if the reserved bit is set in flags
-	 * or if the block is not assigned to this partition.
-	 */
-	if ((lmb->flags & DRCONF_MEM_RESERVED) ||
-	    !(lmb->flags & DRCONF_MEM_ASSIGNED))
-		return 0;
-
-	if (*usm)
+	if (*usm) {
 		is_kexec_kdump = 1;
 
-	if (is_kexec_kdump) {
 		/*
-		 * For each memblock in ibm,dynamic-memory, a
-		 * corresponding entry in linux,drconf-usable-memory
-		 * property contains a counter 'p' followed by 'p'
-		 * (base, size) duple. Now read the counter from
-		 * linux,drconf-usable-memory property
+		 * For each LMB in ibm,dynamic-memory (or ibm,dynamic-memory-v2),
+		 * a corresponding entry in linux,drconf-usable-memory property
+		 * contains a counter 'p' followed by 'p' (base, size) duple.
+		 * Read the counter before any check that can skip this LMB.
 		 */
 		rngs = dt_mem_next_cell(dt_root_size_cells, usm);
 		if (!rngs) /* there are no (base, size) duple */
 			return 0;
+	}
+
+	/*
+	 * Skip this block if the reserved bit is set in flags
+	 * or if the block is not assigned to this partition.
+	 */
+	if ((lmb->flags & DRCONF_MEM_RESERVED) || !(lmb->flags & DRCONF_MEM_ASSIGNED)) {
+		/* Skip the ranges associated with this LMB. */
+		if (is_kexec_kdump)
+			*usm += rngs * (dt_root_addr_cells + dt_root_size_cells);
+
+		return 0;
 	}
 
 	do {
