@@ -1777,6 +1777,8 @@ static int tc358743_get_mbus_config(struct v4l2_subdev *sd,
 	/* Support for non-continuous CSI-2 clock is missing in the driver */
 	cfg->bus.mipi_csi2.flags = 0;
 	cfg->bus.mipi_csi2.num_data_lanes = state->csi_lanes_in_use;
+	cfg->link_freq = state->pdata.refclk_hz / state->pdata.pll_prd *
+			 state->pdata.pll_fbd / 2;
 
 	return 0;
 }
