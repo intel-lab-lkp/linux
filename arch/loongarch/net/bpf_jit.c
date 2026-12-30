@@ -12,6 +12,7 @@
 #define DBAR_LLSC_MB	0x700
 
 #define LOONGARCH_MAX_REG_ARGS 8
+#define LOONGARCH_EXTRA_STK_ARGS (LOONGARCH_MAX_REG_ARGS - MAX_BPF_FUNC_REG_ARGS)
 
 #define LOONGARCH_SAVE_RA_NINSNS   1
 #define LOONGARCH_LONG_JUMP_NINSNS 5
@@ -232,6 +233,11 @@ static void build_prologue(struct jit_ctx *ctx)
 				  LOONGARCH_GPR_T1);
 		}
 		ctx->stack_size += bpf_stack_adjust;
+	}
+
+	if (ctx->stack_arg_sz) {
+		emit_insn(ctx, addid, LOONGARCH_GPR_SP, LOONGARCH_GPR_SP, -ctx->stack_arg_sz);
+		ctx->stack_size += ctx->stack_arg_sz;
 	}
 
 	if (ctx->arena_vm_start)
@@ -846,6 +852,52 @@ static void emit_mul64(struct jit_ctx *ctx, u8 dst, u8 src, s16 off)
 	}
 }
 
+static void emit_stack_arg_ldx(struct jit_ctx *ctx, u8 dst, s16 off)
+{
+	int idx = off / 8 - 1;
+	int stk_off = (idx - LOONGARCH_EXTRA_STK_ARGS) * 8;
+
+	if (idx < LOONGARCH_EXTRA_STK_ARGS) {
+		u8 src = LOONGARCH_GPR_A5 + idx;
+
+		if (dst != src)
+			move_reg(ctx, dst, src);
+		return;
+	}
+
+	emit_insn(ctx, ldd, dst, LOONGARCH_GPR_FP, stk_off);
+}
+
+static void emit_stack_arg_st(struct jit_ctx *ctx, s16 off, s32 imm)
+{
+	int idx = -off / 8 - 1;
+	int stk_off = (idx - LOONGARCH_EXTRA_STK_ARGS) * 8;
+
+	if (idx < LOONGARCH_EXTRA_STK_ARGS) {
+		move_imm(ctx, LOONGARCH_GPR_A5 + idx, imm);
+		return;
+	}
+
+	move_imm(ctx, LOONGARCH_GPR_T1, imm);
+	emit_insn(ctx, std, LOONGARCH_GPR_T1, LOONGARCH_GPR_SP, stk_off);
+}
+
+static void emit_stack_arg_stx(struct jit_ctx *ctx, s16 off, u8 src)
+{
+	int idx = -off / 8 - 1;
+	int stk_off = (idx - LOONGARCH_EXTRA_STK_ARGS) * 8;
+
+	if (idx < LOONGARCH_EXTRA_STK_ARGS) {
+		u8 dst = LOONGARCH_GPR_A5 + idx;
+
+		if (dst != src)
+			move_reg(ctx, dst, src);
+		return;
+	}
+
+	emit_insn(ctx, std, src, LOONGARCH_GPR_SP, stk_off);
+}
+
 static void emit_extension(struct jit_ctx *ctx, int rd, int rj, u8 size, bool sign);
 
 static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool extra_pass)
@@ -1403,10 +1455,23 @@ static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool ext
 				return -EINVAL;
 
 			for (i = 0; i < m->nr_args; i++) {
-				u8 reg = regmap[BPF_REG_1 + i];
 				bool sign = m->arg_flags[i] & BTF_FMODEL_SIGNED_ARG;
+				u8 arg_sz = m->arg_size[i];
 
-				emit_extension(ctx, reg, reg, m->arg_size[i], sign);
+				if (arg_sz == 8 || (!sign && (arg_sz == 1 || arg_sz == 2)))
+					continue;
+
+				if (i < LOONGARCH_MAX_REG_ARGS) {
+					u8 reg = LOONGARCH_GPR_A0 + i;
+
+					emit_extension(ctx, reg, reg, arg_sz, sign);
+				} else {
+					int stk_off = (i - LOONGARCH_MAX_REG_ARGS) * 8;
+
+					emit_insn(ctx, ldd, t1, LOONGARCH_GPR_SP, stk_off);
+					emit_extension(ctx, t1, t1, arg_sz, sign);
+					emit_insn(ctx, std, t1, LOONGARCH_GPR_SP, stk_off);
+				}
 			}
 		}
 
@@ -1463,6 +1528,11 @@ static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool ext
 	case BPF_LDX | BPF_MEM | BPF_H:
 	case BPF_LDX | BPF_MEM | BPF_W:
 	case BPF_LDX | BPF_MEM | BPF_DW:
+		if (is_stack_arg_ldx(insn)) {
+			emit_stack_arg_ldx(ctx, dst, off);
+			break;
+		}
+		fallthrough;
 	case BPF_LDX | BPF_PROBE_MEM | BPF_DW:
 	case BPF_LDX | BPF_PROBE_MEM | BPF_W:
 	case BPF_LDX | BPF_PROBE_MEM | BPF_H:
@@ -1563,6 +1633,11 @@ static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool ext
 	case BPF_ST | BPF_MEM | BPF_H:
 	case BPF_ST | BPF_MEM | BPF_W:
 	case BPF_ST | BPF_MEM | BPF_DW:
+		if (is_stack_arg_st(insn)) {
+			emit_stack_arg_st(ctx, off, imm);
+			break;
+		}
+		fallthrough;
 	/* ST | PROBE_MEM32: *(size *)(dst + REG_ARENA + off) = imm */
 	case BPF_ST | BPF_PROBE_MEM32 | BPF_B:
 	case BPF_ST | BPF_PROBE_MEM32 | BPF_H:
@@ -1626,6 +1701,11 @@ static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool ext
 	case BPF_STX | BPF_MEM | BPF_H:
 	case BPF_STX | BPF_MEM | BPF_W:
 	case BPF_STX | BPF_MEM | BPF_DW:
+		if (is_stack_arg_stx(insn)) {
+			emit_stack_arg_stx(ctx, off, src);
+			break;
+		}
+		fallthrough;
 	/* STX | PROBE_MEM32: *(size *)(dst + REG_ARENA + off) = src */
 	case BPF_STX | BPF_PROBE_MEM32 | BPF_B:
 	case BPF_STX | BPF_PROBE_MEM32 | BPF_H:
@@ -2496,6 +2576,7 @@ struct bpf_prog *bpf_int_jit_compile(struct bpf_verifier_env *env, struct bpf_pr
 {
 	bool extra_pass = false;
 	u8 *image_ptr, *ro_image_ptr;
+	u16 stack_arg_cnt;
 	int image_size, prog_size, extable_size;
 	int priv_stack_alloc_sz;
 	struct jit_ctx ctx;
@@ -2545,6 +2626,12 @@ struct bpf_prog *bpf_int_jit_compile(struct bpf_verifier_env *env, struct bpf_pr
 	}
 
 	memset(&ctx, 0, sizeof(ctx));
+
+	stack_arg_cnt = bpf_out_stack_arg_cnt(env, prog);
+	/* First 3 stack args in regs, rest on stack */
+	if (stack_arg_cnt > LOONGARCH_EXTRA_STK_ARGS)
+		ctx.stack_arg_sz = round_up((stack_arg_cnt - LOONGARCH_EXTRA_STK_ARGS) * 8, 16);
+
 	ctx.prog = prog;
 	if (bpf_prog_uses_arena_insns(prog)) {
 		ctx.arena_vm_start = bpf_arena_get_kern_vm_start(prog->aux->arena);
@@ -2849,6 +2936,11 @@ bool bpf_jit_inlines_helper_call(s32 imm)
 }
 
 bool bpf_jit_supports_hmul(void)
+{
+	return true;
+}
+
+bool bpf_jit_supports_stack_args(void)
 {
 	return true;
 }
