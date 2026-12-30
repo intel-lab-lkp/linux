@@ -229,7 +229,7 @@ static int adp5055_of_parse_cb(struct device_node *np,
 		adp5055->dvs_limit_lower[id] = pval;
 
 	if (adp5055->dvs_limit_lower[id] > -10500 || adp5055->dvs_limit_lower[id] < -190500)
-		return dev_err_probe(config->dev, adp5055->dvs_limit_lower[id],
+		return dev_err_probe(config->dev, -EINVAL,
 			"Out of range - dvs-limit-lower-microvolt value.");
 
 	for (i = 0; i < 4; i++) {
