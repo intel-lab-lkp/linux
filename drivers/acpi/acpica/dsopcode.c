@@ -121,20 +121,18 @@ acpi_ds_init_buffer_field(u16 aml_opcode,
 	switch (aml_opcode) {
 	case AML_CREATE_FIELD_OP:
 
-		/* Offset is in bits, count is in bits */
+		/*
+		 * Offset is in bits, count is in bits.
+		 *
+		 * Although the ACPI specification requires a non-zero length,
+		 * Windows accepts zero-length fields and some firmware relies on
+		 * this to represent empty optional fields. Reads of such a field
+		 * return a zero-length buffer and writes are ignored.
+		 */
 
 		field_flags = AML_FIELD_ACCESS_BYTE;
 		bit_offset = offset;
 		bit_count = (u32) length_desc->integer.value;
-
-		/* Must have a valid (>0) bit count */
-
-		if (bit_count == 0) {
-			ACPI_BIOS_ERROR((AE_INFO,
-					 "Attempt to CreateField of length zero"));
-			status = AE_AML_OPERAND_VALUE;
-			goto cleanup;
-		}
 		break;
 
 	case AML_CREATE_BIT_FIELD_OP:

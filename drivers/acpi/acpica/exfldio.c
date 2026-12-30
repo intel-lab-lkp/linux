@@ -661,6 +661,11 @@ acpi_ex_extract_from_field(union acpi_operand_object *obj_desc,
 
 	ACPI_FUNCTION_TRACE(ex_extract_from_field);
 
+	/* Zero-length fields have no backing data to read */
+
+	if (obj_desc->common_field.bit_length == 0)
+		return_ACPI_STATUS(AE_OK);
+
 	/* Validate target buffer and clear it */
 
 	if (buffer_length <
@@ -822,6 +827,11 @@ acpi_ex_insert_into_field(union acpi_operand_object *obj_desc,
 	u32 i;
 
 	ACPI_FUNCTION_TRACE(ex_insert_into_field);
+
+	/* Zero-length fields have no backing data to write */
+
+	if (obj_desc->common_field.bit_length == 0)
+		return_ACPI_STATUS(AE_OK);
 
 	/* Validate input buffer */
 
