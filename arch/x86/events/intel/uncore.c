@@ -811,6 +811,10 @@ static int uncore_pmu_event_init(struct perf_event *event)
 		 */
 		event->hw.event_base = uncore_freerunning_counter(box, event);
 	} else {
+		/* Fixed-only PMUs have no event_ctl to program */
+		if (pmu->type->fixed_ctl && !pmu->type->event_ctl)
+			return -EINVAL;
+
 		hwc->config = event->attr.config &
 			      (pmu->type->event_mask | ((u64)pmu->type->event_mask_ext << 32));
 		if (pmu->type->ops->hw_config) {
