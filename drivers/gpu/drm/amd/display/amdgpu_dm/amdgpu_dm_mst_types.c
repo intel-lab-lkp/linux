@@ -1349,8 +1349,8 @@ static int compute_mst_dsc_configs_for_link(struct drm_atomic_commit *state,
 	DRM_DEBUG_DRIVER("%s: MST_DSC Try to set up params from %d streams\n", __func__, dc_state->stream_count);
 	for (i = 0; i < dc_state->stream_count; i++) {
 		struct dc_dsc_policy dsc_policy = {0};
-			u32 min_target_bpp_x16;
-			u32 max_target_bpp_x16;
+		u32 min_target_bpp_x16;
+		u32 max_target_bpp_x16;
 
 		stream = dc_state->streams[i];
 
