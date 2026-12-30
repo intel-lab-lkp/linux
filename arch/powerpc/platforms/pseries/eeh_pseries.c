@@ -616,10 +616,11 @@ static int pseries_eeh_get_state(struct eeh_pe *pe, int *delay)
  * pseries_eeh_reset - Reset the specified PE
  * @pe: EEH PE
  * @option: reset option
+ * @rescan_locked: caller holds pci_rescan_remove_lock
  *
  * Reset the specified PE
  */
-static int pseries_eeh_reset(struct eeh_pe *pe, int option)
+static int pseries_eeh_reset(struct eeh_pe *pe, int option, bool rescan_locked)
 {
 	return pseries_eeh_phb_reset(pe->phb, pe->addr, option);
 }

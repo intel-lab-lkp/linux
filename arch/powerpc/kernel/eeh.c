@@ -745,7 +745,7 @@ int pcibios_set_pcie_reset_state(struct pci_dev *dev, enum pcie_reset_state stat
 
 	switch (state) {
 	case pcie_deassert_reset:
-		eeh_ops->reset(pe, EEH_RESET_DEACTIVATE);
+		eeh_ops->reset(pe, EEH_RESET_DEACTIVATE, false);
 		eeh_unfreeze_pe(pe);
 		if (!(pe->type & EEH_PE_VF))
 			eeh_pe_state_clear(pe, EEH_PE_CFG_BLOCKED, true);
@@ -759,7 +759,7 @@ int pcibios_set_pcie_reset_state(struct pci_dev *dev, enum pcie_reset_state stat
 		eeh_pe_dev_traverse(pe, eeh_disable_and_save_dev_state, dev);
 		if (!(pe->type & EEH_PE_VF))
 			eeh_pe_state_mark(pe, EEH_PE_CFG_BLOCKED);
-		eeh_ops->reset(pe, EEH_RESET_HOT);
+		eeh_ops->reset(pe, EEH_RESET_HOT, false);
 		break;
 	case pcie_warm_reset:
 		eeh_pe_mark_isolated(pe);
@@ -768,7 +768,7 @@ int pcibios_set_pcie_reset_state(struct pci_dev *dev, enum pcie_reset_state stat
 		eeh_pe_dev_traverse(pe, eeh_disable_and_save_dev_state, dev);
 		if (!(pe->type & EEH_PE_VF))
 			eeh_pe_state_mark(pe, EEH_PE_CFG_BLOCKED);
-		eeh_ops->reset(pe, EEH_RESET_FUNDAMENTAL);
+		eeh_ops->reset(pe, EEH_RESET_FUNDAMENTAL, false);
 		break;
 	default:
 		eeh_pe_state_clear(pe, EEH_PE_ISOLATED | EEH_PE_CFG_BLOCKED, true);
@@ -816,10 +816,14 @@ static void eeh_pe_refreeze_passed(struct eeh_pe *root)
 	}
 }
 
+static int __eeh_pe_reset(struct eeh_pe *pe, int option, bool include_passed,
+			  bool rescan_locked);
+
 /**
- * eeh_pe_reset_full - Complete a full reset process on the indicated PE
+ * __eeh_pe_reset_full - Complete a full reset process on the indicated PE
  * @pe: EEH PE
  * @include_passed: include passed-through devices?
+ * @rescan_locked: caller holds pci_rescan_remove_lock
  *
  * This function executes a full reset procedure on a PE, including setting
  * the appropriate flags, performing a fundamental or hot reset, and then
@@ -829,7 +833,8 @@ static void eeh_pe_refreeze_passed(struct eeh_pe *root)
  *
  * This function will attempt to reset a PE three times before failing.
  */
-int eeh_pe_reset_full(struct eeh_pe *pe, bool include_passed)
+static int __eeh_pe_reset_full(struct eeh_pe *pe, bool include_passed,
+			       bool rescan_locked)
 {
 	int reset_state = (EEH_PE_RESET | EEH_PE_CFG_BLOCKED);
 	int type = EEH_RESET_HOT;
@@ -851,10 +856,10 @@ int eeh_pe_reset_full(struct eeh_pe *pe, bool include_passed)
 
 	/* Make three attempts at resetting the bus */
 	for (i = 0; i < 3; i++) {
-		ret = eeh_pe_reset(pe, type, include_passed);
+		ret = __eeh_pe_reset(pe, type, include_passed, rescan_locked);
 		if (!ret)
-			ret = eeh_pe_reset(pe, EEH_RESET_DEACTIVATE,
-					   include_passed);
+			ret = __eeh_pe_reset(pe, EEH_RESET_DEACTIVATE,
+					     include_passed, rescan_locked);
 		if (ret) {
 			ret = -EIO;
 			pr_warn("EEH: Failure %d resetting PHB#%x-PE#%x (attempt %d)\n\n",
@@ -888,6 +893,16 @@ int eeh_pe_reset_full(struct eeh_pe *pe, bool include_passed)
 
 	eeh_pe_state_clear(pe, reset_state, true);
 	return ret;
+}
+
+int eeh_pe_reset_full(struct eeh_pe *pe, bool include_passed)
+{
+	return __eeh_pe_reset_full(pe, include_passed, false);
+}
+
+int eeh_pe_reset_full_locked(struct eeh_pe *pe, bool include_passed)
+{
+	return __eeh_pe_reset_full(pe, include_passed, true);
 }
 
 /**
@@ -1438,16 +1453,18 @@ static int eeh_pe_reenable_devices(struct eeh_pe *pe, bool include_passed)
 
 
 /**
- * eeh_pe_reset - Issue PE reset according to specified type
+ * __eeh_pe_reset - Issue PE reset according to specified type
  * @pe: EEH PE
  * @option: reset type
  * @include_passed: include passed-through devices?
+ * @rescan_locked: caller holds pci_rescan_remove_lock
  *
  * The routine is called to reset the specified PE with the
  * indicated type, either fundamental reset or hot reset.
  * PE reset is the most important part for error recovery.
  */
-int eeh_pe_reset(struct eeh_pe *pe, int option, bool include_passed)
+static int __eeh_pe_reset(struct eeh_pe *pe, int option, bool include_passed,
+			  bool rescan_locked)
 {
 	int ret = 0;
 
@@ -1460,7 +1477,7 @@ int eeh_pe_reset(struct eeh_pe *pe, int option, bool include_passed)
 
 	switch (option) {
 	case EEH_RESET_DEACTIVATE:
-		ret = eeh_ops->reset(pe, option);
+		ret = eeh_ops->reset(pe, option, rescan_locked);
 		eeh_pe_state_clear(pe, EEH_PE_CFG_BLOCKED, include_passed);
 		if (ret)
 			break;
@@ -1477,7 +1494,7 @@ int eeh_pe_reset(struct eeh_pe *pe, int option, bool include_passed)
 		eeh_ops->set_option(pe, EEH_OPT_FREEZE_PE);
 
 		eeh_pe_state_mark(pe, EEH_PE_CFG_BLOCKED);
-		ret = eeh_ops->reset(pe, option);
+		ret = eeh_ops->reset(pe, option, rescan_locked);
 		break;
 	default:
 		pr_debug("%s: Unsupported option %d\n",
@@ -1486,6 +1503,11 @@ int eeh_pe_reset(struct eeh_pe *pe, int option, bool include_passed)
 	}
 
 	return ret;
+}
+
+int eeh_pe_reset(struct eeh_pe *pe, int option, bool include_passed)
+{
+	return __eeh_pe_reset(pe, option, include_passed, false);
 }
 EXPORT_SYMBOL_GPL(eeh_pe_reset);
 
