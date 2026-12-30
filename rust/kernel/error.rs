@@ -401,7 +401,7 @@ impl From<core::convert::Infallible> for Error {
 ///
 ///     match numbers.push(72, GFP_KERNEL) {
 ///         Err(e) => {
-///             pr_err!("Error pushing 72: {e:?}");
+///             pr_err!("Error pushing 72: {e:?}\n");
 ///             return Err(e.into());
 ///         }
 ///         // Do nothing, continue.
@@ -410,7 +410,7 @@ impl From<core::convert::Infallible> for Error {
 ///
 ///     match numbers.push(108, GFP_KERNEL) {
 ///         Err(e) => {
-///             pr_err!("Error pushing 108: {e:?}");
+///             pr_err!("Error pushing 108: {e:?}\n");
 ///             return Err(e.into());
 ///         }
 ///         // Do nothing, continue.
@@ -419,7 +419,7 @@ impl From<core::convert::Infallible> for Error {
 ///
 ///     match numbers.push(200, GFP_KERNEL) {
 ///         Err(e) => {
-///             pr_err!("Error pushing 200: {e:?}");
+///             pr_err!("Error pushing 200: {e:?}\n");
 ///             return Err(e.into());
 ///         }
 ///         // Do nothing, continue.
@@ -439,17 +439,17 @@ impl From<core::convert::Infallible> for Error {
 ///     let mut numbers = KVec::new();
 ///
 ///     if let Err(e) = numbers.push(72, GFP_KERNEL) {
-///         pr_err!("Error pushing 72: {e:?}");
+///         pr_err!("Error pushing 72: {e:?}\n");
 ///         return Err(e.into());
 ///     }
 ///
 ///     if let Err(e) = numbers.push(108, GFP_KERNEL) {
-///         pr_err!("Error pushing 108: {e:?}");
+///         pr_err!("Error pushing 108: {e:?}\n");
 ///         return Err(e.into());
 ///     }
 ///
 ///     if let Err(e) = numbers.push(200, GFP_KERNEL) {
-///         pr_err!("Error pushing 200: {e:?}");
+///         pr_err!("Error pushing 200: {e:?}\n");
 ///         return Err(e.into());
 ///     }
 ///
