@@ -160,11 +160,13 @@ struct nested_vmx {
 	bool preemption_timer_expired;
 
 	/*
-	 * Used to restore L1's CR3 if hardware detects a VM-Fail Consistency
-	 * Check that KVM does not, in which case KVM needs to unwind CR3 back
-	 * to its pre-VM-Enter state, NOT to vmcs01.HOST_CR3.
+	 * Used to restore L1's CR3 and PERF_GLOBAL_CTRL if hardware detects a
+	 * VM-Fail Consistency Check that KVM does not, in which case KVM needs
+	 * to unwind CR3 and PERF_GLOBAL_CTRL back to L1's pre-VM-Enter state,
+	 * NOT to vmcs12's host state.
 	 */
 	unsigned long pre_vmenter_cr3;
+	u64 pre_vmenter_perf_global_ctrl;
 
 	/*
 	 * Used to snapshot MSRs that are conditionally loaded on VM-Enter in

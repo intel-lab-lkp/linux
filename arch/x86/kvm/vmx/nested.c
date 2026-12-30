@@ -3630,14 +3630,15 @@ enum nvmx_vmentry_status nested_vmx_enter_non_root_mode(struct kvm_vcpu *vcpu,
 				    &vmx->nested.pre_vmenter_ssp_tbl);
 
 	/*
-	 * Stash L1's CR3, so that in the event of a "late" VM-Fail, i.e. a
-	 * VM-Fail detected by hardware but not KVM, KVM can unwind its
-	 * software model to the pre-VM-Entry host state.  When EPT is
-	 * disabled, GUEST_CR3 holds KVM's shadow CR3, not L1's "real" CR3,
-	 * and so simply restoring from vmcs01.GUEST_CR3 would corrupt
-	 * vcpu->arch.cr3.
+	 * Stash L1's CR3 and PERF_GLOBAL_CTRL, so that in the event of a
+	 * "late" VM-Fail, i.e. a VM-Fail detected by hardware but not KVM, KVM
+	 * can unwind the vCPU's software model to the pre-VM-Entry host state.
+	 * When EPT is disabled, vmcs01.GUEST_CR3 holds KVM's shadow CR3, not
+	 * L1's "real" CR3, and without a mediated vPMU,
+	 * vmcs01.GUEST_IA32_PERF_GLOBAL_CTRL does not track L1's MSR value.
 	 */
 	vmx->nested.pre_vmenter_cr3 = kvm_read_cr3(vcpu);
+	vmx->nested.pre_vmenter_perf_global_ctrl = vcpu_to_pmu(vcpu)->global_ctrl;
 
 	vmx_switch_vmcs(vcpu, &vmx->nested.vmcs02);
 
@@ -4943,6 +4944,7 @@ static void nested_vmx_restore_host_state(struct kvm_vcpu *vcpu)
 	struct vmx_msr_entry g, h;
 	gpa_t gpa;
 	u32 i, j;
+	int r;
 
 	vcpu->arch.pat = vmcs_read64(GUEST_IA32_PAT);
 
@@ -5036,6 +5038,18 @@ static void nested_vmx_restore_host_state(struct kvm_vcpu *vcpu)
 			}
 			break;
 		}
+	}
+
+	/*
+	 * Unconditionally restore L1's stashed PERF_GLOBAL_CTRL after the
+	 * MSR-load-list loop so L1's pre-VM-Enter value is recovered whether
+	 * PERF_GLOBAL_CTRL was loaded via vmcs12's guest field or the
+	 * VM-Entry MSR-load list.
+	 */
+	if (kvm_pmu_has_perf_global_ctrl(vcpu_to_pmu(vcpu))) {
+		r = __kvm_emulate_msr_write(vcpu, MSR_CORE_PERF_GLOBAL_CTRL,
+					    vmx->nested.pre_vmenter_perf_global_ctrl);
+		WARN_ON_ONCE(r);
 	}
 
 	return;
