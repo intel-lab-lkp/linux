@@ -1956,7 +1956,10 @@ static int cx25840_set_fmt(struct v4l2_subdev *sd,
 
 	/* HSCALE=hsc */
 	if (is_cx23888(state)) {
-		cx25840_write4(client, 0x434, hsc | (1 << 24));
+		/* Bit 24 attenuates fine luma detail at unity scale. */
+		if (hsc)
+			hsc |= BIT(24);
+		cx25840_write4(client, 0x434, hsc);
 		/* VSCALE=vsc VS_INTRLACE=1 VFILT=filter */
 		cx25840_write4(client, 0x438, vsc | (1 << 19) | (filter << 16));
 	} else {
