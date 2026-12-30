@@ -243,6 +243,13 @@ void bnx2fc_flush_active_ios(struct bnx2fc_rport *tgt)
 
 		BNX2FC_IO_DBG(io_req, "retire_queue flush\n");
 
+		/*
+		 * The timer hold dropped below may be the last reference,
+		 * and bnx2fc_cmd_release() then hands io_req back to the
+		 * free list, so touch its flags before the put.
+		 */
+		clear_bit(BNX2FC_FLAG_ISSUE_RRQ, &io_req->req_flags);
+
 		if (cancel_delayed_work(&io_req->timeout_work)) {
 			if (test_and_clear_bit(BNX2FC_FLAG_EH_ABORT,
 						&io_req->req_flags)) {
@@ -254,8 +261,6 @@ void bnx2fc_flush_active_ios(struct bnx2fc_rport *tgt)
 			}
 			kref_put(&io_req->refcount, bnx2fc_cmd_release);
 		}
-
-		clear_bit(BNX2FC_FLAG_ISSUE_RRQ, &io_req->req_flags);
 	}
 
 	BNX2FC_TGT_DBG(tgt, "IOs flushed = %d\n", i);
