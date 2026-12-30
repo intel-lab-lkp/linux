@@ -261,6 +261,11 @@ static int uvcg_video_ep_queue(struct uvc_video *video, struct usb_request *req)
 {
 	int ret;
 
+	/* @req can be given back and freed before usb_ep_queue() returns. */
+	atomic_inc(&video->queued);
+
+	trace_uvcg_video_queue(req, atomic_read(&video->queued));
+
 	ret = usb_ep_queue(video->ep, req, GFP_ATOMIC);
 	if (ret < 0) {
 		uvcg_err(&video->uvc->func, "Failed to queue request (%d).\n",
@@ -274,19 +279,19 @@ static int uvcg_video_ep_queue(struct uvc_video *video, struct usb_request *req)
 		}
 	}
 
-	atomic_inc(&video->queued);
-
-	trace_uvcg_video_queue(req, atomic_read(&video->queued));
-
 	return ret;
 }
 
-/* This function must be called with video->req_lock held. */
+/*
+ * This function must be called with video->req_lock held. It drops the lock
+ * while it queues the request to the endpoint.
+ */
 static int uvcg_video_usb_req_queue(struct uvc_video *video,
 	struct usb_request *req, bool queue_to_ep)
 {
 	bool is_bulk = video->max_payload_size;
 	struct list_head *list = NULL;
+	int ret;
 
 	if (!video->is_enabled)
 		return -ENODEV;
@@ -320,7 +325,16 @@ static int uvcg_video_usb_req_queue(struct uvc_video *video,
 			req->no_interrupt = 1;
 		}
 		video->req_int_count++;
-		return uvcg_video_ep_queue(video, req);
+
+		/*
+		 * Some UDCs give a request back from within usb_ep_queue(),
+		 * and uvc_video_complete() takes req_lock.
+		 */
+		spin_unlock(&video->req_lock);
+		ret = uvcg_video_ep_queue(video, req);
+		spin_lock(&video->req_lock);
+
+		return ret;
 	}
 	/*
 	 * If we're not queuing to the ep, for isoc we're queuing
@@ -504,9 +518,10 @@ static void uvcg_video_hw_submit(struct kthread_work *work)
 		ret = uvcg_video_usb_req_queue(video, req, !is_bulk);
 		if (ret < 0) {
 			/*
-			 * Endpoint error, but the stream is still enabled.
-			 * Put request back in req_free for it to be cleaned
-			 * up later.
+			 * Endpoint error. Put request back in req_free for it
+			 * to be cleaned up later. If the stream has been
+			 * disabled meanwhile, uvcg_video_disable() waits for
+			 * this work before it frees the requests.
 			 */
 			list_add_tail(&req->list, &video->req_free);
 			/*
