@@ -322,6 +322,8 @@ struct fsl_sai {
 	struct sdma_peripheral_config audio_config[2];
 	struct snd_pcm_hw_constraint_list constraint_rates;
 	unsigned int constraint_rates_list[FAL_SAI_NUM_RATES];
+	/* open substreams of this SAI only, indexed by TX/RX */
+	struct snd_pcm_substream *substream[2];
 };
 
 #define TX 1

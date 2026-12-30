@@ -900,6 +900,43 @@ static void fsl_sai_config_disable(struct fsl_sai *sai, int dir)
 	regmap_update_bits(sai->regmap, FSL_SAI_xCSR(tx, ofs), FSL_SAI_CSR_SR, 0);
 }
 
+static void fsl_sai_config_enable(struct fsl_sai *sai, int dir)
+{
+	unsigned int ofs = sai->soc_data->reg_offset;
+	bool tx = dir == TX;
+
+	regmap_update_bits(sai->regmap, FSL_SAI_xCSR(tx, ofs),
+			   FSL_SAI_CSR_TERE, FSL_SAI_CSR_TERE);
+}
+
+/**
+ * fsl_sai_is_started_together - Check if both streams are going to start
+ * @sai: SAI context
+ * @substream: substream being triggered
+ *
+ * When playback and capture are linked (snd_pcm_link()), ALSA checks that
+ * all the streams of the group can do the action and then triggers them one
+ * after the other, so the first one can wait for the second one. The state
+ * check leaves out the actions that trigger only one stream of the group,
+ * such as the drain of a playback that never started.
+ *
+ * Return: true if the opposite stream of this SAI is triggered as well.
+ */
+static bool fsl_sai_is_started_together(struct fsl_sai *sai,
+					struct snd_pcm_substream *substream)
+{
+	bool tx = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
+	struct snd_pcm_substream *opposite = READ_ONCE(sai->substream[!tx]);
+
+	/* nobody provides the clocks to the other one in asynchronous mode */
+	if (sai->synchronous[TX] == sai->synchronous[RX])
+		return false;
+
+	return opposite && opposite->group == substream->group &&
+	       opposite->runtime &&
+	       opposite->runtime->state == substream->runtime->state;
+}
+
 static int fsl_sai_trigger(struct snd_pcm_substream *substream, int cmd,
 		struct snd_soc_dai *cpu_dai)
 {
@@ -932,8 +969,33 @@ static int fsl_sai_trigger(struct snd_pcm_substream *substream, int cmd,
 		regmap_update_bits(sai->regmap, FSL_SAI_xCSR(tx, ofs),
 				   FSL_SAI_CSR_FRDE, FSL_SAI_CSR_FRDE);
 
-		regmap_update_bits(sai->regmap, FSL_SAI_xCSR(tx, ofs),
-				   FSL_SAI_CSR_TERE, FSL_SAI_CSR_TERE);
+		if (fsl_sai_is_started_together(sai, substream)) {
+			/* The direction that provides the clocks to both */
+			int clk_dir = sai->synchronous[TX] ? RX : TX;
+
+			/*
+			 * Enable both directions at the second trigger, so the
+			 * order does not depend on how the streams are linked:
+			 * the first stream only prepares its FIFO and DMA. The
+			 * direction that provides the clocks is the last one,
+			 * as RM recommends: the other one waits for it and both
+			 * start on the same frame.
+			 */
+			regmap_read(sai->regmap, FSL_SAI_xCSR(!tx, ofs), &xcsr);
+			if (!(xcsr & FSL_SAI_CSR_FRDE))
+				break;
+
+			fsl_sai_config_enable(sai, clk_dir == TX ? RX : TX);
+			fsl_sai_config_enable(sai, clk_dir);
+
+			regmap_update_bits(sai->regmap, FSL_SAI_TCSR(ofs),
+					   FSL_SAI_CSR_xIE_MASK, FSL_SAI_FLAGS);
+			regmap_update_bits(sai->regmap, FSL_SAI_RCSR(ofs),
+					   FSL_SAI_CSR_xIE_MASK, FSL_SAI_FLAGS);
+			break;
+		}
+
+		fsl_sai_config_enable(sai, dir);
 		/*
 		 * Enable the opposite direction for synchronous mode
 		 * 1. Tx sync with Rx: only set RE for Rx; set TE & RE for Tx
@@ -1012,8 +1074,22 @@ static int fsl_sai_startup(struct snd_pcm_substream *substream,
 		ret = snd_pcm_hw_constraint_list(substream->runtime, 0,
 						 SNDRV_PCM_HW_PARAM_RATE,
 						 &sai->constraint_rates);
+	if (ret)
+		return ret;
 
-	return ret;
+	WRITE_ONCE(sai->substream[tx], substream);
+
+	return 0;
+}
+
+static void fsl_sai_shutdown(struct snd_pcm_substream *substream,
+			     struct snd_soc_dai *cpu_dai)
+{
+	struct fsl_sai *sai = snd_soc_dai_get_drvdata(cpu_dai);
+	bool tx = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
+
+	if (sai->substream[tx] == substream)
+		WRITE_ONCE(sai->substream[tx], NULL);
 }
 
 static int fsl_sai_dai_probe(struct snd_soc_dai *cpu_dai)
@@ -1051,6 +1127,7 @@ static const struct snd_soc_dai_ops fsl_sai_pcm_dai_ops = {
 	.hw_free	= fsl_sai_hw_free,
 	.trigger	= fsl_sai_trigger,
 	.startup	= fsl_sai_startup,
+	.shutdown	= fsl_sai_shutdown,
 };
 
 static const struct snd_soc_dai_ops fsl_sai_pcm_dai_tx_ops = {
@@ -1064,6 +1141,7 @@ static const struct snd_soc_dai_ops fsl_sai_pcm_dai_tx_ops = {
 	.hw_free	= fsl_sai_hw_free,
 	.trigger	= fsl_sai_trigger,
 	.startup	= fsl_sai_startup,
+	.shutdown	= fsl_sai_shutdown,
 };
 
 static const struct snd_soc_dai_ops fsl_sai_pcm_dai_rx_ops = {
@@ -1077,6 +1155,7 @@ static const struct snd_soc_dai_ops fsl_sai_pcm_dai_rx_ops = {
 	.hw_free	= fsl_sai_hw_free,
 	.trigger	= fsl_sai_trigger,
 	.startup	= fsl_sai_startup,
+	.shutdown	= fsl_sai_shutdown,
 };
 
 static int fsl_sai_dai_resume(struct snd_soc_component *component)
