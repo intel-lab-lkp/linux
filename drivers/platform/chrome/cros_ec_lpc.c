@@ -641,7 +641,6 @@ static int cros_ec_lpc_probe(struct platform_device *pdev)
 	if (!ec_dev)
 		return -ENOMEM;
 
-	platform_set_drvdata(pdev, ec_dev);
 	ec_dev->phys_name = dev_name(dev);
 	ec_dev->cmd_xfer = cros_ec_cmd_xfer_lpc;
 	ec_dev->pkt_xfer = cros_ec_pkt_xfer_lpc;
@@ -660,8 +659,11 @@ static int cros_ec_lpc_probe(struct platform_device *pdev)
 		return irq;
 	}
 
+	platform_set_drvdata(pdev, ec_dev);
+
 	ret = cros_ec_register(ec_dev);
 	if (ret) {
+		platform_set_drvdata(pdev, NULL);
 		dev_err(dev, "couldn't register ec_dev (%d)\n", ret);
 		return ret;
 	}
