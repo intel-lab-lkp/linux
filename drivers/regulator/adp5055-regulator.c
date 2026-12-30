@@ -314,7 +314,7 @@ static const struct regulator_ops adp5055_ops = {
 	.set_ramp_delay = regulator_set_ramp_delay_regmap,
 };
 
-#define ADP5055_REG_(_name, _id, _ch, _ops) \
+#define ADP5055_REG_(_name, _id, _ch, _ops, _delays) \
 	[_id] = { \
 		.name = _name, \
 		.of_match = of_match_ptr(_name), \
@@ -333,29 +333,38 @@ static const struct regulator_ops adp5055_ops = {
 		.active_discharge_reg = ADP5055_CTRL_MODE2, \
 		.ramp_reg = ADP5055_DLY##_ch, \
 		.ramp_mask = ADP5055_MASK_EN_DLY, \
-		.n_ramp_values = ARRAY_SIZE(adp5055_enable_delay_vals_2_6), \
+		.ramp_delay_table = _delays, \
+		.n_ramp_values = ARRAY_SIZE(_delays), \
 		.type = REGULATOR_VOLTAGE, \
 		.owner = THIS_MODULE, \
 	}
 
-#define ADP5055_REG(_name, _id, _ch) \
-	ADP5055_REG_(_name, _id, _ch, &adp5055_ops)
+#define ADP5055_REG(_name, _id, _ch, _delays) \
+	ADP5055_REG_(_name, _id, _ch, &adp5055_ops, _delays)
 
-static struct regulator_desc adp5055_regulators[] = {
-	ADP5055_REG("buck0", 0, 0),
-	ADP5055_REG("buck1", 1, 1),
-	ADP5055_REG("buck2", 2, 2),
+/* One set of descriptors for each value of adi,tset-us. */
+static const struct regulator_desc adp5055_regulators_2_6[] = {
+	ADP5055_REG("buck0", 0, 0, adp5055_enable_delay_vals_2_6),
+	ADP5055_REG("buck1", 1, 1, adp5055_enable_delay_vals_2_6),
+	ADP5055_REG("buck2", 2, 2, adp5055_enable_delay_vals_2_6),
+};
+
+static const struct regulator_desc adp5055_regulators_20_8[] = {
+	ADP5055_REG("buck0", 0, 0, adp5055_enable_delay_vals_20_8),
+	ADP5055_REG("buck1", 1, 1, adp5055_enable_delay_vals_20_8),
+	ADP5055_REG("buck2", 2, 2, adp5055_enable_delay_vals_20_8),
 };
 
 static int adp5055_probe(struct i2c_client *client)
 {
 	struct regulator_init_data *init_data;
+	const struct regulator_desc *descs;
 	struct device *dev = &client->dev;
 	struct adp5055 *adp5055;
 	int i, ret;
 
 	init_data = of_get_regulator_init_data(dev, client->dev.of_node,
-					       &adp5055_regulators[0]);
+					       &adp5055_regulators_2_6[0]);
 	if (!init_data)
 		return -EINVAL;
 
@@ -370,17 +379,15 @@ static int adp5055_probe(struct i2c_client *client)
 	if (IS_ERR(adp5055->regmap))
 		return dev_err_probe(dev, PTR_ERR(adp5055->regmap), "Failed to allocate reg map");
 
+	if (adp5055->tset == 2600)
+		descs = adp5055_regulators_2_6;
+	else
+		descs = adp5055_regulators_20_8;
+
 	for (i = 0; i < ADP5055_NUM_CH; i++) {
-		const struct regulator_desc *desc;
+		const struct regulator_desc *desc = &descs[i];
 		struct regulator_config config = { };
 		struct regulator_dev *rdev;
-
-		if (adp5055->tset == 2600)
-			adp5055_regulators[i].ramp_delay_table = adp5055_enable_delay_vals_2_6;
-		else
-			adp5055_regulators[i].ramp_delay_table = adp5055_enable_delay_vals_20_8;
-
-		desc = &adp5055_regulators[i];
 
 		config.dev = dev;
 		config.driver_data = adp5055;
