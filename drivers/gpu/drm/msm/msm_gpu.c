@@ -606,6 +606,13 @@ static void recover_worker(struct kthread_work *work)
 	pm_runtime_put(&gpu->pdev->dev);
 
 out_unlock:
+	/*
+	 * msm_trigger_recovery() may have stopped the timers, and nothing else
+	 * starts them again for the submits which are still pending.
+	 */
+	for (i = 0; i < gpu->nr_rings; i++)
+		hangcheck_ring_timer_reset(gpu, gpu->rb[i]);
+
 	mutex_unlock(&gpu->lock);
 
 	msm_gpu_retire(gpu);
