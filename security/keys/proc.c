@@ -61,26 +61,20 @@ __initcall(key_proc_init);
  * Implement "/proc/keys" to provide a list of the keys on the system that
  * grant View permission to the caller.
  */
-static struct rb_node *key_serial_next(struct seq_file *p, struct rb_node *n)
-{
-	struct user_namespace *user_ns = seq_user_ns(p);
 
-	n = rb_next(n);
-	while (n) {
-		struct key *key = rb_entry(n, struct key, serial_node);
-		if (kuid_has_mapping(user_ns, key->uid))
-			break;
-		n = rb_next(n);
-	}
-	return n;
-}
-
+/*
+ * Find the first key at or after @id that the reader's user namespace can see
+ * and take a reference to it, so that key_serial_lock can be dropped.
+ */
 static struct key *find_ge_key(struct seq_file *p, key_serial_t id)
 {
 	struct user_namespace *user_ns = seq_user_ns(p);
-	struct rb_node *n = key_serial_tree.rb_node;
 	struct key *minkey = NULL;
+	struct rb_node *n;
 
+	guard(spinlock)(&key_serial_lock);
+
+	n = key_serial_tree.rb_node;
 	while (n) {
 		struct key *key = rb_entry(n, struct key, serial_node);
 		if (id < key->serial) {
@@ -100,7 +94,9 @@ static struct key *find_ge_key(struct seq_file *p, key_serial_t id)
 		return NULL;
 
 	for (;;) {
-		if (kuid_has_mapping(user_ns, minkey->uid))
+		/* Skip keys that are awaiting the gc. */
+		if (kuid_has_mapping(user_ns, minkey->uid) &&
+		    refcount_inc_not_zero(&minkey->usage))
 			return minkey;
 		n = rb_next(&minkey->serial_node);
 		if (!n)
@@ -110,50 +106,37 @@ static struct key *find_ge_key(struct seq_file *p, key_serial_t id)
 }
 
 static void *proc_keys_start(struct seq_file *p, loff_t *_pos)
-	__acquires(key_serial_lock)
 {
-	key_serial_t pos = *_pos;
 	struct key *key;
-
-	spin_lock(&key_serial_lock);
 
 	if (*_pos > INT_MAX)
 		return NULL;
-	key = find_ge_key(p, pos);
-	if (!key)
-		return NULL;
-	*_pos = key->serial;
-	return &key->serial_node;
-}
-
-static inline key_serial_t key_node_serial(struct rb_node *n)
-{
-	struct key *key = rb_entry(n, struct key, serial_node);
-	return key->serial;
+	key = find_ge_key(p, *_pos);
+	if (key)
+		*_pos = key->serial;
+	return key;
 }
 
 static void *proc_keys_next(struct seq_file *p, void *v, loff_t *_pos)
 {
-	struct rb_node *n;
+	struct key *key = v;
 
-	n = key_serial_next(p, v);
-	if (n)
-		*_pos = key_node_serial(n);
-	else
-		(*_pos)++;
-	return n;
+	*_pos = (loff_t)key->serial + 1;
+	key_put(key);
+	cond_resched();
+	if (fatal_signal_pending(current))
+		return NULL;
+	return proc_keys_start(p, _pos);
 }
 
 static void proc_keys_stop(struct seq_file *p, void *v)
-	__releases(key_serial_lock)
 {
-	spin_unlock(&key_serial_lock);
+	key_put(v);
 }
 
 static int proc_keys_show(struct seq_file *m, void *v)
 {
-	struct rb_node *_p = v;
-	struct key *key = rb_entry(_p, struct key, serial_node);
+	struct key *key = v;
 	unsigned long flags;
 	key_ref_t key_ref, skey_ref;
 	time64_t now, expiry;
@@ -172,15 +155,18 @@ static int proc_keys_show(struct seq_file *m, void *v)
 					   KEYRING_SEARCH_RECURSE),
 	};
 
+	/* If the key type is being unregistered, the gc clears key->perm and
+	 * then waits for RCU readers before it changes key->type.
+	 */
+	guard(rcu)();
+
 	key_ref = make_key_ref(key, 0);
 
 	/* determine if the key is possessed by this process (a test we can
 	 * skip if the key does not indicate the possessor can view it
 	 */
 	if (key->perm & KEY_POS_VIEW) {
-		rcu_read_lock();
 		skey_ref = search_cred_keyrings_rcu(&ctx);
-		rcu_read_unlock();
 		if (!IS_ERR(skey_ref)) {
 			key_ref_put(skey_ref);
 			key_ref = make_key_ref(key, 1);
@@ -193,8 +179,6 @@ static int proc_keys_show(struct seq_file *m, void *v)
 		return 0;
 
 	now = ktime_get_real_seconds();
-
-	rcu_read_lock();
 
 	/* come up with a suitable timeout value */
 	expiry = READ_ONCE(key->expiry);
@@ -232,7 +216,7 @@ static int proc_keys_show(struct seq_file *m, void *v)
 		   showflag(flags, 'U', KEY_FLAG_USER_CONSTRUCT),
 		   state < 0 ? 'N' : '-',
 		   showflag(flags, 'i', KEY_FLAG_INVALIDATED),
-		   refcount_read(&key->usage),
+		   refcount_read(&key->usage) - 1, /* not counting ours */
 		   xbuf,
 		   key->perm,
 		   from_kuid_munged(seq_user_ns(m), key->uid),
@@ -245,7 +229,6 @@ static int proc_keys_show(struct seq_file *m, void *v)
 		key->type->describe(key, m);
 	seq_putc(m, '\n');
 
-	rcu_read_unlock();
 	return 0;
 }
 
