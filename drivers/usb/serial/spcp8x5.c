@@ -317,6 +317,8 @@ static void spcp8x5_set_termios(struct tty_struct *tty,
 			buf[0] = 0x0b;	break;
 	default:
 		dev_err(&port->dev, "unsupported baudrate, using 9600\n");
+		buf[0] = 0x05;
+		tty_encode_baud_rate(tty, 9600, 9600);
 	}
 
 	/* Set Data Length : 00:5bit, 01:6bit, 10:7bit, 11:8bit */
