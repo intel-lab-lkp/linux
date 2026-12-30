@@ -1203,8 +1203,13 @@ static const struct platform_profile_ops dytc_profile_ops = {
 	.profile_set = dytc_profile_set,
 };
 
+DEFINE_FREE(ideapad_release_dr_group, struct ideapad_private *,
+	    if (_T) devres_release_group(&_T->platform_device->dev, _T))
+
 static int ideapad_dytc_profile_init(struct ideapad_private *priv)
 {
+	struct device *dev = &priv->platform_device->dev;
+	struct ideapad_dytc_priv *dytc;
 	int err, dytc_version;
 	unsigned long output;
 
@@ -1236,45 +1241,34 @@ static int ideapad_dytc_profile_init(struct ideapad_private *priv)
 		return -ENODEV;
 	}
 
-	priv->dytc = kzalloc_obj(*priv->dytc);
-	if (!priv->dytc)
+	void *devres_group __free(ideapad_release_dr_group) =
+		devres_open_group(dev, priv, GFP_KERNEL);
+	if (!devres_group)
 		return -ENOMEM;
 
-	mutex_init(&priv->dytc->mutex);
+	dytc = devm_kzalloc_obj(dev, *dytc);
+	if (!dytc)
+		return -ENOMEM;
 
-	priv->dytc->priv = priv;
+	err = devm_mutex_init(dev, &dytc->mutex);
+	if (err)
+		return err;
+
+	dytc->priv = priv;
 
 	/* Create platform_profile structure and register */
-	priv->dytc->ppdev = devm_platform_profile_register(&priv->platform_device->dev,
-							   "ideapad-laptop", priv->dytc,
-							   &dytc_profile_ops);
-	if (IS_ERR(priv->dytc->ppdev)) {
-		err = PTR_ERR(priv->dytc->ppdev);
-		goto pp_reg_failed;
-	}
+	dytc->ppdev = devm_platform_profile_register(dev, "ideapad-laptop",
+						     dytc, &dytc_profile_ops);
+	if (IS_ERR(dytc->ppdev))
+		return PTR_ERR(dytc->ppdev);
+
+	devres_remove_group(dev, no_free_ptr(devres_group));
+	priv->dytc = dytc;
 
 	/* Ensure initial values are correct */
 	dytc_profile_refresh(priv);
 
 	return 0;
-
-pp_reg_failed:
-	mutex_destroy(&priv->dytc->mutex);
-	kfree(priv->dytc);
-	priv->dytc = NULL;
-
-	return err;
-}
-
-static void ideapad_dytc_profile_exit(struct ideapad_private *priv)
-{
-	if (!priv->dytc)
-		return;
-
-	mutex_destroy(&priv->dytc->mutex);
-	kfree(priv->dytc);
-
-	priv->dytc = NULL;
 }
 
 /*
@@ -2972,8 +2966,6 @@ notification_failed:
 	ideapad_backlight_exit(priv);
 
 backlight_failed:
-	ideapad_dytc_profile_exit(priv);
-
 	for (i = 0; i < IDEAPAD_RFKILL_DEV_NUM; i++)
 		ideapad_unregister_rfkill(priv, i);
 
@@ -3004,7 +2996,6 @@ static void ideapad_acpi_remove(struct platform_device *pdev)
 				   ideapad_acpi_notify);
 
 	ideapad_backlight_exit(priv);
-	ideapad_dytc_profile_exit(priv);
 
 	for (i = 0; i < IDEAPAD_RFKILL_DEV_NUM; i++)
 		ideapad_unregister_rfkill(priv, i);
