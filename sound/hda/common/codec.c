@@ -818,7 +818,13 @@ void snd_hda_codec_register(struct hda_codec *codec)
 		return;
 	if (device_is_registered(hda_codec_dev(codec))) {
 		snd_hda_codec_display_power(codec, true);
-		pm_runtime_enable(hda_codec_dev(codec));
+
+		scoped_guard(mutex, &codec->pm_mutex) {
+			pm_runtime_enable(hda_codec_dev(codec));
+			if (codec->use_autosuspend)
+				pm_runtime_use_autosuspend(hda_codec_dev(codec));
+		}
+
 		/* it was powered up in snd_hda_codec_new(), now all done */
 		snd_hda_power_down(codec);
 		spin_lock_irq(&bus->core.reg_lock);
@@ -923,6 +929,7 @@ snd_hda_codec_device_init(struct hda_bus *bus, unsigned int codec_addr,
 
 	mutex_init(&codec->spdif_mutex);
 	mutex_init(&codec->control_mutex);
+	mutex_init(&codec->pm_mutex);
 	snd_array_init(&codec->mixers, sizeof(struct hda_nid_item), 32);
 	snd_array_init(&codec->nids, sizeof(struct hda_nid_item), 32);
 	snd_array_init(&codec->init_pins, sizeof(struct hda_pincfg), 16);
@@ -3446,13 +3453,16 @@ void snd_hda_codec_set_power_save(struct hda_codec *codec, int delay)
 	if (delay == 0 && codec->auto_runtime_pm)
 		delay = 3000;
 
+	guard(mutex)(&codec->pm_mutex);
 	if (delay > 0) {
+		codec->use_autosuspend = true;
 		pm_runtime_set_autosuspend_delay(dev, delay);
 		pm_runtime_use_autosuspend(dev);
 		pm_runtime_allow(dev);
 		if (!pm_runtime_suspended(dev))
 			pm_runtime_mark_last_busy(dev);
 	} else {
+		codec->use_autosuspend = false;
 		pm_runtime_dont_use_autosuspend(dev);
 		pm_runtime_forbid(dev);
 	}

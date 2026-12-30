@@ -262,6 +262,9 @@ struct hda_codec {
 	unsigned int ctl_dev_id:1; /* old control element id build behaviour */
 	unsigned int eld_jack_detect:1;	/* Machine jack-detection by ELD */
 
+	bool use_autosuspend; /* restore autosuspend on rebind */
+	struct mutex pm_mutex;
+
 	unsigned long power_on_acct;
 	unsigned long power_off_acct;
 	unsigned long power_jiffies;
