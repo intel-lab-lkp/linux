@@ -992,6 +992,13 @@ static bool iommu_ga_log_enable(struct amd_iommu *iommu)
 	writel(0x00, iommu->mmio_base + MMIO_GA_HEAD_OFFSET);
 	writel(0x00, iommu->mmio_base + MMIO_GA_TAIL_OFFSET);
 
+	/*
+	 * GAInt and GALOverflow may be left set by the previous kernel,
+	 * and toggling GALogEn may not clear them. Clear both so the
+	 * first entry raises an interrupt and logging is not blocked.
+	 */
+	writel(MMIO_STATUS_GALOG_INT_MASK | MMIO_STATUS_GALOG_OVERFLOW_MASK,
+	       iommu->mmio_base + MMIO_STATUS_OFFSET);
 
 	iommu_feature_enable(iommu, CONTROL_GAINT_EN);
 	iommu_feature_enable(iommu, CONTROL_GALOG_EN);
@@ -3214,6 +3221,15 @@ static void enable_iommus_vapic(void)
 
 		if (WARN_ON(i >= MMIO_STATUS_TIMEOUT))
 			return;
+
+		/*
+		 * GAInt and GALOverflow may be left set by the previous kernel,
+		 * and toggling GALogEn may not clear them. Clear both so the
+		 * first entry raises an interrupt and logging is not blocked.
+		 */
+		writel(MMIO_STATUS_GALOG_INT_MASK |
+		       MMIO_STATUS_GALOG_OVERFLOW_MASK,
+		       iommu->mmio_base + MMIO_STATUS_OFFSET);
 	}
 
 	if (!AMD_IOMMU_GUEST_IR_VAPIC(amd_iommu_guest_ir))
