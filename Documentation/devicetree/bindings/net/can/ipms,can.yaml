@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/can/ipms,can.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: IPMS CAN controller
+
+maintainers:
+  - Changhuang Liang <changhuang.liang@starfivetech.com>
+
+properties:
+  compatible:
+    enum:
+      - starfive,jhb100-can
+      - ipms,can
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    items:
+      - description: CAN protocol clock
+      - description: host interface clock
+
+  clock-names:
+    items:
+      - const: can
+      - const: host
+
+  resets:
+    maxItems: 1
+
+  starfive,syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: phandle to the system controller
+          - description: offset of the control register of this CAN controller
+    description:
+      Phandle to the system controller and the offset of the register which
+      drives the can_fd_enable input of the CAN controller. While this input
+      is set, the controller supports CAN FD in addition to classical CAN,
+      otherwise it only supports classical CAN.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+  - resets
+
+allOf:
+  - $ref: can-controller.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: starfive,jhb100-can
+    then:
+      required:
+        - starfive,syscon
+    else:
+      properties:
+        starfive,syscon: false
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    can@11bc4000 {
+        compatible = "starfive,jhb100-can";
+        reg = <0x11bc4000 0x2000>;
+        interrupts = <143>;
+        clocks = <&per2crg 4>, <&per2crg 62>;
+        clock-names = "can", "host";
+        resets = <&per2crg 3>;
+        starfive,syscon = <&per2_syscon 0x50>;
+    };
+...
