@@ -3473,6 +3473,7 @@ static int smb2_create_open_flags(bool file_present, __le32 access,
 				  umode_t mode)
 {
 	int oflags = O_NONBLOCK | O_LARGEFILE;
+	bool attrib_only = access == FILE_READ_ATTRIBUTES_LE;
 
 	/*
 	 * DELETE alone needs no read access to the target.
@@ -3501,7 +3502,7 @@ static int smb2_create_open_flags(bool file_present, __le32 access,
 		*may_flags = MAY_OPEN | MAY_READ;
 	}
 
-	if (access == FILE_READ_ATTRIBUTES_LE || S_ISBLK(mode) || S_ISCHR(mode))
+	if (attrib_only || S_ISBLK(mode) || S_ISCHR(mode))
 		oflags |= O_PATH;
 
 	if (file_present) {
