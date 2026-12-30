@@ -638,6 +638,8 @@ dbUpdatePMap(struct inode *ipbmap,
 			continue;
 
 		lastlblkno = lblkno;
+		if (!lsn)
+			continue;
 
 		LOGSYNC_LOCK(log, flags);
 		if (mp->lsn != 0) {

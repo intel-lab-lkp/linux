@@ -246,6 +246,8 @@ int lmLog(struct jfs_log * log, struct tblock * tblk, struct lrd * lrd,
 	 *	initialize/update page/transaction recovery lsn
 	 */
 	lsn = log->lsn;
+	if (!lsn)
+		goto writeRecord;
 
 	LOGSYNC_LOCK(log, flags);
 
@@ -319,7 +321,8 @@ int lmLog(struct jfs_log * log, struct tblock * tblk, struct lrd * lrd,
 		lsn = lmLogSync(log, 0);
 
 	/* update end-of-log lsn */
-	log->lsn = lsn;
+	if (lsn)
+		log->lsn = lsn;
 
 	LOG_UNLOCK(log);
 

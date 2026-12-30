@@ -423,6 +423,7 @@ tid_t txBegin(struct super_block *sb, int flag)
 	 * memset(tblk, 0, sizeof(struct tblock));
 	 */
 	tblk->next = tblk->last = tblk->xflag = tblk->flag = tblk->lsn = 0;
+	INIT_LIST_HEAD(&tblk->synclist);
 
 	tblk->sb = sb;
 	++log->logtid;

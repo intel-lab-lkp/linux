@@ -2806,6 +2806,10 @@ diUpdatePMap(struct inode *ipimap,
 	 * update iag lsn
 	 */
 	lsn = tblk->lsn;
+	if (!lsn) {
+		write_metapage(mp);
+		return 0;
+	}
 	log = JFS_SBI(tblk->sb)->log;
 	LOGSYNC_LOCK(log, flags);
 	if (mp->lsn != 0) {
