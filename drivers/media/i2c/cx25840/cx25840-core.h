@@ -39,6 +39,7 @@ enum cx25840_media_pads {
  * @c:			i2c_client struct representing this device
  * @sd:		our V4L2 sub-device
  * @hdl:		our V4L2 control handler
+ * @saturation:		video saturation control
  * @volume:		audio volume V4L2 control (non-cx2583x devices only)
  * @mute:		audio mute V4L2 control (non-cx2583x devices only)
  * @pvr150_workaround:	whether we enable workaround for Hauppauge PVR150
@@ -78,6 +79,7 @@ struct cx25840_state {
 	struct i2c_client *c;
 	struct v4l2_subdev sd;
 	struct v4l2_ctrl_handler hdl;
+	struct v4l2_ctrl *saturation;
 	struct {
 		/* volume cluster */
 		struct v4l2_ctrl *volume;

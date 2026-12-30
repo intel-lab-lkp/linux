@@ -881,10 +881,17 @@ static void cx23885_initialize(struct i2c_client *client)
 	cx25840_write4(client, 0x414, 0x00107d12);
 
 	/* Chroma */
-	if (is_cx23888(state))
-		cx25840_write4(client, 0x418, 0x1d008282);
-	else
+	if (is_cx23888(state)) {
+		u32 sat;
+
+		/* Serialize the chroma write with saturation updates. */
+		v4l2_ctrl_lock(state->saturation);
+		sat = state->saturation->cur.val << 1;
+		cx25840_write4(client, 0x418, 0x1d000000 | (sat << 8) | sat);
+		v4l2_ctrl_unlock(state->saturation);
+	} else {
 		cx25840_write4(client, 0x420, 0x3d008282);
+	}
 
 	/*
 	 * Aux PLL
@@ -3986,8 +3993,9 @@ static int cx25840_probe(struct i2c_client *client)
 			  V4L2_CID_BRIGHTNESS, 0, 255, 1, 128);
 	v4l2_ctrl_new_std(&state->hdl, &cx25840_ctrl_ops,
 			  V4L2_CID_CONTRAST, 0, 127, 1, 64);
-	v4l2_ctrl_new_std(&state->hdl, &cx25840_ctrl_ops,
-			  V4L2_CID_SATURATION, 0, 127, 1, 64);
+	state->saturation = v4l2_ctrl_new_std(&state->hdl, &cx25840_ctrl_ops,
+					      V4L2_CID_SATURATION,
+					      0, 127, 1, 64);
 	v4l2_ctrl_new_std(&state->hdl, &cx25840_ctrl_ops,
 			  V4L2_CID_HUE, -128, 127, 1, 0);
 	if (!is_cx2583x(state)) {
