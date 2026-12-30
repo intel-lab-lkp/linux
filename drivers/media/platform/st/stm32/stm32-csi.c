@@ -1052,13 +1052,15 @@ static int stm32_csi_probe(struct platform_device *pdev)
 
 	ret = v4l2_async_register_subdev(&csidev->sd);
 	if (ret < 0)
-		goto err_cleanup;
+		goto err_pm_disable;
 
 	dev_info(&pdev->dev,
 		 "Probed CSI with %u lanes\n", csidev->num_lanes);
 
 	return 0;
 
+err_pm_disable:
+	pm_runtime_disable(&pdev->dev);
 err_cleanup:
 	v4l2_async_nf_unregister(&csidev->notifier);
 	v4l2_async_nf_cleanup(&csidev->notifier);
