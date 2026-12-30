@@ -405,6 +405,8 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 	u64 timestamp_us = 0;
 	bool found = false;
 	u32 flags = 0;
+	bool is_dpb;
+	int ret;
 
 	if (inst->domain == DECODER) {
 		timestamp_hi = uncom_pkt->time_stamp_hi;
@@ -424,21 +426,9 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 		offset = com_pkt->offset;
 	}
 
-	if ((hfi_flags & HFI_BUFFERFLAG_EOS) && !filled_len) {
-		reinit_completion(&inst->flush_completion);
-
-		flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
-		flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
-		flush_pkt.shdr.session_id = inst->session_id;
-		flush_pkt.flush_type = HFI_FLUSH_OUTPUT;
-		if (!iris_hfi_queue_cmd_write(core, &flush_pkt, flush_pkt.shdr.hdr.size))
-			inst->flush_responses_pending++;
-
-		iris_inst_sub_state_change_drain_last(inst);
-	}
-
-	if (iris_split_mode_enabled(inst) && inst->domain == DECODER &&
-	    uncom_pkt->stream_id == 0) {
+	is_dpb = inst->domain == DECODER && iris_split_mode_enabled(inst) &&
+		 uncom_pkt->stream_id == 0;
+	if (is_dpb) {
 		buffers = &inst->buffers[BUF_DPB];
 		if (!buffers)
 			goto error;
@@ -463,14 +453,38 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 				continue;
 
 			found = (buf->index == output_tag &&
-				 buf->data_offset == offset);
+				 buf->data_offset == offset &&
+				 (inst->domain == ENCODER ||
+				  buf->device_addr == uncom_pkt->packet_buffer));
 
 			if (found)
 				break;
 		}
 	}
-	if (!found)
+
+	if ((hfi_flags & HFI_BUFFERFLAG_EOS) && !filled_len) {
+		ret = iris_inst_sub_state_change_drain_last(inst);
+
+		/* No client buffer to carry the LAST flag, flush to get one back */
+		if (!ret && (is_dpb || !found)) {
+			reinit_completion(&inst->flush_completion);
+
+			flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
+			flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
+			flush_pkt.shdr.session_id = inst->session_id;
+			flush_pkt.flush_type = HFI_FLUSH_OUTPUT;
+			if (iris_hfi_queue_cmd_write(core, &flush_pkt, flush_pkt.shdr.hdr.size))
+				goto error;
+			inst->flush_responses_pending++;
+		}
+	}
+
+	if (!found) {
+		/* The end of a drain may come without a buffer, and more than once */
+		if (inst->domain == DECODER && !filled_len && iris_drain_pending(inst))
+			return;
 		goto error;
+	}
 
 	buf->data_offset = offset;
 	buf->data_size = filled_len;
