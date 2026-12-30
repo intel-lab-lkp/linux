@@ -702,7 +702,6 @@ unsigned int mempool_free_bulk(struct mempool *pool, void **elems,
 
 	return freed;
 }
-EXPORT_SYMBOL_GPL(mempool_free_bulk);
 
 /**
  * mempool_free - return an element to the pool.
