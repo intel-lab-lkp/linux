@@ -351,6 +351,14 @@ static void pci_epf_test_print_rate(struct pci_epf_test *epf_test,
 		 op, size, dma ? "YES" : "NO", &ts, rate);
 }
 
+static void pci_epf_test_flush_posted_write(void __iomem *addr, size_t size)
+{
+	if (!addr || !size)
+		return;
+
+	readb(addr + size - 1);
+}
+
 static void pci_epf_test_copy(struct pci_epf_test *epf_test,
 			      struct pci_epf_test_reg *reg)
 {
@@ -419,6 +427,7 @@ static void pci_epf_test_copy(struct pci_epf_test *epf_test,
 			memcpy_fromio(buf, src_map.virt_addr, map_size);
 			memcpy_toio(dst_map.virt_addr, buf, map_size);
 			buf += map_size;
+			pci_epf_test_flush_posted_write(dst_map.virt_addr, map_size);
 		}
 		ktime_get_ts64(&end);
 
@@ -617,6 +626,7 @@ static void pci_epf_test_write(struct pci_epf_test *epf_test,
 			ktime_get_ts64(&start);
 			memcpy_toio(map.virt_addr, buf, map_size);
 			ktime_get_ts64(&end);
+			pci_epf_test_flush_posted_write(map.virt_addr, map_size);
 		}
 
 		dst_size -= map_size;
@@ -629,12 +639,6 @@ static void pci_epf_test_write(struct pci_epf_test *epf_test,
 
 	pci_epf_test_print_rate(epf_test, "WRITE", orig_size, &start, &end,
 				flags & FLAG_USE_DMA);
-
-	/*
-	 * wait 1ms inorder for the write to complete. Without this delay L3
-	 * error in observed in the host system.
-	 */
-	usleep_range(1000, 2000);
 
 unmap:
 	if (map_size)
