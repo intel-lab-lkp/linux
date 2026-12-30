@@ -201,7 +201,10 @@ int iris_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
 			ret = iris_queue_deferred_buffers(inst, BUF_INPUT);
 
 		if (!ret && inst->state == IRIS_INST_STREAMING) {
-			ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
+			/* first: if it fails, the firmware must not own capture buffers */
+			ret = iris_vdec_release_input(inst);
+			if (!ret)
+				ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
 			if (!ret)
 				ret = iris_queue_deferred_buffers(inst, BUF_OUTPUT);
 		}
@@ -243,6 +246,9 @@ void iris_vb2_stop_streaming(struct vb2_queue *q)
 	if (!V4L2_TYPE_IS_OUTPUT(q->type) &&
 	    !V4L2_TYPE_IS_CAPTURE(q->type))
 		goto exit;
+
+	if (V4L2_TYPE_IS_OUTPUT(q->type))
+		inst->hold_input = false;
 
 	ret = iris_session_streamoff(inst, q->type);
 	if (ret)

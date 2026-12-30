@@ -64,6 +64,10 @@ change_state:
 		inst->state, request_state);
 	inst->state = request_state;
 
+	/* clients may wait for held input, which never comes back after an error */
+	if (request_state == IRIS_INST_ERROR && inst->hold_input)
+		iris_vb2_queue_error(inst);
+
 	return 0;
 }
 
