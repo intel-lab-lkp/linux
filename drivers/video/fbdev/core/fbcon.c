@@ -2114,6 +2114,8 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
 	struct fbcon_display *p = &fb_display[vc->vc_num];
 	struct fb_var_screeninfo var = info->var;
 	int x_diff, y_diff, virt_w, virt_h, virt_fw, virt_fh;
+	bool visible = con_is_visible(vc);
+	int rotate = visible ? par->rotate : fbcon_display_rotation(info, p);
 
 	if (font_data_size(p->fontdata)) {
 		unsigned int size = vc_font_size(&vc->vc_font);
@@ -2129,10 +2131,10 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
 			return -EINVAL;
 	}
 
-	virt_w = FBCON_SWAP(par->rotate, width, height);
-	virt_h = FBCON_SWAP(par->rotate, height, width);
-	virt_fw = FBCON_SWAP(par->rotate, vc->vc_font.width, vc->vc_font.height);
-	virt_fh = FBCON_SWAP(par->rotate, vc->vc_font.height, vc->vc_font.width);
+	virt_w = FBCON_SWAP(rotate, width, height);
+	virt_h = FBCON_SWAP(rotate, height, width);
+	virt_fw = FBCON_SWAP(rotate, vc->vc_font.width, vc->vc_font.height);
+	virt_fh = FBCON_SWAP(rotate, vc->vc_font.height, vc->vc_font.width);
 	var.xres = virt_w * virt_fw;
 	var.yres = virt_h * virt_fh;
 	x_diff = info->var.xres - var.xres;
@@ -2151,22 +2153,31 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
 		if (virt_w > var.xres/virt_fw || virt_h > var.yres/virt_fh)
 			return -EINVAL;
 
+		/*
+		 * The drawing helpers do not clip, so the text grid must never
+		 * outgrow the mode it is shown in. Ask the driver for the mode
+		 * before anything is changed; it can refuse or shrink it.
+		 */
+		var.activate = FB_ACTIVATE_TEST;
+		if (fb_set_var(info, &var) ||
+		    virt_w > var.xres / virt_fw || virt_h > var.yres / virt_fh)
+			return -EINVAL;
+
 		pr_debug("resize now %ix%i\n", var.xres, var.yres);
-		if (con_is_visible(vc) && vc->vc_mode == KD_TEXT) {
+		if (visible && vc->vc_mode == KD_TEXT) {
 			var.activate = FB_ACTIVATE_NOW |
 				FB_ACTIVATE_FORCE;
 			fb_set_var(info, &var);
 		}
-		/*
-		 * The mode is only changed for a visible text console, and
-		 * fb_set_var() may fail. Never let the text grid outgrow the
-		 * mode that is actually set: the putcs/clear/bmove helpers
-		 * (in particular the rotated ones) do not clip to it.
-		 */
-		if (virt_w > info->var.xres / virt_fw ||
-		    virt_h > info->var.yres / virt_fh)
-			return -EINVAL;
-		var_to_display(p, &info->var, info);
+		if (visible) {
+			if (virt_w > info->var.xres / virt_fw ||
+			    virt_h > info->var.yres / virt_fh)
+				return -EINVAL;
+			var_to_display(p, &info->var, info);
+		} else {
+			/* fbcon_switch() sets this mode when vc gets visible */
+			var_to_display(p, &var, info);
+		}
 		par->var = info->var;
 	}
 	updatescrollmode(p, info, vc);
