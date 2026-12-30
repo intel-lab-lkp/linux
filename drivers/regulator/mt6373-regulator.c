@@ -646,8 +646,8 @@ static int mt6373_regulator_probe(struct platform_device *pdev)
 
 	domain = irq_find_host(interrupt_parent);
 	of_node_put(interrupt_parent);
-	if (IS_ERR(domain))
-		return PTR_ERR(domain);
+	if (!domain)
+		return -ENODEV;
 
 	fwspec.fwnode = domain->fwnode;
 
