@@ -49,6 +49,12 @@ properties:
         - INT1
         - INT2
 
+  drive-open-drain:
+    type: boolean
+    description:
+      Set if the interrupt pin(s) should be configured as open drain.
+      If not set, defaults to push-pull.
+
 required:
   - compatible
   - reg
