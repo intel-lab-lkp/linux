@@ -109,7 +109,7 @@ static int register_session_channel(struct ksmbd_session *sess,
 		goto out;
 	}
 
-	chann = kmalloc_obj(struct channel, KSMBD_DEFAULT_GFP);
+	chann = kzalloc_obj(struct channel, KSMBD_DEFAULT_GFP);
 	if (!chann) {
 		rc = -ENOMEM;
 		goto out;
@@ -2549,6 +2549,7 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 	bool binding = conn->binding;
 	bool reauth;
 	bool sign_session;
+	bool guest;
 	int sz, rc;
 
 	reauth = !binding &&
@@ -2586,6 +2587,7 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 		if (conn->binding == false &&
 		    ksmbd_anonymous_user(user) &&
 		    ksmbd_anonymous_user(sess->user)) {
+			rsp->SessionFlags = SMB2_SESSION_FLAG_IS_NULL_LE;
 			ksmbd_free_user(user);
 			rc = 0;
 			goto out;
@@ -2629,7 +2631,17 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 			rc = -EPERM;
 			goto out;
 		}
+		if (conn->binding == false && ksmbd_anonymous_user(sess->user))
+			rsp->SessionFlags = SMB2_SESSION_FLAG_IS_NULL_LE;
 	}
+
+	/*
+	 * Guest and anonymous sessions have no session key, so they can
+	 * neither sign nor encrypt.  Do not derive SMB3 keys for them;
+	 * a share that requires encryption is refused at TREE_CONNECT.
+	 */
+	guest = (rsp->SessionFlags == SMB2_SESSION_FLAG_IS_GUEST_LE) ||
+		ksmbd_anonymous_user(sess->user);
 
 	*previous_session_id = le64_to_cpu(req->PreviousSessionId);
 
@@ -2663,23 +2675,26 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 		goto out;
 	}
 
-	sign_session = (rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
+	sign_session = (!guest &&
 			(conn->sign || server_conf.enforced_signing)) ||
 		       (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED);
 	if (sign_session)
 		sess->sign_required = true;
 
 	if (smb3_encryption_negotiated(conn) &&
-			!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
-		conn->ops->generate_encryptionkey(conn, sess);
+		    !(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
+		if (!guest)
+			conn->ops->generate_encryptionkey(conn, sess);
 		if (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION) {
-			rsp->SessionFlags = SMB2_SESSION_FLAG_ENCRYPT_DATA_LE;
 			sess->enc_required = true;
-			/*
-			 * Encryption covers every request of this session,
-			 * so signing is redundant.
-			 */
-			sign_session = false;
+			if (!guest) {
+				rsp->SessionFlags = SMB2_SESSION_FLAG_ENCRYPT_DATA_LE;
+				/*
+				 * Encryption covers every request of this session,
+				 * so signing is redundant.
+				 */
+				sign_session = false;
+			}
 		}
 	}
 
@@ -2705,7 +2720,7 @@ binding_session:
 	 * session only when sess->enc is set, and must not observe key
 	 * material or channel signing keys that are still being derived.
 	 */
-	if (smb3_encryption_negotiated(conn) &&
+	if (!guest && smb3_encryption_negotiated(conn) &&
 	    !(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
 		/* Pairs with smp_load_acquire(&sess->enc). */
 		smp_store_release(&sess->enc, true);
@@ -2743,6 +2758,7 @@ static int krb5_authenticate(struct ksmbd_work *work,
 	bool binding = conn->binding;
 	bool reauth;
 	bool sign_session;
+	bool guest;
 	int in_len, out_len;
 	int retval;
 
@@ -2773,9 +2789,22 @@ static int krb5_authenticate(struct ksmbd_work *work,
 	rsp->SecurityBufferLength = cpu_to_le16(out_len);
 
 	/*
+	 * Guest and anonymous sessions have no session key, so they can
+	 * neither sign nor encrypt.  Do not derive SMB3 keys for them;
+	 * a share that requires encryption is refused at TREE_CONNECT.
+	 */
+	guest = user_guest(sess->user) || ksmbd_anonymous_user(sess->user);
+	if (!conn->binding) {
+		if (user_guest(sess->user))
+			rsp->SessionFlags = SMB2_SESSION_FLAG_IS_GUEST_LE;
+		else if (ksmbd_anonymous_user(sess->user))
+			rsp->SessionFlags = SMB2_SESSION_FLAG_IS_NULL_LE;
+	}
+
 	if (reauth && sess->enc_required)
 		rsp->SessionFlags |= SMB2_SESSION_FLAG_ENCRYPT_DATA_LE;
 
+	/*
 	 * If session state is SMB2_SESSION_VALID, We can assume
 	 * that it is reauthentication. And the user/password
 	 * has been verified, so return it here.
@@ -2796,7 +2825,7 @@ static int krb5_authenticate(struct ksmbd_work *work,
 		goto out;
 	}
 
-	sign_session = (rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
+	sign_session = (!guest &&
 			(conn->sign || server_conf.enforced_signing)) ||
 		       (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED);
 	if (sign_session)
@@ -2804,11 +2833,14 @@ static int krb5_authenticate(struct ksmbd_work *work,
 
 	if (smb3_encryption_negotiated(conn) &&
 	    !(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
-		conn->ops->generate_encryptionkey(conn, sess);
+		if (!guest)
+			conn->ops->generate_encryptionkey(conn, sess);
 		if (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION) {
-			rsp->SessionFlags = SMB2_SESSION_FLAG_ENCRYPT_DATA_LE;
 			sess->enc_required = true;
-			sign_session = false;
+			if (!guest) {
+				rsp->SessionFlags = SMB2_SESSION_FLAG_ENCRYPT_DATA_LE;
+				sign_session = false;
+			}
 		}
 	}
 
@@ -2832,7 +2864,7 @@ binding_session:
 	 * Publish encryption and signing only after the channel and its
 	 * signing key exist.
 	 */
-	if (smb3_encryption_negotiated(conn) &&
+	if (!guest && smb3_encryption_negotiated(conn) &&
 	    !(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
 		/* Pairs with smp_load_acquire(&sess->enc). */
 		smp_store_release(&sess->enc, true);
@@ -2961,6 +2993,16 @@ int smb2_sess_setup(struct ksmbd_work *work)
 	rsp->SecurityBufferLength = 0;
 
 	ksmbd_conn_lock(conn);
+	/*
+	 * A related SESSION_SETUP in an encrypted compound must not replace
+	 * work->sess with a keyless session while work->encrypted stays true;
+	 * the response would otherwise be sent in plaintext.
+	 */
+	if (work->encrypted &&
+	    (req->hdr.Flags & SMB2_FLAGS_RELATED_OPERATIONS)) {
+		rc = -EINVAL;
+		goto out_err;
+	}
 	/*
 	 * A client that did not negotiate a usable cipher cannot satisfy
 	 * mandatory encryption.  This covers SMB2.0/2.1 (no transform
@@ -3532,9 +3574,9 @@ int smb2_tree_connect(struct ksmbd_work *work)
 		rsp->hdr.Id.SyncId.TreeId = cpu_to_le32(status.tree_conn->id);
 		share = status.tree_conn->share_conf;
 
-		/* A share that requires encryption needs a negotiated SMB3 cipher. */
+		/* A share that requires encryption needs a session that can encrypt. */
 		if (test_share_config_flag(share, KSMBD_SHARE_FLAG_ENCRYPT_DATA) &&
-		    !smb3_encryption_negotiated(conn)) {
+		    (!smb3_encryption_negotiated(conn) || !sess->enc)) {
 			ksmbd_tree_conn_disconnect(sess, status.tree_conn);
 			status.tree_conn = NULL;
 			share = NULL;
@@ -10304,6 +10346,14 @@ static int smb2_prep_rdma_read(struct ksmbd_work *work,
 	    !(conn->rdma_transform_ids & BIT(SMB2_RDMA_TRANSFORM_ENCRYPTION)))
 		return 0;
 
+	/*
+	 * The transform was decrypted with the session in the transform
+	 * header, but a related operation can have replaced work->sess.
+	 * Never use the result with a session that has no encryption keys.
+	 */
+	if (!work->sess || !work->sess->enc)
+		return -EACCES;
+
 	transform_type = SMB2_RDMA_TRANSFORM_TYPE_ENCRYPTION;
 	nonce_len = (conn->cipher_type == SMB2_ENCRYPTION_AES128_GCM ||
 		     conn->cipher_type == SMB2_ENCRYPTION_AES256_GCM) ?
@@ -10452,6 +10502,8 @@ static int smb2_parse_rdma_write_transform(struct ksmbd_work *work,
 		if (!(work->conn->rdma_transform_ids &
 		      BIT(SMB2_RDMA_TRANSFORM_ENCRYPTION)) || !work->encrypted)
 			return -EINVAL;
+		if (!work->sess || !work->sess->enc)
+			return -EACCES;
 		expected_nonce_len =
 			(work->conn->cipher_type == SMB2_ENCRYPTION_AES128_GCM ||
 			 work->conn->cipher_type == SMB2_ENCRYPTION_AES256_GCM) ?
@@ -10945,6 +10997,10 @@ static ssize_t smb2_write_rdma(struct ksmbd_work *work,
 	}
 	if (transform &&
 	    transform->type == SMB2_RDMA_TRANSFORM_TYPE_ENCRYPTION) {
+		if (!work->sess || !work->sess->enc) {
+			kvfree(data_buf);
+			return -EACCES;
+		}
 		ret = ksmbd_crypt_rdma(work->conn,
 				       work->sess->smb3decryptionkey,
 				       data_buf, length, transform->nonce,
