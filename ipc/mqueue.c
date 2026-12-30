@@ -69,9 +69,15 @@ struct posix_msg_tree_node {
  *
  * Accesses to a message queue are synchronized by acquiring info->lock.
  *
- * There are two notable exceptions:
+ * There are three notable exceptions:
  * - The actual wakeup of a sleeping task is performed using the wake_q
  *   framework. info->lock is already released when wake_up_q is called.
+ * - Tasks that wait for the queue in poll() or epoll are woken through
+ *   info->wait_q after info->lock is released. mqueue_poll_file() adds
+ *   the caller to info->wait_q before it reads the queue state under
+ *   info->lock, so a poller either sees the new state or is on the wait
+ *   queue when the wakeup runs. The reference to the open file held by
+ *   the syscall keeps info alive until the wakeup is done.
  * - The exit codepaths after sleeping check ext_wait_queue->state without
  *   any locks. If it is STATE_READY, then the syscall is completed without
  *   acquiring info->lock.
@@ -839,7 +845,6 @@ static void __do_notify(struct mqueue_inode_info *info)
 		info->notify_owner = NULL;
 		info->notify_user_ns = NULL;
 	}
-	wake_up(&info->wait_q);
 }
 
 static int prepare_timeout(const struct __kernel_timespec __user *u_abs_timeout,
@@ -1025,20 +1030,19 @@ static inline void pipelined_send(struct wake_q_head *wake_q,
 
 /* pipelined_receive() - if there is task waiting in sys_mq_timedsend()
  * gets its message and put to the queue (we have one free place for sure). */
-static inline void pipelined_receive(struct wake_q_head *wake_q,
+static inline bool pipelined_receive(struct wake_q_head *wake_q,
 				     struct mqueue_inode_info *info)
 {
 	struct ext_wait_queue *sender = wq_get_first_waiter(info, SEND);
 
-	if (!sender) {
-		/* for poll */
-		wake_up_interruptible(&info->wait_q);
-		return;
-	}
+	/* Return true to request a poll wakeup after dropping info->lock. */
+	if (!sender)
+		return true;
 	if (msg_insert(sender->msg, info))
-		return;
+		return false;
 
 	__pipelined_op(wake_q, info, sender);
+	return false;
 }
 
 static int do_mq_timedsend(mqd_t mqdes, const char __user *u_msg_ptr,
@@ -1053,6 +1057,7 @@ static int do_mq_timedsend(mqd_t mqdes, const char __user *u_msg_ptr,
 	ktime_t expires, *timeout = NULL;
 	struct posix_msg_tree_node *new_leaf = NULL;
 	int ret = 0;
+	bool wake_pollers = false;
 	DEFINE_WAKE_Q(wake_q);
 
 	if (unlikely(msg_prio >= (unsigned long) MQ_PRIO_MAX))
@@ -1134,11 +1139,15 @@ static int do_mq_timedsend(mqd_t mqdes, const char __user *u_msg_ptr,
 			if (ret)
 				goto out_unlock;
 			__do_notify(info);
+			wake_pollers = true;
 		}
 		simple_inode_init_ts(inode);
 	}
 out_unlock:
 	spin_unlock(&info->lock);
+	/* The open file keeps info alive throughout the poll callbacks. */
+	if (wake_pollers)
+		wake_up(&info->wait_q);
 	wake_up_q(&wake_q);
 out_free:
 	if (ret)
@@ -1214,14 +1223,17 @@ static int do_mq_timedreceive(mqd_t mqdes, char __user *u_msg_ptr,
 		}
 	} else {
 		DEFINE_WAKE_Q(wake_q);
+		bool wake_pollers;
 
 		msg_ptr = msg_get(info);
 
 		simple_inode_init_ts(inode);
 
 		/* There is now free space in queue. */
-		pipelined_receive(&wake_q, info);
+		wake_pollers = pipelined_receive(&wake_q, info);
 		spin_unlock(&info->lock);
+		if (wake_pollers)
+			wake_up_interruptible(&info->wait_q);
 		wake_up_q(&wake_q);
 		ret = 0;
 	}
