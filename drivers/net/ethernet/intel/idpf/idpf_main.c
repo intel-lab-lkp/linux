@@ -65,6 +65,9 @@ static int idpf_dev_init(struct idpf_adapter *adapter,
 	if (ret)
 		return ret;
 
+	dma_set_max_seg_size(&adapter->pdev->dev, UINT_MAX);
+	dma_set_seg_boundary(&adapter->pdev->dev, ULONG_MAX);
+
 	mmio_info->pdev = adapter->pdev;
 	INIT_LIST_HEAD(&mmio_info->mmio_list);
 
