@@ -4516,7 +4516,7 @@ static struct attribute *snr_uncore_cha_formats_attr[] = {
 	&format_attr_tid_en.attr,
 	&format_attr_inv.attr,
 	&format_attr_thresh8.attr,
-	&format_attr_filter_tid5.attr,
+	&format_attr_filter_tid4.attr,
 	NULL,
 };
 static const struct attribute_group snr_uncore_chabox_format_group = {
