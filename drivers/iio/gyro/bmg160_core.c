@@ -104,7 +104,6 @@ struct bmg160_data {
 	int slope_thres;
 	bool dready_trigger_on;
 	bool motion_trigger_on;
-	int irq;
 };
 
 enum bmg160_axis {
@@ -1059,6 +1058,57 @@ static const struct iio_buffer_setup_ops bmg160_buffer_setup_ops = {
 	.postdisable = bmg160_buffer_postdisable,
 };
 
+static int bmg160_trigger_probe(struct bmg160_data *data, int irq)
+{
+	struct device *dev = regmap_get_device(data->regmap);
+	struct iio_dev *indio_dev = dev_get_drvdata(dev);
+	int ret;
+
+	ret = devm_request_threaded_irq(dev, irq,
+					bmg160_data_rdy_trig_poll,
+					bmg160_event_handler,
+					IRQF_TRIGGER_RISING,
+					"bmg160_event",
+					indio_dev);
+	if (ret)
+		return ret;
+
+	data->dready_trig = devm_iio_trigger_alloc(dev,
+						   "%s-dev%d",
+						   indio_dev->name,
+						   iio_device_id(indio_dev));
+	if (!data->dready_trig)
+		return -ENOMEM;
+
+	data->motion_trig = devm_iio_trigger_alloc(dev,
+						   "%s-any-motion-dev%d",
+						   indio_dev->name,
+						   iio_device_id(indio_dev));
+	if (!data->motion_trig) {
+		data->dready_trig = NULL;
+		return -ENOMEM;
+	}
+
+	data->dready_trig->ops = &bmg160_trigger_ops;
+	iio_trigger_set_drvdata(data->dready_trig, indio_dev);
+	ret = iio_trigger_register(data->dready_trig);
+	if (ret) {
+		data->dready_trig = NULL;
+		data->motion_trig = NULL;
+		return ret;
+	}
+
+	data->motion_trig->ops = &bmg160_trigger_ops;
+	iio_trigger_set_drvdata(data->motion_trig, indio_dev);
+	ret = iio_trigger_register(data->motion_trig);
+	if (ret) {
+		data->motion_trig = NULL;
+		return ret;
+	}
+
+	return 0;
+}
+
 int bmg160_core_probe(struct device *dev, struct regmap *regmap, int irq,
 		      const char *name)
 {
@@ -1073,7 +1123,6 @@ int bmg160_core_probe(struct device *dev, struct regmap *regmap, int irq,
 
 	data = iio_priv(indio_dev);
 	dev_set_drvdata(dev, indio_dev);
-	data->irq = irq;
 	data->regmap = regmap;
 
 	ret = devm_regulator_bulk_get_enable(dev, ARRAY_SIZE(regulators),
@@ -1098,42 +1147,10 @@ int bmg160_core_probe(struct device *dev, struct regmap *regmap, int irq,
 	indio_dev->modes = INDIO_DIRECT_MODE;
 	indio_dev->info = &bmg160_info;
 
-	if (data->irq > 0) {
-		ret = devm_request_threaded_irq(dev,
-						data->irq,
-						bmg160_data_rdy_trig_poll,
-						bmg160_event_handler,
-						IRQF_TRIGGER_RISING,
-						"bmg160_event",
-						indio_dev);
-		if (ret)
-			return ret;
-
-		data->dready_trig = devm_iio_trigger_alloc(dev,
-							   "%s-dev%d",
-							   indio_dev->name,
-							   iio_device_id(indio_dev));
-		if (!data->dready_trig)
-			return -ENOMEM;
-
-		data->motion_trig = devm_iio_trigger_alloc(dev,
-							  "%s-any-motion-dev%d",
-							  indio_dev->name,
-							  iio_device_id(indio_dev));
-		if (!data->motion_trig)
-			return -ENOMEM;
-
-		data->dready_trig->ops = &bmg160_trigger_ops;
-		iio_trigger_set_drvdata(data->dready_trig, indio_dev);
-		ret = iio_trigger_register(data->dready_trig);
-		if (ret)
-			return ret;
-
-		data->motion_trig->ops = &bmg160_trigger_ops;
-		iio_trigger_set_drvdata(data->motion_trig, indio_dev);
-		ret = iio_trigger_register(data->motion_trig);
+	if (irq > 0) {
+		ret = bmg160_trigger_probe(data, irq);
 		if (ret) {
-			data->motion_trig = NULL;
+			dev_err(dev, "Error probing trigger\n");
 			goto err_trigger_unregister;
 		}
 	}
