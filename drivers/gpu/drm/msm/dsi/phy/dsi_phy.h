@@ -117,6 +117,7 @@ struct msm_dsi_phy {
 	bool regulator_ldo_mode;
 	bool cphy_mode;
 
+	struct clk *iface_clk;
 	struct clk_hw *vco_hw;
 	bool pll_on;
 
