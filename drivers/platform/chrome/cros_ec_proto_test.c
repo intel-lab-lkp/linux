@@ -365,10 +365,11 @@ static void cros_ec_proto_test_query_all_no_pd_return_error(struct kunit *test)
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -430,10 +431,11 @@ static void cros_ec_proto_test_query_all_no_pd_return0(struct kunit *test)
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -475,6 +477,203 @@ static void cros_ec_proto_test_query_all_no_pd_return0(struct kunit *test)
 
 		KUNIT_EXPECT_EQ(test, ec_dev->max_passthru, 0);
 	}
+}
+
+static void cros_ec_proto_test_query_all_short_proto_info(struct kunit *test)
+{
+	struct cros_ec_proto_test_priv *priv = test->priv;
+	struct cros_ec_device *ec_dev = &priv->ec_dev;
+	struct ec_xfer_mock *mock;
+	int ret;
+
+	/* Simulate a 4-byte response (e.g., colliding PD event status). */
+	mock = cros_kunit_ec_xfer_mock_add(test, sizeof(struct ec_response_host_event_status));
+	KUNIT_ASSERT_PTR_NE(test, mock, NULL);
+
+	ec_dev->cmd_xfer = NULL;
+	ec_dev->max_request = 0x42;
+	ec_dev->max_response = 0x43;
+
+	cros_ec_proto_test_query_all_pretest(test);
+	ret = cros_ec_query_all(ec_dev);
+	KUNIT_EXPECT_EQ(test, ret, -EPROTO);
+	KUNIT_EXPECT_EQ(test, ec_dev->proto_version, EC_PROTO_VERSION_UNKNOWN);
+	KUNIT_EXPECT_PTR_EQ(test, ec_dev->din, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, ec_dev->dout, NULL);
+	KUNIT_EXPECT_EQ(test, ec_dev->din_size, BUFSIZE);
+	KUNIT_EXPECT_EQ(test, ec_dev->dout_size, BUFSIZE);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_request, 0x42);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_response, 0x43);
+}
+
+static void cros_ec_proto_test_query_all_invalid_max_request(struct kunit *test)
+{
+	struct cros_ec_proto_test_priv *priv = test->priv;
+	struct cros_ec_device *ec_dev = &priv->ec_dev;
+	struct ec_response_get_protocol_info *data;
+	struct ec_xfer_mock *mock;
+	int ret;
+
+	mock = cros_kunit_ec_xfer_mock_add(test, sizeof(*data));
+	KUNIT_ASSERT_PTR_NE(test, mock, NULL);
+
+	data = (struct ec_response_get_protocol_info *)mock->o_data;
+	data->protocol_versions = BIT(3);
+	data->max_request_packet_size = sizeof(struct ec_host_request);
+	data->max_response_packet_size = 0xef;
+
+	ec_dev->cmd_xfer = NULL;
+	ec_dev->max_request = 0x42;
+	ec_dev->max_response = 0x43;
+
+	cros_ec_proto_test_query_all_pretest(test);
+	ret = cros_ec_query_all(ec_dev);
+	KUNIT_EXPECT_EQ(test, ret, -EPROTO);
+	KUNIT_EXPECT_EQ(test, ec_dev->proto_version, EC_PROTO_VERSION_UNKNOWN);
+	KUNIT_EXPECT_PTR_EQ(test, ec_dev->din, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, ec_dev->dout, NULL);
+	KUNIT_EXPECT_EQ(test, ec_dev->din_size, BUFSIZE);
+	KUNIT_EXPECT_EQ(test, ec_dev->dout_size, BUFSIZE);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_request, 0x42);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_response, 0x43);
+}
+
+static void cros_ec_proto_test_query_all_invalid_max_response(struct kunit *test)
+{
+	struct cros_ec_proto_test_priv *priv = test->priv;
+	struct cros_ec_device *ec_dev = &priv->ec_dev;
+	struct ec_response_get_protocol_info *data;
+	struct ec_xfer_mock *mock;
+	int ret;
+
+	mock = cros_kunit_ec_xfer_mock_add(test, sizeof(*data));
+	KUNIT_ASSERT_PTR_NE(test, mock, NULL);
+
+	data = (struct ec_response_get_protocol_info *)mock->o_data;
+	data->protocol_versions = BIT(3);
+	data->max_request_packet_size = 0xbe;
+	data->max_response_packet_size = sizeof(struct ec_host_response);
+
+	ec_dev->cmd_xfer = NULL;
+	ec_dev->max_request = 0x42;
+	ec_dev->max_response = 0x43;
+
+	cros_ec_proto_test_query_all_pretest(test);
+	ret = cros_ec_query_all(ec_dev);
+	KUNIT_EXPECT_EQ(test, ret, -EPROTO);
+	KUNIT_EXPECT_EQ(test, ec_dev->proto_version, EC_PROTO_VERSION_UNKNOWN);
+	KUNIT_EXPECT_PTR_EQ(test, ec_dev->din, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, ec_dev->dout, NULL);
+	KUNIT_EXPECT_EQ(test, ec_dev->din_size, BUFSIZE);
+	KUNIT_EXPECT_EQ(test, ec_dev->dout_size, BUFSIZE);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_request, 0x42);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_response, 0x43);
+}
+
+static void cros_ec_proto_test_query_all_invalid_proto_versions(struct kunit *test)
+{
+	struct cros_ec_proto_test_priv *priv = test->priv;
+	struct cros_ec_device *ec_dev = &priv->ec_dev;
+	struct ec_response_get_protocol_info *data;
+	struct ec_xfer_mock *mock;
+	int ret;
+
+	mock = cros_kunit_ec_xfer_mock_add(test, sizeof(*data));
+	KUNIT_ASSERT_PTR_NE(test, mock, NULL);
+
+	data = (struct ec_response_get_protocol_info *)mock->o_data;
+	data->protocol_versions = 0;
+	data->max_request_packet_size = 0xbe;
+	data->max_response_packet_size = 0xef;
+
+	ec_dev->cmd_xfer = NULL;
+	ec_dev->max_request = 0x42;
+	ec_dev->max_response = 0x43;
+
+	cros_ec_proto_test_query_all_pretest(test);
+	ret = cros_ec_query_all(ec_dev);
+	KUNIT_EXPECT_EQ(test, ret, -EPROTO);
+	KUNIT_EXPECT_EQ(test, ec_dev->proto_version, EC_PROTO_VERSION_UNKNOWN);
+	KUNIT_EXPECT_PTR_EQ(test, ec_dev->din, NULL);
+	KUNIT_EXPECT_PTR_EQ(test, ec_dev->dout, NULL);
+	KUNIT_EXPECT_EQ(test, ec_dev->din_size, BUFSIZE);
+	KUNIT_EXPECT_EQ(test, ec_dev->dout_size, BUFSIZE);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_request, 0x42);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_response, 0x43);
+}
+
+static void cros_ec_proto_test_query_all_short_pd_proto_info(struct kunit *test)
+{
+	struct cros_ec_proto_test_priv *priv = test->priv;
+	struct cros_ec_device *ec_dev = &priv->ec_dev;
+	struct ec_xfer_mock *mock;
+	int ret;
+
+	ec_dev->max_passthru = 0xbf;
+
+	/* For cros_ec_get_proto_info() without passthru. */
+	{
+		struct ec_response_get_protocol_info *data;
+
+		mock = cros_kunit_ec_xfer_mock_add(test, sizeof(*data));
+		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
+
+		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
+		data->max_request_packet_size = 0xbe;
+		data->max_response_packet_size = 0xef;
+	}
+
+	/* For cros_ec_get_proto_info() with passthru: truncated response. */
+	{
+		mock = cros_kunit_ec_xfer_mock_add(test,
+						   sizeof(struct ec_response_host_event_status));
+		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
+	}
+
+	cros_ec_proto_test_query_all_pretest(test);
+	ret = cros_ec_query_all(ec_dev);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_passthru, 0);
+}
+
+static void cros_ec_proto_test_query_all_invalid_pd_proto_info(struct kunit *test)
+{
+	struct cros_ec_proto_test_priv *priv = test->priv;
+	struct cros_ec_device *ec_dev = &priv->ec_dev;
+	struct ec_xfer_mock *mock;
+	int ret;
+
+	ec_dev->max_passthru = 0xbf;
+
+	/* For cros_ec_get_proto_info() without passthru. */
+	{
+		struct ec_response_get_protocol_info *data;
+
+		mock = cros_kunit_ec_xfer_mock_add(test, sizeof(*data));
+		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
+
+		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
+		data->max_request_packet_size = 0xbe;
+		data->max_response_packet_size = 0xef;
+	}
+
+	/* For cros_ec_get_proto_info() with passthru: too-small max_request_packet_size. */
+	{
+		struct ec_response_get_protocol_info *data;
+
+		mock = cros_kunit_ec_xfer_mock_add(test, sizeof(*data));
+		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
+
+		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->max_request_packet_size = sizeof(struct ec_host_request);
+	}
+
+	cros_ec_proto_test_query_all_pretest(test);
+	ret = cros_ec_query_all(ec_dev);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, ec_dev->max_passthru, 0);
 }
 
 static void cros_ec_proto_test_query_all_fallback_v3_return_error(struct kunit *test)
@@ -869,10 +1068,11 @@ static void cros_ec_proto_test_query_all_no_mkbp(struct kunit *test)
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -962,10 +1162,11 @@ static void cros_ec_proto_test_query_all_no_mkbp_return_error(struct kunit *test
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -1050,10 +1251,11 @@ static void cros_ec_proto_test_query_all_no_mkbp_return0(struct kunit *test)
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -1139,10 +1341,11 @@ static void cros_ec_proto_test_query_all_no_mkbp_invalid_param(struct kunit *tes
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -1227,10 +1430,11 @@ static void cros_ec_proto_test_query_all_no_host_sleep(struct kunit *test)
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -1333,10 +1537,11 @@ static void cros_ec_proto_test_query_all_no_host_sleep_return0(struct kunit *tes
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -1441,10 +1646,11 @@ static void cros_ec_proto_test_query_all_no_host_sleep_return_error(struct kunit
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -1542,10 +1748,11 @@ static void cros_ec_proto_test_query_all_default_wake_mask_return_error(struct k
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -1669,10 +1876,11 @@ static void cros_ec_proto_test_query_all_default_wake_mask_return0(struct kunit 
 		KUNIT_ASSERT_PTR_NE(test, mock, NULL);
 
 		/*
-		 * Although it doesn't check the value, provides valid sizes so that
-		 * cros_ec_query_all() allocates din and dout correctly.
+		 * Although it doesn't check the value, provides valid protocol info
+		 * so that cros_ec_query_all() accepts it and allocates din and dout.
 		 */
 		data = (struct ec_response_get_protocol_info *)mock->o_data;
+		data->protocol_versions = BIT(3);
 		data->max_request_packet_size = 0xbe;
 		data->max_response_packet_size = 0xef;
 	}
@@ -3105,6 +3313,12 @@ static struct kunit_case cros_ec_proto_test_cases[] = {
 	KUNIT_CASE(cros_ec_proto_test_query_all_normal),
 	KUNIT_CASE(cros_ec_proto_test_query_all_no_pd_return_error),
 	KUNIT_CASE(cros_ec_proto_test_query_all_no_pd_return0),
+	KUNIT_CASE(cros_ec_proto_test_query_all_short_proto_info),
+	KUNIT_CASE(cros_ec_proto_test_query_all_invalid_max_request),
+	KUNIT_CASE(cros_ec_proto_test_query_all_invalid_max_response),
+	KUNIT_CASE(cros_ec_proto_test_query_all_invalid_proto_versions),
+	KUNIT_CASE(cros_ec_proto_test_query_all_short_pd_proto_info),
+	KUNIT_CASE(cros_ec_proto_test_query_all_invalid_pd_proto_info),
 	KUNIT_CASE(cros_ec_proto_test_query_all_fallback_v3_return_error),
 	KUNIT_CASE(cros_ec_proto_test_query_all_fallback_v3_return0),
 	KUNIT_CASE(cros_ec_proto_test_query_all_no_fallback_registered),

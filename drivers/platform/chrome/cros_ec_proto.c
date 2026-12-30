@@ -385,7 +385,7 @@ static int cros_ec_get_proto_info(struct cros_ec_device *ec_dev, int devidx)
 {
 	struct cros_ec_command *msg;
 	struct ec_response_get_protocol_info *info;
-	int ret, mapped, din_size, dout_size;
+	int ret, mapped, din_size, dout_size, proto_version;
 	u8 *din, *dout;
 
 	ec_dev->proto_version = 3;
@@ -414,7 +414,7 @@ static int cros_ec_get_proto_info(struct cros_ec_device *ec_dev, int devidx)
 		goto exit;
 	}
 
-	if (ret == 0) {
+	if (ret < sizeof(*info)) {
 		ret = -EPROTO;
 		goto exit;
 	}
@@ -423,6 +423,19 @@ static int cros_ec_get_proto_info(struct cros_ec_device *ec_dev, int devidx)
 
 	switch (devidx) {
 	case CROS_EC_DEV_EC_INDEX:
+		proto_version = fls(info->protocol_versions) - 1;
+		if (proto_version < EC_HOST_REQUEST_VERSION ||
+		    info->max_request_packet_size <= sizeof(struct ec_host_request) ||
+		    info->max_response_packet_size <= sizeof(struct ec_host_response)) {
+			dev_err(ec_dev->dev,
+				"invalid protocol info: versions=0x%x max_req=%u max_resp=%u\n",
+				info->protocol_versions,
+				info->max_request_packet_size,
+				info->max_response_packet_size);
+			ret = -EPROTO;
+			goto exit;
+		}
+
 		ret = -ENOMEM;
 		din_size = info->max_response_packet_size + EC_MAX_RESPONSE_OVERHEAD;
 		din = devm_krealloc(ec_dev->dev, ec_dev->din, din_size, GFP_KERNEL);
@@ -443,11 +456,19 @@ static int cros_ec_get_proto_info(struct cros_ec_device *ec_dev, int devidx)
 		ec_dev->max_response = info->max_response_packet_size -
 						sizeof(struct ec_host_response);
 		ec_dev->proto_version = min(EC_HOST_REQUEST_VERSION,
-					    fls(info->protocol_versions) - 1);
+					    proto_version);
 
 		dev_dbg(ec_dev->dev, "using proto v%u\n", ec_dev->proto_version);
 		break;
 	case CROS_EC_DEV_PD_INDEX:
+		if (info->max_request_packet_size <= sizeof(struct ec_host_request)) {
+			dev_err(ec_dev->dev,
+				"invalid PD protocol info: max_req=%u\n",
+				info->max_request_packet_size);
+			ret = -EPROTO;
+			goto exit;
+		}
+
 		ec_dev->max_passthru = info->max_request_packet_size -
 						sizeof(struct ec_host_request);
 
