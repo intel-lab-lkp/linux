@@ -3473,8 +3473,36 @@ static struct file *do_sync_mmap_readahead(struct vm_fault *vmf)
 			return fpin;
 
 		if (vma_test(vma, VMA_SEQ_READ_BIT)) {
+			/*
+			 * Expect a stream that runs towards lower offsets to
+			 * fault on the last page of an aligned block. Random
+			 * reads seldom do.
+			 */
+			unsigned long nr = min_t(unsigned long, ra->ra_pages,
+						 VM_READAHEAD_PAGES);
+
+			nr = rounddown_pow_of_two(nr);
 			fpin = maybe_unlock_mmap_for_io(vmf, fpin);
-			page_cache_sync_ra(&ractl, ra->ra_pages);
+			/* A congested cgroup reads only the faulting page */
+			if (blk_cgroup_congested() ||
+			    !IS_ALIGNED(vmf->pgoff + 1, nr) ||
+			    !filemap_descending(mapping, vmf->pgoff, 1)) {
+				page_cache_sync_ra(&ractl, ra->ra_pages);
+				return fpin;
+			}
+			/*
+			 * Read the window that ends at the faulting page, with
+			 * larger folios each time it extends the previous one.
+			 */
+			ra->order = ra->start == vmf->pgoff + 1 ?
+				    ra->order + 2 : 0;
+			ra->start = vmf->pgoff + 1 -
+				    min_t(unsigned long, ra->ra_pages,
+					  vmf->pgoff + 1);
+			ra->size = vmf->pgoff + 1 - ra->start;
+			ra->async_size = 0;
+			ractl._index = ra->start;
+			page_cache_ra_order(&ractl, ra);
 			return fpin;
 		}
 	}
