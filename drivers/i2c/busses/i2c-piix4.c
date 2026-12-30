@@ -137,6 +137,59 @@ static const struct dmi_system_id piix4_dmi_ibm[] = {
 };
 
 /*
+ * Some Gigabyte firmware drives the main SB800 SMBus from AML (\GSA1 SSDT)
+ * and so claims its I/O range, guarding every AML transaction with a mutex.
+ * On boards verified to do so, bind anyway and hold that mutex per transfer.
+ */
+#define PIIX4_ACPI_MUTEX_TIMEOUT_MS	1000
+
+static const struct dmi_system_id piix4_dmi_acpi_mutex[] = {
+	{
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR,
+				  "Gigabyte Technology Co., Ltd."),
+			DMI_MATCH(DMI_BOARD_NAME, "B850I AORUS PRO"),
+		},
+		.driver_data = "\\GSA1.SME0",
+	},
+	{ }
+};
+
+static acpi_handle piix4_acpi_mutex;
+
+static int piix4_acpi_mutex_init(struct device *dev, unsigned short smba)
+{
+	const struct dmi_system_id *id;
+	const char *mutex_path;
+	acpi_object_type type;
+	acpi_handle handle;
+	acpi_status status;
+
+	id = dmi_first_match(piix4_dmi_acpi_mutex);
+	if (!id)
+		return -ENODEV;
+	mutex_path = id->driver_data;
+
+	status = acpi_get_handle(NULL, (acpi_string)mutex_path, &handle);
+	if (ACPI_FAILURE(status)) {
+		dev_warn(dev, "Failed to get ACPI mutex %s: %s\n",
+			 mutex_path, acpi_format_exception(status));
+		return -ENODEV;
+	}
+
+	status = acpi_get_type(handle, &type);
+	if (ACPI_FAILURE(status) || type != ACPI_TYPE_MUTEX) {
+		dev_warn(dev, "ACPI object %s is not a mutex\n", mutex_path);
+		return -ENODEV;
+	}
+
+	piix4_acpi_mutex = handle;
+	dev_info(dev, "SMBus 0x%x shared with ACPI, serializing on %s\n",
+		 smba, mutex_path);
+	return 0;
+}
+
+/*
  * SB800 globals
  */
 static u8 piix4_port_sel_sb800;
@@ -403,8 +456,14 @@ static int piix4_setup_sb800(struct pci_dev *PIIX4_dev,
 	if (retval)
 		return retval;
 
-	if (acpi_check_region(piix4_smba, SMBIOSIZE, piix4_driver.name))
-		return -ENODEV;
+	if (acpi_check_region(piix4_smba, SMBIOSIZE, piix4_driver.name)) {
+		if (aux)
+			return -ENODEV;
+
+		retval = piix4_acpi_mutex_init(&PIIX4_dev->dev, piix4_smba);
+		if (retval)
+			return retval;
+	}
 
 	if (!request_region(piix4_smba, SMBIOSIZE, piix4_driver.name)) {
 		dev_err(&PIIX4_dev->dev, "SMBus region 0x%x already in use!\n",
@@ -777,7 +836,7 @@ EXPORT_SYMBOL_NS_GPL(piix4_sb800_port_sel, "PIIX4_SMBUS");
  * Note: The selected port must be returned to the initial selection to avoid
  * problems on certain systems.
  */
-static s32 piix4_access_sb800(struct i2c_adapter *adap, u16 addr,
+static s32 __piix4_access_sb800(struct i2c_adapter *adap, u16 addr,
 		 unsigned short flags, char read_write,
 		 u8 command, int size, union i2c_smbus_data *data)
 {
@@ -860,6 +919,28 @@ static s32 piix4_access_sb800(struct i2c_adapter *adap, u16 addr,
 
 release:
 	piix4_sb800_region_release(&adap->dev, &adapdata->mmio_cfg);
+	return retval;
+}
+
+static s32 piix4_access_sb800(struct i2c_adapter *adap, u16 addr,
+			      unsigned short flags, char read_write,
+			      u8 command, int size, union i2c_smbus_data *data)
+{
+	s32 retval;
+
+	if (!piix4_acpi_mutex)
+		return __piix4_access_sb800(adap, addr, flags, read_write,
+					    command, size, data);
+
+	/* Also covers port selection: the AML expects the port it left */
+	if (ACPI_FAILURE(acpi_acquire_mutex(piix4_acpi_mutex, NULL,
+					    PIIX4_ACPI_MUTEX_TIMEOUT_MS)))
+		return -EBUSY;
+
+	retval = __piix4_access_sb800(adap, addr, flags, read_write,
+				      command, size, data);
+
+	acpi_release_mutex(piix4_acpi_mutex, NULL);
 	return retval;
 }
 
