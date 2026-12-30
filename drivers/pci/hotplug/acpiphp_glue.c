@@ -441,6 +441,68 @@ static int acpiphp_rescan_slot(struct acpiphp_slot *slot)
 	return pci_scan_slot(slot->bus, PCI_DEVFN(slot->device, 0));
 }
 
+static bool acpiphp_bridge_window_unassigned(struct pci_dev *dev)
+{
+	int i;
+
+	for (i = PCI_BRIDGE_IO_WINDOW; i <= PCI_BRIDGE_PREF_MEM_WINDOW; i++) {
+		struct resource *res = &dev->resource[i];
+
+		if ((res->flags & (IORESOURCE_IO | IORESOURCE_MEM)) &&
+		    resource_size(res) && !resource_assigned(res))
+			return true;
+	}
+
+	return false;
+}
+
+static int acpiphp_check_child_needs_assignment(struct pci_dev *dev,
+						  void *data)
+{
+	struct resource *res;
+	bool *need_assignment = data;
+	int i;
+
+	/* Newly discovered (not yet added) or still-unassigned required BARs. */
+	if (!pci_dev_is_added(dev)) {
+		*need_assignment = true;
+		return 1;
+	}
+
+	pci_dev_for_each_resource(dev, res, i) {
+		if ((res->flags & (IORESOURCE_IO | IORESOURCE_MEM)) &&
+		    resource_size(res) && !resource_assigned(res) &&
+		    !pci_resource_is_optional(dev, i)) {
+			*need_assignment = true;
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * Assignment rewrites live bridge windows in hardware and may release
+ * and reassign the hierarchy below the bridge on a failed round, so
+ * only run it when the bridge window is unassigned or devices below
+ * the bridge still need resources.
+ */
+static bool acpiphp_bridge_needs_assignment(struct pci_dev *dev)
+{
+	bool need_assignment = false;
+
+	if (!dev->subordinate)
+		return false;
+
+	if (acpiphp_bridge_window_unassigned(dev))
+		return true;
+
+	pci_walk_bus(dev->subordinate, acpiphp_check_child_needs_assignment,
+		     &need_assignment);
+
+	return need_assignment;
+}
+
 static void acpiphp_native_scan_bridge(struct pci_dev *bridge)
 {
 	struct pci_bus *bus = bridge->subordinate;
@@ -465,14 +527,9 @@ static void acpiphp_native_scan_bridge(struct pci_dev *bridge)
 		max = pci_scan_bridge(bus, dev, max, 1);
 		if (dev->subordinate) {
 			pcibios_resource_survey_bus(dev->subordinate);
-			/*
-			 * The bridge may have been empty during an earlier
-			 * scan, leaving its windows unassigned (e.g. the
-			 * Thunderbolt NHI appearing after the root port was
-			 * hot-added).  Assign the bridge itself as well,
-			 * not just the devices below it.
-			 */
-			pci_assign_unassigned_bridge_resources(dev);
+			/* Assign the bridge itself, not just devices below it. */
+			if (acpiphp_bridge_needs_assignment(dev))
+				pci_assign_unassigned_bridge_resources(dev);
 		}
 	}
 }
