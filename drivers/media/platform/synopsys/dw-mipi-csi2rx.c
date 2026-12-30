@@ -118,6 +118,7 @@ struct dw_mipi_csi2rx_device {
 
 	enum v4l2_mbus_type bus_type;
 	u32 lanes_num;
+	u32 active_lanes;
 	u64 enabled_streams;
 
 	const struct dw_mipi_csi2rx_drvdata *drvdata;
@@ -372,18 +373,25 @@ static int dw_mipi_csi2rx_start(struct dw_mipi_csi2rx_device *csi2)
 {
 	struct media_pad *source_pad;
 	union phy_configure_opts opts;
-	u32 lanes = csi2->lanes_num;
 	u32 control = 0;
 	s64 link_freq;
+	int lanes;
 	int ret;
 
-	if (lanes < 1 || lanes > 4)
+	if (csi2->lanes_num < 1 || csi2->lanes_num > 4)
 		return -EINVAL;
 
 	source_pad = media_pad_remote_pad_unique(
 		&csi2->pads[DW_MIPI_CSI2RX_PAD_SINK]);
 	if (IS_ERR(source_pad))
 		return PTR_ERR(source_pad);
+
+	/* The source may use fewer lanes than are wired. */
+	lanes = v4l2_get_active_data_lanes(source_pad, csi2->lanes_num);
+	if (lanes < 0)
+		return lanes;
+
+	csi2->active_lanes = lanes;
 
 	/* set mult and div to 0, thus completely rely on V4L2_CID_LINK_FREQ */
 	link_freq = v4l2_get_link_freq(source_pad, 0, 0);
@@ -919,7 +927,8 @@ static int imx93_csi2rx_wait_for_phy_stopstate(struct dw_mipi_csi2rx_device *csi
 	u32 val;
 	int ret;
 
-	stopstate_mask = DPHY_STOPSTATE_CLK_LANE | GENMASK(csi2->lanes_num - 1, 0);
+	stopstate_mask = DPHY_STOPSTATE_CLK_LANE |
+			 GENMASK(csi2->active_lanes - 1, 0);
 
 	ret = read_poll_timeout(dw_mipi_csi2rx_read, val,
 				(val & stopstate_mask) == stopstate_mask,
