@@ -1086,10 +1086,45 @@ static const struct of_device_id sun50i_iommu_dt[] = {
 };
 MODULE_DEVICE_TABLE(of, sun50i_iommu_dt);
 
+static bool sun50i_iommu_is_enabled(struct sun50i_iommu *iommu)
+{
+	return iommu->domain && iommu->domain != &sun50i_iommu_identity_domain;
+}
+
+/*
+ * The registers may be lost in system suspend. The masters are suspended in the
+ * normal phase, so use the late and early ones.
+ */
+static int sun50i_iommu_suspend_late(struct device *dev)
+{
+	struct sun50i_iommu *iommu = dev_get_drvdata(dev);
+
+	if (sun50i_iommu_is_enabled(iommu))
+		sun50i_iommu_disable(iommu);
+
+	return 0;
+}
+
+static int sun50i_iommu_resume_early(struct device *dev)
+{
+	struct sun50i_iommu *iommu = dev_get_drvdata(dev);
+
+	if (!sun50i_iommu_is_enabled(iommu))
+		return 0;
+
+	return sun50i_iommu_enable(iommu);
+}
+
+static const struct dev_pm_ops sun50i_iommu_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(sun50i_iommu_suspend_late,
+				 sun50i_iommu_resume_early)
+};
+
 static struct platform_driver sun50i_iommu_driver = {
 	.driver		= {
 		.name			= "sun50i-iommu",
 		.of_match_table 	= sun50i_iommu_dt,
+		.pm			= pm_sleep_ptr(&sun50i_iommu_pm_ops),
 		.suppress_bind_attrs	= true,
 	}
 };
