@@ -437,6 +437,20 @@ static int ksmbd_vfs_stream_write(struct ksmbd_file *fp, char *buf, loff_t *pos,
 	ksmbd_debug(VFS, "write stream data pos : %llu, count : %zd\n",
 		    *pos, count);
 
+	/* A write of no data changes nothing, but the stream has to exist */
+	if (!count) {
+		saved_cred = override_creds(fp->filp->f_cred);
+		v_len = ksmbd_vfs_casexattr_len(idmap, fp->filp->f_path.dentry,
+						fp->stream.name,
+						fp->stream.size, NULL);
+		revert_creds(saved_cred);
+		/*
+		 * The length is negative if the stream was deleted or cannot
+		 * be read. An empty stream has the length 0.
+		 */
+		return v_len < 0 ? v_len : 0;
+	}
+
 	if (*pos < 0 || *pos >= XATTR_SIZE_MAX) {
 		pr_err("stream write position %lld is out of bounds\n",	*pos);
 		return -EINVAL;
