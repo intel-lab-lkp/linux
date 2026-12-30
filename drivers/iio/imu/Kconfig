@@ -80,6 +80,7 @@ config ADIS16607
 source "drivers/iio/imu/bmi160/Kconfig"
 source "drivers/iio/imu/bmi270/Kconfig"
 source "drivers/iio/imu/bmi323/Kconfig"
+source "drivers/iio/imu/bmi423/Kconfig"
 source "drivers/iio/imu/bno055/Kconfig"
 
 config FXOS8700

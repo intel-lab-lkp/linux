@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# BMI423 IMU driver
+#
+
+config BMI423
+	tristate
+
+config BMI423_I2C
+	tristate "Bosch BMI423 I2C driver"
+	depends on I2C
+	select BMI423
+	select REGMAP_I2C
+	help
+	  Enable support for the Bosch BMI423 6-Axis IMU connected to I2C
+	  interface.
+
+	  This driver can also be built as a module. If so, the module will be
+	  called bmi423_i2c.
