@@ -6183,10 +6183,10 @@ static int uncore_type_max_boxes(struct intel_uncore_type **types,
 	struct intel_uncore_discovery_unit *unit;
 	struct intel_uncore_type *type;
 	struct rb_node *node;
-	int max = 0;
+	int num_boxes = 0;
 
 	type = uncore_find_type_by_id(types, type_id);
-	if (!type)
+	if (!type || !type->boxes)
 		return 0;
 
 	for (node = rb_first(type->boxes); node; node = rb_next(node)) {
@@ -6196,10 +6196,11 @@ static int uncore_type_max_boxes(struct intel_uncore_type **types,
 		 * on DMR IMH2, the unit id starts from 0x8000,
 		 * and we don't need to count it.
 		 */
-		if ((unit->id > max) && (unit->id < 0x8000))
-			max = unit->id;
+		if (unit->id < 0x8000)
+			num_boxes = max_t(int, num_boxes, unit->id + 1);
 	}
-	return max + 1;
+
+	return num_boxes;
 }
 
 #define SPR_MSR_UNC_CBO_CONFIG		0x2FFE
