@@ -5622,7 +5622,13 @@ resolve_path:
 		 * or creation cannot delete a stream when fp is closed.
 		 */
 		fp->stream = stream;
-		file_info = FILE_CREATED;
+		/* Report what was done to the stream, not to its file */
+		if (stream_created)
+			file_info = FILE_CREATED;
+		else if (req->CreateDisposition == FILE_SUPERSEDE_LE)
+			file_info = FILE_SUPERSEDED;
+		else
+			file_info = overwrite ? FILE_OVERWRITTEN : FILE_OPENED;
 	}
 
 	fp->attrib_only = attrib_only;
