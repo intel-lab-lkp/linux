@@ -152,4 +152,5 @@ obj-$(CONFIG_TMPFS_QUOTA) += shmem_quota.o
 obj-$(CONFIG_LAZY_MMU_MODE_KUNIT_TEST) += tests/lazy_mmu_mode_kunit.o
 obj-$(CONFIG_VMSTAT_KUNIT_TEST) += tests/vmstat_kunit.o
 obj-$(CONFIG_PAGE_ALLOC_BENCH) += tests/page_alloc_bench.o
+obj-$(CONFIG_SLAB_BENCH) += tests/slab_bench.o
 obj-$(CONFIG_MEM_ALLOC_PROFILING) += alloc_tag.o
