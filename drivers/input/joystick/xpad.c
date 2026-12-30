@@ -1062,176 +1062,242 @@ static void xpad360w_process_packet(struct usb_xpad *xpad, u16 cmd, unsigned cha
  *	The report format was gleaned from
  *	https://github.com/kylelemons/xbox/blob/master/xbox.go
  */
-static void xpadone_process_packet(struct usb_xpad *xpad, u16 cmd, unsigned char *data, u32 len)
+static void xpadone_process_virtual_key(struct usb_xpad *xpad,
+					unsigned char *data, u32 len)
 {
 	struct input_dev *dev = xpad->dev;
-	bool do_sync = false;
 
-	/* the xbox button has its own special report */
-	if (data[0] == GIP_CMD_VIRTUAL_KEY) {
+	if (len < 5)
+		return;
+
+	/*
+	 * The Xbox One S controller requires these reports to be
+	 * acked otherwise it continues sending them forever and
+	 * won't report further mode button events.
+	 */
+	if (data[1] == (GIP_OPT_ACK | GIP_OPT_INTERNAL))
+		xpadone_ack_mode_report(xpad, data[2]);
+
+	input_report_key(dev, BTN_MODE, data[4] & GENMASK(1, 0));
+	input_sync(dev);
+}
+
+static void xpadone_process_firmware(struct usb_xpad *xpad,
+				     unsigned char *data, u32 len)
+{
+	struct input_dev *dev = xpad->dev;
+
+	/* Some packet formats force us to use this separate to poll paddle inputs */
+	if (xpad->packet_type != PKT_XBE2_FW_5_11)
+		return;
+
+	if (len < 20)
+		return;
+
+	/*
+	 * Mute paddles if controller is in a custom profile slot.
+	 * Checked by looking at the active profile slot to
+	 * verify it's the default slot.
+	 */
+	if (data[19] != 0)
+		data[18] = 0;
+
+	/* Elite Series 2 split packet paddle bits */
+	input_report_key(dev, BTN_GRIPR, data[18] & BIT(0));
+	input_report_key(dev, BTN_GRIPR2, data[18] & BIT(1));
+	input_report_key(dev, BTN_GRIPL, data[18] & BIT(2));
+	input_report_key(dev, BTN_GRIPL2, data[18] & BIT(3));
+	input_sync(dev);
+}
+
+static void xpadone_process_announce(struct usb_xpad *xpad)
+{
+	int error;
+
+	if ((xpad->flags & FLAG_DELAY_INIT) && !xpad->delayed_init_done) {
+		xpad->delayed_init_done = true;
+		error = xpad_start_input(xpad);
+		if (error)
+			dev_warn(&xpad->dev->dev,
+				 "unable to start delayed input: %d\n",
+				 error);
+	}
+}
+
+/* Paddle handling based on SDL's SDL_hidapi_xboxone.c */
+static void xpadone_process_paddles(struct usb_xpad *xpad,
+				    unsigned char *data, u32 len)
+{
+	struct input_dev *dev = xpad->dev;
+
+	switch (xpad->packet_type) {
+	case PKT_XBE1:
+		if (len < 33)
+			return;
+
 		/*
-		 * The Xbox One S controller requires these reports to be
-		 * acked otherwise it continues sending them forever and
-		 * won't report further mode button events.
+		 * Mute paddles if controller has a custom mapping applied.
+		 * Checked by comparing the current mapping
+		 * config against the factory mapping config.
 		 */
-		if (data[1] == (GIP_OPT_ACK | GIP_OPT_INTERNAL))
-			xpadone_ack_mode_report(xpad, data[2]);
+		if (memcmp(&data[4], &data[18], 2) != 0)
+			data[32] = 0;
 
-		input_report_key(dev, BTN_MODE, data[4] & GENMASK(1, 0));
-		input_sync(dev);
+		/* OG Elite Series Controller paddle bits */
+		input_report_key(dev, BTN_GRIPR, data[32] & BIT(1));
+		input_report_key(dev, BTN_GRIPR2, data[32] & BIT(3));
+		input_report_key(dev, BTN_GRIPL, data[32] & BIT(0));
+		input_report_key(dev, BTN_GRIPL2, data[32] & BIT(2));
+		break;
 
-		do_sync = true;
-	} else if (data[0] == GIP_CMD_FIRMWARE) {
-		/* Some packet formats force us to use this separate to poll paddle inputs */
-		if (xpad->packet_type == PKT_XBE2_FW_5_11) {
-			/* Mute paddles if controller is in a custom profile slot
-			 * Checked by looking at the active profile slot to
-			 * verify it's the default slot
-			 */
-			if (data[19] != 0)
-				data[18] = 0;
+	case PKT_XBE2_FW_OLD:
+		if (len < 20)
+			return;
 
-			/* Elite Series 2 split packet paddle bits */
-			input_report_key(dev, BTN_GRIPR, data[18] & BIT(0));
-			input_report_key(dev, BTN_GRIPR2, data[18] & BIT(1));
-			input_report_key(dev, BTN_GRIPL, data[18] & BIT(2));
-			input_report_key(dev, BTN_GRIPL2, data[18] & BIT(3));
+		/*
+		 * Mute paddles if controller has a custom mapping applied.
+		 * Checked by comparing the current mapping
+		 * config against the factory mapping config.
+		 */
+		if (data[19] != 0)
+			data[18] = 0;
 
-			do_sync = true;
-		}
-	} else if (data[0] == GIP_CMD_ANNOUNCE) {
-		int error;
+		/* Elite Series 2 4.x firmware paddle bits */
+		input_report_key(dev, BTN_GRIPR, data[18] & BIT(0));
+		input_report_key(dev, BTN_GRIPR2, data[18] & BIT(1));
+		input_report_key(dev, BTN_GRIPL, data[18] & BIT(2));
+		input_report_key(dev, BTN_GRIPL2, data[18] & BIT(3));
+		break;
 
-		if ((xpad->flags & FLAG_DELAY_INIT) && !xpad->delayed_init_done) {
-			xpad->delayed_init_done = true;
-			error = xpad_start_input(xpad);
-			if (error)
-				dev_warn(&xpad->dev->dev,
-					 "unable to start delayed input: %d\n",
-					 error);
-		}
-	} else if (data[0] == GIP_CMD_INPUT) { /* The main valid packet type for inputs */
-		/* menu/view buttons */
-		input_report_key(dev, BTN_START,  data[4] & BIT(2));
-		input_report_key(dev, BTN_SELECT, data[4] & BIT(3));
-		if (xpad->mapping & MAP_SHARE_BUTTON) {
-			u32 offset = (xpad->mapping & MAP_SHARE_OFFSET) ? 26 : 18;
+	case PKT_XBE2_FW_5_EARLY:
+		if (len < 24)
+			return;
 
-			if (len >= offset)
-				input_report_key(dev, KEY_RECORD, data[len - offset] & BIT(0));
-		}
+		/*
+		 * Mute paddles if controller has a custom mapping applied.
+		 * Checked by comparing the current mapping
+		 * config against the factory mapping config.
+		 */
+		if (data[23] != 0)
+			data[22] = 0;
 
-		/* buttons A,B,X,Y */
-		input_report_key(dev, BTN_A,	data[4] & BIT(4));
-		input_report_key(dev, BTN_B,	data[4] & BIT(5));
-		input_report_key(dev, BTN_X,	data[4] & BIT(6));
-		input_report_key(dev, BTN_Y,	data[4] & BIT(7));
+		/*
+		 * Elite Series 2 5.x firmware paddle bits
+		 * (before the packet was split)
+		 */
+		input_report_key(dev, BTN_GRIPR, data[22] & BIT(0));
+		input_report_key(dev, BTN_GRIPR2, data[22] & BIT(1));
+		input_report_key(dev, BTN_GRIPL, data[22] & BIT(2));
+		input_report_key(dev, BTN_GRIPL2, data[22] & BIT(3));
+		break;
+	}
+}
 
-		/* digital pad */
-		if (xpad->mapping & MAP_DPAD_TO_BUTTONS) {
-			/* dpad as buttons (left, right, up, down) */
-			input_report_key(dev, BTN_DPAD_LEFT, data[5] & BIT(2));
-			input_report_key(dev, BTN_DPAD_RIGHT, data[5] & BIT(3));
-			input_report_key(dev, BTN_DPAD_UP, data[5] & BIT(0));
-			input_report_key(dev, BTN_DPAD_DOWN, data[5] & BIT(1));
-		} else {
-			input_report_abs(dev, ABS_HAT0X,
-					!!(data[5] & 0x08) - !!(data[5] & 0x04));
-			input_report_abs(dev, ABS_HAT0Y,
-					!!(data[5] & 0x02) - !!(data[5] & 0x01));
-		}
+static void xpadone_process_input(struct usb_xpad *xpad,
+				  unsigned char *data, u32 len)
+{
+	struct input_dev *dev = xpad->dev;
 
-		/* TL/TR */
-		input_report_key(dev, BTN_TL,	data[5] & BIT(4));
-		input_report_key(dev, BTN_TR,	data[5] & BIT(5));
+	if (len < 18)
+		return;
 
-		/* stick press left/right */
-		input_report_key(dev, BTN_THUMBL, data[5] & BIT(6));
-		input_report_key(dev, BTN_THUMBR, data[5] & BIT(7));
+	/* menu/view buttons */
+	input_report_key(dev, BTN_START,  data[4] & BIT(2));
+	input_report_key(dev, BTN_SELECT, data[4] & BIT(3));
+	if (xpad->mapping & MAP_SHARE_BUTTON) {
+		u32 offset = (xpad->mapping & MAP_SHARE_OFFSET) ? 26 : 18;
 
-		if (!(xpad->mapping & MAP_STICKS_TO_NULL)) {
-			/* left stick */
-			input_report_abs(dev, ABS_X,
-					(__s16) le16_to_cpup((__le16 *)(data + 10)));
-			input_report_abs(dev, ABS_Y,
-					~(__s16) le16_to_cpup((__le16 *)(data + 12)));
-
-			/* right stick */
-			input_report_abs(dev, ABS_RX,
-					(__s16) le16_to_cpup((__le16 *)(data + 14)));
-			input_report_abs(dev, ABS_RY,
-					~(__s16) le16_to_cpup((__le16 *)(data + 16)));
-		}
-
-		/* triggers left/right */
-		if (xpad->mapping & MAP_TRIGGERS_TO_BUTTONS) {
-			input_report_key(dev, BTN_TL2,
-					(__u16) le16_to_cpup((__le16 *)(data + 6)));
-			input_report_key(dev, BTN_TR2,
-					(__u16) le16_to_cpup((__le16 *)(data + 8)));
-		} else {
-			input_report_abs(dev, ABS_Z,
-					(__u16) le16_to_cpup((__le16 *)(data + 6)));
-			input_report_abs(dev, ABS_RZ,
-					(__u16) le16_to_cpup((__le16 *)(data + 8)));
-		}
-
-		/* Profile button has a value of 0-3, so it is reported as an axis */
-		if (xpad->mapping & MAP_PROFILE_BUTTON)
-			input_report_abs(dev, ABS_PROFILE, data[34]);
-
-		/* paddle handling */
-		/* based on SDL's SDL_hidapi_xboxone.c */
-		if (xpad->mapping & MAP_PADDLES) {
-			if (xpad->packet_type == PKT_XBE1) {
-				/* Mute paddles if controller has a custom mapping applied.
-				 * Checked by comparing the current mapping
-				 * config against the factory mapping config
-				 */
-				if (memcmp(&data[4], &data[18], 2) != 0)
-					data[32] = 0;
-
-				/* OG Elite Series Controller paddle bits */
-				input_report_key(dev, BTN_GRIPR, data[32] & BIT(1));
-				input_report_key(dev, BTN_GRIPR2, data[32] & BIT(3));
-				input_report_key(dev, BTN_GRIPL, data[32] & BIT(0));
-				input_report_key(dev, BTN_GRIPL2, data[32] & BIT(2));
-			} else if (xpad->packet_type == PKT_XBE2_FW_OLD) {
-				/* Mute paddles if controller has a custom mapping applied.
-				 * Checked by comparing the current mapping
-				 * config against the factory mapping config
-				 */
-				if (data[19] != 0)
-					data[18] = 0;
-
-				/* Elite Series 2 4.x firmware paddle bits */
-				input_report_key(dev, BTN_GRIPR, data[18] & BIT(0));
-				input_report_key(dev, BTN_GRIPR2, data[18] & BIT(1));
-				input_report_key(dev, BTN_GRIPL, data[18] & BIT(2));
-				input_report_key(dev, BTN_GRIPL2, data[18] & BIT(3));
-			} else if (xpad->packet_type == PKT_XBE2_FW_5_EARLY) {
-				/* Mute paddles if controller has a custom mapping applied.
-				 * Checked by comparing the current mapping
-				 * config against the factory mapping config
-				 */
-				if (data[23] != 0)
-					data[22] = 0;
-
-				/* Elite Series 2 5.x firmware paddle bits
-				 * (before the packet was split)
-				 */
-				input_report_key(dev, BTN_GRIPR, data[22] & BIT(0));
-				input_report_key(dev, BTN_GRIPR2, data[22] & BIT(1));
-				input_report_key(dev, BTN_GRIPL, data[22] & BIT(2));
-				input_report_key(dev, BTN_GRIPL2, data[22] & BIT(3));
-			}
-		}
-
-		do_sync = true;
+		if (len >= offset)
+			input_report_key(dev, KEY_RECORD, data[len - offset] & BIT(0));
 	}
 
-	if (do_sync)
-		input_sync(dev);
+	/* buttons A,B,X,Y */
+	input_report_key(dev, BTN_A,	data[4] & BIT(4));
+	input_report_key(dev, BTN_B,	data[4] & BIT(5));
+	input_report_key(dev, BTN_X,	data[4] & BIT(6));
+	input_report_key(dev, BTN_Y,	data[4] & BIT(7));
+
+	/* digital pad */
+	if (xpad->mapping & MAP_DPAD_TO_BUTTONS) {
+		/* dpad as buttons (left, right, up, down) */
+		input_report_key(dev, BTN_DPAD_LEFT, data[5] & BIT(2));
+		input_report_key(dev, BTN_DPAD_RIGHT, data[5] & BIT(3));
+		input_report_key(dev, BTN_DPAD_UP, data[5] & BIT(0));
+		input_report_key(dev, BTN_DPAD_DOWN, data[5] & BIT(1));
+	} else {
+		input_report_abs(dev, ABS_HAT0X,
+				 !!(data[5] & 0x08) - !!(data[5] & 0x04));
+		input_report_abs(dev, ABS_HAT0Y,
+				 !!(data[5] & 0x02) - !!(data[5] & 0x01));
+	}
+
+	/* TL/TR */
+	input_report_key(dev, BTN_TL,	data[5] & BIT(4));
+	input_report_key(dev, BTN_TR,	data[5] & BIT(5));
+
+	/* stick press left/right */
+	input_report_key(dev, BTN_THUMBL, data[5] & BIT(6));
+	input_report_key(dev, BTN_THUMBR, data[5] & BIT(7));
+
+	if (!(xpad->mapping & MAP_STICKS_TO_NULL)) {
+		/* left stick */
+		input_report_abs(dev, ABS_X,
+				 (__s16)le16_to_cpup((__le16 *)(data + 10)));
+		input_report_abs(dev, ABS_Y,
+				 ~(__s16)le16_to_cpup((__le16 *)(data + 12)));
+
+		/* right stick */
+		input_report_abs(dev, ABS_RX,
+				 (__s16)le16_to_cpup((__le16 *)(data + 14)));
+		input_report_abs(dev, ABS_RY,
+				 ~(__s16)le16_to_cpup((__le16 *)(data + 16)));
+	}
+
+	/* triggers left/right */
+	if (xpad->mapping & MAP_TRIGGERS_TO_BUTTONS) {
+		input_report_key(dev, BTN_TL2,
+				 (__u16)le16_to_cpup((__le16 *)(data + 6)));
+		input_report_key(dev, BTN_TR2,
+				 (__u16)le16_to_cpup((__le16 *)(data + 8)));
+	} else {
+		input_report_abs(dev, ABS_Z,
+				 (__u16)le16_to_cpup((__le16 *)(data + 6)));
+		input_report_abs(dev, ABS_RZ,
+				 (__u16)le16_to_cpup((__le16 *)(data + 8)));
+	}
+
+	/* Profile button has a value of 0-3, so it is reported as an axis */
+	if ((xpad->mapping & MAP_PROFILE_BUTTON) && len >= 35)
+		input_report_abs(dev, ABS_PROFILE, data[34]);
+
+	if (xpad->mapping & MAP_PADDLES)
+		xpadone_process_paddles(xpad, data, len);
+
+	input_sync(dev);
+}
+
+static void xpadone_process_packet(struct usb_xpad *xpad, u16 cmd, unsigned char *data, u32 len)
+{
+	if (len < 4)
+		return;
+
+	switch (data[0]) {
+	case GIP_CMD_VIRTUAL_KEY:
+		xpadone_process_virtual_key(xpad, data, len);
+		break;
+
+	case GIP_CMD_FIRMWARE:
+		xpadone_process_firmware(xpad, data, len);
+		break;
+
+	case GIP_CMD_ANNOUNCE:
+		xpadone_process_announce(xpad);
+		break;
+
+	case GIP_CMD_INPUT:
+		xpadone_process_input(xpad, data, len);
+		break;
+	}
 }
 
 /*
