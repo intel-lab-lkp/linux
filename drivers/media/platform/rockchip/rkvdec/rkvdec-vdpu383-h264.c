@@ -79,7 +79,7 @@ struct rkvdec_sps_pps {
 struct rkvdec_h264_priv_tbl {
 	s8 cabac_table[4][464][2];
 	struct rkvdec_h264_scaling_list scaling_list;
-	struct rkvdec_sps_pps param_set[256];
+	struct rkvdec_sps_pps param_set;
 	struct rkvdec_rps rps;
 } __packed;
 
@@ -102,13 +102,8 @@ static void assemble_hw_pps(struct rkvdec_ctx *ctx,
 	u32 pic_width, pic_height;
 	int i;
 
-	/*
-	 * HW read the SPS/PPS information from PPS packet index by PPS id.
-	 * offset from the base can be calculated by PPS_id * 32 (size per PPS
-	 * packet unit). so the driver copy SPS/PPS information to the exact PPS
-	 * packet unit for HW accessing.
-	 */
-	hw_ps = &priv_tbl->param_set[pps->pic_parameter_set_id];
+	/* The hardware reads the one record at the base address, for any PPS id. */
+	hw_ps = &priv_tbl->param_set;
 	memset(hw_ps, 0, sizeof(*hw_ps));
 
 	/* write sps */
