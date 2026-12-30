@@ -234,6 +234,7 @@ struct rt1320_sdw_priv {
 	struct sdw_bpt_msg bra_msg;
 	unsigned short l_adv_gain, r_adv_gain;
 	bool comp_mode_en;
+	bool amp_dmi_quirk;
 };
 
 #endif /* __RT1320_SDW_H__ */

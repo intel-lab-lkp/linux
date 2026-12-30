@@ -36,6 +36,17 @@ static const struct dmi_system_id rt1320_dmi_platform_quirks[] = {
 	{}
 };
 
+static const struct dmi_system_id rt1320_sdca_quirk_table[] = {
+	{
+		.ident = "Google Hekla",
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Google"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Hekla")
+		},
+	},
+	{}
+};
+
 /*
  * The 'blind writes' is an SDCA term to deal with platform-specific initialization.
  * It might include vendor-specific or SDCA control registers.
@@ -1271,6 +1282,12 @@ static unsigned long long rt1320_rsgain_to_rsratio(struct rt1320_sdw_priv *rt132
 	return result;
 }
 
+static void rt1320_phase_sync_restore(struct rt1320_sdw_priv *rt1320)
+{
+	regmap_update_bits(rt1320->regmap, 0xc047, 0x80,
+			   rt1320->amp_dmi_quirk ? 0x00 : 0x80);
+}
+
 static void rt1320_pr_read(struct rt1320_sdw_priv *rt1320, unsigned int reg, unsigned int *val)
 {
 	unsigned int byte3, byte2, byte1, byte0;
@@ -1581,7 +1598,7 @@ static int rt1320_set_advancemode(struct rt1320_sdw_priv *rt1320)
 _restore_:
 	if (is_va2) {
 		regmap_update_bits(rt1320->regmap, 0xc044, 0xe0, 0xe0);
-		regmap_update_bits(rt1320->regmap, 0xc047, 0x80, 0x80);
+		rt1320_phase_sync_restore(rt1320);
 		regmap_update_bits(rt1320->regmap, 0xd53b, 0x40, 0x40);
 		regmap_write(rt1320->regmap, 0xc570, reg_c570);
 		regmap_write(rt1320->regmap, 0xc5fb, reg_c5fb);
@@ -1839,7 +1856,7 @@ _finish_:
 	rt1320_pde_transition_delay(rt1320, FUNC_NUM_AMP, RT1320_SDCA_ENT_PDE23, 0x03);
 
 	if (rt1320->dev_id == RT1321_DEV_ID) {
-		regmap_update_bits(rt1320->regmap, 0xc047, 0x80, 0x80);
+		rt1320_phase_sync_restore(rt1320);
 		if (is_va2) {
 			regmap_update_bits(rt1320->regmap, 0xd53b, 0x40, 0x40);
 			regmap_write(rt1320->regmap, 0xc570, reg_c570);
@@ -2196,8 +2213,7 @@ static int rt1320_rae_load(struct rt1320_sdw_priv *rt1320)
 		regmap_update_bits(rt1320->regmap, 0x20005818, 0x80, 0x80);
 		/* RAE run */
 		regmap_update_bits(rt1320->regmap, 0x2000301c, 0x01, 0x01);
-		/* Phase sync enable */
-		regmap_update_bits(rt1320->regmap, 0xc047, 0x80, 0x80);
+		rt1320_phase_sync_restore(rt1320);
 		if (rt1320->version_id == RT1321_VA2)
 			regmap_update_bits(rt1320->regmap, 0xd53b, 0x40, 0x40);
 		break;
@@ -3871,6 +3887,7 @@ static int rt1320_sdw_init(struct device *dev, struct regmap *regmap,
 				struct regmap *mbq_regmap, struct sdw_slave *slave)
 {
 	struct rt1320_sdw_priv *rt1320;
+	const struct dmi_system_id *dmi_id;
 	int ret;
 
 	rt1320 = devm_kzalloc_obj(dev, *rt1320);
@@ -3901,6 +3918,11 @@ static int rt1320_sdw_init(struct device *dev, struct regmap *regmap,
 
 	rt1320->use_acpi_init_table =
 		!!dmi_check_system(rt1320_dmi_platform_quirks);
+
+	dmi_id = dmi_first_match(rt1320_sdca_quirk_table);
+	rt1320->amp_dmi_quirk = !!dmi_id;
+	if (dmi_id)
+		dev_info(dev, "%s: keep the phase sync disabled\n", dmi_id->ident);
 
 	INIT_WORK(&rt1320->load_dspfw_work, rt1320_load_dspfw_work);
 
