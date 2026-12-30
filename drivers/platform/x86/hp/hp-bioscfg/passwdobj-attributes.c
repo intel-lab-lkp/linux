@@ -244,7 +244,13 @@ static int hp_populate_password_elements_from_package(union acpi_object *passwor
 
 		switch (password_obj[elem].type) {
 		case ACPI_TYPE_STRING:
-			if (PREREQUISITES != eloc && PSWD_ENCODINGS != eloc) {
+			/*
+			 * PREREQUISITES and PSWD_ENCODINGS have their own
+			 * parsers; a string in PSWD_SIZE is handled by the
+			 * expected type check below.
+			 */
+			if (eloc != PREREQUISITES && eloc != PSWD_ENCODINGS &&
+			    eloc != PSWD_SIZE) {
 				union acpi_object *str_obj = &password_obj[elem];
 
 				str_value = hp_convert_acpi_string(str_obj->string.pointer,
@@ -263,8 +269,28 @@ static int hp_populate_password_elements_from_package(union acpi_object *passwor
 			continue;
 		}
 
-		/* Check that both expected and read object type match */
+		/*
+		 * Check that both expected and read object type match. HP
+		 * firmware may put an encoding name string (for example
+		 * "utf-16") in the PSWD_SIZE slot. Treat that as an empty
+		 * encoding list and keep PSWD_IS_SET aligned: the following
+		 * PSWD_ENCODINGS element is only skipped when firmware
+		 * omitted it for the zero encoding count.
+		 */
 		if (expected_password_types[eloc] != password_obj[elem].type) {
+			if (eloc == PSWD_SIZE &&
+			    password_obj[elem].type == ACPI_TYPE_STRING) {
+				pr_warn("Unexpected string in PSWD_SIZE at elem %d, using zero encodings\n",
+					elem);
+				kfree(str_value);
+				str_value = NULL;
+				password_data->encodings_size = 0;
+				if (elem + 1 < password_obj_count &&
+				    password_obj[elem + 1].type != ACPI_TYPE_STRING)
+					eloc++;
+				continue;
+			}
+
 			pr_err("Error expected type %d for elem %d, but got type %d instead\n",
 			       expected_password_types[eloc], elem, password_obj[elem].type);
 			kfree(str_value);
