@@ -550,8 +550,7 @@ static int vbt_max_link_rate(struct intel_dp *intel_dp)
 	return max_rate;
 }
 
-static void
-intel_dp_set_source_rates(struct intel_dp *intel_dp)
+void intel_dp_set_source_rates(struct intel_dp *intel_dp)
 {
 	/* The values must be in increasing order */
 	static const int bmg_rates[] = {
@@ -581,10 +580,6 @@ intel_dp_set_source_rates(struct intel_dp *intel_dp)
 	struct intel_display *display = to_intel_display(intel_dp);
 	const int *source_rates;
 	int size, max_rate = 0, vbt_max_rate;
-
-	/* This should only be done once */
-	drm_WARN_ON(display->drm,
-		    intel_dp->source_rates || intel_dp->num_source_rates);
 
 	if (DISPLAY_VER(display) >= 14) {
 		if (display->platform.battlemage) {
@@ -1755,7 +1750,8 @@ bool intel_dp_supports_dsc(struct intel_dp *intel_dp,
 	return intel_dsc_source_support(crtc_state);
 }
 
-static int intel_dp_hdmi_compute_bpc(struct intel_dp *intel_dp,
+static int intel_dp_hdmi_compute_bpc(struct intel_atomic_state *state,
+				     struct intel_dp *intel_dp,
 				     const struct intel_crtc_state *crtc_state,
 				     int bpc, bool respect_downstream_limits)
 {
@@ -1777,7 +1773,7 @@ static int intel_dp_hdmi_compute_bpc(struct intel_dp *intel_dp,
 		bpc = 8;
 
 	for (; bpc >= 8; bpc -= 2) {
-		if (intel_hdmi_bpc_possible(crtc_state, bpc,
+		if (intel_hdmi_bpc_possible(state, crtc_state, bpc,
 					    intel_dp_has_hdmi_sink(intel_dp)) &&
 		    intel_dp_hdmi_bw_valid(intel_dp, clock, bpc, crtc_state->sink_format,
 					   respect_downstream_limits) == MODE_OK)
@@ -1787,7 +1783,8 @@ static int intel_dp_hdmi_compute_bpc(struct intel_dp *intel_dp,
 	return -EINVAL;
 }
 
-static int intel_dp_max_bpp(struct intel_dp *intel_dp,
+static int intel_dp_max_bpp(struct intel_atomic_state *state,
+			    struct intel_dp *intel_dp,
 			    const struct intel_crtc_state *crtc_state,
 			    bool respect_downstream_limits)
 {
@@ -1803,8 +1800,8 @@ static int intel_dp_max_bpp(struct intel_dp *intel_dp,
 	if (intel_dp->dfp.min_tmds_clock) {
 		int max_hdmi_bpc;
 
-		max_hdmi_bpc = intel_dp_hdmi_compute_bpc(intel_dp, crtc_state, bpc,
-							 respect_downstream_limits);
+		max_hdmi_bpc = intel_dp_hdmi_compute_bpc(state, intel_dp, crtc_state,
+							 bpc, respect_downstream_limits);
 		if (max_hdmi_bpc < 0)
 			return 0;
 
@@ -2094,7 +2091,8 @@ static bool is_bw_sufficient_for_dsc_config(struct intel_dp *intel_dp,
 	return available_bw >= required_bw;
 }
 
-static int dsc_compute_link_config(struct intel_dp *intel_dp,
+static int dsc_compute_link_config(struct intel_atomic_state *state,
+				   struct intel_dp *intel_dp,
 				   struct intel_crtc_state *pipe_config,
 				   struct drm_connector_state *conn_state,
 				   const struct link_config_limits *limits,
@@ -2125,7 +2123,8 @@ static int dsc_compute_link_config(struct intel_dp *intel_dp,
 		if (drm_dp_is_uhbr_rate(link_config.rate)) {
 			int ret;
 
-			ret = intel_dp_mtp_tu_compute_config(intel_dp,
+			ret = intel_dp_mtp_tu_compute_config(state,
+							     intel_dp,
 							     pipe_config,
 							     conn_state,
 							     dsc_bpp_x16,
@@ -2357,7 +2356,8 @@ static int align_max_compressed_bpp_x16(const struct intel_connector *connector,
  * Find the max compressed BPP we can find a link configuration for. The BPPs to
  * try depend on the source (platform) and sink.
  */
-static int dsc_compute_compressed_bpp(struct intel_dp *intel_dp,
+static int dsc_compute_compressed_bpp(struct intel_atomic_state *state,
+				      struct intel_dp *intel_dp,
 				      struct intel_crtc_state *pipe_config,
 				      struct drm_connector_state *conn_state,
 				      const struct link_config_limits *limits,
@@ -2399,11 +2399,9 @@ static int dsc_compute_compressed_bpp(struct intel_dp *intel_dp,
 		if (!intel_dp_dsc_valid_compressed_bpp(intel_dp, bpp_x16))
 			continue;
 
-		ret = dsc_compute_link_config(intel_dp,
-					      pipe_config,
-					      conn_state,
-					      limits,
-					      bpp_x16);
+		ret = dsc_compute_link_config(state, intel_dp,
+					      pipe_config, conn_state,
+					      limits, bpp_x16);
 		if (ret == 0) {
 			pipe_config->dsc.compressed_bpp_x16 = bpp_x16;
 			if (intel_dp->force_dsc_fractional_bpp_en &&
@@ -2457,7 +2455,8 @@ int intel_dp_force_dsc_pipe_bpp(struct intel_dp *intel_dp,
 	return 0;
 }
 
-static int intel_dp_dsc_compute_pipe_bpp(struct intel_dp *intel_dp,
+static int intel_dp_dsc_compute_pipe_bpp(struct intel_atomic_state *state,
+					 struct intel_dp *intel_dp,
 					 struct intel_crtc_state *pipe_config,
 					 struct drm_connector_state *conn_state,
 					 const struct link_config_limits *limits)
@@ -2471,7 +2470,8 @@ static int intel_dp_dsc_compute_pipe_bpp(struct intel_dp *intel_dp,
 	else
 		pipe_bpp = limits->pipe.max_bpp;
 
-	ret = dsc_compute_compressed_bpp(intel_dp, pipe_config, conn_state,
+	ret = dsc_compute_compressed_bpp(state, intel_dp,
+					 pipe_config, conn_state,
 					 limits, pipe_bpp);
 	if (ret)
 		return -EINVAL;
@@ -2514,7 +2514,8 @@ void intel_dp_dsc_reset_config(struct intel_crtc_state *crtc_state)
 	memset(&crtc_state->dsc.config, 0, sizeof(crtc_state->dsc.config));
 }
 
-int intel_dp_dsc_compute_config(struct intel_dp *intel_dp,
+int intel_dp_dsc_compute_config(struct intel_atomic_state *state,
+				struct intel_dp *intel_dp,
 				struct intel_crtc_state *pipe_config,
 				struct drm_connector_state *conn_state,
 				const struct link_config_limits *limits,
@@ -2543,8 +2544,9 @@ int intel_dp_dsc_compute_config(struct intel_dp *intel_dp,
 	 * figured out for DP MST DSC.
 	 */
 	if (!is_mst) {
-		ret = intel_dp_dsc_compute_pipe_bpp(intel_dp, pipe_config,
-						    conn_state, limits);
+		ret = intel_dp_dsc_compute_pipe_bpp(state, intel_dp,
+						    pipe_config, conn_state,
+						    limits);
 		if (ret) {
 			drm_dbg_kms(display->drm,
 				    "No Valid pipe bpp for given mode ret = %d\n", ret);
@@ -2857,7 +2859,8 @@ intel_dp_compute_m_n_ratio_limits(struct intel_dp *intel_dp,
 }
 
 bool
-intel_dp_compute_config_limits(struct intel_dp *intel_dp,
+intel_dp_compute_config_limits(struct intel_atomic_state *state,
+			       struct intel_dp *intel_dp,
 			       struct drm_connector_state *conn_state,
 			       struct intel_crtc_state *crtc_state,
 			       bool respect_downstream_limits,
@@ -2884,7 +2887,8 @@ intel_dp_compute_config_limits(struct intel_dp *intel_dp,
 		 */
 		limits->pipe.max_bpp = min(crtc_state->max_pipe_bpp, 24);
 	} else {
-		limits->pipe.max_bpp = intel_dp_max_bpp(intel_dp, crtc_state,
+		limits->pipe.max_bpp = intel_dp_max_bpp(state, intel_dp,
+							crtc_state,
 							respect_downstream_limits);
 	}
 
@@ -3011,7 +3015,8 @@ bool intel_dp_joiner_needs_dsc(struct intel_display *display,
 }
 
 static int
-intel_dp_compute_link_for_joined_pipes(struct intel_encoder *encoder,
+intel_dp_compute_link_for_joined_pipes(struct intel_atomic_state *state,
+				       struct intel_encoder *encoder,
 				       struct intel_crtc_state *pipe_config,
 				       struct drm_connector_state *conn_state,
 				       bool respect_downstream_limits)
@@ -3032,10 +3037,10 @@ intel_dp_compute_link_for_joined_pipes(struct intel_encoder *encoder,
 	joiner_needs_dsc = intel_dp_joiner_needs_dsc(display, num_joined_pipes);
 
 	dsc_needed = joiner_needs_dsc || intel_dp->force_dsc_en ||
-		     !intel_dp_compute_config_limits(intel_dp, conn_state, pipe_config,
-						     respect_downstream_limits,
-						     false,
-						     &limits);
+		!intel_dp_compute_config_limits(state, intel_dp,
+						conn_state, pipe_config,
+						respect_downstream_limits,
+						false, &limits);
 
 	if (!dsc_needed) {
 		/*
@@ -3045,9 +3050,8 @@ intel_dp_compute_link_for_joined_pipes(struct intel_encoder *encoder,
 		ret = intel_dp_compute_link_config_wide(intel_dp, pipe_config,
 							conn_state, &limits);
 		if (!ret && intel_dp_is_uhbr(pipe_config))
-			ret = intel_dp_mtp_tu_compute_config(intel_dp,
-							     pipe_config,
-							     conn_state,
+			ret = intel_dp_mtp_tu_compute_config(state, intel_dp,
+							     pipe_config, conn_state,
 							     fxp_q4_from_int(pipe_config->pipe_bpp),
 							     fxp_q4_from_int(pipe_config->pipe_bpp),
 							     0, false);
@@ -3074,14 +3078,15 @@ intel_dp_compute_link_for_joined_pipes(struct intel_encoder *encoder,
 			    str_yes_no(ret), str_yes_no(joiner_needs_dsc),
 			    str_yes_no(intel_dp->force_dsc_en));
 
-		if (!intel_dp_compute_config_limits(intel_dp, conn_state, pipe_config,
+		if (!intel_dp_compute_config_limits(state, intel_dp,
+						    conn_state, pipe_config,
 						    respect_downstream_limits,
-						    true,
-						    &limits))
+						    true, &limits))
 			return -EINVAL;
 
-		ret = intel_dp_dsc_compute_config(intel_dp, pipe_config,
-						  conn_state, &limits, 64);
+		ret = intel_dp_dsc_compute_config(state, intel_dp,
+						  pipe_config, conn_state,
+						  &limits, 64);
 		if (ret < 0)
 			return ret;
 
@@ -3110,7 +3115,8 @@ intel_dp_compute_link_for_joined_pipes(struct intel_encoder *encoder,
 }
 
 static int
-intel_dp_compute_link_config(struct intel_encoder *encoder,
+intel_dp_compute_link_config(struct intel_atomic_state *state,
+			     struct intel_encoder *encoder,
 			     struct intel_crtc_state *crtc_state,
 			     struct drm_connector_state *conn_state,
 			     bool respect_downstream_limits)
@@ -3151,7 +3157,8 @@ intel_dp_compute_link_config(struct intel_encoder *encoder,
 			crtc_state->joiner_pipes = GENMASK(crtc->pipe + num_joined_pipes - 1,
 							   crtc->pipe);
 
-		ret = intel_dp_compute_link_for_joined_pipes(encoder, crtc_state, conn_state,
+		ret = intel_dp_compute_link_for_joined_pipes(state, encoder,
+							     crtc_state, conn_state,
 							     respect_downstream_limits);
 		if (ret == 0 || ret == -EDEADLK)
 			break;
@@ -3316,7 +3323,7 @@ static bool intel_dp_needs_as_sdp(struct intel_dp *intel_dp,
 	    !intel_psr_pr_async_video_timing_supported(intel_dp))
 		return true;
 
-	return intel_vrr_possible(crtc_state);
+	return crtc_state->vrr.in_range;
 }
 
 static void intel_dp_compute_as_sdp(struct intel_dp *intel_dp,
@@ -3560,7 +3567,8 @@ static bool intel_dp_has_audio(struct intel_encoder *encoder,
 }
 
 static int
-intel_dp_compute_output_format(struct intel_encoder *encoder,
+intel_dp_compute_output_format(struct intel_atomic_state *state,
+			       struct intel_encoder *encoder,
 			       struct intel_crtc_state *crtc_state,
 			       struct drm_connector_state *conn_state,
 			       bool respect_downstream_limits,
@@ -3577,12 +3585,14 @@ intel_dp_compute_output_format(struct intel_encoder *encoder,
 	crtc_state->sink_format = sink_format;
 	crtc_state->output_format = intel_dp_output_format(connector, crtc_state->sink_format);
 
-	return intel_dp_compute_link_config(encoder, crtc_state, conn_state,
+	return intel_dp_compute_link_config(state, encoder,
+					    crtc_state, conn_state,
 					    respect_downstream_limits);
 }
 
 static int
-intel_dp_compute_formats(struct intel_encoder *encoder,
+intel_dp_compute_formats(struct intel_atomic_state *state,
+			 struct intel_encoder *encoder,
 			 struct intel_crtc_state *crtc_state,
 			 struct drm_connector_state *conn_state,
 			 bool respect_downstream_limits)
@@ -3595,7 +3605,8 @@ intel_dp_compute_formats(struct intel_encoder *encoder,
 	int ret;
 
 	if (drm_mode_is_420_only(info, adjusted_mode)) {
-		ret = intel_dp_compute_output_format(encoder, crtc_state, conn_state,
+		ret = intel_dp_compute_output_format(state, encoder,
+						     crtc_state, conn_state,
 						     respect_downstream_limits,
 						     INTEL_OUTPUT_FORMAT_YCBCR420);
 
@@ -3603,17 +3614,20 @@ intel_dp_compute_formats(struct intel_encoder *encoder,
 			drm_dbg_kms(display->drm,
 				    "YCbCr 4:2:0 mode but YCbCr 4:2:0 output not possible. Falling back to RGB.\n");
 
-			ret = intel_dp_compute_output_format(encoder, crtc_state, conn_state,
+			ret = intel_dp_compute_output_format(state, encoder,
+							     crtc_state, conn_state,
 							     respect_downstream_limits,
 							     INTEL_OUTPUT_FORMAT_RGB);
 		}
 	} else {
-		ret = intel_dp_compute_output_format(encoder, crtc_state, conn_state,
+		ret = intel_dp_compute_output_format(state, encoder,
+						     crtc_state, conn_state,
 						     respect_downstream_limits,
 						     INTEL_OUTPUT_FORMAT_RGB);
 
 		if (ret && drm_mode_is_420_also(info, adjusted_mode))
-			ret = intel_dp_compute_output_format(encoder, crtc_state, conn_state,
+			ret = intel_dp_compute_output_format(state, encoder,
+							     crtc_state, conn_state,
 							     respect_downstream_limits,
 							     INTEL_OUTPUT_FORMAT_YCBCR420);
 	}
@@ -3798,9 +3812,11 @@ intel_dp_compute_config(struct intel_atomic_state *state,
 	 * Try to respect downstream TMDS clock limits first, if
 	 * that fails assume the user might know something we don't.
 	 */
-	ret = intel_dp_compute_formats(encoder, pipe_config, conn_state, true);
+	ret = intel_dp_compute_formats(state, encoder,
+				       pipe_config, conn_state, true);
 	if (ret)
-		ret = intel_dp_compute_formats(encoder, pipe_config, conn_state, false);
+		ret = intel_dp_compute_formats(state, encoder,
+					       pipe_config, conn_state, false);
 	if (ret)
 		return ret;
 
@@ -6355,11 +6371,21 @@ bool intel_digital_port_connected(struct intel_encoder *encoder)
 	return ret;
 }
 
+#define INTEL_DP_EDID_READ_TRIES	4
+#define INTEL_DP_EDID_READ_RETRY_MS	100
+#define INTEL_DP_EDID_READ_TIMEOUT_MS	350
+
 static const struct drm_edid *
-intel_dp_get_edid(struct intel_dp *intel_dp)
+intel_dp_get_edid(struct intel_dp *intel_dp, bool retry)
 {
+	struct intel_display *display = to_intel_display(intel_dp);
 	struct intel_connector *connector = intel_dp->attached_connector;
+	struct intel_encoder *encoder = &dp_to_dig_port(intel_dp)->base;
 	const struct drm_edid *fixed_edid = connector->panel.fixed_edid;
+	const struct drm_edid *drm_edid;
+	int tries = retry ? INTEL_DP_EDID_READ_TRIES : 1;
+	unsigned long retry_until = jiffies +
+		msecs_to_jiffies(INTEL_DP_EDID_READ_TIMEOUT_MS - INTEL_DP_EDID_READ_RETRY_MS);
 
 	/* Use panel fixed edid if we have one */
 	if (fixed_edid) {
@@ -6370,7 +6396,27 @@ intel_dp_get_edid(struct intel_dp *intel_dp)
 		return drm_edid_dup(fixed_edid);
 	}
 
-	return drm_edid_read_ddc(&connector->base, &intel_dp->aux.ddc);
+	/*
+	 * FIXME: Workaround for sinks that NACK EDID reads for a while, even
+	 * though DPCD reads already work. Drop it once the cause is understood
+	 * and handled properly.
+	 */
+	while (true) {
+		if (retry) {
+			intel_dp->aux.i2c_nack_count = 0;
+			intel_dp->aux.i2c_defer_count = 0;
+		}
+
+		drm_edid = drm_edid_read_ddc(&connector->base, &intel_dp->aux.ddc);
+		if (drm_edid || !--tries || !intel_dp->aux.i2c_nack_count ||
+		    time_after(jiffies, retry_until) ||
+		    !intel_digital_port_connected(encoder))
+			return drm_edid;
+
+		drm_dbg_kms(display->drm, "[CONNECTOR:%d:%s] EDID read failed, retrying\n",
+			    connector->base.base.id, connector->base.name);
+		msleep(INTEL_DP_EDID_READ_RETRY_MS);
+	}
 }
 
 static void
@@ -6461,7 +6507,7 @@ intel_dp_update_420(struct intel_dp *intel_dp)
 }
 
 static void
-intel_dp_set_edid(struct intel_dp *intel_dp)
+intel_dp_set_edid(struct intel_dp *intel_dp, bool retry)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
 	struct intel_connector *connector = intel_dp->attached_connector;
@@ -6469,7 +6515,7 @@ intel_dp_set_edid(struct intel_dp *intel_dp)
 	bool vrr_capable;
 
 	intel_dp_unset_edid(intel_dp);
-	drm_edid = intel_dp_get_edid(intel_dp);
+	drm_edid = intel_dp_get_edid(intel_dp, retry);
 	connector->detect_edid = drm_edid;
 
 	/* Below we depend on display info having been updated */
@@ -6723,7 +6769,7 @@ intel_dp_detect(struct drm_connector *_connector,
 	intel_dp->aux.i2c_nack_count = 0;
 	intel_dp->aux.i2c_defer_count = 0;
 
-	intel_dp_set_edid(intel_dp);
+	intel_dp_set_edid(intel_dp, status == connector_status_connected);
 	if (intel_dp_is_edp(intel_dp) || connector->detect_edid)
 		status = connector_status_connected;
 
@@ -6765,7 +6811,7 @@ intel_dp_force(struct drm_connector *_connector)
 	if (connector->base.status != connector_status_connected)
 		return;
 
-	intel_dp_set_edid(intel_dp);
+	intel_dp_set_edid(intel_dp, false);
 
 	intel_dp_dpcd_set_probe(intel_dp, false);
 }
@@ -7003,9 +7049,9 @@ static int intel_modeset_synced_crtcs(struct intel_atomic_state *state,
 	if (!old_crtc_state->hw.active)
 		return 0;
 
-	transcoders = old_crtc_state->sync_mode_slaves_mask;
-	if (old_crtc_state->master_transcoder != INVALID_TRANSCODER)
-		transcoders |= BIT(old_crtc_state->master_transcoder);
+	transcoders = old_crtc_state->sync_secondaries_mask;
+	if (old_crtc_state->sync_primary_transcoder != INVALID_TRANSCODER)
+		transcoders |= BIT(old_crtc_state->sync_primary_transcoder);
 
 	return intel_modeset_affected_transcoders(state,
 						  transcoders);

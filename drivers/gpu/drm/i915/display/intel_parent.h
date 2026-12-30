@@ -13,7 +13,6 @@ struct drm_gem_object;
 struct drm_scanout_buffer;
 struct i915_vma;
 struct intel_display;
-struct intel_dpt;
 struct intel_fb_pin_params;
 struct intel_frontbuffer;
 struct intel_gtt_view;
@@ -21,13 +20,6 @@ struct intel_hdcp_gsc_context;
 struct intel_panic;
 struct intel_stolen_node;
 struct iosys_map;
-
-/* dpt */
-struct intel_dpt *intel_parent_dpt_create(struct intel_display *display,
-					  struct drm_gem_object *obj, size_t size);
-void intel_parent_dpt_destroy(struct intel_display *display, struct intel_dpt *dpt);
-void intel_parent_dpt_suspend(struct intel_display *display, struct intel_dpt *dpt);
-void intel_parent_dpt_resume(struct intel_display *display, struct intel_dpt *dpt);
 
 /* fb_pin */
 int intel_parent_fb_pin_ggtt_pin(struct intel_display *display,
@@ -41,14 +33,12 @@ void intel_parent_fb_pin_ggtt_unpin(struct intel_display *display,
 				    int fence_id);
 int intel_parent_fb_pin_dpt_pin(struct intel_display *display,
 				struct drm_gem_object *obj,
-				struct intel_dpt *dpt,
 				const struct intel_fb_pin_params *pin_params,
-				struct i915_vma **out_dpt_vma,
 				struct i915_vma **out_ggtt_vma,
 				u32 *out_offset);
 void intel_parent_fb_pin_dpt_unpin(struct intel_display *display,
-				   struct intel_dpt *dpt,
-				   struct i915_vma *dpt_vma,
+				   struct drm_gem_object *obj,
+				   const struct intel_gtt_view *view,
 				   struct i915_vma *ggtt_vma);
 struct i915_vma *intel_parent_fb_pin_reuse_vma(struct intel_display *display,
 					       struct i915_vma *old_ggtt_vma,

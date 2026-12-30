@@ -19,11 +19,11 @@ enum transcoder;
 
 bool intel_vrr_is_capable(struct intel_connector *connector);
 bool intel_vrr_is_in_range(struct intel_connector *connector, int vrefresh);
-bool intel_vrr_possible(const struct intel_crtc_state *crtc_state);
 void intel_vrr_check_modeset(struct intel_atomic_state *state);
 void intel_vrr_compute_config(struct intel_crtc_state *crtc_state,
 			      struct drm_connector_state *conn_state);
 void intel_vrr_compute_guardband(struct intel_crtc_state *crtc_state);
+void intel_vrr_set_guardband(struct intel_crtc_state *crtc_state, int guardband);
 void intel_vrr_set_transcoder_timings(const struct intel_crtc_state *crtc_state);
 void intel_vrr_enable(const struct intel_crtc_state *crtc_state);
 void intel_vrr_send_push(struct intel_dsb *dsb,
@@ -40,6 +40,7 @@ int intel_vrr_vmax_vtotal(const struct intel_crtc_state *crtc_state);
 int intel_vrr_vmin_vtotal(const struct intel_crtc_state *crtc_state);
 int intel_vrr_vmax_vblank_start(const struct intel_crtc_state *crtc_state);
 int intel_vrr_vmin_vblank_start(const struct intel_crtc_state *crtc_state);
+int intel_vrr_vblank_start_live(const struct intel_crtc_state *crtc_state);
 bool intel_vrr_is_fixed_rr(const struct intel_crtc_state *crtc_state);
 void intel_vrr_transcoder_enable(const struct intel_crtc_state *crtc_state);
 void intel_vrr_transcoder_disable(const struct intel_crtc_state *crtc_state);
@@ -48,13 +49,16 @@ void intel_vrr_set_fixed_rr_timings(const struct intel_crtc_state *crtc_state,
 void intel_vrr_dcb_reset(const struct intel_crtc_state *old_crtc_state,
 			 struct intel_crtc *crtc);
 bool intel_vrr_always_use_vrr_tg(struct intel_display *display);
+bool intel_vrr_can_use_vrr_tg(const struct intel_crtc_state *crtc_state);
 int intel_vrr_safe_window_start(const struct intel_crtc_state *crtc_state);
 int intel_vrr_vmin_safe_window_end(const struct intel_crtc_state *crtc_state);
+int intel_vrr_vmax_safe_window_end(const struct intel_crtc_state *crtc_state);
+int intel_vrr_vmin_safe_window_end_live(const struct intel_crtc_state *crtc_state);
 
-int intel_vrr_dcb_vmin_vblank_start_next(const struct intel_crtc_state *crtc_state);
-int intel_vrr_dcb_vmax_vblank_start_next(const struct intel_crtc_state *crtc_state);
-int intel_vrr_dcb_vmin_vblank_start_final(const struct intel_crtc_state *crtc_state);
-int intel_vrr_dcb_vmax_vblank_start_final(const struct intel_crtc_state *crtc_state);
+int intel_vrr_dcb_vmin_vblank_start_next_live(const struct intel_crtc_state *crtc_state);
+int intel_vrr_dcb_vmax_vblank_start_next_live(const struct intel_crtc_state *crtc_state);
+int intel_vrr_dcb_vmin_vblank_start_final_live(const struct intel_crtc_state *crtc_state);
+int intel_vrr_dcb_vmax_vblank_start_final_live(const struct intel_crtc_state *crtc_state);
 
 void intel_vrr_crtc_debugfs_add(struct intel_crtc *crtc);
 

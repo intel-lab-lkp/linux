@@ -51,6 +51,7 @@
 #include "intel_dsb.h"
 #include "intel_frontbuffer.h"
 #include "intel_hdmi.h"
+#include "intel_pipelock.h"
 #include "intel_psr.h"
 #include "intel_psr_regs.h"
 #include "intel_quirks.h"
@@ -1377,7 +1378,7 @@ int _intel_psr_min_set_context_latency(const struct intel_crtc_state *crtc_state
 		return 0;
 
 	/* Wa_14015401596 */
-	if (intel_vrr_possible(crtc_state) && IS_DISPLAY_VER(display, 13, 14))
+	if (intel_vrr_can_use_vrr_tg(crtc_state) && IS_DISPLAY_VER(display, 13, 14))
 		return 1;
 
 	/* Rest is for SRD_STATUS needed on LunarLake and onwards */
@@ -1909,8 +1910,9 @@ void intel_psr_compute_config(struct intel_dp *intel_dp,
 
 	crtc_state->has_sel_update = intel_sel_update_config_valid(crtc_state, conn_state);
 
-	/* Plain PSR1 is not supported with joiner. */
-	if (crtc_state->joiner_pipes && !crtc_state->has_panel_replay &&
+	/* Plain PSR1 is not supported with joiner before display version 35. */
+	if (DISPLAY_VER(display) < 35 && crtc_state->joiner_pipes &&
+	    !crtc_state->has_panel_replay &&
 	    !crtc_state->has_sel_update) {
 		drm_dbg_kms(display->drm,
 			    "PSR disabled, PSR1 not supported with joiner\n");
@@ -4726,6 +4728,16 @@ void intel_psr_compute_config_late(struct intel_dp *intel_dp,
 	int vblank = intel_crtc_vblank_length(crtc_state);
 	int wake_lines;
 
+	if (intel_pipelock_enabled(crtc_state) &&
+	    (crtc_state->has_psr || crtc_state->has_panel_replay)) {
+		drm_dbg_kms(display->drm, "PSR condition failed: Tiled display with pipelock\n");
+		crtc_state->has_psr = false;
+		crtc_state->has_panel_replay = false;
+		crtc_state->has_sel_update = false;
+		crtc_state->enable_psr2_su_region_et = false;
+		crtc_state->enable_psr2_sel_fetch = false;
+	}
+
 	if (intel_psr_needs_alpm_aux_less(intel_dp, crtc_state))
 		wake_lines = crtc_state->alpm_state.aux_less_wake_lines;
 	else if (intel_psr_needs_alpm(intel_dp, crtc_state))
@@ -4762,8 +4774,8 @@ void intel_psr_compute_config_late(struct intel_dp *intel_dp,
 		crtc_state->enable_psr2_su_region_et = false;
 		crtc_state->enable_psr2_sel_fetch = false;
 
-		/* Plain PSR1 is not supported with joiner. */
-		if (crtc_state->joiner_pipes)
+		/* Plain PSR1 is not supported with joiner before display version 35. */
+		if (DISPLAY_VER(display) < 35 && crtc_state->joiner_pipes)
 			crtc_state->has_psr = false;
 	}
 

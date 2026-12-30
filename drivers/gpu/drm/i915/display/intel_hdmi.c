@@ -50,6 +50,7 @@
 #include "intel_connector.h"
 #include "intel_cx0_phy.h"
 #include "intel_ddi.h"
+#include "intel_ddi_mgr.h"
 #include "intel_de.h"
 #include "intel_display_driver.h"
 #include "intel_display_regs.h"
@@ -68,6 +69,144 @@
 #include "intel_pfit.h"
 #include "intel_snps_phy.h"
 #include "intel_vrr.h"
+
+struct intel_hdmi_ddc {
+	/* The proxy adapter's segment lock protects the selected GMBUS. */
+	struct i2c_adapter *gmbus_ddc;
+	struct i2c_adapter proxy_ddc;
+	bool force_bit;
+};
+
+static struct intel_hdmi_ddc *i2c_to_proxy(struct i2c_adapter *ddc)
+{
+	return container_of(ddc, struct intel_hdmi_ddc, proxy_ddc);
+}
+
+static int hdmi_ddc_xfer(struct i2c_adapter *ddc, struct i2c_msg *msgs, int num)
+{
+	struct i2c_adapter *gmbus = i2c_to_proxy(ddc)->gmbus_ddc;
+
+	return gmbus ? i2c_transfer(gmbus, msgs, num) : -ENXIO;
+}
+
+static const struct i2c_algorithm proxy_algo = {
+	.master_xfer = hdmi_ddc_xfer,
+	.functionality = intel_gmbus_functionality,
+};
+
+bool intel_hdmi_ddc_is_proxy(struct i2c_adapter *ddc)
+{
+	return ddc && ddc->algo == &proxy_algo;
+}
+
+bool intel_hdmi_ddc_proxy_get_force_bit(struct i2c_adapter *ddc)
+{
+	struct intel_hdmi_ddc *proxy = i2c_to_proxy(ddc);
+	bool force_bit;
+
+	i2c_lock_bus(ddc, I2C_LOCK_SEGMENT);
+	force_bit = proxy->force_bit;
+	i2c_unlock_bus(ddc, I2C_LOCK_SEGMENT);
+
+	return force_bit;
+}
+
+void intel_hdmi_ddc_proxy_set_force_bit(struct i2c_adapter *ddc, bool force_bit)
+{
+	struct intel_hdmi_ddc *proxy = i2c_to_proxy(ddc);
+
+	i2c_lock_bus(ddc, I2C_LOCK_SEGMENT);
+	if (proxy->force_bit != force_bit) {
+		proxy->force_bit = force_bit;
+		if (proxy->gmbus_ddc)
+			intel_gmbus_force_bit(proxy->gmbus_ddc, force_bit);
+	}
+	i2c_unlock_bus(ddc, I2C_LOCK_SEGMENT);
+}
+
+static struct i2c_adapter *hdmi_gmbus_ddc(struct i2c_adapter *ddc)
+{
+	struct i2c_adapter *gmbus;
+
+	if (!intel_hdmi_ddc_is_proxy(ddc))
+		return ddc;
+
+	i2c_lock_bus(ddc, I2C_LOCK_SEGMENT);
+	gmbus = i2c_to_proxy(ddc)->gmbus_ddc;
+	i2c_unlock_bus(ddc, I2C_LOCK_SEGMENT);
+
+	return gmbus;
+}
+
+static struct i2c_adapter *register_ddc_proxy(struct intel_display *display, enum port port)
+{
+	struct intel_hdmi_ddc *proxy;
+	u8 pin = intel_ddi_mgr_ddc_pin_for_ddi(display, port);
+	int ret;
+
+	proxy = kzalloc_obj(*proxy);
+	if (!proxy)
+		return NULL;
+
+	if (pin)
+		proxy->gmbus_ddc = intel_gmbus_get_adapter(display, pin);
+
+	proxy->proxy_ddc.owner = THIS_MODULE;
+	proxy->proxy_ddc.dev.parent = display->drm->dev;
+	proxy->proxy_ddc.algo = &proxy_algo;
+	snprintf(proxy->proxy_ddc.name, sizeof(proxy->proxy_ddc.name),
+		 "i915 HDMI %s DDC", port_identifier(port));
+
+	ret = i2c_add_adapter(&proxy->proxy_ddc);
+	if (ret) {
+		drm_err(display->drm, "Failed to register %s: %d\n", proxy->proxy_ddc.name, ret);
+		kfree(proxy);
+
+		return NULL;
+	}
+
+	return &proxy->proxy_ddc;
+}
+
+void intel_hdmi_set_ddc_pin(struct intel_hdmi *hdmi, u8 pin)
+{
+	struct intel_display *display = to_intel_display(hdmi);
+	struct intel_connector *connector = hdmi->attached_connector;
+	struct intel_hdmi_ddc *proxy;
+	struct i2c_adapter *ddc;
+
+	if (!connector)
+		return;
+
+	ddc = connector->base.ddc;
+	if (drm_WARN_ON(display->drm, !intel_hdmi_ddc_is_proxy(ddc)))
+		return;
+
+	proxy = i2c_to_proxy(ddc);
+	i2c_lock_bus(ddc, I2C_LOCK_SEGMENT);
+	if (proxy->force_bit && proxy->gmbus_ddc)
+		intel_gmbus_force_bit(proxy->gmbus_ddc, false);
+
+	proxy->gmbus_ddc = pin ? intel_gmbus_get_adapter(display, pin) : NULL;
+
+	if (proxy->force_bit && proxy->gmbus_ddc)
+		intel_gmbus_force_bit(proxy->gmbus_ddc, true);
+	i2c_unlock_bus(ddc, I2C_LOCK_SEGMENT);
+}
+
+static void unregister_ddc_proxy(struct i2c_adapter *ddc)
+{
+	struct intel_hdmi_ddc *proxy;
+
+	if (!intel_hdmi_ddc_is_proxy(ddc))
+		return;
+
+	proxy = i2c_to_proxy(ddc);
+	i2c_del_adapter(ddc);
+	if (proxy->force_bit && proxy->gmbus_ddc)
+		intel_gmbus_force_bit(proxy->gmbus_ddc, false);
+	kfree(proxy);
+}
 
 bool intel_hdmi_is_frl(u32 clock)
 {
@@ -1384,7 +1523,7 @@ int intel_hdmi_hdcp_write_an_aksv(struct intel_digital_port *dig_port,
 {
 	struct intel_display *display = to_intel_display(dig_port);
 	struct intel_hdmi *hdmi = &dig_port->hdmi;
-	struct i2c_adapter *ddc = hdmi->attached_connector->base.ddc;
+	struct i2c_adapter *ddc;
 	int ret;
 
 	ret = intel_hdmi_hdcp_write(dig_port, DRM_HDCP_DDC_AN, an,
@@ -1394,6 +1533,10 @@ int intel_hdmi_hdcp_write_an_aksv(struct intel_digital_port *dig_port,
 			    ret);
 		return ret;
 	}
+
+	ddc = hdmi_gmbus_ddc(hdmi->attached_connector->base.ddc);
+	if (!ddc)
+		return -ENXIO;
 
 	ret = intel_gmbus_output_aksv(ddc);
 	if (ret < 0) {
@@ -2132,10 +2275,10 @@ intel_hdmi_mode_valid(struct drm_connector *_connector,
 	return intel_mode_valid_max_plane_size(display, mode, 1);
 }
 
-bool intel_hdmi_bpc_possible(const struct intel_crtc_state *crtc_state,
+bool intel_hdmi_bpc_possible(struct intel_atomic_state *state,
+			     const struct intel_crtc_state *crtc_state,
 			     int bpc, bool has_hdmi_sink)
 {
-	struct intel_atomic_state *state = to_intel_atomic_state(crtc_state->uapi.state);
 	struct intel_digital_connector_state *connector_state;
 	struct intel_connector *connector;
 	int i;
@@ -2152,7 +2295,8 @@ bool intel_hdmi_bpc_possible(const struct intel_crtc_state *crtc_state,
 	return true;
 }
 
-static bool hdmi_bpc_possible(const struct intel_crtc_state *crtc_state, int bpc)
+static bool hdmi_bpc_possible(struct intel_atomic_state *state,
+			      const struct intel_crtc_state *crtc_state, int bpc)
 {
 	struct intel_display *display = to_intel_display(crtc_state);
 	const struct drm_display_mode *adjusted_mode =
@@ -2168,10 +2312,12 @@ static bool hdmi_bpc_possible(const struct intel_crtc_state *crtc_state, int bpc
 	     adjusted_mode->crtc_hblank_start) % 8 == 2)
 		return false;
 
-	return intel_hdmi_bpc_possible(crtc_state, bpc, crtc_state->has_hdmi_sink);
+	return intel_hdmi_bpc_possible(state, crtc_state, bpc,
+				       crtc_state->has_hdmi_sink);
 }
 
-static int intel_hdmi_compute_bpc(struct intel_encoder *encoder,
+static int intel_hdmi_compute_bpc(struct intel_atomic_state *state,
+				  struct intel_encoder *encoder,
 				  struct intel_crtc_state *crtc_state,
 				  int clock, bool respect_downstream_limits)
 {
@@ -2196,7 +2342,7 @@ static int intel_hdmi_compute_bpc(struct intel_encoder *encoder,
 		int tmds_clock = intel_hdmi_tmds_clock(clock, bpc,
 						       crtc_state->sink_format);
 
-		if (hdmi_bpc_possible(crtc_state, bpc) &&
+		if (hdmi_bpc_possible(state, crtc_state, bpc) &&
 		    hdmi_port_clock_valid(intel_hdmi, tmds_clock,
 					  respect_downstream_limits,
 					  crtc_state->has_hdmi_sink) == MODE_OK)
@@ -2206,7 +2352,8 @@ static int intel_hdmi_compute_bpc(struct intel_encoder *encoder,
 	return -EINVAL;
 }
 
-static int intel_hdmi_compute_clock(struct intel_encoder *encoder,
+static int intel_hdmi_compute_clock(struct intel_atomic_state *state,
+				    struct intel_encoder *encoder,
 				    struct intel_crtc_state *crtc_state,
 				    bool respect_downstream_limits)
 {
@@ -2218,8 +2365,8 @@ static int intel_hdmi_compute_clock(struct intel_encoder *encoder,
 	if (adjusted_mode->flags & DRM_MODE_FLAG_DBLCLK)
 		clock *= 2;
 
-	bpc = intel_hdmi_compute_bpc(encoder, crtc_state, clock,
-				     respect_downstream_limits);
+	bpc = intel_hdmi_compute_bpc(state, encoder, crtc_state,
+				     clock, respect_downstream_limits);
 	if (bpc < 0)
 		return bpc;
 
@@ -2291,7 +2438,8 @@ intel_hdmi_output_format(const struct intel_crtc_state *crtc_state)
 	return crtc_state->sink_format;
 }
 
-static int intel_hdmi_compute_output_format(struct intel_encoder *encoder,
+static int intel_hdmi_compute_output_format(struct intel_atomic_state *state,
+					    struct intel_encoder *encoder,
 					    struct intel_crtc_state *crtc_state,
 					    struct intel_connector *connector,
 					    bool respect_downstream_limits,
@@ -2306,10 +2454,12 @@ static int intel_hdmi_compute_output_format(struct intel_encoder *encoder,
 	crtc_state->sink_format = sink_format;
 	crtc_state->output_format = intel_hdmi_output_format(crtc_state);
 
-	return intel_hdmi_compute_clock(encoder, crtc_state, respect_downstream_limits);
+	return intel_hdmi_compute_clock(state, encoder, crtc_state,
+					respect_downstream_limits);
 }
 
-static int intel_hdmi_compute_formats(struct intel_encoder *encoder,
+static int intel_hdmi_compute_formats(struct intel_atomic_state *state,
+				      struct intel_encoder *encoder,
 				      struct intel_crtc_state *crtc_state,
 				      const struct drm_connector_state *conn_state,
 				      bool respect_downstream_limits)
@@ -2321,26 +2471,26 @@ static int intel_hdmi_compute_formats(struct intel_encoder *encoder,
 	int ret;
 
 	if (drm_mode_is_420_only(info, adjusted_mode)) {
-		ret = intel_hdmi_compute_output_format(encoder, crtc_state, connector,
-						       respect_downstream_limits,
+		ret = intel_hdmi_compute_output_format(state, encoder, crtc_state,
+						       connector, respect_downstream_limits,
 						       INTEL_OUTPUT_FORMAT_YCBCR420);
 
 		if (ret && !respect_downstream_limits) {
 			drm_dbg_kms(display->drm,
 				    "YCbCr 4:2:0 mode but YCbCr 4:2:0 output not possible. Falling back to RGB.\n");
 
-			ret = intel_hdmi_compute_output_format(encoder, crtc_state, connector,
-							       respect_downstream_limits,
+			ret = intel_hdmi_compute_output_format(state, encoder, crtc_state,
+							       connector, respect_downstream_limits,
 							       INTEL_OUTPUT_FORMAT_RGB);
 		}
 	} else {
-		ret = intel_hdmi_compute_output_format(encoder, crtc_state, connector,
-						       respect_downstream_limits,
+		ret = intel_hdmi_compute_output_format(state, encoder, crtc_state,
+						       connector, respect_downstream_limits,
 						       INTEL_OUTPUT_FORMAT_RGB);
 
 		if (ret && drm_mode_is_420_also(info, adjusted_mode))
-			ret = intel_hdmi_compute_output_format(encoder, crtc_state, connector,
-							       respect_downstream_limits,
+			ret = intel_hdmi_compute_output_format(state, encoder, crtc_state,
+							       connector, respect_downstream_limits,
 							       INTEL_OUTPUT_FORMAT_YCBCR420);
 	}
 
@@ -2382,7 +2532,8 @@ bool intel_hdmi_compute_has_hdmi_sink(struct intel_encoder *encoder,
 		!intel_hdmi_is_cloned(crtc_state);
 }
 
-int intel_hdmi_compute_config(struct intel_encoder *encoder,
+int intel_hdmi_compute_config(struct intel_atomic_state *state,
+			      struct intel_encoder *encoder,
 			      struct intel_crtc_state *pipe_config,
 			      struct drm_connector_state *conn_state)
 {
@@ -2414,9 +2565,11 @@ int intel_hdmi_compute_config(struct intel_encoder *encoder,
 	 * Try to respect downstream TMDS clock limits first, if
 	 * that fails assume the user might know something we don't.
 	 */
-	ret = intel_hdmi_compute_formats(encoder, pipe_config, conn_state, true);
+	ret = intel_hdmi_compute_formats(state, encoder,
+					 pipe_config, conn_state, true);
 	if (ret)
-		ret = intel_hdmi_compute_formats(encoder, pipe_config, conn_state, false);
+		ret = intel_hdmi_compute_formats(state, encoder,
+						 pipe_config, conn_state, false);
 	if (ret) {
 		drm_dbg_kms(display->drm,
 			    "unsupported HDMI clock (%d kHz), rejecting mode\n",
@@ -2562,23 +2715,29 @@ intel_hdmi_set_edid(struct drm_connector *_connector)
 	struct intel_connector *connector = to_intel_connector(_connector);
 	struct intel_display *display = to_intel_display(connector);
 	struct intel_hdmi *intel_hdmi = intel_attached_hdmi(connector);
-	struct i2c_adapter *ddc = connector->base.ddc;
+	struct i2c_adapter *connector_ddc = connector->base.ddc;
+	struct i2c_adapter *ddc;
 	struct ref_tracker *wakeref;
-	const struct drm_edid *drm_edid;
+	const struct drm_edid *drm_edid = NULL;
 	bool connected = false;
 
 	wakeref = intel_display_power_get(display, POWER_DOMAIN_GMBUS);
 
-	drm_edid = drm_edid_read_ddc(&connector->base, ddc);
+	ddc = hdmi_gmbus_ddc(connector_ddc);
+	if (!ddc)
+		goto update_edid;
+
+	drm_edid = drm_edid_read_ddc(&connector->base, connector_ddc);
 
 	if (!drm_edid && !intel_gmbus_is_forced_bit(ddc)) {
 		drm_dbg_kms(display->drm,
 			    "HDMI GMBUS EDID read failed, retry using GPIO bit-banging\n");
 		intel_gmbus_force_bit(ddc, true);
-		drm_edid = drm_edid_read_ddc(&connector->base, ddc);
+		drm_edid = drm_edid_read_ddc(&connector->base, connector_ddc);
 		intel_gmbus_force_bit(ddc, false);
 	}
 
+update_edid:
 	/* Below we depend on display info having been updated */
 	drm_edid_connector_update(&connector->base, drm_edid);
 
@@ -2688,6 +2847,14 @@ static void intel_hdmi_connector_unregister(struct drm_connector *_connector)
 	intel_connector_unregister(&connector->base);
 }
 
+static void intel_hdmi_connector_destroy(struct drm_connector *connector)
+{
+	struct i2c_adapter *ddc = connector->ddc;
+
+	intel_connector_destroy(connector);
+	unregister_ddc_proxy(ddc);
+}
+
 static const struct drm_connector_funcs intel_hdmi_connector_funcs = {
 	.detect = intel_hdmi_detect,
 	.force = intel_hdmi_force,
@@ -2696,7 +2863,7 @@ static const struct drm_connector_funcs intel_hdmi_connector_funcs = {
 	.atomic_set_property = intel_digital_connector_atomic_set_property,
 	.late_register = intel_hdmi_connector_register,
 	.early_unregister = intel_hdmi_connector_unregister,
-	.destroy = intel_connector_destroy,
+	.destroy = intel_hdmi_connector_destroy,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 	.atomic_duplicate_state = intel_digital_connector_duplicate_state,
 };
@@ -2880,7 +3047,7 @@ static u8 icl_encoder_to_ddc_pin(struct intel_encoder *encoder)
 	if (intel_encoder_is_combo(encoder))
 		return GMBUS_PIN_1 + port;
 	else if (intel_encoder_is_tc(encoder))
-		return GMBUS_PIN_9_TC1 + intel_encoder_to_tc(encoder);
+		return intel_gmbus_tc_port_to_pin(intel_encoder_to_tc(encoder));
 
 	drm_WARN(display->drm, 1, "Unknown port:%c\n", port_name(port));
 	return GMBUS_PIN_2;
@@ -3045,12 +3212,15 @@ get_encoder_by_ddc_pin(struct intel_encoder *encoder, u8 ddc_pin)
 	return NULL;
 }
 
-static u8 intel_hdmi_ddc_pin(struct intel_encoder *encoder)
+static struct i2c_adapter *intel_hdmi_init_ddc(struct intel_encoder *encoder)
 {
 	struct intel_display *display = to_intel_display(encoder);
 	struct intel_encoder *other;
 	const char *source;
 	u8 ddc_pin;
+
+	if (intel_ddi_mgr_is_pool_ddi(display, encoder->port))
+		return register_ddc_proxy(display, encoder->port);
 
 	ddc_pin = intel_bios_hdmi_ddc_pin(encoder->devdata);
 	source = "VBT";
@@ -3064,7 +3234,8 @@ static u8 intel_hdmi_ddc_pin(struct intel_encoder *encoder)
 		drm_dbg_kms(display->drm,
 			    "[ENCODER:%d:%s] Invalid DDC pin %d\n",
 			    encoder->base.base.id, encoder->base.name, ddc_pin);
-		return 0;
+
+		return NULL;
 	}
 
 	other = get_encoder_by_ddc_pin(encoder, ddc_pin);
@@ -3073,7 +3244,8 @@ static u8 intel_hdmi_ddc_pin(struct intel_encoder *encoder)
 			    "[ENCODER:%d:%s] DDC pin %d already claimed by [ENCODER:%d:%s]\n",
 			    encoder->base.base.id, encoder->base.name, ddc_pin,
 			    other->base.base.id, other->base.name);
-		return 0;
+
+		return NULL;
 	}
 
 	drm_dbg_kms(display->drm,
@@ -3081,7 +3253,7 @@ static u8 intel_hdmi_ddc_pin(struct intel_encoder *encoder)
 		    encoder->base.base.id, encoder->base.name,
 		    ddc_pin, source);
 
-	return ddc_pin;
+	return intel_gmbus_get_adapter(display, ddc_pin);
 }
 
 void intel_infoframe_init(struct intel_digital_port *dig_port)
@@ -3133,7 +3305,8 @@ bool intel_hdmi_init_connector(struct intel_digital_port *dig_port,
 	struct drm_device *dev = intel_encoder->base.dev;
 	enum port port = intel_encoder->port;
 	struct cec_connector_info conn_info;
-	u8 ddc_pin;
+	struct i2c_adapter *ddc;
+	int ret;
 
 	drm_dbg_kms(display->drm,
 		    "Adding HDMI connector on [ENCODER:%d:%s]\n",
@@ -3148,14 +3321,17 @@ bool intel_hdmi_init_connector(struct intel_digital_port *dig_port,
 		     intel_encoder->base.name))
 		return false;
 
-	ddc_pin = intel_hdmi_ddc_pin(intel_encoder);
-	if (!ddc_pin)
+	ddc = intel_hdmi_init_ddc(intel_encoder);
+	if (!ddc)
 		return false;
 
-	drm_connector_init_with_ddc(dev, connector,
-				    &intel_hdmi_connector_funcs,
-				    DRM_MODE_CONNECTOR_HDMIA,
-				    intel_gmbus_get_adapter(display, ddc_pin));
+	ret = drm_connector_init_with_ddc(dev, connector, &intel_hdmi_connector_funcs,
+					  DRM_MODE_CONNECTOR_HDMIA, ddc);
+	if (ret) {
+		unregister_ddc_proxy(ddc);
+
+		return false;
+	}
 
 	drm_connector_helper_add(connector, &intel_hdmi_connector_helper_funcs);
 

@@ -1014,8 +1014,18 @@ static int _intel_hdcp_disable(struct intel_connector *connector)
 		 * don't disable it until it disabled HDCP encryption for
 		 * all connectors in MST topology.
 		 */
-		if (dig_port->hdcp.num_streams > 0)
+		if (dig_port->hdcp.num_streams > 0) {
+			/*
+			 * If this connector is no longer counted in num_streams,
+			 * the remaining streams belong to other connectors and
+			 * this connector's stream is no longer encrypted. During
+			 * link recovery the connector is still ENABLED and keeps
+			 * the flag so the port is torn down later if needed.
+			 */
+			if (hdcp->value != DRM_MODE_CONTENT_PROTECTION_ENABLED)
+				hdcp->hdcp_encrypted = false;
 			return 0;
+		}
 	}
 
 	hdcp->hdcp_encrypted = false;
@@ -2136,8 +2146,16 @@ _intel_hdcp2_disable(struct intel_connector *connector, bool hdcp2_link_recovery
 		drm_dbg_kms(display->drm, "HDCP 2.2 transcoder: %s stream encryption disabled\n",
 			    transcoder_name(hdcp->stream_transcoder));
 
-		if (dig_port->hdcp.num_streams > 0 && !hdcp2_link_recovery)
+		/*
+		 * Other streams still keep the port authenticated, but this
+		 * connector's stream is no longer encrypted. Clear the flag so
+		 * a later port authentication from this connector doesn't treat
+		 * the repeater's fresh seq_num_v = 0 as a repeat.
+		 */
+		if (dig_port->hdcp.num_streams > 0 && !hdcp2_link_recovery) {
+			connector->hdcp.hdcp2_encrypted = false;
 			return 0;
+		}
 	}
 
 	ret = hdcp2_disable_encryption(connector);
@@ -2684,7 +2702,8 @@ void intel_hdcp_cleanup(struct intel_connector *connector)
 	mutex_unlock(&hdcp->mutex);
 }
 
-void intel_hdcp_atomic_check(struct drm_connector *connector,
+void intel_hdcp_atomic_check(struct drm_atomic_commit *state,
+			     struct drm_connector *connector,
 			     struct drm_connector_state *old_state,
 			     struct drm_connector_state *new_state)
 {
@@ -2703,8 +2722,7 @@ void intel_hdcp_atomic_check(struct drm_connector *connector,
 		return;
 	}
 
-	crtc_state = drm_atomic_get_new_crtc_state(new_state->state,
-						   new_state->crtc);
+	crtc_state = drm_atomic_get_new_crtc_state(state, new_state->crtc);
 	/*
 	 * Fix the HDCP uapi content protection state in case of modeset.
 	 * FIXME: As per HDCP content protection property uapi doc, an uevent()
