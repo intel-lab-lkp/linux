@@ -75,7 +75,8 @@ struct ufs_hw_queue *ufshcd_mcq_req_to_hwq(struct ufs_hba *hba,
 					   struct request *req);
 void ufshcd_mcq_compl_all_cqes_lock(struct ufs_hba *hba,
 				    struct ufs_hw_queue *hwq);
-bool ufshcd_cmd_inflight(struct scsi_cmnd *cmd);
+bool ufshcd_mcq_poll_pending(struct ufs_hba *hba, struct ufs_hw_queue *hwq,
+			     struct ufshcd_lrb *lrbp);
 int ufshcd_mcq_sq_cleanup(struct ufs_hba *hba, int task_tag);
 int ufshcd_mcq_abort(struct scsi_cmnd *cmd);
 u32 ufshcd_mcq_read_mcqiacr(struct ufs_hba *hba, int i);

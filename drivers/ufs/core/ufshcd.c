@@ -2446,11 +2446,12 @@ static inline void ufshcd_send_command(struct ufs_hba *hba,
 		struct utp_transfer_req_desc *src = lrbp->utr_descriptor_ptr;
 		struct utp_transfer_req_desc *dest;
 
-		spin_lock(&hwq->sq_lock);
+		spin_lock_irqsave(&hwq->sq_lock, flags);
 		dest = hwq->sqe_base_addr + hwq->sq_tail_slot;
+		lrbp->mcq_pending = true;
 		memcpy(dest, src, utrd_size);
 		ufshcd_inc_sq_tail(hwq);
-		spin_unlock(&hwq->sq_lock);
+		spin_unlock_irqrestore(&hwq->sq_lock, flags);
 	} else {
 		spin_lock_irqsave(&hba->outstanding_lock, flags);
 		if (hba->vops && hba->vops->setup_xfer_req)
@@ -3035,6 +3036,7 @@ static void __ufshcd_setup_cmd(struct ufs_hba *hba, struct scsi_cmnd *cmd,
 	memset(lrbp->ucd_req_ptr, 0, sizeof(*lrbp->ucd_req_ptr));
 
 	lrbp->lun = lun;
+	lrbp->req_abort_skip = false;
 	ufshcd_prepare_lrbp_crypto(ufshcd_is_scsi_cmd(cmd) ?
 				   scsi_cmd_to_rq(cmd) : NULL, lrbp);
 }
@@ -3046,7 +3048,6 @@ static void ufshcd_setup_scsi_cmd(struct ufs_hba *hba, struct scsi_cmnd *cmd,
 
 	__ufshcd_setup_cmd(hba, cmd, lun, tag);
 	lrbp->intr_cmd = !ufshcd_is_intr_aggr_allowed(hba);
-	lrbp->req_abort_skip = false;
 
 	ufshcd_comp_scsi_upiu(hba, cmd);
 }
@@ -3099,12 +3100,12 @@ static void ufshcd_map_queues(struct Scsi_Host *shost)
 	}
 }
 
-/*
- * The only purpose of this function is to make the SCSI core skip the memset()
- * call for the private command data.
- */
+/* Avoid clearing all private command data on every dispatch. */
 static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
 {
+	struct ufshcd_lrb *lrbp = scsi_cmd_priv(cmd);
+
+	lrbp->mcq_pending = false;
 	return 0;
 }
 
@@ -3232,15 +3233,17 @@ static int ufshcd_compose_dev_cmd(struct ufs_hba *hba, struct scsi_cmnd *cmd,
 	return ufshcd_compose_devman_upiu(hba, cmd);
 }
 
-/*
- * Check with the block layer if the command is inflight
- * @cmd: command to check.
- *
- * Return: true if command is inflight; false if not.
- */
-bool ufshcd_cmd_inflight(struct scsi_cmnd *cmd)
+static bool ufshcd_cmd_inflight(struct ufs_hba *hba, struct scsi_cmnd *cmd)
 {
-	return cmd && blk_mq_rq_state(scsi_cmd_to_rq(cmd)) == MQ_RQ_IN_FLIGHT;
+	struct request *rq = scsi_cmd_to_rq(cmd);
+	struct ufs_hw_queue *hwq;
+
+	if (!hba->mcq_enabled)
+		return blk_mq_rq_state(rq) == MQ_RQ_IN_FLIGHT;
+
+	/* A timed-out request remains in flight even after scsi_done(). */
+	hwq = ufshcd_mcq_req_to_hwq(hba, rq);
+	return hwq && ufshcd_mcq_poll_pending(hba, hwq, scsi_cmd_priv(cmd));
 }
 
 /*
@@ -6030,6 +6033,8 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
 			(struct utp_upiu_req *)lrbp->ucd_rsp_ptr);
 		cmd->result = 0;
 	}
+	if (cqe)
+		lrbp->mcq_pending = false;
 	/* Do not touch lrbp after scsi_done() has been called. */
 	scsi_done(cmd);
 }
@@ -6133,6 +6138,7 @@ static int ufshcd_poll(struct Scsi_Host *shost, unsigned int queue_num)
 static bool ufshcd_mcq_force_compl_one(struct request *rq, void *priv)
 {
 	struct scsi_cmnd *cmd = blk_mq_rq_to_pdu(rq);
+	struct ufshcd_lrb *lrbp = scsi_cmd_priv(cmd);
 	struct scsi_device *sdev = rq->q->queuedata;
 	struct Scsi_Host *shost = sdev->host;
 	struct ufs_hba *hba = shost_priv(shost);
@@ -6146,10 +6152,14 @@ static bool ufshcd_mcq_force_compl_one(struct request *rq, void *priv)
 	 * them explicitly.
 	 */
 	scoped_guard(spinlock_irqsave, &hwq->cq_lock) {
-		if (!test_bit(SCMD_STATE_COMPLETE, &cmd->state)) {
-			set_host_byte(cmd, DID_REQUEUE);
+		/* scsi_timeout() can set SCMD_STATE_COMPLETE before any CQE. */
+		if (lrbp->mcq_pending) {
+			lrbp->mcq_pending = false;
 			ufshcd_release_scsi_cmd(hba, cmd);
-			scsi_done(cmd);
+			if (!test_bit(SCMD_STATE_COMPLETE, &cmd->state)) {
+				set_host_byte(cmd, DID_REQUEUE);
+				scsi_done(cmd);
+			}
 		}
 	}
 
@@ -7976,33 +7986,33 @@ unlock:
 	return err ? : result;
 }
 
+struct ufshcd_lu_reset {
+	u64 lun;
+	int err;
+};
+
 static bool ufshcd_clear_lu_cmds(struct request *req, void *priv)
 {
 	struct scsi_cmnd *cmd = blk_mq_rq_to_pdu(req);
 	struct scsi_device *sdev = cmd->device;
 	struct Scsi_Host *shost = sdev->host;
 	struct ufs_hba *hba = shost_priv(shost);
-	const u64 lun = *(u64 *)priv;
+	struct ufshcd_lu_reset *reset = priv;
 	const u32 tag = req->tag;
+	int err;
 
-	if (blk_mq_is_reserved_rq(req) || sdev->lun != lun)
+	if (blk_mq_is_reserved_rq(req) || sdev->lun != reset->lun)
 		return true;
 
-	if (ufshcd_clear_cmd(hba, tag) < 0) {
+	err = ufshcd_clear_cmd(hba, tag);
+	if (err) {
+		reset->err = err;
 		dev_err(hba->dev, "%s: failed to clear request %d\n", __func__,
 			tag);
 		return true;
 	}
 
-	if (hba->mcq_enabled) {
-		struct ufs_hw_queue *hwq = ufshcd_mcq_req_to_hwq(hba, req);
-
-		if (hwq)
-			ufshcd_mcq_poll_cqe_lock(hba, hwq);
-		return true;
-	}
-
-	if (ufshcd_clear_outstanding_reqs(hba, BIT(tag)))
+	if (!hba->mcq_enabled && ufshcd_clear_outstanding_reqs(hba, BIT(tag)))
 		ufshcd_compl_one_cqe(hba, tag, NULL);
 	return true;
 }
@@ -8015,6 +8025,7 @@ static bool ufshcd_clear_lu_cmds(struct request *req, void *priv)
  */
 static int ufshcd_eh_device_reset_handler(struct scsi_cmnd *cmd)
 {
+	struct ufshcd_lu_reset reset = { .lun = cmd->device->lun };
 	struct Scsi_Host *host;
 	struct ufs_hba *hba;
 	int err;
@@ -8032,7 +8043,8 @@ static int ufshcd_eh_device_reset_handler(struct scsi_cmnd *cmd)
 		/* clear the commands that were pending for corresponding LUN */
 		blk_mq_tagset_busy_iter(&hba->host->tag_set,
 					ufshcd_clear_lu_cmds,
-					&cmd->device->lun);
+					&reset);
+		err = reset.err;
 	}
 
 	hba->req_abort_count = 0;
@@ -8112,7 +8124,7 @@ int ufshcd_try_to_abort_task(struct ufs_hba *hba, int tag)
 				hba->dev,
 				"%s: cmd with tag %d not pending in the device.\n",
 				__func__, tag);
-			if (!ufshcd_cmd_inflight(cmd)) {
+			if (!ufshcd_cmd_inflight(hba, cmd)) {
 				dev_info(hba->dev,
 					 "%s: cmd with tag=%d completed.\n",
 					 __func__, tag);

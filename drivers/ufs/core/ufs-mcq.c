@@ -555,20 +555,16 @@ static int ufshcd_mcq_sq_start(struct ufs_hba *hba, struct ufs_hw_queue *hwq)
 }
 
 /*
- * Reap the CQ directly so that progress does not depend on interrupt
- * delivery. ufshcd_compl_one_cqe() updates the OCS under cq_lock before
- * calling scsi_done(). Holding cq_lock while reading the OCS makes sure that
- * the completion has finished once the updated OCS is observed, even if the
- * CQE was reaped by the interrupt handler.
+ * Reap the CQ even if interrupt delivery is delayed. Synchronize with the
+ * IRQ handler so that it has finished scsi_done() before the tag is reused.
  */
-static enum utp_ocs ufshcd_mcq_poll_ocs(struct ufs_hba *hba,
-					struct ufs_hw_queue *hwq,
-					struct ufshcd_lrb *lrbp)
+bool ufshcd_mcq_poll_pending(struct ufs_hba *hba, struct ufs_hw_queue *hwq,
+			     struct ufshcd_lrb *lrbp)
 {
 	ufshcd_mcq_poll_cqe_lock(hba, hwq);
 
 	guard(spinlock_irqsave)(&hwq->cq_lock);
-	return lrbp->utr_descriptor_ptr->header.ocs;
+	return lrbp->mcq_pending;
 }
 
 /**
@@ -630,20 +626,15 @@ int ufshcd_mcq_sq_cleanup(struct ufs_hba *hba, int task_tag)
 			 __func__, id,
 			 FIELD_GET(SQ_ICU_ERR_CODE_MASK, readl(reg)));
 
-	/*
-	 * For device management commands, there is no order guaranteed between
-	 * OCS update and CUS update, which is why we need to wait here. SCSI
-	 * commands are excluded because the OCS in their UTRD is not updated
-	 * from the CQE.
-	 */
-	if (!err && blk_mq_is_reserved_rq(rq)) {
-		enum utp_ocs ocs;
+	/* CUS may become visible before the corresponding CQE. */
+	if (!err) {
+		bool pending;
 
-		err = read_poll_timeout(ufshcd_mcq_poll_ocs, ocs,
-					ocs != OCS_INVALID_COMMAND_STATUS, 20,
-					MCQ_POLL_US, false, hba, hwq, lrbp);
+		err = read_poll_timeout(ufshcd_mcq_poll_pending, pending,
+					!pending, 20, MCQ_POLL_US, false,
+					hba, hwq, lrbp);
 		if (err)
-			dev_err(hba->dev, "%s: OCS not updated. hwq=%d, tag=%d err=%d\n",
+			dev_err(hba->dev, "%s: missing completion. hwq=%d, tag=%d err=%d\n",
 				__func__, id, task_tag, err);
 	}
 
@@ -674,35 +665,37 @@ static void ufshcd_mcq_nullify_sqe(struct utp_transfer_req_desc *utrd)
  * @hwq: Hardware Queue to be searched.
  * @task_tag: The command's task tag.
  *
- * Return: true if the SQE containing the command is present in the SQ
- * (not fetched by the controller); returns false if the SQE is not in the SQ.
+ * Return: 1 if the command was found, 0 if absent, or a negative error
+ * if the queue could not be searched or restarted.
  */
-static bool ufshcd_mcq_sqe_search(struct ufs_hba *hba,
-				  struct ufs_hw_queue *hwq, int task_tag)
+static int ufshcd_mcq_sqe_search(struct ufs_hba *hba,
+				 struct ufs_hw_queue *hwq, int task_tag)
 {
 	struct scsi_cmnd *cmd = ufshcd_tag_to_cmd(hba, task_tag);
 	struct ufshcd_lrb *lrbp;
 	struct utp_transfer_req_desc *utrd;
 	__le64  cmd_desc_base_addr;
-	bool ret = false;
+	unsigned long flags;
+	int ret, err;
 	u64 addr, match;
 	u32 sq_head_slot;
 
 	if (hba->quirks & UFSHCD_QUIRK_MCQ_BROKEN_RTC)
-		return true;
+		return -EOPNOTSUPP;
 
 	if (!cmd)
-		return false;
+		return -EINVAL;
 
 	lrbp = scsi_cmd_priv(cmd);
 
 	mutex_lock(&hwq->sq_mutex);
+	ret = ufshcd_mcq_sq_stop(hba, hwq);
+	if (ret)
+		goto unlock;
 
-	ufshcd_mcq_sq_stop(hba, hwq);
+	/* SQ stop only stops the controller, not concurrent submissions. */
+	spin_lock_irqsave(&hwq->sq_lock, flags);
 	sq_head_slot = ufshcd_mcq_get_sq_head_slot(hwq);
-	if (sq_head_slot == hwq->sq_tail_slot)
-		goto out;
-
 	cmd_desc_base_addr = lrbp->utr_descriptor_ptr->command_desc_base_addr;
 	addr = le64_to_cpu(cmd_desc_base_addr) & CQE_UCD_BA;
 
@@ -711,17 +704,20 @@ static bool ufshcd_mcq_sqe_search(struct ufs_hba *hba,
 		match = le64_to_cpu(utrd->command_desc_base_addr) & CQE_UCD_BA;
 		if (addr == match) {
 			ufshcd_mcq_nullify_sqe(utrd);
-			ret = true;
-			goto out;
+			ret = 1;
+			break;
 		}
 
 		sq_head_slot++;
 		if (sq_head_slot == hwq->max_entries)
 			sq_head_slot = 0;
 	}
+	spin_unlock_irqrestore(&hwq->sq_lock, flags);
 
-out:
-	ufshcd_mcq_sq_start(hba, hwq);
+	err = ufshcd_mcq_sq_start(hba, hwq);
+	if (err)
+		ret = err;
+unlock:
 	mutex_unlock(&hwq->sq_mutex);
 	return ret;
 }
@@ -755,7 +751,16 @@ int ufshcd_mcq_abort(struct scsi_cmnd *cmd)
 		return FAILED;
 	}
 
-	if (ufshcd_mcq_sqe_search(hba, hwq, tag)) {
+	if (!ufshcd_mcq_poll_pending(hba, hwq, lrbp))
+		return SUCCESS;
+
+	err = ufshcd_mcq_sqe_search(hba, hwq, tag);
+	if (err < 0) {
+		dev_err(hba->dev, "%s: SQ search failed. hwq=%d, tag=%d, err=%d\n",
+			__func__, hwq->id, tag, err);
+		return FAILED;
+	}
+	if (err) {
 		/*
 		 * Failure. The command should not be "stuck" in SQ for
 		 * a long time which resulted in command being aborted.
