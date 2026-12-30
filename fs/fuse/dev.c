@@ -1110,30 +1110,47 @@ static int fuse_copy_do(struct fuse_copy_state *cs, void **val, unsigned *size)
 static int fuse_ref_folio(struct fuse_copy_state *cs, struct folio *folio,
 			  unsigned offset, unsigned count)
 {
-	struct pipe_buffer *buf;
+	unsigned int page_idx = offset / PAGE_SIZE;
+	unsigned int page_off = offset % PAGE_SIZE;
+	unsigned int nr_pages = DIV_ROUND_UP(page_off + count, PAGE_SIZE);
+	unsigned int i;
 	int err;
 
-	if (cs->nr_segs >= cs->pipe->max_usage)
+	if (cs->nr_segs >= cs->pipe->max_usage ||
+	    nr_pages > cs->pipe->max_usage - cs->nr_segs)
 		return -EIO;
 
-	if (!folio_get_checked(folio))
-		return -EFAULT;
+	for (i = 0; i < nr_pages; i++) {
+		if (!folio_get_checked(folio)) {
+			while (i--)
+				folio_put(folio);
+			return -EFAULT;
+		}
+	}
 
 	err = unlock_request(cs->req);
 	if (err) {
-		folio_put(folio);
+		while (nr_pages--)
+			folio_put(folio);
 		return err;
 	}
 
 	fuse_copy_finish(cs);
 
-	buf = cs->pipebufs;
-	buf->page = &folio->page;
-	buf->offset = offset;
-	buf->len = count;
+	while (count) {
+		struct pipe_buffer *buf = cs->pipebufs;
+		unsigned int part = min_t(unsigned int, PAGE_SIZE - page_off,
+					  count);
 
-	cs->pipebufs++;
-	cs->nr_segs++;
+		buf->page = folio_page(folio, page_idx++);
+		buf->offset = page_off;
+		buf->len = part;
+
+		cs->pipebufs++;
+		cs->nr_segs++;
+		page_off = 0;
+		count -= part;
+	}
 	cs->len = 0;
 
 	return lock_request(cs->req);
