@@ -568,6 +568,31 @@ xfs_can_free_eofblocks(
 }
 
 /*
+ * Punch the delalloc blocks past EOF, which never hold data. Preallocated and
+ * append-only files keep their other blocks past EOF, so nothing is left for
+ * blockgc in them. An extent list that has not been read in has no delalloc
+ * extents, though i_delayed_blks can still count COW fork blocks.
+ */
+void
+xfs_free_posteof_delalloc(
+	struct xfs_inode	*ip)
+{
+	if (!(inode_state_read_once(VFS_I(ip)) & I_FREEING))
+		xfs_assert_ilocked(ip, XFS_IOLOCK_EXCL);
+
+	if (ip->i_delayed_blks && !xfs_need_iread_extents(&ip->i_df))
+		xfs_bmap_punch_delalloc_range(ip, XFS_DATA_FORK,
+				round_up(XFS_ISIZE(ip),
+					 ip->i_mount->m_sb.sb_blocksize),
+				LLONG_MAX, NULL);
+
+	/* Do not take the AG lock if there is no tag to clear. */
+	if ((ip->i_diflags & (XFS_DIFLAG_PREALLOC | XFS_DIFLAG_APPEND)) &&
+	    xfs_iflags_test(ip, XFS_IEOFBLOCKS))
+		xfs_inode_clear_eofblocks_tag(ip);
+}
+
+/*
  * This is called to free any blocks beyond eof. The caller must hold
  * IOLOCK_EXCL unless we are in the inode reclaim path and have the only
  * reference to the inode.
@@ -595,12 +620,7 @@ xfs_free_eofblocks(
 	 * place for preallocated files.
 	 */
 	if (ip->i_diflags & (XFS_DIFLAG_PREALLOC | XFS_DIFLAG_APPEND)) {
-		if (ip->i_delayed_blks) {
-			xfs_bmap_punch_delalloc_range(ip, XFS_DATA_FORK,
-				round_up(XFS_ISIZE(ip), mp->m_sb.sb_blocksize),
-				LLONG_MAX, NULL);
-		}
-		xfs_inode_clear_eofblocks_tag(ip);
+		xfs_free_posteof_delalloc(ip);
 		return 0;
 	}
 
