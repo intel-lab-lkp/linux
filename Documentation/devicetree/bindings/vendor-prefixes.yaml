@@ -865,6 +865,8 @@ patternProperties:
     description: Inverse Path
   "^iom,.*":
     description: Iomega Corporation
+  "^ipms,.*":
+    description: Fraunhofer Institute for Photonic Microsystems
   "^irondevice,.*":
     description: Iron Device Corporation
   "^isee,.*":
