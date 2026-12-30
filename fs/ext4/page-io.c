@@ -159,6 +159,46 @@ static void ext4_release_io_end(ext4_io_end_t *io_end)
 }
 
 /*
+ * The extents of this io_end stay unwritten, but mpage_process_folio() has
+ * cleared BH_Unwritten on their buffers before the IO was submitted. Set it
+ * again. Otherwise, a later writeback would find the buffers mapped, submit
+ * them right away and never convert the extents, so that data written again
+ * would read as zeroes once it has left the page cache, without any error.
+ *
+ * The folios are still under writeback, so neither truncate nor another
+ * writeback can get at the buffers before we are done. A buffer that was
+ * dirtied again in the meantime stays dirty and gets mapped next time.
+ */
+static void ext4_restore_unwritten_buffers(ext4_io_end_t *io_end)
+{
+	struct ext4_io_end_vec *vec;
+	struct folio_iter fi;
+	struct bio *bio;
+
+	for (bio = io_end->bio; bio; bio = bio->bi_private) {
+		bio_for_each_folio_all(fi, bio) {
+			struct buffer_head *head = folio_buffers(fi.folio);
+			struct buffer_head *bh = head;
+
+			do {
+				loff_t pos = folio_pos(fi.folio) + bh_offset(bh);
+
+				if (bh_offset(bh) < fi.offset ||
+				    bh_offset(bh) >= fi.offset + fi.length)
+					continue;
+				list_for_each_entry(vec, &io_end->list_vec, list) {
+					if (pos >= vec->offset &&
+					    pos < vec->offset + vec->size) {
+						set_buffer_unwritten(bh);
+						break;
+					}
+				}
+			} while ((bh = bh->b_this_page) != head);
+		}
+	}
+}
+
+/*
  * On successful IO, check a range of space and convert unwritten extents to
  * written. On IO failure, check if journal abort is needed. Note that
  * we are protected from truncate touching same part of extent tree by the
@@ -202,6 +242,8 @@ static int ext4_end_io_end(ext4_io_end_t *io_end)
 			 "extents -- potential data loss!  "
 			 "(inode %llu, error %d)", inode->i_ino, ret);
 	}
+	if (ret < 0 && io_end->flag & EXT4_IO_END_UNWRITTEN)
+		ext4_restore_unwritten_buffers(io_end);
 
 	ext4_clear_io_unwritten_flag(io_end);
 	ext4_release_io_end(io_end);
