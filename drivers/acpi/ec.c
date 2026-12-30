@@ -2020,6 +2020,16 @@ static const struct dmi_system_id ec_dmi_table[] __initconst = {
 	},
 	{
 		/*
+		 * HP ENVY Laptop 13-ba0xxx
+		 */
+		.callback = ec_honor_dsdt_gpe,
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "HP"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "HP ENVY Laptop 13-ba0xxx"),
+		},
+	},
+	{
+		/*
 		 * Lenovo Intel Ice Lake (*IIL*) laptops with broken ECDT GPE
 		 * https://bugzilla.kernel.org/show_bug.cgi?id=207749
 		 */
