@@ -119,6 +119,17 @@ sddr55_bulk_transport(struct us_data *us, int direction,
 	return usb_stor_bulk_transfer_buf(us, pipe, data, len, NULL);
 }
 
+static void sddr55_free_map(struct sddr55_card_info *info)
+{
+	kfree(info->lba_to_pba);
+	kfree(info->pba_to_lba);
+	info->lba_to_pba = NULL;
+	info->pba_to_lba = NULL;
+	info->capacity = 0;
+	info->max_log_blks = 0;
+	info->force_read_only = 0;
+}
+
 /*
  * check if card inserted, if there is, update read_only status
  * return non zero if no card
@@ -151,13 +162,9 @@ static int sddr55_status(struct us_data *us)
 	/* expect to get short transfer if no card fitted */
 	if (result == USB_STOR_XFER_SHORT || result == USB_STOR_XFER_STALLED) {
 		/* had a short transfer, no card inserted, free map memory */
-		kfree(info->lba_to_pba);
-		kfree(info->pba_to_lba);
-		info->lba_to_pba = NULL;
-		info->pba_to_lba = NULL;
+		sddr55_free_map(info);
 
 		info->fatal_error = 0;
-		info->force_read_only = 0;
 
 		set_sense_info (2, 0x3a, 0);	/* not ready, medium not present */
 		return USB_STOR_TRANSPORT_FAILED;
@@ -637,6 +644,7 @@ static unsigned long sddr55_get_capacity(struct us_data *us) {
 		return 0x08000000;
 
 	default: // unknown
+		sddr55_free_map(info);
 		return 0;
 
 	}
@@ -871,6 +879,7 @@ static int sddr55_transport(struct scsi_cmnd *srb, struct us_data *us)
 			return USB_STOR_TRANSPORT_FAILED;
 		}
 
+		sddr55_free_map(info);
 		info->capacity = capacity;
 
 		/*
@@ -892,7 +901,11 @@ static int sddr55_transport(struct scsi_cmnd *srb, struct us_data *us)
 		((__be32 *) ptr)[1] = cpu_to_be32(PAGESIZE);
 		usb_stor_set_xfer_buf(ptr, 8, srb);
 
-		sddr55_read_map(us);
+		if (sddr55_read_map(us)) {
+			sddr55_free_map(info);
+			set_sense_info(3, 0x11, 0);	/* unrecovered read error */
+			return USB_STOR_TRANSPORT_FAILED;
+		}
 
 		return USB_STOR_TRANSPORT_GOOD;
 	}
