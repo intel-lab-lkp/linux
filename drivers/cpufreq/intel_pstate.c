@@ -2204,8 +2204,11 @@ static int core_get_max_pstate(int cpu)
 	if (tdp_ratio <= 0)
 		return max_pstate;
 
-	if (hwp_active) {
-		/* Turbo activation ratio is not used on HWP platforms */
+	if (hwp_active || turbo_is_disabled()) {
+		/*
+		 * Turbo activation ratio is not used on HWP platforms, and
+		 * where there is no turbo the ratio of the TDP is the top
+		 */
 		return tdp_ratio;
 	}
 
