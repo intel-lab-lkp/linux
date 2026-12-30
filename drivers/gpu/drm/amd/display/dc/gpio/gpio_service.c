@@ -168,9 +168,6 @@ void dal_gpio_destroy_generic_mux(
 	}
 
 	dal_gpio_destroy(mux);
-	kfree(*mux);
-
-	*mux = NULL;
 }
 
 struct gpio_pin_info dal_gpio_get_generic_pin_info(
@@ -480,9 +477,6 @@ void dal_gpio_destroy_irq(
 	}
 
 	dal_gpio_destroy(irq);
-	kfree(*irq);
-
-	*irq = NULL;
 }
 
 struct ddc *dal_gpio_create_ddc(
