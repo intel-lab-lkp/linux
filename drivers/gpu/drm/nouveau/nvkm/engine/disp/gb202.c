@@ -183,9 +183,30 @@ gb202_gsp_disp = {
 	.gsp.hdmi_infoframe_vsi = gb202_sor_hdmi_infoframe_vsi,
 };
 
+/* NV_FUSE_STATUS_OPT_DISPLAY: bit 0 is set when display is fused off. */
+#define GB202_FUSE_STATUS_OPT_DISPLAY 0x820c04
+
+static bool
+gb202_disp_fused_off(struct nvkm_device *device)
+{
+	u32 fuse = nvkm_rd32(device, GB202_FUSE_STATUS_OPT_DISPLAY);
+
+	/* A failed read says nothing about the fuse, so keep display. */
+	if (fuse == 0xffffffff || (fuse & 0xfff00000) == 0xbad00000)
+		return false;
+
+	return fuse & 0x00000001;
+}
+
 int
 gb202_disp_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
 	       struct nvkm_disp **pdisp)
 {
+	/* GB20x has no devinit subdev to disable a fused-off display engine. */
+	if (gb202_disp_fused_off(device)) {
+		nvdev_debug(device, "display is fused off\n");
+		return -ENODEV;
+	}
+
 	return r535_disp_new(&gb202_gsp_disp, device, type, inst, pdisp);
 }
