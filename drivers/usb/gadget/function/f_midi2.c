@@ -3,6 +3,7 @@
  * f_midi2.c -- USB MIDI 2.0 class function driver
  */
 
+#include <linux/atomic.h>
 #include <linux/device.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -137,6 +138,9 @@ struct f_midi2 {
 	int operation_mode;		/* current operation mode */
 
 	spinlock_t queue_lock;
+	spinlock_t transmit_lock;	/* protects stopped and transmit requests */
+	bool stopped;			/* transmit is stopped during teardown */
+	atomic_t transmit_pending;	/* a transmit was deferred */
 
 	struct f_midi2_card_info info;	/* card info, copied from configfs */
 
@@ -438,6 +442,30 @@ static void put_empty_request(struct usb_request *req)
 	spin_unlock_irqrestore(&ctx->usb_ep->card->queue_lock, flags);
 }
 
+static void f_midi2_transmit_pending(struct f_midi2 *midi2);
+
+/* stop or allow transmission; waits for an in-progress transmit to finish */
+static void f_midi2_set_stopped(struct f_midi2 *midi2, bool stopped)
+{
+	unsigned long flags;
+	bool pending;
+
+	spin_lock_irqsave(&midi2->transmit_lock, flags);
+	WRITE_ONCE(midi2->stopped, stopped);
+	spin_unlock_irqrestore(&midi2->transmit_lock, flags);
+
+	if (!stopped) {
+		pending = atomic_xchg(&midi2->transmit_pending, 0);
+		if (pending)
+			f_midi2_transmit_pending(midi2);
+	}
+}
+
+static bool f_midi2_is_stopped(struct f_midi2 *midi2)
+{
+	return READ_ONCE(midi2->stopped);
+}
+
 /*
  * UMP v1.1 Stream message handling
  */
@@ -470,6 +498,9 @@ static int reply_ep_in(struct f_midi2_ep *ep, const void *buf, int len)
 {
 	struct f_midi2_usb_ep *usb_ep = &ep->ep_in;
 	struct usb_request *req;
+
+	if (f_midi2_is_stopped(ep->card))
+		return -ESHUTDOWN;
 
 	req = get_empty_request(usb_ep);
 	if (!req)
@@ -529,7 +560,7 @@ static void reply_ump_stream_string(struct f_midi2_ep *ep, const u8 *name,
 	unsigned int pos;
 	u32 *buf;
 
-	if (!*name)
+	if (!*name || f_midi2_is_stopped(midi2))
 		return;
 	req = get_empty_request(usb_ep);
 	if (!req)
@@ -740,7 +771,7 @@ static void f_midi2_ep_out_complete(struct usb_ep *usb_ep,
 }
 
 /* Transmit UMP packets received from user-space to the gadget */
-static void process_ump_transmit(struct f_midi2_ep *ep)
+static void process_ump_transmit_locked(struct f_midi2_ep *ep)
 {
 	struct f_midi2_usb_ep *usb_ep = &ep->ep_in;
 	struct f_midi2 *midi2 = ep->card;
@@ -767,6 +798,90 @@ static void process_ump_transmit(struct f_midi2_ep *ep)
 	}
 }
 
+static void process_midi1_transmit_locked(struct f_midi2 *midi2);
+
+/*
+ * Try to start a transmit.  A pending flag is set before the trylock so
+ * that the current owner cannot miss a request that failed to take the
+ * lock before it unlocks and checks the flag.
+ */
+static bool f_midi2_begin_transmit(struct f_midi2 *midi2,
+				   unsigned long *flags)
+{
+	/*
+	 * transmit_pending keep 1 if any transmit/set_alt/unbind/disable is
+	 * running, until set_stopped(false) is called
+	 */
+	atomic_set(&midi2->transmit_pending, 1);
+	if (!spin_trylock_irqsave(&midi2->transmit_lock, *flags))
+		return false;
+
+	if (READ_ONCE(midi2->stopped)) {
+		spin_unlock_irqrestore(&midi2->transmit_lock, *flags);
+		return false;
+	}
+
+	atomic_set(&midi2->transmit_pending, 0);
+	return true;
+}
+
+static void f_midi2_process_pending_transmit(struct f_midi2 *midi2)
+{
+	struct f_midi2_ep *ep;
+	int i;
+
+	switch (READ_ONCE(midi2->operation_mode)) {
+	case MIDI_OP_MODE_MIDI1:
+		process_midi1_transmit_locked(midi2);
+		break;
+	case MIDI_OP_MODE_MIDI2:
+		for (i = 0; i < midi2->num_eps; i++) {
+			ep = &midi2->midi2_eps[i];
+			process_ump_transmit_locked(ep);
+		}
+		break;
+	}
+}
+
+static void f_midi2_transmit_pending(struct f_midi2 *midi2)
+{
+	unsigned long flags;
+
+	do {
+		if (!f_midi2_begin_transmit(midi2, &flags))
+			return;
+		f_midi2_process_pending_transmit(midi2);
+		spin_unlock_irqrestore(&midi2->transmit_lock, flags);
+	} while (atomic_xchg(&midi2->transmit_pending, 0));
+}
+
+static void f_midi2_transmit(struct f_midi2 *midi2,
+			     struct f_midi2_ep *ep, bool midi1)
+{
+	unsigned long flags;
+	bool first = true;
+
+	for (;;) {
+		if (!f_midi2_begin_transmit(midi2, &flags))
+			return;
+
+		if (first) {
+			if (midi1)
+				process_midi1_transmit_locked(midi2);
+			else
+				process_ump_transmit_locked(ep);
+			first = false;
+		} else {
+			f_midi2_process_pending_transmit(midi2);
+		}
+
+		spin_unlock_irqrestore(&midi2->transmit_lock, flags);
+
+		if (!atomic_xchg(&midi2->transmit_pending, 0))
+			return;
+	}
+}
+
 /* Complete handler for UMP EP-in requests */
 static void f_midi2_ep_in_complete(struct usb_ep *usb_ep,
 				   struct usb_request *req)
@@ -784,7 +899,7 @@ static void f_midi2_ep_in_complete(struct usb_ep *usb_ep,
 		return;
 	}
 
-	process_ump_transmit(ep);
+	f_midi2_transmit(ep->card, ep, false);
 }
 
 /*
@@ -1004,7 +1119,7 @@ static void fill_midi1_pending_buf(struct f_midi2 *midi2, u8 cable, u8 *buf,
 }
 
 /* try to process data given from the associated UMP stream */
-static void process_midi1_transmit(struct f_midi2 *midi2)
+static void process_midi1_transmit_locked(struct f_midi2 *midi2)
 {
 	struct f_midi2_usb_ep *usb_ep = &midi2->midi1_ep_in;
 	struct f_midi2_ep *ep = &midi2->midi2_eps[0];
@@ -1068,7 +1183,7 @@ static void f_midi2_midi1_ep_in_complete(struct usb_ep *usb_ep,
 		return;
 	}
 
-	process_midi1_transmit(midi2);
+	f_midi2_transmit(midi2, NULL, true);
 }
 
 /* complete handler for MIDI1 EP-out requests */
@@ -1311,9 +1426,10 @@ static int f_midi2_set_alt(struct usb_function *fn, unsigned int intf,
 	else
 		op_mode = MIDI_OP_MODE_MIDI2;
 
-	if (midi2->operation_mode == op_mode)
+	if (midi2->operation_mode == op_mode && !f_midi2_is_stopped(midi2))
 		return 0;
 
+	f_midi2_set_stopped(midi2, true);
 	midi2->operation_mode = op_mode;
 
 	if (op_mode != MIDI_OP_MODE_MIDI1)
@@ -1326,11 +1442,15 @@ static int f_midi2_set_alt(struct usb_function *fn, unsigned int intf,
 		}
 	}
 
-	if (op_mode == MIDI_OP_MODE_MIDI1)
-		return f_midi2_start_eps(&midi2->midi1_ep_in,
-					 &midi2->midi1_ep_out, fn);
-
-	if (op_mode == MIDI_OP_MODE_MIDI2) {
+	if (op_mode == MIDI_OP_MODE_MIDI1) {
+		err = f_midi2_start_eps(&midi2->midi1_ep_in,
+					&midi2->midi1_ep_out, fn);
+		/* if start ep failed, the midi2 is not available to transmit.
+		 * Return without set stopped false
+		 */
+		if (err)
+			return err;
+	} else if (op_mode == MIDI_OP_MODE_MIDI2) {
 		for (i = 0; i < midi2->num_eps; i++) {
 			ep = &midi2->midi2_eps[i];
 
@@ -1340,6 +1460,7 @@ static int f_midi2_set_alt(struct usb_function *fn, unsigned int intf,
 		}
 	}
 
+	f_midi2_set_stopped(midi2, false);
 	return 0;
 }
 
@@ -1465,6 +1586,7 @@ static void f_midi2_disable(struct usb_function *fn)
 	struct f_midi2 *midi2 = func_to_midi2(fn);
 	int i;
 
+	f_midi2_set_stopped(midi2, true);
 	midi2->operation_mode = MIDI_OP_MODE_UNSET;
 
 	f_midi2_usb_ep_disable(&midi2->midi1_ep_in);
@@ -1495,10 +1617,10 @@ static void f_midi2_ump_trigger(struct snd_ump_endpoint *ump, int dir, int up)
 	if (up && dir == SNDRV_RAWMIDI_STREAM_OUTPUT) {
 		switch (midi2->operation_mode) {
 		case MIDI_OP_MODE_MIDI1:
-			process_midi1_transmit(midi2);
+			f_midi2_transmit(midi2, NULL, true);
 			break;
 		case MIDI_OP_MODE_MIDI2:
-			process_ump_transmit(ep);
+			f_midi2_transmit(ep->card, ep, false);
 			break;
 		}
 	}
@@ -1982,6 +2104,7 @@ static int f_midi2_bind(struct usb_configuration *c, struct usb_function *f)
 
 	midi2->gadget = cdev->gadget;
 	midi2->operation_mode = MIDI_OP_MODE_UNSET;
+	f_midi2_set_stopped(midi2, true);
 
 	status = f_midi2_create_card(midi2);
 	if (status < 0)
@@ -2098,6 +2221,7 @@ static void f_midi2_unbind(struct usb_configuration *c, struct usb_function *f)
 	struct f_midi2 *midi2 = func_to_midi2(f);
 	int i;
 
+	f_midi2_set_stopped(midi2, true);
 	f_midi2_free_card(midi2);
 
 	f_midi2_free_ep(&midi2->midi1_ep_in);
@@ -2868,6 +2992,10 @@ static struct usb_function *f_midi2_alloc(struct usb_function_instance *fi)
 	++opts->refcnt;
 
 	spin_lock_init(&midi2->queue_lock);
+	spin_lock_init(&midi2->transmit_lock);
+	/* still no exists ep active to transmit */
+	midi2->stopped = true;
+	atomic_set(&midi2->transmit_pending, 0);
 
 	midi2->func.name = "midi2_func";
 	midi2->func.bind = f_midi2_bind;
