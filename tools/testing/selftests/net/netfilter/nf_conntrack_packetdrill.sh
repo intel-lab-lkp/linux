@@ -20,6 +20,7 @@ conntrack_syn_challenge_ack.pkt
 conntrack_synack_old.pkt
 conntrack_synack_reuse.pkt
 conntrack_rst_invalid.pkt
+conntrack_stale_fin.pkt
 "
 
 if ! packetdrill --dry_run --verbose "packetdrill/conntrack_ack_loss_stall.pkt";then
