@@ -370,6 +370,16 @@ static bool feat_matrix_chained(struct ethosu_device *edev, struct feat_matrix *
 	return !ethosu_is_u65(edev) && storage == 2;
 }
 
+static bool ofm_storage_none(struct ethosu_device *edev, struct feat_matrix *fm)
+{
+	return !ethosu_is_u65(edev) && (fm->precision >> 14) == 3;
+}
+
+static bool ofm_writes_memory(struct ethosu_device *edev, struct feat_matrix *fm)
+{
+	return !feat_matrix_chained(edev, fm) && !ofm_storage_none(edev, fm);
+}
+
 enum feat_matrix_type {
 	FEAT_MATRIX_IFM,
 	FEAT_MATRIX_OFM,
@@ -416,11 +426,14 @@ static int feat_matrix_validate(struct ethosu_device *edev,
 			return -EINVAL;
 		break;
 	case FEAT_MATRIX_OFM:
-		if (!cmd_state_reg_is_set(st, NPU_SET_OFM_REGION) ||
-		    !cmd_state_reg_is_set(st, NPU_SET_OFM_PRECISION) ||
+		if (!cmd_state_reg_is_set(st, NPU_SET_OFM_PRECISION) ||
 		    !cmd_state_reg_is_set(st, NPU_SET_OFM_DEPTH_M1) ||
 		    !cmd_state_reg_is_set(st, NPU_SET_OFM_WIDTH_M1) ||
 		    !cmd_state_reg_is_set(st, NPU_SET_OFM_HEIGHT_M1))
+			return -EINVAL;
+		if (ofm_storage_none(edev, fm))
+			return 0;
+		if (!cmd_state_reg_is_set(st, NPU_SET_OFM_REGION))
 			return -EINVAL;
 		if (feat_matrix_chained(edev, fm))
 			return 0;
@@ -603,6 +616,9 @@ static int feat_matrix_size(struct ethosu_device *edev,
 	int ret;
 
 	*max_len = 0;
+	if (type == FEAT_MATRIX_OFM && ofm_storage_none(edev, fm))
+		return feat_matrix_validate(edev, st, fm, type);
+
 	ret = feat_matrix_permute(edev, fm, &x, &y, &c, ofm);
 	if (ret)
 		return ret;
@@ -793,7 +809,7 @@ static int calc_sizes_resize(struct drm_device *ddev,
 	if (ret)
 		return ret;
 
-	if (!feat_matrix_chained(edev, &st->ofm))
+	if (ofm_writes_memory(edev, &st->ofm))
 		info->output_region[st->ofm.region] = true;
 
 	return 0;
@@ -986,7 +1002,7 @@ static int calc_sizes(struct drm_device *ddev,
 	ret = calc_acc_input_size(ddev, info, st);
 	if (ret)
 		return ret;
-	if (!feat_matrix_chained(edev, &st->ofm))
+	if (ofm_writes_memory(edev, &st->ofm))
 		info->output_region[st->ofm.region] = true;
 
 	return 0;
@@ -1037,7 +1053,7 @@ static int calc_sizes_elemwise(struct drm_device *ddev,
 		op, st->ofm.region, st->ofm.base[0], len);
 	if (ret)
 		return ret;
-	if (!feat_matrix_chained(edev, &st->ofm))
+	if (ofm_writes_memory(edev, &st->ofm))
 		info->output_region[st->ofm.region] = true;
 
 	return 0;
