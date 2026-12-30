@@ -283,14 +283,6 @@ static void reg_free_request(struct regulatory_request *request)
 		kfree(request);
 }
 
-static void reg_free_last_request(void)
-{
-	struct regulatory_request *lr = get_last_request();
-
-	if (lr != &core_request_world && lr)
-		kfree_rcu(lr, rcu_head);
-}
-
 static void reg_update_last_request(struct regulatory_request *request)
 {
 	struct regulatory_request *lr;
@@ -299,32 +291,35 @@ static void reg_update_last_request(struct regulatory_request *request)
 	if (lr == request)
 		return;
 
-	reg_free_last_request();
 	rcu_assign_pointer(last_request, request);
+
+	if (lr != &core_request_world && lr)
+		kfree_rcu(lr, rcu_head);
 }
 
 static void reset_regdomains(bool full_reset,
 			     const struct ieee80211_regdomain *new_regdom)
 {
-	const struct ieee80211_regdomain *r;
+	const struct ieee80211_regdomain *r, *old_world;
 
 	lockdep_assert_held(&cfg80211_mutex);
 
 	r = get_cfg80211_regdom();
+	old_world = cfg80211_world_regdom;
+
+	cfg80211_world_regdom = &world_regdom;
+	rcu_assign_pointer(cfg80211_regdomain, new_regdom);
 
 	/* avoid freeing static information or freeing something twice */
-	if (r == cfg80211_world_regdom)
+	if (r == old_world)
 		r = NULL;
-	if (cfg80211_world_regdom == &world_regdom)
-		cfg80211_world_regdom = NULL;
+	if (old_world == &world_regdom)
+		old_world = NULL;
 	if (r == &world_regdom)
 		r = NULL;
 
 	rcu_free_regdom(r);
-	rcu_free_regdom(cfg80211_world_regdom);
-
-	cfg80211_world_regdom = &world_regdom;
-	rcu_assign_pointer(cfg80211_regdomain, new_regdom);
+	rcu_free_regdom(old_world);
 
 	if (!full_reset)
 		return;
@@ -4212,6 +4207,7 @@ void wiphy_regulatory_register(struct wiphy *wiphy)
 
 void wiphy_regulatory_deregister(struct wiphy *wiphy)
 {
+	const struct ieee80211_regdomain *regd;
 	struct wiphy *request_wiphy = NULL;
 	struct regulatory_request *lr;
 
@@ -4221,8 +4217,9 @@ void wiphy_regulatory_deregister(struct wiphy *wiphy)
 
 	reg_update_cell_hint_num(wiphy, -1);
 
-	rcu_free_regdom(get_wiphy_regdom(wiphy));
+	regd = get_wiphy_regdom(wiphy);
 	RCU_INIT_POINTER(wiphy->regd, NULL);
+	rcu_free_regdom(regd);
 
 	if (lr)
 		request_wiphy = wiphy_idx_to_wiphy(lr->wiphy_idx);
