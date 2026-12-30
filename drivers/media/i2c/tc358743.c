@@ -812,6 +812,20 @@ static unsigned tc358743_num_csi_lanes_needed(struct v4l2_subdev *sd)
 	return DIV_ROUND_UP(bps, bps_pr_lane);
 }
 
+static u16 tc358743_fifo_level(struct v4l2_subdev *sd)
+{
+	struct tc358743_state *state = to_state(sd);
+	u32 bits_pr_pixel =
+		(state->mbus_fmt_code == MEDIA_BUS_FMT_UYVY8_1X16) ? 16 : 24;
+
+	/*
+	 * FIFOCTL counts 32-bit words. The bridge loses one line per frame
+	 * when the trigger level is larger than a line.
+	 */
+	return min(state->pdata.fifo_level,
+		   state->timings.bt.width * bits_pr_pixel / 32);
+}
+
 static void tc358743_set_csi(struct v4l2_subdev *sd)
 {
 	struct tc358743_state *state = to_state(sd);
@@ -823,6 +837,8 @@ static void tc358743_set_csi(struct v4l2_subdev *sd)
 	state->csi_lanes_in_use = lanes;
 
 	tc358743_reset(sd, MASK_CTXRST);
+
+	i2c_wr16(sd, FIFOCTL, tc358743_fifo_level(sd));
 
 	if (lanes < 1)
 		i2c_wr32(sd, CLW_CNTRL, MASK_CLW_LANEDISABLE);
@@ -963,8 +979,6 @@ static void tc358743_initial_setup(struct v4l2_subdev *sd)
 	tc358743_reset(sd, MASK_CECRST);
 #endif
 	tc358743_sleep_mode(sd, false);
-
-	i2c_wr16(sd, FIFOCTL, pdata->fifo_level);
 
 	tc358743_set_ref_clk(sd);
 
