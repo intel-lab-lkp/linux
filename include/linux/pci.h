@@ -89,6 +89,7 @@ struct pci_slot {
 	struct pci_bus		*bus;		/* Bus this slot is on */
 	struct list_head	list;		/* Node in list of slots */
 	struct hotplug_slot	*hotplug;	/* Hotplug info (move here) */
+	struct mutex		reset_lock;	/* Reset vs hotplug destruction */
 	u16			number;		/* Device nr, or PCI_SLOT_ALL_DEVICES */
 	unsigned int		per_func_slot:1; /* Allow per function slot */
 	struct kobject		kobj;
@@ -1932,6 +1933,8 @@ extern bool pcie_ports_dpc_native;
 
 int pcie_set_target_speed(struct pci_dev *port, enum pci_bus_speed speed_req,
 			  bool use_lt);
+int pcie_set_target_speed_locked(struct pci_dev *port,
+				 enum pci_bus_speed speed_req, bool use_lt);
 #else
 #define pcie_ports_disabled	true
 #define pcie_ports_native	false
@@ -1940,6 +1943,13 @@ int pcie_set_target_speed(struct pci_dev *port, enum pci_bus_speed speed_req,
 static inline int pcie_set_target_speed(struct pci_dev *port,
 					enum pci_bus_speed speed_req,
 					bool use_lt)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int pcie_set_target_speed_locked(struct pci_dev *port,
+					       enum pci_bus_speed speed_req,
+					       bool use_lt)
 {
 	return -EOPNOTSUPP;
 }

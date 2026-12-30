@@ -8,6 +8,7 @@
 #include <linux/kobject.h>
 #include <linux/slab.h>
 #include <linux/pci.h>
+#include <linux/pci_hotplug.h>
 #include <linux/err.h>
 #include "pci.h"
 
@@ -316,6 +317,7 @@ placeholder:
 		goto err;
 	}
 
+	mutex_init(&slot->reset_lock);
 	slot->bus = pci_bus_get(parent);
 	slot->number = slot_nr;
 
@@ -350,6 +352,10 @@ placeholder:
 		slot_nr, pci_slot_name(slot));
 
 out:
+	if (hotplug && !IS_ERR(slot)) {
+		hotplug->pci_slot = slot;
+		slot->hotplug = hotplug;
+	}
 	kfree(slot_name);
 	mutex_unlock(&pci_slot_mutex);
 	return slot;

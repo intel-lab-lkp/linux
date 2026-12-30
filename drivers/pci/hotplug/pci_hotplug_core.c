@@ -405,8 +405,6 @@ int __pci_hp_initialize(struct hotplug_slot *slot, struct pci_bus *bus,
 	if (IS_ERR(pci_slot))
 		return PTR_ERR(pci_slot);
 
-	slot->pci_slot = pci_slot;
-	pci_slot->hotplug = slot;
 	return 0;
 }
 EXPORT_SYMBOL_GPL(__pci_hp_initialize);
@@ -480,10 +478,15 @@ EXPORT_SYMBOL_GPL(pci_hp_del);
  */
 void pci_hp_destroy(struct hotplug_slot *slot)
 {
-	struct pci_slot *pci_slot = slot->pci_slot;
+	struct pci_slot *pci_slot;
 
+	pci_slot = slot->pci_slot;
+	mutex_lock(&pci_slot->reset_lock);
+	mutex_lock(&pci_slot_mutex);
 	slot->pci_slot = NULL;
 	pci_slot->hotplug = NULL;
+	mutex_unlock(&pci_slot_mutex);
+	mutex_unlock(&pci_slot->reset_lock);
 	pci_destroy_slot(pci_slot);
 }
 EXPORT_SYMBOL_GPL(pci_hp_destroy);

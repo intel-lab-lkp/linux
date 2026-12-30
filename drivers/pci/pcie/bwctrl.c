@@ -57,13 +57,16 @@ static inline u16 pcie_supported_speeds2target_speed(u8 supported_speeds)
  * pcie_bwctrl_select_speed - Select Target Link Speed
  * @port:	PCIe Port
  * @speed_req:	Requested PCIe Link Speed
+ * @bus_locked:	Caller holds pci_bus_sem for reading
  *
  * Select Target Link Speed by take into account Supported Link Speeds of
  * both the Root Port and the Endpoint.
  *
  * Return: Target Link Speed (1=2.5GT/s, 2=5GT/s, 3=8GT/s, etc.)
  */
-static u16 pcie_bwctrl_select_speed(struct pci_dev *port, enum pci_bus_speed speed_req)
+static u16 pcie_bwctrl_select_speed(struct pci_dev *port,
+				    enum pci_bus_speed speed_req,
+				    bool bus_locked)
 {
 	struct pci_bus *bus = port->subordinate;
 	u8 desired_speeds, supported_speeds;
@@ -74,11 +77,13 @@ static u16 pcie_bwctrl_select_speed(struct pci_dev *port, enum pci_bus_speed spe
 
 	supported_speeds = port->supported_speeds;
 	if (bus) {
-		down_read(&pci_bus_sem);
+		if (!bus_locked)
+			down_read(&pci_bus_sem);
 		dev = list_first_entry_or_null(&bus->devices, struct pci_dev, bus_list);
 		if (dev)
 			supported_speeds &= dev->supported_speeds;
-		up_read(&pci_bus_sem);
+		if (!bus_locked)
+			up_read(&pci_bus_sem);
 	}
 	if (!supported_speeds)
 		supported_speeds = PCI_EXP_LNKCAP2_SLS_2_5GB;
@@ -99,10 +104,11 @@ static int pcie_bwctrl_change_speed(struct pci_dev *port, u16 target_speed, bool
 }
 
 /**
- * pcie_set_target_speed - Set downstream Link Speed for PCIe Port
+ * __pcie_set_target_speed - Set downstream Link Speed for PCIe Port
  * @port:	PCIe Port
  * @speed_req:	Requested PCIe Link Speed
  * @use_lt:	Wait for the LT or DLLLA bit to detect the end of link training
+ * @bus_locked:	Caller holds pci_bus_sem for reading
  *
  * Attempt to set PCIe Port Link Speed to @speed_req. @speed_req may be
  * adjusted downwards to the best speed supported by both the Port and PCIe
@@ -115,8 +121,9 @@ static int pcie_bwctrl_change_speed(struct pci_dev *port, u16 target_speed, bool
  * * -ETIMEDOUT	- changing Link Speed took too long
  * * -EAGAIN	- Link Speed was changed but @speed_req was not achieved
  */
-int pcie_set_target_speed(struct pci_dev *port, enum pci_bus_speed speed_req,
-			  bool use_lt)
+static int __pcie_set_target_speed(struct pci_dev *port,
+				   enum pci_bus_speed speed_req,
+				   bool use_lt, bool bus_locked)
 {
 	struct pci_bus *bus = port->subordinate;
 	u16 target_speed;
@@ -128,7 +135,7 @@ int pcie_set_target_speed(struct pci_dev *port, enum pci_bus_speed speed_req,
 	if (bus && bus->cur_bus_speed == speed_req)
 		return 0;
 
-	target_speed = pcie_bwctrl_select_speed(port, speed_req);
+	target_speed = pcie_bwctrl_select_speed(port, speed_req, bus_locked);
 
 	scoped_guard(rwsem_read, &pcie_bwctrl_setspeed_rwsem) {
 		struct pcie_bwctrl_data *data = port->link_bwctrl;
@@ -155,6 +162,18 @@ int pcie_set_target_speed(struct pci_dev *port, enum pci_bus_speed speed_req,
 		ret = -EAGAIN;
 
 	return ret;
+}
+
+int pcie_set_target_speed(struct pci_dev *port, enum pci_bus_speed speed_req,
+			  bool use_lt)
+{
+	return __pcie_set_target_speed(port, speed_req, use_lt, false);
+}
+
+int pcie_set_target_speed_locked(struct pci_dev *port,
+				 enum pci_bus_speed speed_req, bool use_lt)
+{
+	return __pcie_set_target_speed(port, speed_req, use_lt, true);
 }
 
 static void pcie_bwnotif_enable(struct pcie_device *srv)

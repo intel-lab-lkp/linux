@@ -1225,7 +1225,8 @@ void pci_resume_bus(struct pci_bus *bus)
 		pci_walk_bus(bus, pci_resume_one, NULL);
 }
 
-static int pci_dev_wait(struct pci_dev *dev, char *reset_type, int timeout)
+static int pci_dev_wait(struct pci_dev *dev, char *reset_type, int timeout,
+			bool bus_locked)
 {
 	int delay = 1;
 	bool retrain = false;
@@ -1292,7 +1293,12 @@ static int pci_dev_wait(struct pci_dev *dev, char *reset_type, int timeout)
 		if (delay > PCI_RESET_WAIT) {
 			if (retrain) {
 				retrain = false;
-				if (pcie_failed_link_retrain(bridge) == 0) {
+				if (bus_locked) {
+					if (pcie_failed_link_retrain_locked(bridge) == 0) {
+						delay = 1;
+						continue;
+					}
+				} else if (pcie_failed_link_retrain(bridge) == 0) {
 					delay = 1;
 					continue;
 				}
@@ -1315,9 +1321,15 @@ static int pci_dev_wait(struct pci_dev *dev, char *reset_type, int timeout)
 	return 0;
 }
 
+static int pci_dev_wait_locked(struct pci_dev *dev, char *reset_type, int timeout)
+{
+	return pci_dev_wait(dev, reset_type, timeout, true);
+}
+
 /**
- * pci_power_up - Put the given device into D0
+ * __pci_power_up - Put the given device into D0
  * @dev: PCI device to power up
+ * @bus_locked: Caller holds pci_bus_sem for reading
  *
  * On success, return 0 or 1, depending on whether or not it is necessary to
  * restore the device's BARs subsequently (1 is returned in that case).
@@ -1326,7 +1338,7 @@ static int pci_dev_wait(struct pci_dev *dev, char *reset_type, int timeout)
  * lacks a Power Management Capability, even if the platform was able to
  * put the device in D0 via non-PCI means.
  */
-int pci_power_up(struct pci_dev *dev)
+static int __pci_power_up(struct pci_dev *dev, bool bus_locked)
 {
 	bool need_restore;
 	pci_power_t state;
@@ -1386,8 +1398,14 @@ int pci_power_up(struct pci_dev *dev)
 	if (state == PCI_D3hot) {
 		pci_dev_d3_sleep(dev);
 		if (!(pmcsr & PCI_PM_CTRL_NO_SOFT_RESET)) {
-			ret = pci_dev_wait(dev, "power up D3hot->D0uninitialized",
-					   PCIE_RESET_READY_POLL_MS);
+			if (bus_locked)
+				ret = pci_dev_wait_locked(dev,
+					"power up D3hot->D0uninitialized",
+					PCIE_RESET_READY_POLL_MS);
+			else
+				ret = pci_dev_wait(dev,
+					"power up D3hot->D0uninitialized",
+					PCIE_RESET_READY_POLL_MS, false);
 			if (ret) {
 				dev->current_state = PCI_D3cold;
 				return -EIO;
@@ -1403,6 +1421,16 @@ end:
 		return 1;
 
 	return 0;
+}
+
+int pci_power_up(struct pci_dev *dev)
+{
+	return __pci_power_up(dev, false);
+}
+
+int pci_power_up_locked(struct pci_dev *dev)
+{
+	return __pci_power_up(dev, true);
 }
 
 /**
@@ -1423,7 +1451,7 @@ static int pci_set_full_power_state(struct pci_dev *dev, bool locked)
 	u16 pmcsr;
 	int ret;
 
-	ret = pci_power_up(dev);
+	ret = __pci_power_up(dev, locked);
 	if (ret < 0) {
 		if (dev->current_state == PCI_D0)
 			return 0;
@@ -4467,7 +4495,7 @@ int pcie_flr(struct pci_dev *dev)
 	 */
 	msleep(100);
 
-	ret = pci_dev_wait(dev, "FLR", PCIE_RESET_READY_POLL_MS);
+	ret = pci_dev_wait(dev, "FLR", PCIE_RESET_READY_POLL_MS, false);
 done:
 	pci_dev_reset_iommu_done(dev);
 	return ret;
@@ -4545,7 +4573,7 @@ static int pci_af_flr(struct pci_dev *dev, bool probe)
 	 */
 	msleep(100);
 
-	ret = pci_dev_wait(dev, "AF_FLR", PCIE_RESET_READY_POLL_MS);
+	ret = pci_dev_wait(dev, "AF_FLR", PCIE_RESET_READY_POLL_MS, false);
 done:
 	pci_dev_reset_iommu_done(dev);
 	return ret;
@@ -4600,7 +4628,7 @@ static int pci_pm_reset(struct pci_dev *dev, bool probe)
 	pci_write_config_word(dev, dev->pm_cap + PCI_PM_CTRL, csr);
 	pci_dev_d3_sleep(dev);
 
-	ret = pci_dev_wait(dev, "PM D3hot->D0", PCIE_RESET_READY_POLL_MS);
+	ret = pci_dev_wait(dev, "PM D3hot->D0", PCIE_RESET_READY_POLL_MS, false);
 	pci_dev_reset_iommu_done(dev);
 	return ret;
 }
@@ -4705,11 +4733,12 @@ int pcie_retrain_link(struct pci_dev *pdev, bool use_lt)
  * @pdev: Bridge device
  * @active: waiting for active or inactive?
  * @delay: Delay to wait after link has become active (in ms)
+ * @bus_locked: Caller holds pci_bus_sem for reading
  *
  * Use this to wait till link becomes active or inactive.
  */
 static bool pcie_wait_for_link_delay(struct pci_dev *pdev, bool active,
-				     int delay)
+				     int delay, bool bus_locked)
 {
 	int rc;
 
@@ -4735,8 +4764,12 @@ static bool pcie_wait_for_link_delay(struct pci_dev *pdev, bool active,
 		msleep(20);
 	rc = pcie_wait_for_link_status(pdev, false, active);
 	if (active) {
-		if (rc)
-			rc = pcie_failed_link_retrain(pdev);
+		if (rc) {
+			if (bus_locked)
+				rc = pcie_failed_link_retrain_locked(pdev);
+			else
+				rc = pcie_failed_link_retrain(pdev);
+		}
 		if (rc)
 			return false;
 
@@ -4750,6 +4783,12 @@ static bool pcie_wait_for_link_delay(struct pci_dev *pdev, bool active,
 	return true;
 }
 
+static bool pcie_wait_for_link_delay_locked(struct pci_dev *pdev, bool active,
+					    int delay)
+{
+	return pcie_wait_for_link_delay(pdev, active, delay, true);
+}
+
 /**
  * pcie_wait_for_link - Wait until link is active or inactive
  * @pdev: Bridge device
@@ -4759,7 +4798,7 @@ static bool pcie_wait_for_link_delay(struct pci_dev *pdev, bool active,
  */
 bool pcie_wait_for_link(struct pci_dev *pdev, bool active)
 {
-	return pcie_wait_for_link_delay(pdev, active, 100);
+	return pcie_wait_for_link_delay(pdev, active, 100, false);
 }
 
 /*
@@ -4788,9 +4827,10 @@ static int pci_bus_max_d3cold_delay(const struct pci_bus *bus)
 }
 
 /**
- * pci_bridge_wait_for_secondary_bus - Wait for secondary bus to be accessible
+ * __pci_bridge_wait_for_secondary_bus - Wait for secondary bus to be accessible
  * @dev: PCI bridge
  * @reset_type: reset type in human-readable form
+ * @bus_locked: caller holds pci_bus_sem for reading
  *
  * Handle necessary delays before access to the devices on the secondary
  * side of the bridge are permitted after D3cold to D0 transition
@@ -4803,7 +4843,9 @@ static int pci_bus_max_d3cold_delay(const struct pci_bus *bus)
  * Return 0 on success or -ENOTTY if the first device on the secondary bus
  * failed to become accessible.
  */
-int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
+static int __pci_bridge_wait_for_secondary_bus(struct pci_dev *dev,
+					       char *reset_type,
+					       bool bus_locked)
 {
 	struct pci_dev *child __free(pci_dev_put) = NULL;
 	int delay;
@@ -4814,7 +4856,8 @@ int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
 	if (!pci_is_bridge(dev))
 		return 0;
 
-	down_read(&pci_bus_sem);
+	if (!bus_locked)
+		down_read(&pci_bus_sem);
 
 	/*
 	 * We only deal with devices that are present currently on the bus.
@@ -4823,20 +4866,23 @@ int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
 	 * to configure the devices before OS is notified.
 	 */
 	if (!dev->subordinate || list_empty(&dev->subordinate->devices)) {
-		up_read(&pci_bus_sem);
+		if (!bus_locked)
+			up_read(&pci_bus_sem);
 		return 0;
 	}
 
 	/* Take d3cold_delay requirements into account */
 	delay = pci_bus_max_d3cold_delay(dev->subordinate);
 	if (!delay) {
-		up_read(&pci_bus_sem);
+		if (!bus_locked)
+			up_read(&pci_bus_sem);
 		return 0;
 	}
 
 	child = pci_dev_get(list_first_entry(&dev->subordinate->devices,
 					     struct pci_dev, bus_list));
-	up_read(&pci_bus_sem);
+	if (!bus_locked)
+		up_read(&pci_bus_sem);
 
 	/*
 	 * Conventional PCI and PCI-X we need to wait Tpvrh + Trhfa before
@@ -4872,7 +4918,7 @@ int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
 		pci_dbg(dev, "waiting %d ms for downstream link\n", delay);
 		msleep(delay);
 
-		if (!pci_dev_wait(child, reset_type, PCI_RESET_WAIT - delay))
+		if (!pci_dev_wait(child, reset_type, PCI_RESET_WAIT - delay, bus_locked))
 			return 0;
 
 		/*
@@ -4888,19 +4934,36 @@ int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
 			return -ENOTTY;
 
 		return pci_dev_wait(child, reset_type,
-				    PCIE_RESET_READY_POLL_MS - PCI_RESET_WAIT);
+				    PCIE_RESET_READY_POLL_MS - PCI_RESET_WAIT, bus_locked);
 	}
 
 	pci_dbg(dev, "waiting %d ms for downstream link, after activation\n",
 		delay);
-	if (!pcie_wait_for_link_delay(dev, true, delay)) {
-		/* Did not train, no need to wait any further */
+	if (bus_locked) {
+		if (!pcie_wait_for_link_delay_locked(dev, true, delay)) {
+			/* Did not train, no need to wait any further */
+			pci_info(dev, "Data Link Layer Link Active not set in %d msec\n", delay);
+			return -ENOTTY;
+		}
+	} else if (!pcie_wait_for_link_delay(dev, true, delay, false)) {
 		pci_info(dev, "Data Link Layer Link Active not set in %d msec\n", delay);
 		return -ENOTTY;
 	}
 
 	return pci_dev_wait(child, reset_type,
-			    PCIE_RESET_READY_POLL_MS - delay);
+			    PCIE_RESET_READY_POLL_MS - delay, bus_locked);
+}
+
+int pci_bridge_wait_for_secondary_bus(struct pci_dev *dev, char *reset_type)
+{
+	return __pci_bridge_wait_for_secondary_bus(dev, reset_type, false);
+}
+
+static int pci_bridge_wait_for_secondary_bus_locked(struct pci_dev *dev,
+						    char *reset_type)
+{
+	lockdep_assert_held(&pci_bus_sem);
+	return __pci_bridge_wait_for_secondary_bus(dev, reset_type, true);
 }
 
 void pci_reset_secondary_bus(struct pci_dev *dev)
@@ -4957,6 +5020,19 @@ int pci_bridge_secondary_bus_reset(struct pci_dev *dev)
 }
 EXPORT_SYMBOL_GPL(pci_bridge_secondary_bus_reset);
 
+int pci_bridge_secondary_bus_reset_locked(struct pci_dev *dev)
+{
+
+	lockdep_assert_held(&pci_bus_sem);
+	if (!dev->block_cfg_access)
+		pci_warn_once(dev, "unlocked secondary bus reset via: %pS\n",
+			      __builtin_return_address(0));
+	pcibios_reset_secondary_bus(dev);
+
+	return pci_bridge_wait_for_secondary_bus_locked(dev, "bus reset");
+}
+EXPORT_SYMBOL_GPL(pci_bridge_secondary_bus_reset_locked);
+
 static int pci_parent_bus_reset(struct pci_dev *dev, bool probe)
 {
 	struct pci_dev *pdev;
@@ -4975,18 +5051,61 @@ static int pci_parent_bus_reset(struct pci_dev *dev, bool probe)
 	return pci_bridge_secondary_bus_reset(dev->bus->self);
 }
 
-static int pci_reset_hotplug_slot(struct hotplug_slot *hotplug, bool probe)
+static struct hotplug_slot *pci_hotplug_reset_acquire(struct pci_slot *slot)
 {
-	int rc = -ENOTTY;
+	struct hotplug_slot *hotplug;
 
-	if (!hotplug || !try_module_get(hotplug->owner))
-		return rc;
+	mutex_lock(&pci_slot_mutex);
+	if (slot && !kobject_get_unless_zero(&slot->kobj))
+		slot = NULL;
+	mutex_unlock(&pci_slot_mutex);
+	if (!slot)
+		return NULL;
 
-	if (hotplug->ops->reset_slot)
-		rc = hotplug->ops->reset_slot(hotplug, probe);
+	mutex_lock(&slot->reset_lock);
+	mutex_lock(&pci_slot_mutex);
+	hotplug = slot->hotplug;
+	if (hotplug && try_module_get(hotplug->owner)) {
+		mutex_unlock(&pci_slot_mutex);
+		return hotplug;
+	}
+
+	mutex_unlock(&slot->reset_lock);
+	kobject_put(&slot->kobj);
+	mutex_unlock(&pci_slot_mutex);
+	return NULL;
+}
+
+static void pci_hotplug_reset_release(struct hotplug_slot *hotplug)
+{
+	struct pci_slot *slot = hotplug->pci_slot;
 
 	module_put(hotplug->owner);
+	mutex_unlock(&slot->reset_lock);
+	mutex_lock(&pci_slot_mutex);
+	kobject_put(&slot->kobj);
+	mutex_unlock(&pci_slot_mutex);
+}
 
+static int pci_reset_hotplug_slot_locked(struct hotplug_slot *hotplug,
+					 bool probe, bool bus_locked)
+{
+	if (!hotplug->ops->reset_slot)
+		return -ENOTTY;
+	return hotplug->ops->reset_slot(hotplug, probe, bus_locked);
+}
+
+static int pci_reset_hotplug_slot(struct pci_slot *slot, bool probe,
+				  bool bus_locked)
+{
+	struct hotplug_slot *hotplug;
+	int rc;
+
+	hotplug = pci_hotplug_reset_acquire(slot);
+	if (!hotplug)
+		return -ENOTTY;
+	rc = pci_reset_hotplug_slot_locked(hotplug, probe, bus_locked);
+	pci_hotplug_reset_release(hotplug);
 	return rc;
 }
 
@@ -5005,7 +5124,7 @@ static int pci_dev_reset_slot_function(struct pci_dev *dev, bool probe)
 	    (dev->multifunction && !slot->per_func_slot)) {
 		rc = -ENOTTY;
 	} else {
-		rc = pci_reset_hotplug_slot(slot->hotplug, probe);
+		rc = pci_reset_hotplug_slot(slot, probe, false);
 	}
 	if (slot) {
 		mutex_lock(&pci_slot_mutex);
@@ -5632,21 +5751,32 @@ static void pci_slot_restore_locked(struct pci_slot *slot)
 
 static int pci_slot_reset(struct pci_slot *slot, bool probe)
 {
+	struct hotplug_slot *hotplug;
 	int rc;
 
-	if (!slot || !pci_slot_resettable(slot))
-		return -ENOTTY;
-
-	if (!probe)
+	if (!probe) {
+		if (!slot || !pci_slot_resettable(slot))
+			return -ENOTTY;
 		pci_slot_lock(slot);
-
-	might_sleep();
-
-	rc = pci_reset_hotplug_slot(slot->hotplug, probe);
-
-	if (!probe)
+		might_sleep();
+		rc = pci_reset_hotplug_slot(slot, false, false);
 		pci_slot_unlock(slot);
+		return rc;
+	}
 
+	hotplug = pci_hotplug_reset_acquire(slot);
+	if (!hotplug)
+		return -ENOTTY;
+	down_read(&pci_bus_sem);
+	if (!pci_slot_resettable(slot)) {
+		rc = -ENOTTY;
+		goto out;
+	}
+	might_sleep();
+	rc = pci_reset_hotplug_slot_locked(hotplug, true, false);
+out:
+	up_read(&pci_bus_sem);
+	pci_hotplug_reset_release(hotplug);
 	return rc;
 }
 
@@ -5735,7 +5865,7 @@ static int pci_try_reset_slot(struct pci_slot *slot)
 	if (pci_slot_trylock(slot)) {
 		pci_slot_save_and_disable_locked(slot);
 		might_sleep();
-		rc = pci_reset_hotplug_slot(slot->hotplug, PCI_RESET_DO_RESET);
+		rc = pci_reset_hotplug_slot(slot, PCI_RESET_DO_RESET, false);
 		pci_slot_restore_locked(slot);
 		pci_slot_unlock(slot);
 	} else

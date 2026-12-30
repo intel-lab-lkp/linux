@@ -288,7 +288,7 @@ static void pcie_wait_for_presence(struct pci_dev *pdev)
 	} while (timeout > 0);
 }
 
-int pciehp_check_link_status(struct controller *ctrl)
+int pciehp_check_link_status(struct controller *ctrl, bool clear_events)
 {
 	struct pci_dev *pdev = ctrl_dev(ctrl);
 	bool found;
@@ -306,7 +306,7 @@ int pciehp_check_link_status(struct controller *ctrl)
 					PCI_DEVFN(0, 0));
 
 	/* ignore link or presence changes up to this point */
-	if (found)
+	if (found && clear_events)
 		atomic_and(~(PCI_EXP_SLTSTA_DLLSC | PCI_EXP_SLTSTA_PDC),
 			   &ctrl->pending_events);
 
@@ -936,7 +936,8 @@ int pciehp_slot_reset(struct pcie_device *dev)
  * momentarily, if we see that they could interfere. Also, clear any spurious
  * events after.
  */
-int pciehp_reset_slot(struct hotplug_slot *hotplug_slot, bool probe)
+int pciehp_reset_slot(struct hotplug_slot *hotplug_slot, bool probe,
+		      bool bus_locked)
 {
 	struct controller *ctrl = to_ctrl(hotplug_slot);
 	struct pci_dev *pdev = ctrl_dev(ctrl);
@@ -945,11 +946,17 @@ int pciehp_reset_slot(struct hotplug_slot *hotplug_slot, bool probe)
 	if (probe)
 		return 0;
 
-	down_write_nested(&ctrl->reset_lock, ctrl->depth);
+	if (bus_locked && !down_write_trylock(&ctrl->reset_lock))
+		return -EAGAIN;
+	if (!bus_locked)
+		down_write_nested(&ctrl->reset_lock, ctrl->depth);
 
 	pci_hp_ignore_link_change(pdev);
 
-	rc = pci_bridge_secondary_bus_reset(ctrl->pcie->port);
+	if (bus_locked)
+		rc = pci_bridge_secondary_bus_reset_locked(ctrl->pcie->port);
+	else
+		rc = pci_bridge_secondary_bus_reset(ctrl->pcie->port);
 
 	pci_hp_unignore_link_change(pdev);
 

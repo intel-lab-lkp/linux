@@ -75,7 +75,7 @@ static int board_added(struct controller *ctrl)
 			      INDICATOR_NOOP);
 
 	/* Check link training status */
-	retval = pciehp_check_link_status(ctrl);
+	retval = pciehp_check_link_status(ctrl, true);
 	if (retval)
 		goto err_exit;
 

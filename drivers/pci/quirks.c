@@ -93,7 +93,7 @@ static bool pcie_lbms_seen(struct pci_dev *dev, u16 lnksta)
  * Return 0 if the link has been successfully retrained.  Return an error
  * if retraining was not needed or we attempted a retrain and it failed.
  */
-int pcie_failed_link_retrain(struct pci_dev *dev)
+static int __pcie_failed_link_retrain(struct pci_dev *dev, bool bus_locked)
 {
 	u16 lnksta, lnkctl2, oldlnkctl2;
 	enum pci_bus_speed speed_cap;
@@ -115,7 +115,11 @@ int pcie_failed_link_retrain(struct pci_dev *dev)
 		return ret;
 	} else if (pcie_lbms_seen(dev, lnksta)) {
 		pci_info(dev, "broken device, retraining non-functional downstream link at 2.5GT/s\n");
-		ret = pcie_set_target_speed(dev, PCIE_SPEED_2_5GT, false);
+		if (bus_locked)
+			ret = pcie_set_target_speed_locked(dev, PCIE_SPEED_2_5GT,
+							 false);
+		else
+			ret = pcie_set_target_speed(dev, PCIE_SPEED_2_5GT, false);
 		if (ret)
 			goto err;
 	}
@@ -123,7 +127,10 @@ int pcie_failed_link_retrain(struct pci_dev *dev)
 	pcie_capability_read_word(dev, PCI_EXP_LNKCTL2, &lnkctl2);
 	if ((lnkctl2 & PCI_EXP_LNKCTL2_TLS) == PCI_EXP_LNKCTL2_TLS_2_5GT) {
 		pci_info(dev, "removing 2.5GT/s downstream link speed restriction\n");
-		ret = pcie_set_target_speed(dev, speed_cap, false);
+		if (bus_locked)
+			ret = pcie_set_target_speed_locked(dev, speed_cap, false);
+		else
+			ret = pcie_set_target_speed(dev, speed_cap, false);
 		if (ret)
 			goto err;
 	}
@@ -131,8 +138,23 @@ int pcie_failed_link_retrain(struct pci_dev *dev)
 	return ret;
 err:
 	pci_info(dev, "retraining failed\n");
-	pcie_set_target_speed(dev, PCIE_LNKCTL2_TLS2SPEED(oldlnkctl2), true);
+	if (bus_locked)
+		pcie_set_target_speed_locked(dev,
+				PCIE_LNKCTL2_TLS2SPEED(oldlnkctl2), true);
+	else
+		pcie_set_target_speed(dev,
+				PCIE_LNKCTL2_TLS2SPEED(oldlnkctl2), true);
 	return ret;
+}
+
+int pcie_failed_link_retrain(struct pci_dev *dev)
+{
+	return __pcie_failed_link_retrain(dev, false);
+}
+
+int pcie_failed_link_retrain_locked(struct pci_dev *dev)
+{
+	return __pcie_failed_link_retrain(dev, true);
 }
 
 static ktime_t fixup_debug_start(struct pci_dev *dev,
