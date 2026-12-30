@@ -13,7 +13,7 @@ __jited("	mrs	x8, SP_EL0")
 __arch_riscv64
 __jited("	mv	t6, tp")
 __arch_loongarch
-__jited("	move	$a5, $tp")
+__jited("	move	$t6, $tp")
 int inline_bpf_get_current_task(void)
 {
 	bpf_get_current_task();
@@ -26,7 +26,7 @@ __success __retval(0)
 __arch_x86_64
 __jited("	movl	%gs:{{.*}}, %eax")
 __arch_loongarch
-__jited("	ld.wu	$a5, $tp, 16")
+__jited("	ld.wu	$t6, $tp, 16")
 int inline_bpf_get_smp_processor_id(void)
 {
 	bpf_get_smp_processor_id();

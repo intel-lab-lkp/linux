@@ -26,7 +26,7 @@
 #define LOONGARCH_FENTRY_NBYTES (LOONGARCH_FENTRY_NINSNS * 4)
 #define LOONGARCH_BPF_FENTRY_NBYTES (LOONGARCH_LONG_JUMP_NINSNS * 4)
 
-#define REG_TCC		LOONGARCH_GPR_A6
+#define REG_TCC		LOONGARCH_GPR_T5
 #define REG_ARENA	LOONGARCH_GPR_S6 /* For storing arena_vm_start */
 /* tcc_ptr sits below $ra, $fp, $s0-$s5 and tcc, see the stack layout below */
 #define BPF_TAIL_CALL_CNT_PTR_FP_OFF	(-80)
@@ -37,7 +37,7 @@
 
 static const int regmap[] = {
 	/* return value from in-kernel function, and exit value for eBPF program */
-	[BPF_REG_0] = LOONGARCH_GPR_A5,
+	[BPF_REG_0] = LOONGARCH_GPR_T6,
 	/* arguments from eBPF program to in-kernel function */
 	[BPF_REG_1] = LOONGARCH_GPR_A0,
 	[BPF_REG_2] = LOONGARCH_GPR_A1,

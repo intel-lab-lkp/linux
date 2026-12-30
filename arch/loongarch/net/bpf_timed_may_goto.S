@@ -13,8 +13,8 @@ SYM_FUNC_START(arch_bpf_timed_may_goto)
 	addi.d		sp, sp, -64
 	st.d		ra, sp, 56
 
-	/* Save BPF registers R0 - R5 (a5, a0 - a4) */
-	st.d		a5, sp, 8
+	/* Save BPF registers R0 - R5 (t6, a0 - a4) */
+	st.d		t6, sp, 8
 	st.d		a0, sp, 16
 	st.d		a1, sp, 24
 	st.d		a2, sp, 32
@@ -28,7 +28,7 @@ SYM_FUNC_START(arch_bpf_timed_may_goto)
 	move		t0, a0
 
 	ld.d		ra, sp, 56
-	ld.d		a5, sp, 8
+	ld.d		t6, sp, 8
 	ld.d		a0, sp, 16
 	ld.d		a1, sp, 24
 	ld.d		a2, sp, 32
