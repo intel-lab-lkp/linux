@@ -1894,9 +1894,21 @@ static int cx25840_set_fmt(struct v4l2_subdev *sd,
 		 *
 		 * See reg 0x428 bits [21:12] in cx23888_std_setup() vs
 		 * vactive in cx25840_std_setup().
+		 *
+		 * Automatic configuration can also select 487 lines on the
+		 * cx23888. In either case, scale the 480 visible lines to the
+		 * requested height. Retain the old calculation below 60 lines
+		 * to preserve the existing minimum output height.
 		 */
-		if (is_cx23888(state) && !is_50hz)
-			v_add--;
+		if (is_cx23888(state) && !is_50hz) {
+			if ((v_src == 486 || v_src == 487) &&
+			    fmt->height >= 480 / 8) {
+				v_src = 480;
+				v_add = 0;
+			} else {
+				v_add--;
+			}
+		}
 	} else {
 		v_add = 0;
 	}
