@@ -1732,7 +1732,7 @@ static unsigned int count_sg_trbs_needed(struct cdnsp_request *preq)
 
 	full_len = preq->request.length;
 
-	for_each_sg(preq->request.sg, sg, preq->request.num_sgs, i) {
+	for_each_sg(preq->request.sg, sg, preq->request.num_mapped_sgs, i) {
 		len = sg_dma_len(sg);
 		num_trbs += cdnsp_count_trbs(sg_dma_address(sg), len);
 		len = min(len, full_len);
@@ -1834,7 +1834,7 @@ static int cdnsp_align_td(struct cdnsp_device *pdev,
 	/* Create a max max_pkt sized bounce buffer pointed to by last trb. */
 	if (preq->direction) {
 		sg_pcopy_to_buffer(preq->request.sg,
-				   preq->request.num_mapped_sgs,
+				   preq->request.num_sgs,
 				   seg->bounce_buf, new_buff_len, enqd_len);
 		seg->bounce_dma = dma_map_single(dev, seg->bounce_buf,
 						 max_pkt, DMA_TO_DEVICE);
@@ -1887,8 +1887,8 @@ int cdnsp_queue_bulk_tx(struct cdnsp_device *pdev, struct cdnsp_request *preq)
 
 	full_len = preq->request.length;
 
-	if (preq->request.num_sgs) {
-		num_sgs = preq->request.num_sgs;
+	if (preq->request.num_mapped_sgs) {
+		num_sgs = preq->request.num_mapped_sgs;
 		sg = preq->request.sg;
 		addr = (u64)sg_dma_address(sg);
 		block_len = sg_dma_len(sg);
@@ -2242,8 +2242,8 @@ int cdnsp_queue_isoc_tx(struct cdnsp_device *pdev,
 
 	td_len = preq->request.length;
 
-	if (preq->request.num_sgs) {
-		num_sgs = preq->request.num_sgs;
+	if (preq->request.num_mapped_sgs) {
+		num_sgs = preq->request.num_mapped_sgs;
 		sg = preq->request.sg;
 		addr = (u64)sg_dma_address(sg);
 		block_len = sg_dma_len(sg);
