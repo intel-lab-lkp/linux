@@ -24,6 +24,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/interrupt.h>
 #include <linux/slab.h>
+#include <kunit/static_stub.h>
 
 #include "../pci.h"
 #include "pciehp.h"
@@ -294,6 +295,8 @@ int pciehp_check_link_status(struct controller *ctrl, bool clear_events)
 	bool found;
 	u16 lnk_status, linksta2;
 
+	KUNIT_STATIC_STUB_REDIRECT(pciehp_check_link_status, ctrl, clear_events);
+
 	if (!pcie_wait_for_link(pdev, true)) {
 		ctrl_info(ctrl, "Slot(%s): No link\n", slot_name(ctrl));
 		return -1;
@@ -475,6 +478,8 @@ int pciehp_query_power_fault(struct controller *ctrl)
 {
 	struct pci_dev *pdev = ctrl_dev(ctrl);
 	u16 slot_status;
+
+	KUNIT_STATIC_STUB_REDIRECT(pciehp_query_power_fault, ctrl);
 
 	pcie_capability_read_word(pdev, PCI_EXP_SLTSTA, &slot_status);
 	return !!(slot_status & PCI_EXP_SLTSTA_PFD);

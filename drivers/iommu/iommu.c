@@ -35,6 +35,7 @@
 #include <linux/msi.h>
 #include <uapi/linux/iommufd.h>
 #include <linux/generic_pt/iommu.h>
+#include <kunit/static_stub.h>
 
 #include "dma-iommu.h"
 #include "iommu-priv.h"
@@ -4143,6 +4144,88 @@ err_unlock:
 }
 EXPORT_SYMBOL_NS_GPL(iommu_replace_group_handle, "IOMMUFD_INTERNAL");
 
+#ifdef CONFIG_PCI_KUNIT_TEST
+int pci_reset_test_setup_default_domain(struct iommu_group *group)
+{
+	guard(mutex)(&group->mutex);
+	return iommu_setup_default_domain(group, IOMMU_DOMAIN_IDENTITY);
+}
+
+void pci_reset_test_group_cleanup(struct iommu_group *group)
+{
+	guard(mutex)(&group->mutex);
+	if (group->default_domain) {
+		iommu_domain_free(group->default_domain);
+		group->default_domain = NULL;
+	}
+	if (group->blocking_domain) {
+		iommu_domain_free(group->blocking_domain);
+		group->blocking_domain = NULL;
+	}
+	group->domain = NULL;
+}
+
+unsigned int pci_reset_test_recovery_count(struct iommu_group *group)
+{
+	guard(mutex)(&group->mutex);
+	return group->recovery_cnt;
+}
+
+void pci_reset_test_release_device(struct device *dev)
+{
+	iommu_release_device(dev);
+}
+
+void pci_reset_test_clear_dev_iommu(struct device *dev)
+{
+	struct iommu_group *group = dev->iommu_group;
+
+	if (group)
+		mutex_lock(&group->mutex);
+	if (dev->iommu)
+		dev->iommu->iommu_dev = NULL;
+	dev->iommu = NULL;
+	if (group)
+		mutex_unlock(&group->mutex);
+}
+
+int pci_reset_test_attach_group_device(struct device *dev)
+{
+	struct iommu_group *group = dev->iommu_group;
+	struct group_device *gdev;
+	int ret;
+
+	if (!group)
+		return -ENODEV;
+	mutex_lock(&group->mutex);
+	gdev = __dev_to_gdev(dev);
+	if (!gdev)
+		ret = -ENODEV;
+	else
+		ret = __iommu_group_attach_device(group, gdev, NULL);
+	mutex_unlock(&group->mutex);
+	return ret;
+}
+
+void pci_reset_test_probe_error_deinit(struct device *dev, bool attach_release)
+{
+	struct iommu_group *group = dev->iommu_group;
+	struct group_device *gdev;
+
+	lockdep_assert_held(&iommu_probe_device_lock);
+	mutex_lock(&group->mutex);
+	gdev = __dev_to_gdev(dev);
+	if (WARN_ON(!gdev)) {
+		mutex_unlock(&group->mutex);
+		return;
+	}
+	list_del(&gdev->list);
+	__iommu_group_free_device(group, gdev);
+	iommu_deinit_device(dev, group->domain, attach_release);
+	mutex_unlock(&group->mutex);
+	iommu_group_put(group);
+}
+#endif
 
 static struct iommu_group *pci_reset_group_lock(struct pci_dev *pdev);
 static bool pci_reset_group_alias_unsupported(struct pci_dev *pdev,
@@ -4212,6 +4295,7 @@ int pci_dev_reset_iommu_prepare(struct pci_dev *pdev)
 	void *entry;
 	int ret;
 
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_reset_iommu_prepare, pdev);
 
 	group = pci_reset_group_lock(pdev);
 	if (IS_ERR(group))
@@ -4450,6 +4534,7 @@ void pci_dev_reset_iommu_done(struct pci_dev *pdev)
 	unsigned long pasid;
 	void *entry;
 
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_reset_iommu_done, pdev);
 
 	group = pci_reset_group_lock(pdev);
 	if (IS_ERR(group) || !group) {

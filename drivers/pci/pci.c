@@ -35,6 +35,7 @@
 #include <linux/aer.h>
 #include <linux/bitfield.h>
 #include <linux/suspend.h>
+#include <kunit/static_stub.h>
 #include "pci.h"
 
 DEFINE_MUTEX(pci_slot_mutex);
@@ -1672,12 +1673,16 @@ static int __pci_set_power_state(struct pci_dev *dev, pci_power_t state, bool lo
  */
 int pci_set_power_state(struct pci_dev *dev, pci_power_t state)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_set_power_state, dev, state);
+
 	return __pci_set_power_state(dev, state, false);
 }
 EXPORT_SYMBOL(pci_set_power_state);
 
 int pci_set_power_state_locked(struct pci_dev *dev, pci_power_t state)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_set_power_state_locked, dev, state);
+
 	lockdep_assert_held(&pci_bus_sem);
 
 	return __pci_set_power_state(dev, state, true);
@@ -1908,6 +1913,7 @@ static void pci_restore_config_space(struct pci_dev *pdev)
 
 static void pci_restore_state_early(struct pci_dev *dev, bool iommu_reset)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_restore_state_early, dev, iommu_reset);
 
 	pci_restore_pcie_state(dev);
 	if (iommu_reset) {
@@ -1918,6 +1924,7 @@ static void pci_restore_state_early(struct pci_dev *dev, bool iommu_reset)
 
 static void pci_restore_state_late(struct pci_dev *dev, bool iommu_reset)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_restore_state_late, dev, iommu_reset);
 
 	if (!iommu_reset)
 		pci_restore_pasid_state(dev);
@@ -1949,6 +1956,8 @@ static void pci_restore_state_late(struct pci_dev *dev, bool iommu_reset)
  */
 void pci_restore_state(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_restore_state, dev);
+
 	pci_restore_state_early(dev, false);
 	pci_restore_state_late(dev, false);
 	dev->state_saved = false;
@@ -4868,6 +4877,8 @@ static int __pci_bridge_wait_for_secondary_bus(struct pci_dev *dev,
 	struct pci_dev *child __free(pci_dev_put) = NULL;
 	int delay;
 
+	KUNIT_STATIC_STUB_REDIRECT(pci_bridge_wait_for_secondary_bus, dev,
+				   reset_type);
 
 	if (pci_dev_is_disconnected(dev))
 		return 0;
@@ -5030,6 +5041,7 @@ void __weak pcibios_reset_secondary_bus(struct pci_dev *dev)
  */
 int pci_bridge_secondary_bus_reset(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_bridge_secondary_bus_reset, dev);
 
 	if (!dev->block_cfg_access)
 		pci_warn_once(dev, "unlocked secondary bus reset via: %pS\n",
@@ -5042,6 +5054,7 @@ EXPORT_SYMBOL_GPL(pci_bridge_secondary_bus_reset);
 
 int pci_bridge_secondary_bus_reset_locked(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_bridge_secondary_bus_reset_locked, dev);
 
 	lockdep_assert_held(&pci_bus_sem);
 	if (!dev->block_cfg_access)
@@ -5304,6 +5317,8 @@ static void pci_dev_reset_prepare(struct pci_dev *dev)
 
 static void pci_dev_save_and_disable_config(struct pci_dev *dev, bool bus_locked)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_save_and_disable_config, dev,
+				   bus_locked);
 
 	device_lock_assert(&dev->dev);
 
@@ -5333,6 +5348,7 @@ static void pci_dev_save_and_disable_config(struct pci_dev *dev, bool bus_locked
 
 static void pci_dev_save_and_disable(struct pci_dev *dev)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_dev_save_and_disable, dev);
 
 	pci_dev_reset_prepare(dev);
 	pci_dev_save_and_disable_config(dev, false);
@@ -5753,6 +5769,77 @@ static int pci_slot_trylock(struct pci_slot *slot)
 	return __pci_bus_trylock(slot->bus, slot);
 }
 
+/*
+ * Restore devices from top of the tree down while holding @dev mutex lock
+ * for the entire tree.  Parent bridges need to be restored before we can
+ * get to subordinate devices.
+ */
+#ifdef CONFIG_PCI_KUNIT_TEST
+static void pci_bus_restore_locked(struct pci_bus *bus, struct pci_dev *last,
+				   bool *do_iommu)
+{
+	struct pci_dev *dev;
+
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		pci_dev_restore(dev, *do_iommu);
+		if (dev == last)
+			*do_iommu = false;
+		if (dev->subordinate) {
+			pci_bridge_wait_for_secondary_bus_locked(dev, "bus reset");
+			pci_bus_restore_locked(dev->subordinate, last, do_iommu);
+		}
+	}
+}
+
+static void pci_bus_restore_done_locked(struct pci_bus *bus)
+{
+	struct pci_dev *dev;
+
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		pci_dev_reset_done(dev);
+		if (dev->subordinate)
+			pci_bus_restore_done_locked(dev->subordinate);
+	}
+}
+
+/*
+ * Restore devices from top of the tree down while holding @dev mutex lock
+ * for the entire tree.  Parent bridges need to be restored before we can
+ * get to subordinate devices.
+ */
+static void pci_slot_restore_locked(struct pci_slot *slot,
+				    struct pci_dev *last, bool *do_iommu)
+{
+	struct pci_dev *dev;
+
+	list_for_each_entry(dev, &slot->bus->devices, bus_list) {
+		if (!pci_dev_in_reset_slot(dev, slot))
+			continue;
+		pci_dev_restore(dev, *do_iommu);
+		if (dev == last)
+			*do_iommu = false;
+		if (dev->subordinate) {
+			pci_bridge_wait_for_secondary_bus_locked(dev, "slot reset");
+			pci_bus_restore_locked(dev->subordinate, last, do_iommu);
+		}
+	}
+}
+
+static void pci_slot_restore_done_locked(struct pci_slot *slot)
+{
+	struct pci_dev *dev;
+
+	list_for_each_entry(dev, &slot->bus->devices, bus_list) {
+		if (!pci_dev_in_reset_slot(dev, slot))
+			continue;
+		pci_dev_reset_done(dev);
+		if (dev->subordinate)
+			pci_bus_restore_done_locked(dev->subordinate);
+	}
+}
+
+#endif /* CONFIG_PCI_KUNIT_TEST */
+
 static bool pci_bus_reset_iommu_supported(struct pci_bus *bus,
 					  struct pci_slot *slot)
 {
@@ -5787,6 +5874,34 @@ static bool pci_bus_reset_iommu_supported(struct pci_bus *bus,
 	}
 	return true;
 }
+
+#ifdef CONFIG_PCI_KUNIT_TEST
+static int pci_bus_reset_iommu_prepare(struct pci_bus *bus,
+				       struct pci_slot *slot,
+				       struct pci_dev **last)
+{
+	struct pci_dev *dev;
+	int rc;
+
+	lockdep_assert_held(&pci_bus_sem);
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		if (!pci_dev_in_reset_slot(dev, slot))
+			continue;
+		rc = pci_dev_reset_iommu_prepare(dev);
+		if (rc)
+			return rc;
+		*last = dev;
+		if (dev->subordinate) {
+			rc = pci_bus_reset_iommu_prepare(dev->subordinate,
+							 NULL, last);
+			if (rc)
+				return rc;
+		}
+	}
+	return 0;
+}
+
+#endif /* CONFIG_PCI_KUNIT_TEST */
 
 static int pci_slot_reset(struct pci_slot *slot, bool probe)
 {
@@ -5933,6 +6048,7 @@ static bool pci_reset_scope_fill(struct pci_reset_scope *scope,
 static int pci_reset_scope_capture(struct pci_reset_scope *scope,
 				   struct pci_bus *bus, struct pci_slot *slot)
 {
+	KUNIT_STATIC_STUB_REDIRECT(pci_reset_scope_capture, scope, bus, slot);
 	unsigned int count = pci_reset_scope_count(bus, slot);
 
 	scope->root = bus;
@@ -7586,3 +7702,7 @@ static int __init pci_realloc_setup_params(void)
 	return 0;
 }
 pure_initcall(pci_realloc_setup_params);
+
+#ifdef CONFIG_PCI_KUNIT_TEST
+#include "pci_kunit_test.c"
+#endif

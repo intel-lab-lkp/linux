@@ -56,6 +56,17 @@ int iommu_replace_group_handle(struct iommu_group *group,
 			       struct iommu_domain *new_domain,
 			       struct iommu_attach_handle *handle);
 
+#ifdef CONFIG_PCI_KUNIT_TEST
+int pci_reset_test_setup_default_domain(struct iommu_group *group);
+unsigned int pci_reset_test_recovery_count(struct iommu_group *group);
+void pci_reset_test_group_cleanup(struct iommu_group *group);
+void pci_reset_test_release_device(struct device *dev);
+void pci_reset_test_clear_dev_iommu(struct device *dev);
+int pci_reset_test_attach_group_device(struct device *dev);
+void pci_reset_test_probe_error_deinit(struct device *dev, bool attach_release);
+extern struct mutex iommu_probe_device_lock;
+#endif
+
 #if IS_ENABLED(CONFIG_IOMMUFD_DRIVER_CORE) && IS_ENABLED(CONFIG_IRQ_MSI_IOMMU)
 int iommufd_sw_msi(struct iommu_domain *domain, struct msi_desc *desc,
 		   phys_addr_t msi_addr);
