@@ -789,7 +789,6 @@ int folio_mc_copy(struct folio *dst, struct folio *src)
 
 	return 0;
 }
-EXPORT_SYMBOL(folio_mc_copy);
 
 int sysctl_overcommit_memory __read_mostly = OVERCOMMIT_GUESS;
 static int sysctl_overcommit_ratio __read_mostly = 50;
