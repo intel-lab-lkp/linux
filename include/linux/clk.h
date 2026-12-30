@@ -30,7 +30,9 @@ struct of_phandle_args;
  * ABORT_RATE_CHANGE: called if the rate change failed for some reason
  *     after PRE_RATE_CHANGE.  In this case, all registered notifiers on
  *     the clk will be called with ABORT_RATE_CHANGE. Callbacks must
- *     always return NOTIFY_DONE or NOTIFY_OK.
+ *     always return NOTIFY_DONE or NOTIFY_OK.  If the change failed
+ *     halfway, a parent may already have a new rate. The clk may then run
+ *     at another rate than before, without further notification.
  *
  * POST_RATE_CHANGE - called after the clk rate change has successfully
  *     completed.  Callbacks must always return NOTIFY_DONE or NOTIFY_OK.
