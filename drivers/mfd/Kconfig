@@ -1517,6 +1517,18 @@ config MFD_SIMPLE_MFD_I2C
 	  sub-devices represented by child nodes in Device Tree will be
 	  subsequently registered.
 
+config MFD_HASIVO_MGMT_MCU
+	tristate "Hasivo switch management MCU"
+	depends on MACH_REALTEK_RTL || COMPILE_TEST
+	depends on I2C
+	select MFD_SIMPLE_MFD_I2C
+	help
+	  Support for the management MCU found on many Hasivo Ethernet
+	  switches. The MCU is a board watchdog and also reads the board
+	  temperatures and drives the fan. This option only adds the core
+	  support through the simple MFD I2C driver. Enable the watchdog
+	  and hwmon drivers to use these functions.
+
 config MFD_SL28CPLD
 	tristate "Kontron sl28cpld Board Management Controller"
 	depends on I2C

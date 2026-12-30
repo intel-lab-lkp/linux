@@ -67,6 +67,16 @@ static int simple_mfd_i2c_probe(struct i2c_client *i2c)
 	return ret;
 }
 
+static const struct mfd_cell hasivo_mgmt_mcu_cells[] = {
+	{ .name = "hasivo-mcu-wdt", },
+	{ .name = "hasivo-mcu-hwmon", },
+};
+
+static const struct simple_mfd_data hasivo_mgmt_mcu = {
+	.mfd_cell = hasivo_mgmt_mcu_cells,
+	.mfd_cell_size = ARRAY_SIZE(hasivo_mgmt_mcu_cells),
+};
+
 static const struct mfd_cell max5970_cells[] = {
 	{ .name = "max5970-regulator", },
 	{ .name = "max5970-iio", },
@@ -110,6 +120,7 @@ static const struct of_device_id simple_mfd_i2c_of_match[] = {
 	{ .compatible = "fsl,ls1028aqds-fpga" },
 	{ .compatible = "fsl,lx2160aqds-fpga" },
 	{ .compatible = "fsl,lx2160ardb-fpga" },
+	{ .compatible = "hasivo,s1300wp-8xgt-4s-plus-mcu", .data = &hasivo_mgmt_mcu },
 	{ .compatible = "kontron,sl28cpld" },
 	{ .compatible = "maxim,max5970", .data = &maxim_max5970 },
 	{ .compatible = "maxim,max5978", .data = &maxim_max5970 },
