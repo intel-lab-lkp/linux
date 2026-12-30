@@ -442,9 +442,13 @@ uvc_video_complete(struct usb_ep *ep, struct usb_request *req)
 
 	trace_uvcg_video_complete(req, atomic_read(&video->queued));
 
-	spin_unlock_irqrestore(&video->req_lock, flags);
-
+	/*
+	 * Queue the work before req_lock is dropped: uvcg_video_disable()
+	 * clears is_enabled under that lock and then cancels the work.
+	 */
 	kthread_queue_work(video->kworker, &video->hw_submit);
+
+	spin_unlock_irqrestore(&video->req_lock, flags);
 }
 
 static void uvcg_video_hw_submit(struct kthread_work *work)
@@ -460,6 +464,10 @@ static void uvcg_video_hw_submit(struct kthread_work *work)
 		if (!video->ep->enabled)
 			return;
 		spin_lock_irqsave(&video->req_lock, flags);
+		if (!video->is_enabled) {
+			spin_unlock_irqrestore(&video->req_lock, flags);
+			return;
+		}
 		/*
 		 * Here we check whether any request is available in the ready
 		 * list. If it is, queue it to the ep and add the current
@@ -777,6 +785,8 @@ uvcg_video_disable(struct uvc_video *video)
 	}
 	spin_unlock_irqrestore(&video->req_lock, flags);
 
+	/* The hw_submit work can queue the pump work: stop it first. */
+	kthread_cancel_work_sync(&video->hw_submit);
 	cancel_work_sync(&video->pump);
 	uvcg_queue_cancel(&video->queue, 0);
 
