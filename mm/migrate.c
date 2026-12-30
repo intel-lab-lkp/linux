@@ -915,7 +915,6 @@ void folio_migrate_flags(struct folio *newfolio, struct folio *folio)
 
 	mem_cgroup_migrate(folio, newfolio);
 }
-EXPORT_SYMBOL(folio_migrate_flags);
 
 /************************************************************
  *                    Migration functions
