@@ -480,30 +480,32 @@ static int viommu_replay_mappings(struct viommu_domain *vdomain)
 }
 
 static int viommu_add_resv_mem(struct viommu_endpoint *vdev,
-			       struct virtio_iommu_probe_resv_mem *mem,
+			       const void *buf,
 			       size_t len)
 {
+	struct virtio_iommu_probe_resv_mem mem;
 	size_t size;
 	u64 start64, end64;
 	phys_addr_t start, end;
 	struct iommu_resv_region *region = NULL, *next;
 	unsigned long prot = IOMMU_WRITE | IOMMU_NOEXEC | IOMMU_MMIO;
 
-	if (len < sizeof(*mem))
+	if (len < sizeof(mem))
 		return -EINVAL;
 
-	start = start64 = le64_to_cpu(mem->start);
-	end = end64 = le64_to_cpu(mem->end);
+	memcpy(&mem, buf, sizeof(mem));
+	start = start64 = le64_to_cpu(mem.start);
+	end = end64 = le64_to_cpu(mem.end);
 	size = end64 - start64 + 1;
 
 	/* Catch any overflow, including the unlikely end64 - start64 + 1 = 0 */
 	if (start != start64 || end != end64 || size < end64 - start64)
 		return -EOVERFLOW;
 
-	switch (mem->subtype) {
+	switch (mem.subtype) {
 	default:
 		dev_warn(vdev->dev, "unknown resv mem subtype 0x%x\n",
-			 mem->subtype);
+			 mem.subtype);
 		fallthrough;
 	case VIRTIO_IOMMU_RESV_MEM_T_RESERVED:
 		region = iommu_alloc_resv_region(start, size, 0,
@@ -536,7 +538,8 @@ static int viommu_probe_endpoint(struct viommu_dev *viommu, struct device *dev)
 	size_t cur = 0;
 	size_t probe_len;
 	struct virtio_iommu_req_probe *probe;
-	struct virtio_iommu_probe_property *prop;
+	struct virtio_iommu_probe_property hdr;
+	const void *prop;
 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
 	struct viommu_endpoint *vdev = dev_iommu_priv_get(dev);
 
@@ -560,18 +563,19 @@ static int viommu_probe_endpoint(struct viommu_dev *viommu, struct device *dev)
 	if (ret)
 		goto out_free;
 
-	prop = (void *)probe->properties;
-	type = le16_to_cpu(prop->type) & VIRTIO_IOMMU_PROBE_T_MASK;
+	prop = probe->properties;
+	memcpy(&hdr, prop, sizeof(hdr));
+	type = le16_to_cpu(hdr.type) & VIRTIO_IOMMU_PROBE_T_MASK;
 
 	while (type != VIRTIO_IOMMU_PROBE_T_NONE &&
-	       cur + sizeof(*prop) <= viommu->probe_size) {
-		len = le16_to_cpu(prop->length) + sizeof(*prop);
+	       cur + sizeof(hdr) <= viommu->probe_size) {
+		len = le16_to_cpu(hdr.length) + sizeof(hdr);
 		if (len > viommu->probe_size - cur)
 			break;
 
 		switch (type) {
 		case VIRTIO_IOMMU_PROBE_T_RESV_MEM:
-			ret = viommu_add_resv_mem(vdev, (void *)prop, len);
+			ret = viommu_add_resv_mem(vdev, prop, len);
 			break;
 		default:
 			dev_err(dev, "unknown viommu prop 0x%x\n", type);
@@ -584,8 +588,9 @@ static int viommu_probe_endpoint(struct viommu_dev *viommu, struct device *dev)
 		if (cur >= viommu->probe_size)
 			break;
 
-		prop = (void *)probe->properties + cur;
-		type = le16_to_cpu(prop->type) & VIRTIO_IOMMU_PROBE_T_MASK;
+		prop = probe->properties + cur;
+		memcpy(&hdr, prop, sizeof(hdr));
+		type = le16_to_cpu(hdr.type) & VIRTIO_IOMMU_PROBE_T_MASK;
 	}
 
 out_free:
