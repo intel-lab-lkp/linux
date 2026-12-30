@@ -37,6 +37,8 @@ struct y700_mode {
 	u32 height;
 	u64 link_freq;
 	u32 pixel_rate;
+	u32 hblank;
+	u32 vblank;
 	const struct y700_reg *regs;
 	unsigned int num_regs;
 };
@@ -59,6 +61,9 @@ static const struct y700_mode s5k4h7_mode = {
 	.height = 2448,
 	.link_freq = 356000000ULL,
 	.pixel_rate = 284800000U,
+	/* Stock mode0 timing: line_length_pclk 3688, frame_length_lines 2530. */
+	.hblank = 3688 - 3264,
+	.vblank = 2530 - 2448,
 	.regs = s5k4h7_mode0,
 	.num_regs = ARRAY_SIZE(s5k4h7_mode0),
 };
@@ -68,6 +73,14 @@ static const struct y700_mode ov13b10_mode = {
 	.height = 3120,
 	.link_freq = 528000000ULL,
 	.pixel_rate = 422400000U,
+	/*
+	 * Stock mode0 reports frame_length_lines=3196 (VBLANK 76) and
+	 * pixel_clock=422.4 MHz.  Its saved line_length_pclk (1176) is less
+	 * than the 4208-pixel width, so derive HTS from the same vendor
+	 * fields: 422400000 / (30 * 3196) = 4405 lines -> HBLANK 197.
+	 */
+	.hblank = 197,
+	.vblank = 76,
 	.regs = ov13b10_mode0,
 	.num_regs = ARRAY_SIZE(ov13b10_mode0),
 };
@@ -117,6 +130,8 @@ struct y700_sensor {
 	struct v4l2_ctrl *exposure;
 	struct v4l2_ctrl *analog_gain;
 	struct v4l2_ctrl *focus;
+	struct v4l2_ctrl *hblank;
+	struct v4l2_ctrl *vblank;
 	s64 link_freq_menu[1];
 	/* Protects the sensor state and V4L2 control handler. */
 	struct mutex lock;
@@ -579,6 +594,54 @@ static int y700_set_fmt(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static void y700_fill_selection(struct y700_sensor *s, struct v4l2_rect *r)
+{
+	r->left = 0;
+	r->top = 0;
+	r->width = s->mode->width;
+	r->height = s->mode->height;
+}
+
+static int y700_get_selection(struct v4l2_subdev *sd,
+			      struct v4l2_subdev_state *state,
+			      struct v4l2_subdev_selection *sel)
+{
+	struct y700_sensor *s = to_y700(sd);
+
+	if (sel->pad != 0)
+		return -EINVAL;
+
+	mutex_lock(&s->lock);
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+		y700_fill_selection(s, &sel->r);
+		break;
+	default:
+		mutex_unlock(&s->lock);
+		return -EINVAL;
+	}
+	mutex_unlock(&s->lock);
+	return 0;
+}
+
+static int y700_set_selection(struct v4l2_subdev *sd,
+			      struct v4l2_subdev_state *state,
+			      struct v4l2_subdev_selection *sel)
+{
+	struct y700_sensor *s = to_y700(sd);
+
+	if (sel->pad != 0 || sel->target != V4L2_SEL_TGT_CROP)
+		return -EINVAL;
+	if (sel->r.left != 0 || sel->r.top != 0 ||
+	    sel->r.width != s->mode->width || sel->r.height != s->mode->height)
+		return -EINVAL;
+	y700_fill_selection(s, &sel->r);
+	return 0;
+}
+
 static int y700_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct y700_sensor *s = to_y700(sd);
@@ -601,6 +664,8 @@ static const struct v4l2_subdev_pad_ops y700_pad_ops = {
 	.enum_frame_size = y700_enum_frame_size,
 	.get_fmt = y700_get_fmt,
 	.set_fmt = y700_set_fmt,
+	.get_selection = y700_get_selection,
+	.set_selection = y700_set_selection,
 };
 
 static const struct v4l2_subdev_ops y700_subdev_ops = {
@@ -636,7 +701,7 @@ static int y700_init_controls(struct y700_sensor *s)
 
 	s->link_freq_menu[0] = s->mode->link_freq;
 
-	v4l2_ctrl_handler_init(hdl, 5);
+	v4l2_ctrl_handler_init(hdl, 7);
 	s->link_freq = v4l2_ctrl_new_int_menu(hdl, &y700_ctrl_ops,
 					      V4L2_CID_LINK_FREQ, 0, 0,
 					      s->link_freq_menu);
@@ -647,6 +712,16 @@ static int y700_init_controls(struct y700_sensor *s)
 					  0, INT_MAX, 1, s->mode->pixel_rate);
 	if (s->pixel_rate)
 		s->pixel_rate->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	s->hblank = v4l2_ctrl_new_std(hdl, &y700_ctrl_ops, V4L2_CID_HBLANK,
+				      s->mode->hblank, s->mode->hblank, 1,
+				      s->mode->hblank);
+	if (s->hblank)
+		s->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	s->vblank = v4l2_ctrl_new_std(hdl, &y700_ctrl_ops, V4L2_CID_VBLANK,
+				      s->mode->vblank, s->mode->vblank, 1,
+				      s->mode->vblank);
+	if (s->vblank)
+		s->vblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 	if (s->variant->id == Y700_S5K4H7) {
 		s->analog_gain = v4l2_ctrl_new_std(hdl, &y700_ctrl_ops,
 						   V4L2_CID_ANALOGUE_GAIN,
