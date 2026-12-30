@@ -167,6 +167,10 @@ static inline unsigned int __cmpxchg_small(volatile void *ptr, unsigned int old,
 	 */
 	ptr32 = (volatile u32 *)((unsigned long)ptr & ~0x3);
 
+	/*
+	 * ll.w sign extends the value and bne compares the whole registers,
+	 * so mask and old need to be sign extended too.
+	 */
 	asm volatile (
 	"1:	ll.w		%0, %3		\n"
 	"	and		%1, %0, %z4	\n"
@@ -180,7 +184,7 @@ static inline unsigned int __cmpxchg_small(volatile void *ptr, unsigned int old,
 	__WEAK_LLSC_MB
 	"3:					\n"
 	: "=&r" (old32), "=&r" (temp), "=ZC" (*ptr32)
-	: "ZC" (*ptr32), "Jr" (mask), "Jr" (old), "Jr" (new)
+	: "ZC" (*ptr32), "Jr" ((long)(s32)mask), "Jr" ((long)(s32)old), "Jr" (new)
 	: "memory");
 
 	return (old32 & mask) >> shift;

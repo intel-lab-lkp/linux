@@ -60,7 +60,7 @@ static inline int arch_atomic_fetch_add_unless(atomic_t *v, int a, int u)
 		"2:\n"
 		: [p]"=&r" (prev), [rc]"=&r" (rc),
 		  [c]"=ZB" (v->counter)
-		: [a]"r" (a), [u]"r" (u)
+		: [a]"r" (a), [u]"r" ((long)u)
 		: "memory");
 
 	return prev;
