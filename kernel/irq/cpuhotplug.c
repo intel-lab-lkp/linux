@@ -54,7 +54,7 @@ static bool migrate_one_irq(struct irq_desc *desc)
 {
 	struct irq_data *d = irq_desc_get_irq_data(desc);
 	struct irq_chip *chip = irq_data_get_irq_chip(d);
-	bool maskchip = !irq_can_move_pcntxt(d) && !irqd_irq_masked(d);
+	bool maskchip;
 	const struct cpumask *affinity;
 	bool brokeaff = false;
 	int err;
@@ -68,6 +68,8 @@ static bool migrate_one_irq(struct irq_desc *desc)
 		pr_debug("IRQ %u: Unable to migrate away\n", d->irq);
 		return false;
 	}
+
+	maskchip = !irq_can_move_pcntxt(d) && !irqd_irq_masked(d);
 
 	/*
 	 * Complete an eventually pending irq move cleanup. If this
