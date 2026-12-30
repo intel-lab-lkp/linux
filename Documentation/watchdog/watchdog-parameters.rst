@@ -207,6 +207,18 @@ geodewdt:
 
 -------------------------------------------------
 
+hasivo_mcu_wdt:
+    timeout:
+	Watchdog timeout in seconds. The watchdog core pings the MCU
+	every 2 seconds and provides this timeout (default=15). The MCU
+	resets the board 10 to 30 seconds after the last ping, so the
+	reset comes up to about 26 seconds later than the timeout.
+    nowayout:
+	Watchdog cannot be stopped once started
+	(default=kernel config parameter)
+
+-------------------------------------------------
+
 i6300esb:
     heartbeat:
 	Watchdog heartbeat in seconds. (1<heartbeat<2046, default=30)

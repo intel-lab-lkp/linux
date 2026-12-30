@@ -284,6 +284,25 @@ config GPIO_WATCHDOG_ARCH_INITCALL
 	  arch_initcall.
 	  If in doubt, say N.
 
+config HASIVO_MCU_WATCHDOG
+	tristate "Hasivo switch management MCU watchdog"
+	depends on MFD_HASIVO_MGMT_MCU || COMPILE_TEST
+	select REGMAP
+	select WATCHDOG_CORE
+	help
+	  Watchdog driver for the management MCU found on many Hasivo
+	  Ethernet switches. The MCU resets the board unless the host
+	  pings it regularly. It resets the board 10 to 30 seconds after
+	  the last ping. So the reset comes up to about 26 seconds later
+	  than the watchdog timeout.
+
+	  If the driver loads late, the board may reset before it does.
+	  So the safe choice is to build this driver, MFD_HASIVO_MGMT_MCU
+	  and the driver of its I2C controller into the kernel.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called hasivo_mcu_wdt.
+
 config LENOVO_SE10_WDT
 	tristate "Lenovo SE10 Watchdog"
 	depends on (X86 && DMI) || COMPILE_TEST

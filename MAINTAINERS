@@ -11947,6 +11947,7 @@ HASIVO SWITCH MANAGEMENT MCU
 M:	Carlo Szelinsky <github@szelinsky.de>
 S:	Maintained
 F:	Documentation/devicetree/bindings/mfd/hasivo,s1300wp-8xgt-4s-plus-mcu.yaml
+F:	drivers/watchdog/hasivo_mcu_wdt.c
 
 HDPVR USB VIDEO ENCODER DRIVER
 M:	Hans Verkuil <hverkuil@kernel.org>
