@@ -141,16 +141,6 @@ static int adp5055_parse_fw(struct device *dev, struct  adp5055 *adp5055)
 	bool ocp_blanking;
 	bool delay_power_good;
 
-	ret = device_property_read_u32(dev, "adi,tset-us", &adp5055->tset);
-	if (!ret) {
-		ret = adp5055_get_prop_index(adp5055_tset_vals,
-					ARRAY_SIZE(adp5055_tset_vals), adp5055->tset);
-		if (ret < 0)
-			return dev_err_probe(dev, ret,
-				"Failed to initialize tset.");
-		adp5055->tset = adp5055_tset_vals[ret];
-	}
-
 	ocp_blanking = device_property_read_bool(dev, "adi,ocp-blanking");
 
 	delay_power_good = device_property_read_bool(dev,
@@ -374,6 +364,17 @@ static int adp5055_probe(struct i2c_client *client)
 
 	adp5055->tset = 2600;
 	adp5055->en_mode_software = false;
+
+	/* The enable delay table of the outputs depends on it. */
+	ret = device_property_read_u32(dev, "adi,tset-us", &adp5055->tset);
+	if (!ret) {
+		ret = adp5055_get_prop_index(adp5055_tset_vals,
+					     ARRAY_SIZE(adp5055_tset_vals),
+					     adp5055->tset);
+		if (ret < 0)
+			return dev_err_probe(dev, ret,
+					     "Failed to initialize tset.");
+	}
 
 	adp5055->regmap = devm_regmap_init_i2c(client, &adp5055_regmap_config);
 	if (IS_ERR(adp5055->regmap))
