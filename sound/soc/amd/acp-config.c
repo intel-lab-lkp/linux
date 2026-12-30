@@ -202,6 +202,13 @@ static const struct dmi_system_id acp70_acpi_flag_override_table[] = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "Claw A8 BZ2EM"),
 		},
 	},
+	{
+		/* ASUS Vivobook S16 M5650GA */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "ASUSTeK COMPUTER INC."),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Vivobook S16 M5650GA"),
+		},
+	},
 	{}
 };
 
