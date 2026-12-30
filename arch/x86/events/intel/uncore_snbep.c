@@ -425,7 +425,6 @@
 #define ICX_C34_MSR_PMON_CTR0			0xb68
 #define ICX_C34_MSR_PMON_CTL0			0xb61
 #define ICX_C34_MSR_PMON_BOX_CTL		0xb60
-#define ICX_C34_MSR_PMON_BOX_FILTER0		0xb65
 
 /* ICX IIO */
 #define ICX_IIO_MSR_PMON_CTL0			0xa58
@@ -4529,8 +4528,9 @@ static int snr_cha_hw_config(struct intel_uncore_box *box, struct perf_event *ev
 	struct hw_perf_event_extra *reg1 = &event->hw.extra_reg;
 
 	if (event->hw.config & SNBEP_CBO_PMON_CTL_TID_EN) {
-		reg1->reg = SNR_C0_MSR_PMON_BOX_FILTER0 +
-			    box->pmu->type->msr_offset * box->pmu->pmu_idx;
+		/* FILTER0 is at the same offset from BOX_CTL on SNR and ICX. */
+		reg1->reg = uncore_msr_box_ctl(box) +
+			    (SNR_C0_MSR_PMON_BOX_FILTER0 - SNR_CHA_MSR_PMON_BOX_CTL);
 		reg1->config = event->attr.config1 & SKX_CHA_MSR_PMON_BOX_FILTER_TID;
 		reg1->idx = 0;
 	}
@@ -5139,31 +5139,6 @@ static u64 icx_cha_msr_offsets[] = {
 	0x1c,  0x2a,  0x38,  0x46,
 };
 
-static int icx_cha_hw_config(struct intel_uncore_box *box, struct perf_event *event)
-{
-	struct hw_perf_event_extra *reg1 = &event->hw.extra_reg;
-	bool tie_en = !!(event->hw.config & SNBEP_CBO_PMON_CTL_TID_EN);
-
-	if (tie_en) {
-		reg1->reg = ICX_C34_MSR_PMON_BOX_FILTER0 +
-			    icx_cha_msr_offsets[box->pmu->pmu_idx];
-		reg1->config = event->attr.config1 & SKX_CHA_MSR_PMON_BOX_FILTER_TID;
-		reg1->idx = 0;
-	}
-
-	return 0;
-}
-
-static struct intel_uncore_ops icx_uncore_chabox_ops = {
-	.init_box		= ivbep_uncore_msr_init_box,
-	.disable_box		= snbep_uncore_msr_disable_box,
-	.enable_box		= snbep_uncore_msr_enable_box,
-	.disable_event		= snbep_uncore_msr_disable_event,
-	.enable_event		= snr_cha_enable_event,
-	.read_counter		= uncore_msr_read_counter,
-	.hw_config		= icx_cha_hw_config,
-};
-
 static struct intel_uncore_type icx_uncore_chabox = {
 	.name			= "cha",
 	.num_counters		= 4,
@@ -5175,7 +5150,7 @@ static struct intel_uncore_type icx_uncore_chabox = {
 	.event_mask		= HSWEP_S_MSR_PMON_RAW_EVENT_MASK,
 	.event_mask_ext		= SNR_CHA_RAW_EVENT_MASK_EXT,
 	.constraints		= skx_uncore_chabox_constraints,
-	.ops			= &icx_uncore_chabox_ops,
+	.ops			= &snr_uncore_chabox_ops,
 	.format_group		= &snr_uncore_chabox_format_group,
 };
 
