@@ -180,7 +180,7 @@ static struct fdtable *alloc_fdtable(unsigned int slots_wanted)
 	 * 3.  on 64bit don't skip anything, 1Kb fd array means 128 slots there
 	 * and we are never going to be asked for 64 or less.
 	 */
-	if (IS_ENABLED(CONFIG_32BIT) && slots_wanted < 256)
+	if (!IS_ENABLED(CONFIG_64BIT) && slots_wanted < 256)
 		nr = 256;
 	else
 		nr = roundup_pow_of_two(slots_wanted);
