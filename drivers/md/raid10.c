@@ -1067,7 +1067,10 @@ static void unfreeze_array(struct r10conf *conf)
 static sector_t choose_data_offset(struct r10bio *r10_bio,
 				   struct md_rdev *rdev)
 {
-	if (!test_bit(MD_RECOVERY_RESHAPE, &rdev->mddev->recovery) ||
+	struct r10conf *conf = rdev->mddev->private;
+
+	if ((!test_bit(MD_RECOVERY_RESHAPE, &rdev->mddev->recovery) &&
+	     conf->reshape_progress == MaxSector) ||
 	    test_bit(R10BIO_Previous, &r10_bio->state))
 		return rdev->data_offset;
 	else
