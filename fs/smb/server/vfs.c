@@ -313,7 +313,7 @@ static int ksmbd_vfs_stream_read(struct ksmbd_file *fp, char *buf, loff_t *pos,
 
 	if (v_len - *pos < count)
 		count = v_len - *pos;
-	fp->stream.pos = v_len;
+	fp->stream.pos = *pos + count;
 
 	memcpy(buf, &stream_buf[*pos], count);
 
