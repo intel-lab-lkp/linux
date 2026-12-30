@@ -282,17 +282,23 @@ struct sched_ext_entity {
 	 * scheduler's ops.init_task() sets it in scx_init_task_args. It's kept
 	 * in @bpf_priv_oob until @p switches to the scheduler, and handed back
 	 * in scx_exit_task_args, also when @p never switched. Cleared before
-	 * ops.exit_task(). Any BPF program can read it, so a tracing program
-	 * can reach the context of the current task with a single load. A
-	 * lockless reader can race with ops.exit_task() and see a context
-	 * being freed or reused, as with any arena object.
+	 * ops.exit_task().
 	 *
-	 * With sub-schedulers, @p may be on another scheduler. A reader
-	 * holding @p's locks compares scx_task_sched_id() with its
-	 * scx_bpf_sched_id(). The value and @p's scheduler change in separate
-	 * stores, so a lockless reader tags the value with its own id instead.
+	 * @bpf_priv_sched_id is the low 32 bits of the id of the scheduler
+	 * @bpf_priv belongs to, see scx_bpf_sched_id(). As with @slice_oob,
+	 * the id is truncated to keep the fields compact. @bpf_priv_seq counts
+	 * their updates and is odd while one is in progress, as with a
+	 * seqcount. Any BPF program can read the three. @p may move to another
+	 * scheduler whenever its rq lock isn't held, so a reader checks that
+	 * @bpf_priv_seq is even and stays the same across the reads, and that
+	 * @bpf_priv_sched_id is its own, as scx_bpf_task_priv() in
+	 * compat.bpf.h does. A lockless reader can still race with
+	 * ops.exit_task() and see a context being freed or reused, as with any
+	 * arena object.
 	 */
 	u64			bpf_priv;
+	u32			bpf_priv_seq;
+	u32			bpf_priv_sched_id;
 	u64			bpf_priv_oob;
 #endif
 

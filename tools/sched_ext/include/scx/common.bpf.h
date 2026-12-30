@@ -387,6 +387,12 @@ BPF_PROG(name, ##args)
 #define __contains(name, node) __attribute__((btf_decl_tag("contains:" #name ":" #node)))
 #define private(name) SEC(".data." #name) __hidden __attribute__((aligned(8)))
 
+/*
+ * Keeps a rarely changing global out of the cachelines of frequently updated
+ * ones, by putting it in a section, and so a map, of its own.
+ */
+#define __scx_read_mostly SEC(".data.scx_read_mostly")
+
 void *bpf_obj_new_impl(__u64 local_type_id, void *meta) __ksym;
 void bpf_obj_drop_impl(void *kptr, void *meta) __ksym;
 

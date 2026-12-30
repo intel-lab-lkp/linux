@@ -4852,7 +4852,7 @@ void __scx_disable_and_exit_task(struct scx_sched *sch, struct task_struct *p)
 	 * readers can't find it once ops.exit_task() frees what it points to.
 	 */
 	args.bpf_priv = p->scx.bpf_priv;
-	WRITE_ONCE(p->scx.bpf_priv, 0);
+	scx_set_task_bpf_priv(p, 0, 0);
 #endif
 
 	if (SCX_HAS_OP(sch, exit_task))
@@ -12366,7 +12366,7 @@ BTF_ID_FLAGS(func, scx_bpf_get_online_cpumask, KF_ACQUIRE)
 BTF_ID_FLAGS(func, scx_bpf_put_cpumask, KF_RELEASE)
 BTF_ID_FLAGS(func, scx_bpf_task_running, KF_RCU)
 BTF_ID_FLAGS(func, scx_bpf_task_cpu, KF_RCU)
-BTF_ID_FLAGS(func, scx_bpf_sched_id, KF_IMPLICIT_ARGS)
+BTF_ID_FLAGS(func, scx_bpf_sched_id, KF_IMPLICIT_ARGS | KF_SPINLOCK_SAFE)
 BTF_ID_FLAGS(func, scx_bpf_task_cid, KF_RCU)
 BTF_ID_FLAGS(func, scx_bpf_locked_rq, KF_IMPLICIT_ARGS | KF_RET_NULL)
 BTF_ID_FLAGS(func, scx_bpf_cpu_curr, KF_IMPLICIT_ARGS | KF_RET_NULL | KF_RCU_PROTECTED)
