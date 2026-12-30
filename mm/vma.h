@@ -169,6 +169,8 @@ struct vma_merge_struct {
 
 };
 
+void dump_vmg(const struct vma_merge_struct *vmg, const char *reason);
+
 struct unmap_desc {
 	struct  ma_state *mas;        /* the maple state point to the first vma */
 	struct vm_area_struct *first; /* The first vma */
