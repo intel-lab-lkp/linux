@@ -137,6 +137,7 @@ struct keystone_pcie {
 	/* Application register space */
 	void __iomem		*va_app_base;	/* DT 1st resource */
 	struct resource		app;
+	enum dw_pcie_device_mode mode;
 	bool			is_am6;
 };
 
@@ -1218,6 +1219,7 @@ static int ks_pcie_probe(struct platform_device *pdev)
 
 	ks_pcie->np = np;
 	ks_pcie->pci = pci;
+	ks_pcie->mode = mode;
 	ks_pcie->num_lanes = num_lanes;
 	ks_pcie->phy = phy;
 
@@ -1336,7 +1338,13 @@ err:
 static void ks_pcie_remove(struct platform_device *pdev)
 {
 	struct keystone_pcie *ks_pcie = platform_get_drvdata(pdev);
+	struct dw_pcie *pci = ks_pcie->pci;
 	struct device *dev = &pdev->dev;
+
+	if (ks_pcie->mode == DW_PCIE_EP_TYPE) {
+		pci_epc_deinit_notify(pci->ep.epc);
+		dw_pcie_ep_deinit(&pci->ep);
+	}
 
 	pm_runtime_put(dev);
 	pm_runtime_disable(dev);
