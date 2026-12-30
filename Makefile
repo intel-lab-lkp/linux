@@ -1182,6 +1182,12 @@ endif
 # Ensure compilers do not transform certain loops into calls to wcslen()
 KBUILD_CFLAGS += -fno-builtin-wcslen
 
+# Ensure GCC does not transform sprintf() into calls to __gcc_ltoa() and
+# __gcc_ultoa(), which are in libgcc and thus not available to the kernel
+ifdef CONFIG_CC_IS_GCC
+KBUILD_CFLAGS += $(call cc-option,--param=sprintf-fold-ltoa=0)
+endif
+
 # change __FILE__ to the relative path to the source directory
 ifdef building_out_of_srctree
 CFLAGS_PREFIX_MAP := -fmacro-prefix-map=$(srcroot)/=
