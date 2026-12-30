@@ -71,6 +71,7 @@ static void allow_barrier(struct r10conf *conf);
 static void lower_barrier(struct r10conf *conf);
 static int _enough(struct r10conf *conf, int previous, int ignore);
 static int enough(struct r10conf *conf, int ignore);
+static int r10_bio_is_new(struct r10bio *r10_bio);
 static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr,
 				int *skipped);
 static void reshape_request_write(struct mddev *mddev, struct r10bio *r10_bio);
@@ -539,8 +540,9 @@ static void raid10_end_write_request(struct bio *bio)
 			set_bit(R10BIO_Uptodate, &r10_bio->state);
 
 		/* Maybe we can clear some bad blocks. */
-		if (rdev_has_badblock(rdev, r10_bio->devs[slot].addr,
-				      r10_bio->sectors) &&
+		if (rdev_has_badblock_at(rdev, r10_bio->devs[slot].addr,
+					 r10_bio->sectors,
+					 r10_bio_is_new(r10_bio)) &&
 		    !ignore_error) {
 			bio_put(bio);
 			if (repl)
@@ -664,6 +666,18 @@ static void raid10_find_phys(struct r10conf *conf, struct r10bio *r10bio)
 	} else
 		clear_bit(R10BIO_Previous, &r10bio->state);
 
+	/*
+	 * Record which data offset the IO uses, so that the same offset
+	 * is used for the bad blocks when the IO completes, even if the
+	 * reshape state changes in between.
+	 */
+	if (!test_bit(R10BIO_Previous, &r10bio->state) &&
+	    (conf->reshape_progress != MaxSector ||
+	     test_bit(MD_RECOVERY_RESHAPE, &conf->mddev->recovery)))
+		set_bit(R10BIO_NewDataOffset, &r10bio->state);
+	else
+		clear_bit(R10BIO_NewDataOffset, &r10bio->state);
+
 	__raid10_find_phys(geo, r10bio);
 }
 
@@ -783,8 +797,9 @@ static struct md_rdev *read_balance(struct r10conf *conf,
 			continue;
 
 		dev_sector = r10_bio->devs[slot].addr;
-		if (is_badblock(rdev, dev_sector, sectors,
-				&first_bad, &bad_sectors)) {
+		if (is_badblock_at(rdev, dev_sector, sectors,
+				   r10_bio_is_new(r10_bio),
+				   &first_bad, &bad_sectors)) {
 			if (best_dist < MaxSector)
 				/* Already have a better slot */
 				continue;
@@ -1077,6 +1092,17 @@ static sector_t choose_data_offset(struct r10bio *r10_bio,
 		return rdev->new_data_offset;
 }
 
+/*
+ * Whether the data of an IO is at rdev->new_data_offset.  raid10_find_phys()
+ * recorded this when the IO was submitted.  It must not be calculated again
+ * from the reshape state when the IO completes, because the state can have
+ * changed in between.
+ */
+static int r10_bio_is_new(struct r10bio *r10_bio)
+{
+	return test_bit(R10BIO_NewDataOffset, &r10_bio->state);
+}
+
 static void raid10_unplug(struct blk_plug_cb *cb, bool from_schedule)
 {
 	struct raid1_plug_cb *plug = container_of(cb, struct raid1_plug_cb, cb);
@@ -1290,8 +1316,9 @@ retry_wait:
 			 */
 			if (test_bit(WriteErrorSeen, &rdev->flags) &&
 			    r10_bio->sectors &&
-			    rdev_has_badblock(rdev, dev_sector,
-					      r10_bio->sectors) < 0)
+			    rdev_has_badblock_at(rdev, dev_sector,
+						 r10_bio->sectors,
+						 r10_bio_is_new(r10_bio)) < 0)
 				/*
 				 * Mustn't write here until the bad
 				 * block is acknowledged
@@ -1412,8 +1439,9 @@ retry:
 			sector_t bad_sectors;
 			int is_bad;
 
-			is_bad = is_badblock(rdev, dev_sector, max_sectors,
-					     &first_bad, &bad_sectors);
+			is_bad = is_badblock_at(rdev, dev_sector, max_sectors,
+						r10_bio_is_new(r10_bio),
+						&first_bad, &bad_sectors);
 			if (is_bad && first_bad <= dev_sector) {
 				/* Cannot write here at all */
 				bad_sectors -= (dev_sector - first_bad);
@@ -2500,13 +2528,17 @@ static void fix_recovery_read_error(struct r10bio *r10_bio)
 			 * it really is bad so there is no loss in not
 			 * recording it yet
 			 */
-			rdev_set_badblocks(rdev, addr, s, 0);
+			rdev_set_badblocks(rdev, addr, s,
+					   r10_bio_is_new(r10_bio));
 
 			if (rdev != conf->mirrors[dw].rdev) {
 				/* need bad block on destination too */
 				struct md_rdev *rdev2 = conf->mirrors[dw].rdev;
+				int is_new;
+
+				is_new = r10_bio_is_new(r10_bio);
 				addr = r10_bio->devs[1].addr + sect;
-				ok = rdev_set_badblocks(rdev2, addr, s, 0);
+				ok = rdev_set_badblocks(rdev2, addr, s, is_new);
 				if (!ok) {
 					/* just abort the recovery */
 					pr_notice("md/raid10:%s: recovery aborted due to read error\n",
@@ -2567,7 +2599,9 @@ static int r10_sync_page_io(struct md_rdev *rdev, sector_t sector,
 			    int sectors, struct page *page, enum req_op op,
 			    sector_t data_offset)
 {
-	if (rdev_has_badblock(rdev, sector, sectors) &&
+	int is_new = data_offset != rdev->data_offset;
+
+	if (rdev_has_badblock_at(rdev, sector, sectors, is_new) &&
 	    (op == REQ_OP_READ || test_bit(WriteErrorSeen, &rdev->flags)))
 		return -1;
 	if (sync_page_io_at(rdev, sector, sectors << 9, page, op,
@@ -2578,7 +2612,7 @@ static int r10_sync_page_io(struct md_rdev *rdev, sector_t sector,
 		rdev_record_write_error(rdev);
 	}
 	/* need to record an error - either for the block or the device */
-	rdev_set_badblocks(rdev, sector, sectors, 0);
+	rdev_set_badblocks(rdev, sector, sectors, is_new);
 	return 0;
 }
 
@@ -2627,9 +2661,10 @@ static void fix_read_error(struct r10conf *conf, struct mddev *mddev, struct r10
 			if (rdev &&
 			    test_bit(In_sync, &rdev->flags) &&
 			    !test_bit(Faulty, &rdev->flags) &&
-			    rdev_has_badblock(rdev,
-					      r10_bio->devs[sl].addr + sect,
-					      s) == 0) {
+			    rdev_has_badblock_at(rdev,
+						 r10_bio->devs[sl].addr + sect,
+						 s,
+						 r10_bio_is_new(r10_bio)) == 0) {
 				atomic_inc(&rdev->nr_pending);
 				success = sync_page_io_at(rdev,
 							  r10_bio->devs[sl].addr +
@@ -2659,7 +2694,7 @@ static void fix_read_error(struct r10conf *conf, struct mddev *mddev, struct r10
 				    rdev,
 				    r10_bio->devs[slot].addr
 				    + sect,
-				    s, 0)) {
+				    s, r10_bio_is_new(r10_bio))) {
 				r10_bio->devs[slot].bio
 					= IO_BLOCKED;
 			}
@@ -2786,11 +2821,13 @@ static void narrow_write_error(struct r10bio *r10_bio, int i)
 		bio_trim(wbio, sector - bio->bi_iter.bi_sector, sectors);
 		wsector = r10_bio->devs[i].addr + (sector - r10_bio->sector);
 		wbio->bi_iter.bi_sector = wsector +
-				   choose_data_offset(r10_bio, rdev);
+				   (r10_bio_is_new(r10_bio) ?
+				    rdev->new_data_offset : rdev->data_offset);
 		wbio->bi_opf = REQ_OP_WRITE;
 
 		if (submit_bio_wait(wbio) &&
-		    !rdev_set_badblocks(rdev, wsector, sectors, 0)) {
+		    !rdev_set_badblocks(rdev, wsector, sectors,
+					r10_bio_is_new(r10_bio))) {
 			/*
 			 * Badblocks set failed, disk marked Faulty.
 			 * No further operations needed.
@@ -2898,7 +2935,8 @@ static void handle_write_completed(struct r10conf *conf, struct r10bio *r10_bio)
 				rdev_clear_badblocks(
 					rdev,
 					r10_bio->devs[m].addr,
-					r10_bio->sectors, 0);
+					r10_bio->sectors,
+					r10_bio_is_new(r10_bio));
 				rdev_dec_pending(rdev, conf->mddev);
 			} else if (bio != NULL && bio->bi_status) {
 				fail = true;
@@ -2911,7 +2949,8 @@ static void handle_write_completed(struct r10conf *conf, struct r10bio *r10_bio)
 				rdev_clear_badblocks(
 					rdev,
 					r10_bio->devs[m].addr,
-					r10_bio->sectors, 0);
+					r10_bio->sectors,
+					r10_bio_is_new(r10_bio));
 				rdev_dec_pending(rdev, conf->mddev);
 			}
 		}

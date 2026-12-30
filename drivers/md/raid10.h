@@ -172,6 +172,10 @@ enum r10bio_state {
  * flag is set
  */
 	R10BIO_Previous,
+	/* The data of this IO is at rdev->new_data_offset, see
+	 * r10_bio_is_new()
+	 */
+	R10BIO_NewDataOffset,
 /* failfast devices did receive failfast requests. */
 	R10BIO_FailFast,
 	R10BIO_Discard,
