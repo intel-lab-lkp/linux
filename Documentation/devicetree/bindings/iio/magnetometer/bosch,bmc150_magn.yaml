@@ -4,7 +4,7 @@
 $id: http://devicetree.org/schemas/iio/magnetometer/bosch,bmc150_magn.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Bosch BMC150 magnetometer sensor
+title: Bosch BMC150/BMM350 magnetometer sensor
 
 maintainers:
   - Jonathan Cameron <jic23@kernel.org>
@@ -15,6 +15,7 @@ description: |
   however, so a separate driver is used to support the magnetometer part.
   Datasheet at:
   http://ae-bst.resource.bosch.com/media/products/dokumente/bmc150/BST-BMC150-DS000-04.pdf
+  https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmm350-ds001.pdf
 
 properties:
   compatible:
@@ -27,6 +28,7 @@ properties:
           - bosch,bmc156_magn
           - bosch,bmm150
           - bosch,bmm150_magn
+          - bosch,bmm350
       - items:
           - const: bosch,bmx055-magn
           - const: bosch,bmc150_magn
@@ -58,6 +60,26 @@ examples:
         magnetometer@12 {
             compatible = "bosch,bmc150_magn";
             reg = <0x12>;
+            interrupt-parent = <&gpio1>;
+            interrupts = <0 1>;
+        };
+
+        magnetometer@14 {
+            compatible = "bosch,bmm350";
+            reg = <0x14>;
+            interrupt-parent = <&gpio1>;
+            interrupts = <0 1>;
+        };
+    };
+
+  - |
+    i3c {
+        #address-cells = <3>;
+        #size-cells = <0>;
+
+        magnetometer@14,77010330000 {
+            compatible = "bosch,bmm350";
+            reg = <0x14 0x770 0x10330000>;
             interrupt-parent = <&gpio1>;
             interrupts = <0 1>;
         };
