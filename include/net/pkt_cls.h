@@ -2,6 +2,7 @@
 #ifndef __NET_PKT_CLS_H
 #define __NET_PKT_CLS_H
 
+#include <linux/if_vlan.h>
 #include <linux/pkt_cls.h>
 #include <linux/workqueue.h>
 #include <net/sch_generic.h>
@@ -12,6 +13,29 @@
 #define TC_ACT_CONSUMED		(TC_ACT_VALUE_MAX + 1)
 
 /* Basic packet classifier frontend definitions. */
+
+/* skb->data is the network header on ingress and on devices without an
+ * Ethernet header, so __vlan_get_tag() must not be used by classifiers.
+ */
+static inline int tcf_vlan_get_tag(const struct sk_buff *skb, u16 *vlan_tci)
+{
+	const struct vlan_ethhdr *veth;
+	struct vlan_ethhdr _veth;
+
+	if (!__vlan_hwaccel_get_tag(skb, vlan_tci))
+		return 0;
+
+	if (!eth_type_vlan(skb->protocol))
+		return -ENODATA;
+
+	veth = skb_header_pointer(skb, skb_mac_offset(skb), sizeof(_veth),
+				  &_veth);
+	if (!veth || !eth_type_vlan(veth->h_vlan_proto))
+		return -ENODATA;
+
+	*vlan_tci = ntohs(veth->h_vlan_TCI);
+	return 0;
+}
 
 struct tcf_walker {
 	int	stop;
