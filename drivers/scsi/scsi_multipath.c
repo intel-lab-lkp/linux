@@ -61,7 +61,7 @@ static const struct kernel_param_ops multipath_param_ops = {
 module_param_cb(multipath, &multipath_param_ops, &scsi_multipath, 0444);
 MODULE_PARM_DESC(multipath, "turn on native multipath support, options: on, off, always");
 
-static enum mpath_iopolicy_e iopolicy = MPATH_IOPOLICY_NUMA;
+static enum mpath_iopolicy_e iopolicy = MPATH_IOPOLICY_QD;
 
 static int scsi_mpath_set_iopolicy_param(const char *val, const struct kernel_param *kp)
 {
@@ -76,7 +76,7 @@ static int scsi_mpath_get_iopolicy_param(char *buf, const struct kernel_param *k
 module_param_call(multipath_iopolicy, scsi_mpath_set_iopolicy_param,
 		scsi_mpath_get_iopolicy_param, &iopolicy, 0644);
 MODULE_PARM_DESC(multipath_iopolicy,
-	"Default multipath I/O policy; 'numa' (default), 'round-robin' or 'queue-depth'");
+	"Default multipath I/O policy; 'numa', 'round-robin' or 'queue-depth' (default)");
 
 static int scsi_mpath_unique_lun_id(struct scsi_device *sdev)
 {
