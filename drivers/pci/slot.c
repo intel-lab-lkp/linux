@@ -215,7 +215,8 @@ static struct pci_slot *get_slot(struct pci_bus *parent, int slot_nr)
 	/* We already hold pci_slot_mutex */
 	list_for_each_entry(slot, &parent->slots, list)
 		if (slot->number == slot_nr) {
-			kobject_get(&slot->kobj);
+			if (!kobject_get_unless_zero(&slot->kobj))
+				return ERR_PTR(-EAGAIN);
 			return slot;
 		}
 
@@ -291,6 +292,10 @@ struct pci_slot *pci_create_slot(struct pci_bus *parent, int slot_nr,
 	 * but only if not already claimed.
 	 */
 	slot = get_slot(parent, slot_nr);
+	if (IS_ERR(slot)) {
+		err = PTR_ERR(slot);
+		goto err;
+	}
 	if (slot) {
 		if (hotplug) {
 			if (slot->hotplug) {
