@@ -1770,6 +1770,7 @@ static void snd_usb_handle_sync_urb(struct snd_usb_endpoint *ep,
 				    const struct urb *urb)
 {
 	int shift;
+	bool detected = false;
 	unsigned int f;
 	unsigned long flags;
 
@@ -1906,6 +1907,7 @@ static void snd_usb_handle_sync_urb(struct snd_usb_endpoint *ep,
 			shift--;
 		}
 		ep->freqshift = shift;
+		detected = true;
 	} else if (ep->freqshift >= 0)
 		f <<= ep->freqshift;
 	else
@@ -1926,6 +1928,9 @@ static void snd_usb_handle_sync_urb(struct snd_usb_endpoint *ep,
 				     ep->ep_num, f >> 16, f & 0xffff,
 				     ep->freqn >> 16, ep->freqn & 0xffff);
 		f = ep->freqm;
+		/* the format was guessed from a bogus value: guess again */
+		if (detected)
+			ep->freqshift = INT_MIN;
 	}
 
 	if (likely(f >= ep->freqn - ep->freqn / 8 && f <= ep->freqmax)) {
