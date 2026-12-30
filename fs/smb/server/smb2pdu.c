@@ -1177,16 +1177,70 @@ static bool smb2_session_expired_cmd_allowed(unsigned int cmd)
 	       cmd == SMB2_LOGOFF_HE || cmd == SMB2_LOCK_HE;
 }
 
+static int smb2_session_state(struct ksmbd_session *sess)
+{
+	/*
+	 * Pairs with smp_store_release() in smb2_sess_setup(): the
+	 * encryption requirement and keys must be visible to a reader
+	 * that observes SMB2_SESSION_VALID.
+	 */
+	return smp_load_acquire(&sess->state);
+}
+
 static bool smb2_session_kerberos_expired(struct ksmbd_session *sess)
 {
-	if (!sess->kerberos_expiry ||
-	    ktime_get_real_seconds() < sess->kerberos_expiry)
+	int state;
+	u64 expiry;
+	bool expired = true;
+
+	/*
+	 * Load the state before the expiry so that a reauthentication that
+	 * clears kerberos_expiry and publishes VALID with release semantics
+	 * is ordered before the expiry read.
+	 */
+	state = smb2_session_state(sess);
+	expiry = READ_ONCE(sess->kerberos_expiry);
+	if (!expiry || ktime_get_real_seconds() < expiry)
 		return false;
 
-	if (cmpxchg(&sess->state, SMB2_SESSION_VALID,
-		    SMB2_SESSION_EXPIRED) == SMB2_SESSION_VALID)
-		ksmbd_counter_inc(KSMBD_COUNTER_SESSION_TIMEOUTS);
-	return true;
+	/*
+	 * A reauthentication of an expired session keeps its old keys while
+	 * IN_PROGRESS; report it as expired so callers keep the old-session
+	 * command rules and error paths instead of dropping the session.
+	 * A new session still being authenticated has no stale ticket.
+	 */
+	if (state == SMB2_SESSION_IN_PROGRESS)
+		return READ_ONCE(sess->reauth);
+
+	if (state != SMB2_SESSION_VALID)
+		return true;
+
+	/*
+	 * Serialize the VALID -> EXPIRED transition with authentication.
+	 * If a reauthentication is running, report the session as expired
+	 * without touching its state: the authentication path owns it and
+	 * will either refresh the ticket or expire it on failure.  Taking
+	 * the mutex also prevents expiring a session after a successful
+	 * reauthentication cleared kerberos_expiry.
+	 */
+	if (!mutex_trylock(&sess->auth_lock))
+		return true;
+
+	state = smb2_session_state(sess);
+	expiry = READ_ONCE(sess->kerberos_expiry);
+	if (state == SMB2_SESSION_IN_PROGRESS) {
+		expired = READ_ONCE(sess->reauth);
+	} else if (state == SMB2_SESSION_VALID) {
+		if (!expiry || ktime_get_real_seconds() < expiry) {
+			expired = false;
+		} else if (cmpxchg(&sess->state, SMB2_SESSION_VALID,
+				   SMB2_SESSION_EXPIRED) ==
+			   SMB2_SESSION_VALID) {
+			ksmbd_counter_inc(KSMBD_COUNTER_SESSION_TIMEOUTS);
+		}
+	}
+	mutex_unlock(&sess->auth_lock);
+	return expired;
 }
 
 /**
@@ -1221,8 +1275,17 @@ int smb2_check_user_session(struct ksmbd_work *work)
 		if (!work->next_smb2_rcv_hdr_off && sess_id)
 			work->sess = ksmbd_session_lookup_all_states(conn, sess_id);
 		if (work->sess) {
+			bool keys_ready;
+			int state = smb2_session_state(work->sess);
+
+			/* Pairs with smp_store_release(&sess->enc, true). */
+			keys_ready = smp_load_acquire(&work->sess->enc);
+			if (READ_ONCE(work->sess->reauth))
+				keys_ready = true;
 			if (!smb2_session_kerberos_expired(work->sess) &&
-			    work->sess->state != SMB2_SESSION_VALID) {
+			    state != SMB2_SESSION_VALID &&
+			    !(state == SMB2_SESSION_IN_PROGRESS &&
+			      keys_ready)) {
 				ksmbd_user_session_put(work->sess);
 				work->sess = NULL;
 			}
@@ -1248,7 +1311,7 @@ int smb2_check_user_session(struct ksmbd_work *work)
 			return -EINVAL;
 		}
 		smb2_session_kerberos_expired(work->sess);
-		if (work->sess->state != SMB2_SESSION_VALID) {
+		if (smb2_session_state(work->sess) != SMB2_SESSION_VALID) {
 			pr_err("compound request on a non-valid session (state %d)\n",
 					work->sess->state);
 			if (smb2_session_kerberos_expired(work->sess) &&
@@ -1263,19 +1326,33 @@ int smb2_check_user_session(struct ksmbd_work *work)
 	/* Check for validity of user session */
 	work->sess = ksmbd_session_lookup_all_states(conn, sess_id);
 	if (work->sess) {
-		if (smb2_session_kerberos_expired(work->sess)) {
+		int state;
+		bool enc_ready, sign_required;
+
+		if (smb2_session_kerberos_expired(work->sess))
 			return smb2_session_expired_cmd_allowed(cmd) ?
 				1 : -EKEYEXPIRED;
-		}
-		if (work->sess->state != SMB2_SESSION_VALID) {
+		state = smb2_session_state(work->sess);
+		if (state != SMB2_SESSION_VALID) {
+			/* Pairs with smp_store_release(&sess->enc, true). */
+			enc_ready = smp_load_acquire(&work->sess->enc);
+			/* Pairs with smp_store_release(&sess->sign, true). */
+			sign_required = smp_load_acquire(&work->sess->sign);
 			/*
 			 * Keep the reference for an encrypted request so the caller can
-			 * return STATUS_USER_SESSION_DELETED encrypted with the old key.
+			 * return the error encrypted with the old key.  During an NTLM
+			 * reauthentication the session is IN_PROGRESS and its old keys
+			 * remain valid.
 			 */
-			if (work->encrypted &&
-			    work->sess->state == SMB2_SESSION_EXPIRED &&
-			    work->sess->enc)
-				return -ENOENT;
+			if (work->encrypted && enc_ready &&
+			    (state == SMB2_SESSION_EXPIRED ||
+			     state == SMB2_SESSION_IN_PROGRESS))
+				return state == SMB2_SESSION_EXPIRED ?
+					-ENOENT : -EKEYEXPIRED;
+			if (state == SMB2_SESSION_IN_PROGRESS &&
+			    sign_required &&
+			    (req_hdr->Flags & SMB2_FLAGS_SIGNED))
+				return -EKEYEXPIRED;
 			ksmbd_user_session_put(work->sess);
 			work->sess = NULL;
 			return -ENOENT;
@@ -2464,9 +2541,17 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 	struct ksmbd_session *sess = work->sess;
 	struct ksmbd_user *user;
 	char channel_key[CIFS_KEY_SIZE] = {};
-	char *auth_key = conn->binding ? channel_key : sess->sess_key;
+	char reauth_key[CIFS_KEY_SIZE] = {};
+	char *auth_key;
 	bool binding = conn->binding;
+	bool reauth;
+	bool sign_session;
 	int sz, rc;
+
+	reauth = !binding &&
+		(work->session_setup_reauth ||
+		 sess->state == SMB2_SESSION_VALID);
+	auth_key = binding ? channel_key : (reauth ? reauth_key : sess->sess_key);
 
 	ksmbd_debug(SMB, "authenticate phase\n");
 	if (conn->use_spnego) {
@@ -2495,9 +2580,12 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 		 * Reuse session if anonymous try to connect
 		 * on reauthetication.
 		 */
-		if (conn->binding == false && ksmbd_anonymous_user(user)) {
+		if (conn->binding == false &&
+		    ksmbd_anonymous_user(user) &&
+		    ksmbd_anonymous_user(sess->user)) {
 			ksmbd_free_user(user);
-			return 0;
+			rc = 0;
+			goto out;
 		}
 
 		if (!ksmbd_compare_user(sess->user, user)) {
@@ -2543,6 +2631,24 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 	*previous_session_id = le64_to_cpu(req->PreviousSessionId);
 
 	/*
+	 * A reauthentication keeps the established signing and encryption
+	 * policy and keys.  The new credentials have been verified above;
+	 * do not re-run key derivation.  A Kerberos-expired session also
+	 * clears its stale expiry so the next request does not expire it
+	 * again.
+	 */
+	if (reauth) {
+		if (sess->enc_required)
+			rsp->SessionFlags |= SMB2_SESSION_FLAG_ENCRYPT_DATA_LE;
+		if (work->session_setup_reauth ||
+		    (READ_ONCE(sess->kerberos_expiry) &&
+		     ktime_get_real_seconds() >= READ_ONCE(sess->kerberos_expiry)))
+			WRITE_ONCE(sess->kerberos_expiry, 0);
+		rc = 0;
+		goto out;
+	}
+
+	/*
 	 * If session state is SMB2_SESSION_VALID, We can assume
 	 * that it is reauthentication. And the user/password
 	 * has been verified, so return it here.
@@ -2550,27 +2656,28 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 	if (sess->state == SMB2_SESSION_VALID) {
 		if (conn->binding)
 			goto binding_session;
-		return 0;
+		rc = 0;
+		goto out;
 	}
 
-	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
-	     (conn->sign || server_conf.enforced_signing)) ||
-	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED)) {
-		sess->sign = true;
+	sign_session = (rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
+			(conn->sign || server_conf.enforced_signing)) ||
+		       (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED);
+	if (sign_session)
 		sess->sign_required = true;
-	}
 
 	if (smb3_encryption_negotiated(conn) &&
 			!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
 		conn->ops->generate_encryptionkey(conn, sess);
-		sess->enc = true;
-		if (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION)
+		if (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION) {
 			rsp->SessionFlags = SMB2_SESSION_FLAG_ENCRYPT_DATA_LE;
-		/*
-		 * signing is disable if encryption is enable
-		 * on this session
-		 */
-		sess->sign = false;
+			sess->enc_required = true;
+			/*
+			 * Encryption covers every request of this session,
+			 * so signing is redundant.
+			 */
+			sign_session = false;
+		}
 	}
 
 binding_session:
@@ -2589,6 +2696,22 @@ binding_session:
 		}
 	}
 
+	/*
+	 * Publish encryption and signing only after the channel and its
+	 * signing key exist.  A pipelined request keeps an IN_PROGRESS
+	 * session only when sess->enc is set, and must not observe key
+	 * material or channel signing keys that are still being derived.
+	 */
+	if (smb3_encryption_negotiated(conn) &&
+	    !(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
+		/* Pairs with smp_load_acquire(&sess->enc). */
+		smp_store_release(&sess->enc, true);
+	}
+	if (sign_session) {
+		/* Pairs with smp_load_acquire() of sess->sign. */
+		smp_store_release(&sess->sign, true);
+	}
+
 	if (!ksmbd_conn_lookup_dialect(conn)) {
 		pr_err("fail to verify the dialect\n");
 		rc = -ENOENT;
@@ -2596,6 +2719,7 @@ binding_session:
 	}
 	rc = 0;
 out:
+	memzero_explicit(reauth_key, sizeof(reauth_key));
 	if (binding)
 		memzero_explicit(channel_key, sizeof(channel_key));
 	return rc;
@@ -2612,11 +2736,17 @@ static int krb5_authenticate(struct ksmbd_work *work,
 	char *in_blob, *out_blob;
 	char channel_key[CIFS_KEY_SIZE] = {};
 	char reauth_key[CIFS_KEY_SIZE] = {};
-	char *auth_key = conn->binding ? channel_key :
-		(work->session_setup_reauth ? reauth_key : sess->sess_key);
+	char *auth_key;
 	bool binding = conn->binding;
+	bool reauth;
+	bool sign_session;
 	int in_len, out_len;
 	int retval;
+
+	reauth = !binding &&
+		(work->session_setup_reauth ||
+		 sess->state == SMB2_SESSION_VALID);
+	auth_key = binding ? channel_key : (reauth ? reauth_key : sess->sess_key);
 
 	in_blob = (char *)&req->hdr.ProtocolId +
 		le16_to_cpu(req->SecurityBufferOffset);
@@ -2640,39 +2770,43 @@ static int krb5_authenticate(struct ksmbd_work *work,
 	rsp->SecurityBufferLength = cpu_to_le16(out_len);
 
 	/*
+	if (reauth && sess->enc_required)
+		rsp->SessionFlags |= SMB2_SESSION_FLAG_ENCRYPT_DATA_LE;
+
 	 * If session state is SMB2_SESSION_VALID, We can assume
 	 * that it is reauthentication. And the user/password
 	 * has been verified, so return it here.
 	 */
-	if (sess->state == SMB2_SESSION_VALID && !work->session_setup_reauth) {
+	if (sess->state == SMB2_SESSION_VALID) {
 		if (conn->binding)
 			goto binding_session;
-		return 0;
+		retval = 0;
+		goto out;
 	}
 
 	/*
 	 * Reauthentication verifies the new Kerberos credentials but keeps
 	 * the established SMB session keys.
 	 */
-	if (work->session_setup_reauth) {
+	if (reauth) {
 		retval = 0;
 		goto out;
 	}
 
-	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
-	    (conn->sign || server_conf.enforced_signing)) ||
-	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED)) {
-		sess->sign = true;
+	sign_session = (rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
+			(conn->sign || server_conf.enforced_signing)) ||
+		       (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED);
+	if (sign_session)
 		sess->sign_required = true;
-	}
 
 	if (smb3_encryption_negotiated(conn) &&
 	    !(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
 		conn->ops->generate_encryptionkey(conn, sess);
-		sess->enc = true;
-		if (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION)
+		if (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION) {
 			rsp->SessionFlags = SMB2_SESSION_FLAG_ENCRYPT_DATA_LE;
-		sess->sign = false;
+			sess->enc_required = true;
+			sign_session = false;
+		}
 	}
 
 binding_session:
@@ -2689,6 +2823,20 @@ binding_session:
 			retval = -EINVAL;
 			goto out;
 		}
+	}
+
+	/*
+	 * Publish encryption and signing only after the channel and its
+	 * signing key exist.
+	 */
+	if (smb3_encryption_negotiated(conn) &&
+	    !(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
+		/* Pairs with smp_load_acquire(&sess->enc). */
+		smp_store_release(&sess->enc, true);
+	}
+	if (sign_session) {
+		/* Pairs with smp_load_acquire() of sess->sign. */
+		smp_store_release(&sess->sign, true);
 	}
 
 	if (!ksmbd_conn_lookup_dialect(conn)) {
@@ -2751,7 +2899,7 @@ static bool smb2_sess_needs_protection(struct ksmbd_session *sess)
 		return true;
 	if (!sess->enc)
 		return false;
-	return sess->sign_required ||
+	return sess->sign_required || sess->enc_required ||
 	       (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION);
 }
 
@@ -2778,6 +2926,10 @@ int smb2_sess_setup(struct ksmbd_work *work)
 	struct ksmbd_session *sess = NULL;
 	struct ksmbd_session *prev_sess = work->sess;
 	bool installed = false;
+	bool starting_reauth = false;
+	bool auth_locked = false;
+	bool initial_setup = false;
+	bool valid_reauth = false;
 	struct negotiate_message *negblob;
 	unsigned int negblob_len, negblob_off;
 	u64 previous_session_id = 0;
@@ -2785,6 +2937,13 @@ int smb2_sess_setup(struct ksmbd_work *work)
 	int rc = 0;
 
 	ksmbd_debug(SMB, "Received smb2 session setup request\n");
+
+	/*
+	 * A previous command in a compound may have left this set.  It
+	 * belongs to one SESSION_SETUP request; derive it again for this
+	 * request from the session state below.
+	 */
+	work->session_setup_reauth = false;
 
 	if (!ksmbd_conn_need_setup(conn) && !ksmbd_conn_good(conn)) {
 		work->send_no_response = 1;
@@ -2942,6 +3101,8 @@ int smb2_sess_setup(struct ksmbd_work *work)
 		rc = -EACCES;
 		goto out_err;
 	} else {
+		int state;
+
 		sess = ksmbd_session_lookup(conn,
 					    le64_to_cpu(req->hdr.SessionId));
 		if (!sess) {
@@ -2956,14 +3117,35 @@ int smb2_sess_setup(struct ksmbd_work *work)
 			goto out_err;
 		}
 
-		if (sess->state == SMB2_SESSION_EXPIRED) {
-			if (sess->kerberos_expiry &&
-			    ktime_get_real_seconds() >= sess->kerberos_expiry) {
+		state = smb2_session_state(sess);
+		if (state == SMB2_SESSION_EXPIRED) {
+			if (READ_ONCE(sess->kerberos_expiry) &&
+			    ktime_get_real_seconds() >= READ_ONCE(sess->kerberos_expiry)) {
 				work->session_setup_reauth = true;
+				starting_reauth = true;
 			} else {
 				rc = -EFAULT;
 				goto out_err;
 			}
+		} else if (state == SMB2_SESSION_IN_PROGRESS) {
+			if (READ_ONCE(sess->reauth)) {
+				work->session_setup_reauth = true;
+			} else if (sess->user) {
+				/*
+				 * Another request already authenticated this
+				 * new session and is about to publish it
+				 * VALID.  Do not run a second authentication
+				 * or let out_err() unregister that session.
+				 */
+				rc = -EACCES;
+				ksmbd_user_session_put(sess);
+				sess = NULL;
+				goto out_err;
+			} else {
+				initial_setup = true;
+			}
+		} else if (state == SMB2_SESSION_VALID) {
+			valid_reauth = true;
 		}
 
 		if (ksmbd_conn_need_reconnect(conn)) {
@@ -3000,13 +3182,51 @@ int smb2_sess_setup(struct ksmbd_work *work)
 			goto out_err;
 		}
 
-		if (work->session_setup_reauth)
-			WRITE_ONCE(sess->state, SMB2_SESSION_IN_PROGRESS);
+		/*
+		 * A reauthentication must not travel in plaintext once the
+		 * session requires encryption.  Check before changing the
+		 * session state or installing it into the work: rejecting a
+		 * request after that would make out_err() unregister a live
+		 * session.  smb2_sess_encrypted_req() also verifies that the
+		 * transform belongs to this session, so a related compound
+		 * cannot borrow another session's encryption.
+		 */
+		if (sess->enc_required &&
+		    !smb2_sess_encrypted_req(work, sess)) {
+			rc = -EKEYREJECTED;
+			ksmbd_user_session_put(sess);
+			sess = NULL;
+			goto out_err;
+		}
 
 		conn->binding = false;
 	}
 	work->sess = sess;
 	installed = true;
+
+	mutex_lock(&sess->auth_lock);
+	auth_locked = true;
+	if ((starting_reauth &&
+	     (READ_ONCE(sess->state) != SMB2_SESSION_EXPIRED ||
+	      cmpxchg(&sess->reauth, false, true))) ||
+	    (work->session_setup_reauth && !starting_reauth &&
+	     !(READ_ONCE(sess->state) == SMB2_SESSION_IN_PROGRESS &&
+	       READ_ONCE(sess->reauth))) ||
+	    (initial_setup &&
+	     (READ_ONCE(sess->state) != SMB2_SESSION_IN_PROGRESS ||
+	      sess->user)) ||
+	    (valid_reauth &&
+	     READ_ONCE(sess->state) != SMB2_SESSION_VALID)) {
+		mutex_unlock(&sess->auth_lock);
+		auth_locked = false;
+		work->sess = NULL;
+		ksmbd_user_session_put(sess);
+		sess = NULL;
+		rc = -EACCES;
+		goto out_err;
+	}
+	if (work->session_setup_reauth)
+		WRITE_ONCE(sess->state, SMB2_SESSION_IN_PROGRESS);
 
 	negblob_off = le16_to_cpu(req->SecurityBufferOffset);
 	negblob_len = le16_to_cpu(req->SecurityBufferLength);
@@ -3120,11 +3340,19 @@ out_err:
 	if (rc < 0) {
 		bool setup_in_progress = sess &&
 			READ_ONCE(sess->state) == SMB2_SESSION_IN_PROGRESS &&
-			!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING);
+			!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING) &&
+			!work->session_setup_reauth;
 
 		/* Authentication errors must not leave the new session published. */
-		if (setup_in_progress)
+		if (setup_in_progress) {
+			/*
+			 * Let a concurrent setup waiting on auth_lock observe
+			 * that this session failed instead of authenticating
+			 * an unregistered session.
+			 */
+			WRITE_ONCE(sess->state, SMB2_SESSION_EXPIRED);
 			ksmbd_session_unregister(conn, sess);
+		}
 
 		if (sess && conn->dialect == SMB311_PROT_ID &&
 		    (req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
@@ -3146,6 +3374,8 @@ out_err:
 		if (sess) {
 			bool try_delay = false;
 
+			if (!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING))
+				WRITE_ONCE(sess->reauth, false);
 			/*
 			 * To avoid dictionary attacks (repeated session setups rapidly sent) to
 			 * connect to server, ksmbd make a delay of a 5 seconds on session setup
@@ -3162,14 +3392,18 @@ out_err:
 			if (!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING) &&
 			    !setup_in_progress) {
 				sess->last_active = jiffies;
-				sess->kerberos_expiry = 0;
-				sess->state = SMB2_SESSION_EXPIRED;
+				WRITE_ONCE(sess->kerberos_expiry, 0);
+				WRITE_ONCE(sess->state, SMB2_SESSION_EXPIRED);
 			}
 			/*
 			 * Keep the binding session reference until the response is
 			 * signed and sent.  Error responses for a signed binding
 			 * request are signed with the existing session signing key.
 			 */
+			if (auth_locked) {
+				mutex_unlock(&sess->auth_lock);
+				auth_locked = false;
+			}
 			if (!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING) ||
 			    work->sess != sess) {
 				ksmbd_user_session_put(sess);
@@ -3196,6 +3430,13 @@ out_err:
 			rsp->hdr.Status = STATUS_INSUFFICIENT_RESOURCES;
 	}
 
+	if (authenticated && work->session_setup_reauth)
+		WRITE_ONCE(sess->reauth, false);
+	if (auth_locked) {
+		mutex_unlock(&sess->auth_lock);
+		auth_locked = false;
+	}
+
 	if (authenticated) {
 		/*
 		 * Draining the previous session drops srv_mutex. Finish using the
@@ -3206,12 +3447,16 @@ out_err:
 			destroy_previous_session(conn, sess->user, previous_session_id);
 		if (!ksmbd_conn_need_reconnect(conn)) {
 			ksmbd_conn_set_good(conn);
+			WRITE_ONCE(sess->reauth, false);
 			/*
 			 * The session's keys are generated by now. Pairs with
 			 * smp_load_acquire() where a binding request is
 			 * verified with them.
 			 */
 			smp_store_release(&sess->state, SMB2_SESSION_VALID);
+		} else {
+			WRITE_ONCE(sess->reauth, false);
+			WRITE_ONCE(sess->state, SMB2_SESSION_EXPIRED);
 		}
 	}
 
@@ -3583,7 +3828,7 @@ int smb2_session_logoff(struct ksmbd_work *work)
 	}
 
 	down_write(&conn->session_lock);
-	sess->kerberos_expiry = 0;
+	WRITE_ONCE(sess->kerberos_expiry, 0);
 	sess->state = SMB2_SESSION_EXPIRED;
 	up_write(&conn->session_lock);
 

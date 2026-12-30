@@ -62,7 +62,11 @@ struct ksmbd_session {
 	/* signing was required at setup; sign is cleared with encryption */
 	bool				sign_required;
 	bool				enc;
+	bool				enc_required;
+	bool				reauth;
 	bool				tearing_down;
+	/* Serializes session setup/reauthentication on the session. */
+	struct mutex			auth_lock;
 
 	int				state;
 	__u8				*Preauth_HashValue;

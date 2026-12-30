@@ -481,6 +481,7 @@ void ksmbd_session_destroy(struct ksmbd_session *sess)
 	kfree_sensitive(sess->Preauth_HashValue);
 	if (sess->id)
 		ksmbd_release_id(&session_ida, sess->id);
+	mutex_destroy(&sess->auth_lock);
 	ida_destroy(&sess->tree_conn_ida);
 	kfree_sensitive(sess);
 	if (setup_conn) {
@@ -708,12 +709,25 @@ void ksmbd_expire_sessions(void)
 	down_read(&sessions_table_lock);
 	hash_for_each(sessions_table, bkt, sess, hlist) {
 		if (READ_ONCE(sess->state) != SMB2_SESSION_VALID ||
-		    !sess->kerberos_expiry || now < sess->kerberos_expiry)
+		    !READ_ONCE(sess->kerberos_expiry) ||
+		    now < READ_ONCE(sess->kerberos_expiry))
 			continue;
 
-		if (cmpxchg(&sess->state, SMB2_SESSION_VALID,
+		/*
+		 * Do not race with a reauthentication that is refreshing the
+		 * ticket before publishing state.  auth_lock may be taken
+		 * while waiting for sessions_table_lock on the authentication
+		 * error path, so only use trylock while holding this lock.
+		 */
+		if (!mutex_trylock(&sess->auth_lock))
+			continue;
+		if (READ_ONCE(sess->state) == SMB2_SESSION_VALID &&
+		    READ_ONCE(sess->kerberos_expiry) &&
+		    ktime_get_real_seconds() >= READ_ONCE(sess->kerberos_expiry) &&
+		    cmpxchg(&sess->state, SMB2_SESSION_VALID,
 			    SMB2_SESSION_EXPIRED) == SMB2_SESSION_VALID)
 			ksmbd_counter_inc(KSMBD_COUNTER_SESSION_TIMEOUTS);
+		mutex_unlock(&sess->auth_lock);
 	}
 	up_read(&sessions_table_lock);
 }
@@ -984,7 +998,7 @@ void destroy_previous_session(struct ksmbd_conn *conn,
 	}
 
 	ksmbd_destroy_file_table(prev_sess);
-	prev_sess->kerberos_expiry = 0;
+	WRITE_ONCE(prev_sess->kerberos_expiry, 0);
 	prev_sess->state = SMB2_SESSION_EXPIRED;
 	ksmbd_all_conn_set_status(prev_sess, KSMBD_SESS_NEED_SETUP);
 	ksmbd_launch_ksmbd_durable_scavenger();
@@ -1055,6 +1069,7 @@ static struct ksmbd_session *__session_create(struct ksmbd_conn *conn, int proto
 	init_rwsem(&sess->tree_conns_lock);
 	init_rwsem(&sess->rpc_lock);
 	init_rwsem(&sess->chann_lock);
+	mutex_init(&sess->auth_lock);
 
 	if (ksmbd_init_file_table(&sess->file_table))
 		goto error;
