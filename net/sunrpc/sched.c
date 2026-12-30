@@ -854,6 +854,18 @@ void rpc_exit_task(struct rpc_task *task)
 	}
 }
 
+/**
+ * rpc_signal_task - signal an rpc_task to exit with -ERESTARTSYS
+ * @task: task to signal; the caller keeps it allocated and its tk_client
+ *	  valid during the call
+ *
+ * Wakes @task when it sleeps on an rpc_wait_queue. Does not wait for @task to
+ * exit. Has no effect on a task that is not active or that already carries an
+ * RPC status. Restarting the RPC discards the signal.
+ *
+ * Context: does not sleep. Takes and releases the lock of the rpc_wait_queue
+ *	    that @task sleeps on.
+ */
 void rpc_signal_task(struct rpc_task *task)
 {
 	struct rpc_wait_queue *queue;
@@ -868,6 +880,7 @@ void rpc_signal_task(struct rpc_task *task)
 	if (queue)
 		rpc_wake_up_queued_task(queue, task);
 }
+EXPORT_SYMBOL_GPL(rpc_signal_task);
 
 void rpc_task_try_cancel(struct rpc_task *task, int error)
 {
