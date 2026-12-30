@@ -831,6 +831,21 @@ static int add_exception_handler(const struct bpf_insn *insn,
 	return 0;
 }
 
+static void emit_mul64(struct jit_ctx *ctx, u8 dst, u8 src, s16 off)
+{
+	switch (off) {
+	case BPF_UHMUL:
+		emit_insn(ctx, mulhdu, dst, dst, src);
+		break;
+	case BPF_SHMUL:
+		emit_insn(ctx, mulhd, dst, dst, src);
+		break;
+	default:
+		emit_insn(ctx, muld, dst, dst, src);
+		break;
+	}
+}
+
 static void emit_extension(struct jit_ctx *ctx, int rd, int rj, u8 size, bool sign);
 
 static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool extra_pass)
@@ -954,7 +969,7 @@ static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool ext
 		emit_insn(ctx, mulw, dst, dst, src);
 		break;
 	case BPF_ALU64 | BPF_MUL | BPF_X:
-		emit_insn(ctx, muld, dst, dst, src);
+		emit_mul64(ctx, dst, src, off);
 		break;
 
 	/* dst = dst * imm */
@@ -964,7 +979,7 @@ static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool ext
 		break;
 	case BPF_ALU64 | BPF_MUL | BPF_K:
 		move_imm(ctx, t1, imm);
-		emit_insn(ctx, muld, dst, dst, t1);
+		emit_mul64(ctx, dst, t1, off);
 		break;
 
 	/* dst = dst / src */
@@ -2831,4 +2846,9 @@ bool bpf_jit_inlines_helper_call(s32 imm)
 	default:
 		return false;
 	}
+}
+
+bool bpf_jit_supports_hmul(void)
+{
+	return true;
 }
