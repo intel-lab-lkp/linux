@@ -94,17 +94,26 @@ static unsigned int _get_table_div(const struct clk_div_table *table,
 static unsigned int _get_div(const struct clk_div_table *table,
 			     unsigned int val, unsigned long flags, u8 width)
 {
+	unsigned int div;
+
 	if (flags & CLK_DIVIDER_ONE_BASED)
-		return val;
-	if (flags & CLK_DIVIDER_POWER_OF_TWO)
-		return 1 << val;
-	if (flags & CLK_DIVIDER_MAX_AT_ZERO)
-		return val ? val : clk_div_mask(width) + 1;
-	if (flags & CLK_DIVIDER_EVEN_INTEGERS)
-		return 2 * (val + 1);
-	if (table)
-		return _get_table_div(table, val);
-	return val + 1;
+		div = val;
+	else if (flags & CLK_DIVIDER_POWER_OF_TWO)
+		div = 1 << val;
+	else if (flags & CLK_DIVIDER_MAX_AT_ZERO)
+		div = val ? val : clk_div_mask(width) + 1;
+	else if (flags & CLK_DIVIDER_EVEN_INTEGERS)
+		div = 2 * (val + 1);
+	else if (table)
+		div = _get_table_div(table, val);
+	else
+		div = val + 1;
+
+	/* A zero divisor is a bypass for the clocks which allow it */
+	if (!div && (flags & CLK_DIVIDER_ALLOW_ZERO))
+		div = 1;
+
+	return div;
 }
 
 static unsigned int _get_table_val(const struct clk_div_table *table,
@@ -143,9 +152,8 @@ unsigned long divider_recalc_rate(struct clk_hw *hw, unsigned long parent_rate,
 
 	div = _get_div(table, val, flags, width);
 	if (!div) {
-		WARN(!(flags & CLK_DIVIDER_ALLOW_ZERO),
-			"%s: Zero divisor and CLK_DIVIDER_ALLOW_ZERO not set\n",
-			clk_hw_get_name(hw));
+		WARN(1, "%s: Zero divisor and CLK_DIVIDER_ALLOW_ZERO not set\n",
+		     clk_hw_get_name(hw));
 		return parent_rate;
 	}
 
@@ -380,6 +388,11 @@ int divider_ro_determine_rate(struct clk_hw *hw, struct clk_rate_request *req,
 	int div;
 
 	div = _get_div(table, val, flags, width);
+	if (!div) {
+		WARN(1, "%s: Zero divisor and CLK_DIVIDER_ALLOW_ZERO not set\n",
+		     clk_hw_get_name(hw));
+		div = 1;
+	}
 
 	/* Even a read-only clock can propagate a rate change */
 	if (clk_hw_get_flags(hw) & CLK_SET_RATE_PARENT) {
