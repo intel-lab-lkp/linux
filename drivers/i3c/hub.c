@@ -84,18 +84,73 @@ i3c_hub_controller_depth(struct i3c_master_controller *controller)
 	return depth;
 }
 
+static bool
+i3c_hub_addr_reserved_by_boardinfo(struct i3c_master_controller *controller,
+				   u8 addr)
+{
+	struct i3c_dev_boardinfo *boardinfo;
+
+	list_for_each_entry(boardinfo, &controller->boardinfo.i3c, node) {
+		if (boardinfo->init_dyn_addr == addr ||
+		    boardinfo->static_addr == addr)
+			return true;
+	}
+
+	return false;
+}
+
+static int
+i3c_hub_alloc_controller_addr(struct i3c_master_controller *controller,
+			      u8 preferred_addr)
+{
+	int addr, start;
+
+	/*
+	 * i3c_master_bus_init() reserves DT-requested I3C addresses only after
+	 * ops->bus_init() returns and fails with -EBUSY if an init_dyn_addr
+	 * slot is already occupied. Prefer the hub's own dynamic address and
+	 * skip any address claimed by downstream I3C boardinfo entries.
+	 */
+	start = preferred_addr;
+	while (start < I3C_MAX_ADDR) {
+		addr = i3c_master_get_free_addr(controller, start);
+		if (addr < 0)
+			break;
+		if (!i3c_hub_addr_reserved_by_boardinfo(controller, addr))
+			return addr;
+		start = addr + 1;
+	}
+
+	start = 0;
+	while (start < preferred_addr) {
+		addr = i3c_master_get_free_addr(controller, start);
+		if (addr < 0 || addr >= preferred_addr)
+			break;
+		if (!i3c_hub_addr_reserved_by_boardinfo(controller, addr))
+			return addr;
+		start = addr + 1;
+	}
+
+	return -ENOMEM;
+}
+
 /**
- * i3c_hub_master_bus_init() - Bind controller to hub device
+ * i3c_hub_master_bus_init() - Initialize the virtual controller info
  * @controller: Virtual controller for a hub port
  *
- * Associates the virtual controller with the hub device descriptor so that
- * transfers are executed through the hub on the parent bus.
+ * Sets up the lockdep class for the virtual bus lock and registers the
+ * virtual controller's own device descriptor with the I3C core via
+ * i3c_master_set_info().
+ *
+ * Return: 0 on success, or a negative error code.
  */
 static int i3c_hub_master_bus_init(struct i3c_master_controller *controller)
 {
 	struct i3c_hub_controller *hub_controller;
+	struct i3c_device_info hub_info, info = { };
 	struct i3c_hub *hub;
 	unsigned int depth;
+	int ret;
 
 	hub_controller = dev_get_drvdata(&controller->dev);
 	if (!hub_controller || !hub_controller->hub)
@@ -123,13 +178,21 @@ static int i3c_hub_master_bus_init(struct i3c_master_controller *controller)
 		WARN_ONCE(1, "i3c-hub: nesting depth %u exceeds lockdep support\n",
 			  depth);
 
-	controller->this = hub->hub_dev->desc;
-	return 0;
-}
+	i3c_device_get_info(hub->hub_dev, &hub_info);
+	if (!hub_info.dyn_addr)
+		return -ENODEV;
 
-static void i3c_hub_master_bus_cleanup(struct i3c_master_controller *controller)
-{
-	controller->this = NULL;
+	ret = i3c_hub_alloc_controller_addr(controller, hub_info.dyn_addr);
+	if (ret < 0)
+		return ret;
+
+	info.dyn_addr = ret;
+	info.pid = hub_info.pid;
+	info.bcr = hub_info.bcr;
+	info.dcr = hub_info.dcr;
+	info.hdr_cap = hub_info.hdr_cap;
+
+	return i3c_master_set_info(controller, &info);
 }
 
 static int i3c_hub_attach_i3c_dev(struct i3c_dev_desc *dev)
@@ -682,7 +745,6 @@ static void i3c_hub_recycle_ibi_slot(struct i3c_dev_desc *desc,
 
 const struct i3c_master_controller_ops i3c_hub_master_ops = {
 	.bus_init = i3c_hub_master_bus_init,
-	.bus_cleanup = i3c_hub_master_bus_cleanup,
 	.attach_i3c_dev = i3c_hub_attach_i3c_dev,
 	.reattach_i3c_dev = i3c_hub_reattach_i3c_dev,
 	.detach_i3c_dev = i3c_hub_detach_i3c_dev,
