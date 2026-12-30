@@ -5138,7 +5138,6 @@ bool kmem_cache_charge(void *objp, gfp_t gfpflags)
 
 	return memcg_slab_post_charge(objp, gfpflags);
 }
-EXPORT_SYMBOL(kmem_cache_charge);
 
 /**
  * kmem_cache_alloc_node - Allocate an object on the specified node
