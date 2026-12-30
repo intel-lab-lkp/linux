@@ -652,7 +652,7 @@ int aa_unix_peer_perm(const struct cred *subj_cred,
 static void update_sk_ctx(struct sock *sk, struct aa_label *label,
 			  struct aa_label *plabel)
 {
-	struct aa_label *l, *old;
+	struct aa_label *l, *old, *old_lu;
 	struct aa_sk_ctx *ctx = aa_sock(sk);
 	bool update_sk;
 
@@ -679,12 +679,16 @@ static void update_sk_ctx(struct sock *sk, struct aa_label *label,
 	if (plabel && rcu_access_pointer(ctx->peer_lastupdate) != plabel) {
 		old = rcu_dereference_protected(ctx->peer, lockdep_is_held(&unix_sk(sk)->lock));
 
+		old_lu = rcu_dereference_protected(ctx->peer_lastupdate,
+						   lockdep_is_held(&unix_sk(sk)->lock));
 		if (old == plabel) {
 			rcu_assign_pointer(ctx->peer_lastupdate,
 					   aa_get_label(plabel));
+			aa_put_label(old_lu);
 		} else if (!old || aa_label_is_subset(plabel, old)) {
 			rcu_assign_pointer(ctx->peer_lastupdate,
 					   aa_get_label(plabel));
+			aa_put_label(old_lu);
 			rcu_assign_pointer(ctx->peer, aa_get_label(plabel));
 			aa_put_label(old);
 		} /* else race or a subset - don't update */
