@@ -514,6 +514,12 @@ static void rtl92c_dm_dig(struct ieee80211_hw *hw)
 	if (!(rtlpriv->dm.dm_flag & DYNAMIC_FUNC_DIG))
 		return;
 
+	/* pre_igvalue is 0 after rtl_dm_diginit(). Stepping from there ignores
+	 * the gain in use, and "pre_igvalue - 1" wraps around to rx_gain_max.
+	 */
+	rtlpriv->dm_digtable.pre_igvalue =
+		rtl_get_bbreg(hw, ROFDM0_XAAGCCORE1, 0x7f);
+
 	rtl92c_dm_ctrl_initgain_by_twoport(hw);
 }
 
