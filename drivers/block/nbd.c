@@ -2418,21 +2418,10 @@ static int nbd_genl_reconfigure(struct sk_buff *skb, struct genl_info *info)
 		pr_err("couldn't find a device at index %d\n", index);
 		return -EINVAL;
 	}
-	if (nbd->backend) {
-		if (info->attrs[NBD_ATTR_BACKEND_IDENTIFIER]) {
-			if (nla_strcmp(info->attrs[NBD_ATTR_BACKEND_IDENTIFIER],
-				       nbd->backend)) {
-				mutex_unlock(&nbd_index_mutex);
-				dev_err(nbd_to_dev(nbd),
-					"backend image doesn't match with %s\n",
-					nbd->backend);
-				return -EINVAL;
-			}
-		} else {
-			mutex_unlock(&nbd_index_mutex);
-			dev_err(nbd_to_dev(nbd), "must specify backend\n");
-			return -EINVAL;
-		}
+	if (nbd->backend && !info->attrs[NBD_ATTR_BACKEND_IDENTIFIER]) {
+		mutex_unlock(&nbd_index_mutex);
+		dev_err(nbd_to_dev(nbd), "must specify backend\n");
+		return -EINVAL;
 	}
 	if (!refcount_inc_not_zero(&nbd->refs)) {
 		mutex_unlock(&nbd_index_mutex);
@@ -2450,6 +2439,18 @@ static int nbd_genl_reconfigure(struct sk_buff *skb, struct genl_info *info)
 	}
 
 	mutex_lock(&nbd->config_lock);
+	/*
+	 * nbd->backend points into the configuration and is freed by
+	 * nbd_config_put(), which does not take nbd_index_mutex. Only the
+	 * configuration reference taken above keeps the string alive.
+	 */
+	if (nbd->backend &&
+	    nla_strcmp(info->attrs[NBD_ATTR_BACKEND_IDENTIFIER], nbd->backend)) {
+		dev_err(nbd_to_dev(nbd),
+			"backend image doesn't match with %s\n", nbd->backend);
+		ret = -EINVAL;
+		goto out;
+	}
 	if (!test_bit(NBD_RT_BOUND, &config->runtime_flags) ||
 	    !nbd->pid) {
 		dev_err(nbd_to_dev(nbd),
