@@ -285,8 +285,8 @@ static const struct iio_chan_spec axp22x_adc_channels[] = {
 };
 
 /*
- * Scale and offset is unknown for temp, ts, batt_chrg_i, vmid_v, and
- * bkup_batt_v channels. Leaving scale and offset undefined for now.
+ * Scale and offset is unknown for temp, ts, vmid_v, and bkup_batt_v
+ * channels, and the offset for batt_chrg_i. Leaving them undefined for now.
  */
 static const struct iio_chan_spec axp717_adc_channels[] = {
 	AXP20X_ADC_CHANNEL(AXP717_BATT_V, "batt_v", IIO_VOLTAGE,
@@ -658,8 +658,10 @@ static int axp717_adc_scale(struct iio_chan_spec const *chan, int *val,
 		return IIO_VAL_INT;
 
 	case IIO_CURRENT:
+		/* Battery charge current: 0.5 mA per count */
 		*val = 1;
-		return IIO_VAL_INT;
+		*val2 = 2;
+		return IIO_VAL_FRACTIONAL;
 
 	case IIO_TEMP:
 		*val = 100;
