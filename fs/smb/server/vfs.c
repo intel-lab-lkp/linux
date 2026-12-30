@@ -583,8 +583,19 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
 
 	if (ksmbd_stream_fd(fp)) {
 		err = ksmbd_vfs_stream_write(fp, buf, pos, count);
-		if (!err)
-			*written = count;
+		if (err)
+			goto out;
+		*written = count;
+		/*
+		 * The stream is part of the metadata, do not wait for all data
+		 * of the file. Some file systems have no fsync for a directory.
+		 */
+		if (sync && filp->f_op->fsync) {
+			err = vfs_fsync_range(filp, 0, 0, 0);
+			if (err < 0)
+				pr_err("fsync failed for filename = %pD, err = %d\n",
+				       filp, err);
+		}
 		goto out;
 	}
 
