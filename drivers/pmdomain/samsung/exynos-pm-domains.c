@@ -29,6 +29,7 @@ struct exynos_pm_domain_config {
  */
 struct exynos_pm_domain {
 	void __iomem *base;
+	struct device *dev;
 	struct generic_pm_domain pd;
 	u32 local_pwr_cfg;
 };
@@ -52,7 +53,8 @@ static int exynos_pd_power(struct generic_pm_domain *domain, bool power_on)
 	while ((readl_relaxed(base + 0x4) & pd->local_pwr_cfg) != pwr) {
 		if (!timeout) {
 			op = (power_on) ? "enable" : "disable";
-			pr_err("Power domain %s %s failed\n", domain->name, op);
+			dev_err(pd->dev, "Power domain %s %s failed\n",
+				domain->name, op);
 			return -ETIMEDOUT;
 		}
 		timeout--;
@@ -115,6 +117,8 @@ static int exynos_pd_probe(struct platform_device *pdev)
 	pd = devm_kzalloc_obj(dev, *pd);
 	if (!pd)
 		return -ENOMEM;
+
+	pd->dev = dev;
 
 	pd->pd.name = exynos_get_domain_name(dev, np);
 	if (!pd->pd.name)
