@@ -169,6 +169,9 @@ void hazptr_detach(struct hazptr_ctx *ctx)
 	hazptr_promote_to_backup_slot(ctx, slot);
 }
 
+#ifdef CONFIG_HAZPTR
+void hazptr_init(void);
+
 static inline
 void hazptr_note_context_switch(void)
 {
@@ -190,6 +193,10 @@ void hazptr_note_context_switch(void)
 		hazptr_promote_to_backup_slot(item->ctx.ctx, slot);
 	}
 }
+#else
+static inline void hazptr_init(void) { }
+static inline void hazptr_note_context_switch(void) { }
+#endif /* CONFIG_HAZPTR */
 
 /* Try hazard pointer protection. */
 static inline
@@ -340,7 +347,5 @@ void hazptr_release(struct hazptr_ctx *ctx, void *addr)
 	if (unlikely(hazptr_slot_is_backup(ctx, slot)))
 		hazptr_unchain_backup_slot(ctx);
 }
-
-void hazptr_init(void);
 
 #endif /* _LINUX_HAZPTR_H */

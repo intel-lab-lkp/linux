@@ -386,3 +386,9 @@ config RCU_DOUBLE_CHECK_CB_TIME
 	  Say N here if you are unsure.
 
 endmenu # "RCU Subsystem"
+
+config HAZPTR
+	bool
+	help
+	  Hazard pointers, see include/linux/hazptr.h.  Users of
+	  hazptr_acquire() and hazptr_synchronize() need to select this.
