@@ -67,6 +67,11 @@ properties:
       phy lane1, DP lane2 on Type-C phy lane2, DP lane3 on Type-C phy lane3. If
       DP lanes are mapped by DisplayPort Alt mode, this property is not needed.
 
+  rockchip,dp-lane-polarity-inverse:
+    type: boolean
+    description:
+      Invert the polarity of the DisplayPort TX lanes.
+
   rockchip,u2phy-grf:
     $ref: /schemas/types.yaml#/definitions/phandle
     description:
