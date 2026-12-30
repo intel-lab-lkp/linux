@@ -448,7 +448,7 @@ int ext4_ext_migrate(struct inode *inode)
 		 */
 		return retval;
 
-	alloc_ctx = ext4_writepages_down_write(inode->i_sb);
+	alloc_ctx = ext4_inode_writepages_down_write(inode);
 
 	/*
 	 * Worst case we can touch the allocation bitmaps and a block
@@ -611,7 +611,7 @@ out_stop:
 out_tmp_inode:
 	unlock_new_inode(tmp_inode);
 out_unlock:
-	ext4_writepages_up_write(inode->i_sb, alloc_ctx);
+	ext4_inode_writepages_up_write(inode, alloc_ctx);
 	iput(tmp_inode);
 	return retval;
 }
@@ -651,7 +651,7 @@ int ext4_ind_migrate(struct inode *inode)
 	if (test_opt(inode->i_sb, DELALLOC))
 		ext4_alloc_da_blocks(inode);
 
-	alloc_ctx = ext4_writepages_down_write(inode->i_sb);
+	alloc_ctx = ext4_inode_writepages_down_write(inode);
 
 	handle = ext4_journal_start(inode, EXT4_HT_MIGRATE, 1);
 	if (IS_ERR(handle)) {
@@ -701,7 +701,7 @@ errout:
 	up_write(&EXT4_I(inode)->i_data_sem);
 	ext4_journal_stop(handle);
 out_unlock:
-	ext4_writepages_up_write(inode->i_sb, alloc_ctx);
+	ext4_inode_writepages_up_write(inode, alloc_ctx);
 	return ret;
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_ind_migrate);

@@ -29,6 +29,7 @@
 #include <linux/seqlock.h>
 #include <linux/mutex.h>
 #include <linux/timer.h>
+#include <linux/wait_bit.h>
 #include <linux/sched/signal.h>
 #include <linux/blockgroup_lock.h>
 #include <linux/percpu_counter.h>
@@ -1200,6 +1201,12 @@ struct ext4_inode_info {
 
 	/* ialloc */
 	ext4_group_t	i_last_alloc_group;
+	/*
+	 * Active ext4_writepages() count for this inode; EXT4_WP_MIGRATING
+	 * is set while ext4_ext_migrate() / ext4_ind_migrate() runs.
+	 * Fills the 4-byte hole before i_pending_tree on 64-bit kernels.
+	 */
+	atomic_t	i_writepages_cnt;
 
 	/* pending cluster reservations for bigalloc file systems */
 	struct ext4_pending_tree i_pending_tree;
@@ -1817,7 +1824,7 @@ struct ext4_sb_info {
 
 	/*
 	 * Barrier between writepages ops and changing any inode's JOURNAL_DATA
-	 * or EXTENTS flag or between writepages ops and changing DELALLOC or
+	 * flag or between writepages ops and changing DELALLOC or
 	 * DIOREAD_NOLOCK mount options on remount.
 	 */
 	struct percpu_rw_semaphore s_writepages_rwsem;
@@ -1923,6 +1930,57 @@ static inline void ext4_writepages_up_write(struct super_block *sb, int ctx)
 {
 	memalloc_nofs_restore(ctx);
 	percpu_up_write(&EXT4_SB(sb)->s_writepages_rwsem);
+}
+
+#define EXT4_WP_MIGRATING	BIT(30)
+
+static inline bool __ext4_inode_wp_trylock_read(atomic_t *cnt)
+{
+	int v = atomic_read(cnt);
+
+	do {
+		if (unlikely(v & EXT4_WP_MIGRATING))
+			return false;
+	} while (!atomic_try_cmpxchg_acquire(cnt, &v, v + 1));
+	return true;
+}
+
+static inline void ext4_inode_writepages_down_read(struct inode *inode)
+{
+	atomic_t *cnt = &EXT4_I(inode)->i_writepages_cnt;
+
+	if (unlikely(!__ext4_inode_wp_trylock_read(cnt)))
+		wait_var_event(cnt, __ext4_inode_wp_trylock_read(cnt));
+}
+
+static inline void ext4_inode_writepages_up_read(struct inode *inode)
+{
+	atomic_t *cnt = &EXT4_I(inode)->i_writepages_cnt;
+
+	/* Full barrier orders decrement before waitqueue_active(). */
+	if (unlikely(atomic_dec_return(cnt) == EXT4_WP_MIGRATING))
+		wake_up_var(cnt);
+}
+
+static inline int ext4_inode_writepages_down_write(struct inode *inode)
+{
+	atomic_t *cnt = &EXT4_I(inode)->i_writepages_cnt;
+
+	/* Serialized against other writers by inode->i_rwsem. */
+	lockdep_assert_held_write(&inode->i_rwsem);
+	if (atomic_add_return(EXT4_WP_MIGRATING, cnt) != EXT4_WP_MIGRATING)
+		wait_var_event(cnt, atomic_read_acquire(cnt) == EXT4_WP_MIGRATING);
+	return memalloc_nofs_save();
+}
+
+static inline void ext4_inode_writepages_up_write(struct inode *inode, int ctx)
+{
+	atomic_t *cnt = &EXT4_I(inode)->i_writepages_cnt;
+
+	memalloc_nofs_restore(ctx);
+	/* Full barrier orders flag clear before waitqueue_active(). */
+	WARN_ON_ONCE(atomic_sub_return(EXT4_WP_MIGRATING, cnt) != 0);
+	wake_up_var(cnt);
 }
 
 static inline int ext4_fc_lock(struct super_block *sb)

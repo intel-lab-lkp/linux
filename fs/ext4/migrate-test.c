@@ -98,6 +98,7 @@ static struct inode *migrate_test_alloc_inode(struct super_block *sb)
 	inode_init_once(&ei->vfs_inode);
 	inode_set_iversion(&ei->vfs_inode, 1);
 	ei->i_prealloc_node = RB_ROOT;
+	atomic_set(&ei->i_writepages_cnt, 0);
 	rwlock_init(&ei->i_prealloc_lock);
 	ext4_es_init_tree(&ei->i_es_tree);
 	rwlock_init(&ei->i_es_lock);
@@ -707,6 +708,26 @@ static int migrate_test_init(struct kunit *test)
 	return 0;
 }
 
+static int call_ext_migrate(struct inode *inode)
+{
+	int ret;
+
+	inode_lock(inode);
+	ret = ext4_ext_migrate(inode);
+	inode_unlock(inode);
+	return ret;
+}
+
+static int call_ind_migrate(struct inode *inode)
+{
+	int ret;
+
+	inode_lock(inode);
+	ret = ext4_ind_migrate(inode);
+	inode_unlock(inode);
+	return ret;
+}
+
 /*
  * Test 1: ext4_ext_migrate() precondition guards, fast symlink no-op, and
  * temporary inode allocation failure handling.
@@ -721,18 +742,18 @@ static void test_ext_migrate_precondition_checks_and_fast_symlink(struct kunit *
 
 	/* 1. Filesystem lacks extents feature -> -EINVAL */
 	ext4_clear_feature_extents(sb);
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), -EINVAL);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), -EINVAL);
 	ext4_set_feature_extents(sb);
 
 	/* 2. Inode already uses extents -> -EINVAL */
 	ext4_set_inode_flag(inode, EXT4_INODE_EXTENTS);
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), -EINVAL);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), -EINVAL);
 	ext4_clear_inode_flag(inode, EXT4_INODE_EXTENTS);
 
 	/* 3. Inline-data inode -> -EINVAL */
 	ext4_set_inode_flag(inode, EXT4_INODE_INLINE_DATA);
 	EXT4_I(inode)->i_inline_off = 164;
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), -EINVAL);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), -EINVAL);
 	ext4_clear_inode_flag(inode, EXT4_INODE_INLINE_DATA);
 	EXT4_I(inode)->i_inline_off = 0;
 
@@ -740,14 +761,14 @@ static void test_ext_migrate_precondition_checks_and_fast_symlink(struct kunit *
 	symlink = migrate_make_test_inode(test, 13, S_IFLNK | 0777);
 	symlink->i_blocks = 0;
 	memcpy(EXT4_I(symlink)->i_data, "target/path", 11);
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(symlink), 0);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(symlink), 0);
 	KUNIT_EXPECT_FALSE(test,
 			   ext4_test_inode_flag(symlink, EXT4_INODE_EXTENTS));
 	KUNIT_EXPECT_MEMEQ(test, EXT4_I(symlink)->i_data, "target/path", 11);
 
 	/* 5. Temporary inode allocation failure (-ENOSPC) propagates */
 	ctx->new_inode_err = -ENOSPC;
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), -ENOSPC);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), -ENOSPC);
 	KUNIT_EXPECT_FALSE(test,
 			   ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
 	ctx->new_inode_err = 0;
@@ -787,7 +808,7 @@ static void test_ext_migrate_direct_and_ind_coalescing_and_holes(struct kunit *t
 	ind_data[10] = cpu_to_le32(350);
 	brelse(ind_bh);
 
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), 0);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), 0);
 	KUNIT_EXPECT_TRUE(test,
 			  ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
 
@@ -892,7 +913,7 @@ static void test_ext_migrate_dind_tind_and_multilevel_tree(struct kunit *test)
 	((__le32 *)bh->b_data)[5] = cpu_to_le32(150);
 	brelse(bh);
 
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), 0);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), 0);
 	KUNIT_EXPECT_TRUE(test,
 			  ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
 	KUNIT_EXPECT_EQ(test, le16_to_cpu(ext_inode_hdr(inode)->eh_depth), 1U);
@@ -957,7 +978,7 @@ static void test_ext_migrate_error_rollback_frees_tmp_extent_blocks(struct kunit
 		cpu_to_le32(MIGRATE_TEST_TOTAL_BLKS + 50);
 
 	/* The read error is reported to the caller, not swallowed */
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), -EIO);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), -EIO);
 
 	/* Temporary extent leaf block allocated during build must be freed */
 	KUNIT_EXPECT_TRUE(test, migrate_was_freed(ctx, expected_leaf_blk));
@@ -1023,7 +1044,7 @@ static void test_ind_migrate_empty_and_single_direct_extent(struct kunit *test)
 	ext4_ext_tree_init(handle, inode);
 	ext4_journal_stop(handle);
 
-	KUNIT_EXPECT_EQ(test, ext4_ind_migrate(inode), 0);
+	KUNIT_EXPECT_EQ(test, call_ind_migrate(inode), 0);
 	KUNIT_EXPECT_FALSE(test,
 			   ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
 	for (i = 0; i < EXT4_N_BLOCKS; i++)
@@ -1044,7 +1065,7 @@ static void test_ind_migrate_empty_and_single_direct_extent(struct kunit *test)
 	ex->ee_len = cpu_to_le16(5);
 	ext4_ext_store_pblock(ex, 200);
 
-	KUNIT_EXPECT_EQ(test, ext4_ind_migrate(inode), 0);
+	KUNIT_EXPECT_EQ(test, call_ind_migrate(inode), 0);
 	KUNIT_EXPECT_FALSE(test,
 			   ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
 	for (i = 0; i < 3; i++)
@@ -1072,7 +1093,7 @@ static void test_ind_migrate_rejections(struct kunit *test)
 	inode = migrate_make_test_inode(test, 21, S_IFREG | 0644);
 
 	/* 1. Inode without EXT4_INODE_EXTENTS -> -EINVAL */
-	KUNIT_EXPECT_EQ(test, ext4_ind_migrate(inode), -EINVAL);
+	KUNIT_EXPECT_EQ(test, call_ind_migrate(inode), -EINVAL);
 
 	ext4_set_inode_flag(inode, EXT4_INODE_EXTENTS);
 	handle = ext4_journal_start(inode, EXT4_HT_MIGRATE, 1);
@@ -1082,12 +1103,12 @@ static void test_ind_migrate_rejections(struct kunit *test)
 
 	/* 2. Filesystem without extents feature -> -EINVAL */
 	ext4_clear_feature_extents(sb);
-	KUNIT_EXPECT_EQ(test, ext4_ind_migrate(inode), -EINVAL);
+	KUNIT_EXPECT_EQ(test, call_ind_migrate(inode), -EINVAL);
 	ext4_set_feature_extents(sb);
 
 	/* 3. bigalloc enabled -> -EOPNOTSUPP */
 	ext4_set_feature_bigalloc(sb);
-	KUNIT_EXPECT_EQ(test, ext4_ind_migrate(inode), -EOPNOTSUPP);
+	KUNIT_EXPECT_EQ(test, call_ind_migrate(inode), -EOPNOTSUPP);
 	ext4_clear_feature_bigalloc(sb);
 
 	/* 4. Extent reaching EXT4_NDIR_BLOCKS (end = 10 + 3 - 1 = 12) */
@@ -1097,7 +1118,7 @@ static void test_ind_migrate_rejections(struct kunit *test)
 	ex[0].ee_block = cpu_to_le32(10);
 	ex[0].ee_len = cpu_to_le16(3);
 	ext4_ext_store_pblock(&ex[0], 200);
-	KUNIT_EXPECT_EQ(test, ext4_ind_migrate(inode), -EOPNOTSUPP);
+	KUNIT_EXPECT_EQ(test, call_ind_migrate(inode), -EOPNOTSUPP);
 	KUNIT_EXPECT_TRUE(test,
 			  ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
 
@@ -1109,13 +1130,13 @@ static void test_ind_migrate_rejections(struct kunit *test)
 	ex[1].ee_len = cpu_to_le16(2);
 	ext4_ext_store_pblock(&ex[1], 210);
 	eh->eh_entries = cpu_to_le16(2);
-	KUNIT_EXPECT_EQ(test, ext4_ind_migrate(inode), -EOPNOTSUPP);
+	KUNIT_EXPECT_EQ(test, call_ind_migrate(inode), -EOPNOTSUPP);
 
 	/* 6. Filesystem > EXT4_MAX_BLOCK_FILE_PHYS -> -EOPNOTSUPP */
 	eh->eh_entries = cpu_to_le16(1);
 	ext4_blocks_count_set(ctx->es, (ext4_fsblk_t)EXT4_MAX_BLOCK_FILE_PHYS +
 				       100ULL);
-	KUNIT_EXPECT_EQ(test, ext4_ind_migrate(inode), -EOPNOTSUPP);
+	KUNIT_EXPECT_EQ(test, call_ind_migrate(inode), -EOPNOTSUPP);
 	ext4_blocks_count_set(ctx->es, MIGRATE_TEST_TOTAL_BLKS);
 }
 
@@ -1175,7 +1196,7 @@ static void test_ext_migrate_caps_long_run_at_init_max_len(struct kunit *test)
 	inode->i_blocks = (blkcnt_t)(len + 2 + nr_ind) *
 			  (MIGRATE_TEST_BLK_SIZE >> 9);
 
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), 0);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), 0);
 	KUNIT_EXPECT_TRUE(test,
 			  ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
 	eh = ext_inode_hdr(inode);
@@ -1232,7 +1253,7 @@ static void test_ext_migrate_survives_handle_restart(struct kunit *test)
 	EXT4_I(inode)->i_data[4] = cpu_to_le32(200);
 	EXT4_I(inode)->i_data[8] = cpu_to_le32(300);
 
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), 0);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), 0);
 	KUNIT_EXPECT_EQ(test, ctx->datasem_restarts, 3U);
 	KUNIT_EXPECT_TRUE(test,
 			  ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
@@ -1273,7 +1294,7 @@ static void test_ext_migrate_reports_concurrent_allocation(struct kunit *test)
 	EXT4_I(inode)->i_data[3] = cpu_to_le32(200);
 	ctx->race_inode = inode;
 
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), -EAGAIN);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), -EAGAIN);
 	KUNIT_EXPECT_FALSE(test,
 			   ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
 	KUNIT_EXPECT_EQ(test, le32_to_cpu(EXT4_I(inode)->i_data[0]), 100U);
@@ -1314,7 +1335,7 @@ static void test_ext_migrate_credit_or_dirty_failure_keeps_live_blocks(
 	ctx->evict_tmp_seen = false;
 	ctx->ensure_credits_after_swap_inode = inode;
 	ctx->ensure_credits_err = -EROFS;
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), -EROFS);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), -EROFS);
 	ctx->ensure_credits_err = 0;
 	ctx->ensure_credits_after_swap_inode = NULL;
 
@@ -1344,7 +1365,7 @@ static void test_ext_migrate_credit_or_dirty_failure_keeps_live_blocks(
 	ctx->evict_tmp_seen = false;
 	ctx->mark_dirty_err = -EIO;
 	ctx->mark_dirty_err_inode = inode;
-	KUNIT_EXPECT_EQ(test, ext4_ext_migrate(inode), -EIO);
+	KUNIT_EXPECT_EQ(test, call_ext_migrate(inode), -EIO);
 	ctx->mark_dirty_err = 0;
 	ctx->mark_dirty_err_inode = NULL;
 

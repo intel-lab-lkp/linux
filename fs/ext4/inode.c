@@ -3247,6 +3247,7 @@ static int ext4_writepages(struct address_space *mapping,
 		return 0;
 
 	alloc_ctx = ext4_writepages_down_read(sb);
+	ext4_inode_writepages_down_read(mapping->host);
 	ret = ext4_do_writepages(&mpd);
 	/*
 	 * For data=journal writeback we could have come across pages marked
@@ -3255,6 +3256,7 @@ static int ext4_writepages(struct address_space *mapping,
 	 */
 	if (!ret && mpd.journalled_more_data)
 		ret = ext4_do_writepages(&mpd);
+	ext4_inode_writepages_up_read(mapping->host);
 	ext4_writepages_up_read(sb, alloc_ctx);
 
 	return ret;
@@ -3295,12 +3297,14 @@ static int ext4_dax_writepages(struct address_space *mapping,
 		return ret;
 
 	alloc_ctx = ext4_writepages_down_read(inode->i_sb);
+	ext4_inode_writepages_down_read(inode);
 	trace_ext4_writepages(inode, wbc);
 
 	ret = dax_writeback_mapping_range(mapping,
 					  EXT4_SB(inode->i_sb)->s_daxdev, wbc);
 	trace_ext4_writepages_result(inode, wbc, ret,
 				     nr_to_write - wbc->nr_to_write);
+	ext4_inode_writepages_up_read(inode);
 	ext4_writepages_up_read(inode->i_sb, alloc_ctx);
 	return ret;
 }
