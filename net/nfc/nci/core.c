@@ -1233,6 +1233,10 @@ EXPORT_SYMBOL(nci_allocate_device);
  */
 void nci_free_device(struct nci_dev *ndev)
 {
+	skb_queue_purge(&ndev->cmd_q);
+	skb_queue_purge(&ndev->tx_q);
+	skb_queue_purge(&ndev->rx_q);
+
 	nfc_free_device(ndev->nfc_dev);
 	nci_hci_deallocate(ndev);
 
@@ -1328,6 +1332,22 @@ void nci_unregister_device(struct nci_dev *ndev)
 	set_bit(NCI_UNREG, &ndev->flags);
 
 	nci_close_device(ndev);
+
+	timer_shutdown_sync(&ndev->cmd_timer);
+	timer_shutdown_sync(&ndev->data_timer);
+	disable_work_sync(&ndev->rx_work);
+	if (ndev->hci_dev) {
+		disable_work_sync(&ndev->hci_dev->msg_rx_work);
+		skb_queue_purge(&ndev->hci_dev->msg_rx_queue);
+		skb_queue_purge(&ndev->hci_dev->rx_hcp_frags);
+	}
+	disable_work_sync(&ndev->cmd_work);
+	disable_work_sync(&ndev->tx_work);
+
+	skb_queue_purge(&ndev->cmd_q);
+	skb_queue_purge(&ndev->tx_q);
+	skb_queue_purge(&ndev->rx_q);
+	nci_req_cancel(ndev, -ENODEV);
 
 	destroy_workqueue(ndev->cmd_wq);
 	destroy_workqueue(ndev->rx_wq);
