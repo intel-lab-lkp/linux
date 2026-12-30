@@ -3915,6 +3915,7 @@ static inline int ntfs_enlarge_attribute(struct inode *vi, s64 pos, s64 count,
 {
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct super_block *sb = vi->i_sb;
+	unsigned long flags;
 	int ret;
 
 	if (pos + count <= ni->initialized_size)
@@ -3959,9 +3960,11 @@ static inline int ntfs_enlarge_attribute(struct inode *vi, s64 pos, s64 count,
 	if (pos + count > ni->initialized_size) {
 		ctx->attr->data.non_resident.initialized_size = cpu_to_le64(pos + count);
 		mark_mft_record_dirty(ctx->ntfs_ino);
+		write_lock_irqsave(&ni->size_lock, flags);
 		ni->initialized_size = pos + count;
-		if (i_size_read(vi) < ni->initialized_size)
-			i_size_write(vi, ni->initialized_size);
+		write_unlock_irqrestore(&ni->size_lock, flags);
+		if (i_size_read(vi) < pos + count)
+			i_size_write(vi, pos + count);
 	}
 	return 0;
 }

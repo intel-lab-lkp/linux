@@ -1434,6 +1434,7 @@ static int ntfs_ir_reparent(struct ntfs_index_context *icx)
 	u32 old_value_length;
 	int ix_root_size;
 	int ret = 0;
+	unsigned long flags;
 
 	ntfs_debug("Entering\n");
 
@@ -1489,9 +1490,11 @@ retry:
 		if (ret)
 			goto resize_failed;
 
+		write_lock_irqsave(&icx->idx_ni->size_lock, flags);
 		icx->idx_ni->data_size = ix_root_size;
 		icx->idx_ni->initialized_size = ix_root_size;
 		icx->idx_ni->allocated_size = (ix_root_size + 7) & ~7;
+		write_unlock_irqrestore(&icx->idx_ni->size_lock, flags);
 		i_size_write(VFS_I(icx->idx_ni), ix_root_size);
 	}
 
@@ -1511,9 +1514,11 @@ retry:
 		if (ret)
 			goto resize_failed;
 
+		write_lock_irqsave(&icx->idx_ni->size_lock, flags);
 		icx->idx_ni->data_size = ix_root_size;
 		icx->idx_ni->initialized_size = ix_root_size;
 		icx->idx_ni->allocated_size = (ix_root_size + 7) & ~7;
+		write_unlock_irqrestore(&icx->idx_ni->size_lock, flags);
 		i_size_write(VFS_I(icx->idx_ni), ix_root_size);
 	}
 	ntfs_ie_set_vcn(ie, new_ib_vcn);
