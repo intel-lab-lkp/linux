@@ -21,6 +21,16 @@
 #include "attrib.h"
 
 /*
+ * The caller must hold the write lock of @runlist, except at the sites
+ * that initialize or clear the inode.  Every replacement of a runlist
+ * array goes through here.
+ */
+void ntfs_runlist_install(struct runlist *runlist, struct runlist_element *rl)
+{
+	runlist->rl = rl;
+}
+
+/*
  * ntfs_rl_mm - runlist memmove
  * @base: base runlist array
  * @dst: destination index in @base
@@ -1678,7 +1688,7 @@ int ntfs_rl_truncate_nolock(const struct ntfs_volume *vol, struct runlist *const
 				ntfs_warning(vol->sb,
 					"Failed to shrink runlist buffer.  This just wastes a bit of memory temporarily so we ignore it and return success.");
 			else
-				runlist->rl = rl;
+				ntfs_runlist_install(runlist, rl);
 		}
 	} else if (likely(/* !rl->length && */ new_length > rl->vcn)) {
 		ntfs_debug("Expanding runlist.");
@@ -1699,7 +1709,7 @@ int ntfs_rl_truncate_nolock(const struct ntfs_volume *vol, struct runlist *const
 				ntfs_error(vol->sb, "Failed to expand runlist buffer, aborting.");
 				return PTR_ERR(rl);
 			}
-			runlist->rl = rl;
+			ntfs_runlist_install(runlist, rl);
 			/*
 			 * Set @rl to the same runlist element in the new
 			 * runlist as before in the old runlist.
@@ -1855,7 +1865,7 @@ int ntfs_rl_insert_hole(struct runlist *runlist, s64 vcn, s64 len)
 		new_rl[pos].length = len;
 		kvfree(rl);
 		rl = new_rl;
-		runlist->rl = rl;
+		ntfs_runlist_install(runlist, rl);
 		runlist->count += extra;
 	}
 

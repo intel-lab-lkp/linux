@@ -123,7 +123,7 @@ static int ntfs_trim_prealloc(struct inode *vi)
 		err = ntfs_rl_truncate_nolock(vol, &ni->runlist, vcn_tr);
 		if (err) {
 			kvfree(ni->runlist.rl);
-			ni->runlist.rl = NULL;
+			ntfs_runlist_install(&ni->runlist, NULL);
 			ntfs_error(vol->sb, "Preallocated block rollback failed");
 		} else {
 			ni->allocated_size = ntfs_cluster_to_bytes(vol, vcn_tr);

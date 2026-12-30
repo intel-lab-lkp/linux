@@ -65,6 +65,9 @@ enum {
 	LCN_EINVAL		= -7,
 };
 
+void ntfs_runlist_install(struct runlist *runlist,
+			  struct runlist_element *rl);
+
 struct runlist_element *ntfs_runlists_merge(struct runlist *d_runlist,
 		struct runlist_element *srl, size_t s_rl_count,
 		size_t *new_rl_count);

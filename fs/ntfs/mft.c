@@ -1458,7 +1458,7 @@ alloc_cluster:
 			kvfree(rl2);
 			return PTR_ERR(rl);
 		}
-		mftbmp_ni->runlist.rl = rl;
+		ntfs_runlist_install(&mftbmp_ni->runlist, rl);
 		mftbmp_ni->runlist.count = new_rl_count;
 		status.added_run = !status.added_cluster;
 		ntfs_debug("Allocated one cluster for mft bitmap.");
@@ -1903,7 +1903,7 @@ static int ntfs_mft_data_extend_allocation_nolock(struct ntfs_volume *vol)
 		kvfree(alloc_rl);
 		return PTR_ERR(rl);
 	}
-	mft_ni->runlist.rl = rl;
+	ntfs_runlist_install(&mft_ni->runlist, rl);
 	mft_ni->runlist.count = new_rl_count;
 	ntfs_debug("Allocated %lli clusters.", (long long)nr);
 	/* Find the last run in the new runlist. */

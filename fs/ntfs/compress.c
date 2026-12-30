@@ -1475,7 +1475,7 @@ static int ntfs_write_cb(struct ntfs_inode *ni, loff_t pos, struct page **pages,
 	}
 
 	ni->runlist.count = new_rl_count;
-	ni->runlist.rl = rl;
+	ntfs_runlist_install(&ni->runlist, rl);
 	rlc = NULL;
 
 	err = ntfs_attr_update_mapping_pairs_locked(ni, 0, ni);

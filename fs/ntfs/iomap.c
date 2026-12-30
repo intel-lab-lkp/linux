@@ -497,7 +497,7 @@ remap_rl:
 				return PTR_ERR(rl);
 			}
 
-			ni->runlist.rl = rl;
+			ntfs_runlist_install(&ni->runlist, rl);
 			ni->runlist.count = new_rl_count;
 			ni->i_dealloc_clusters += max_clu_count;
 		}
