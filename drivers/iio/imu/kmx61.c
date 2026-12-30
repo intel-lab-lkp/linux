@@ -1454,10 +1454,21 @@ static int kmx61_resume(struct device *dev)
 static int kmx61_runtime_suspend(struct device *dev)
 {
 	struct kmx61_data *data = i2c_get_clientdata(to_i2c_client(dev));
+	int ret;
 
-	guard(mutex)(&data->lock);
+	/*
+	 * The lock is held across pm_runtime_resume_and_get(), which waits for
+	 * a suspend in progress to finish, so do not wait for the lock here.
+	 */
+	if (!mutex_trylock(&data->lock)) {
+		pm_runtime_mark_last_busy(dev);
+		return -EBUSY;
+	}
 
-	return kmx61_set_mode(data, KMX61_ALL_STBY, KMX61_ACC | KMX61_MAG, true);
+	ret = kmx61_set_mode(data, KMX61_ALL_STBY, KMX61_ACC | KMX61_MAG, true);
+	mutex_unlock(&data->lock);
+
+	return ret;
 }
 
 static int kmx61_runtime_resume(struct device *dev)
