@@ -1381,16 +1381,23 @@ static const struct xattr_handler ceph_other_xattr_handler = {
 };
 
 #ifdef CONFIG_SECURITY
+/*
+ * SELinux and Smack read the label xattr of an inode in d_instantiate().
+ * A set i_security alone does not mean that: other LSMs, e.g. Landlock,
+ * attach a blob to every inode without using any security xattr.
+ */
 bool ceph_security_xattr_wanted(struct inode *in)
 {
-	return in->i_security != NULL;
+	return in->i_security &&
+	       (security_ismaclabel(XATTR_SELINUX_SUFFIX) ||
+		security_ismaclabel(XATTR_SMACK_SUFFIX));
 }
 
 bool ceph_security_xattr_deadlock(struct inode *in)
 {
 	struct ceph_inode_info *ci;
 	bool ret;
-	if (!in->i_security)
+	if (!ceph_security_xattr_wanted(in))
 		return false;
 	ci = ceph_inode(in);
 	spin_lock(&ci->i_ceph_lock);
