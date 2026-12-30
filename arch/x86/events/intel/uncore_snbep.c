@@ -483,8 +483,8 @@
 
 #define UNCORE_DMR_ITC				0x30
 
-#define DMR_IMC_PMON_FIXED_CTR			0x18
-#define DMR_IMC_PMON_FIXED_CTL			0x10
+#define DMR_IMC_PMON_FIXED_CTR			0x10
+#define DMR_IMC_PMON_FIXED_CTL			0x18
 
 DEFINE_UNCORE_FORMAT_ATTR(event, event, "config:0-7");
 DEFINE_UNCORE_FORMAT_ATTR(event2, event, "config:0-6");
