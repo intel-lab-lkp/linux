@@ -465,7 +465,14 @@ static void acpiphp_native_scan_bridge(struct pci_dev *bridge)
 		max = pci_scan_bridge(bus, dev, max, 1);
 		if (dev->subordinate) {
 			pcibios_resource_survey_bus(dev->subordinate);
-			pci_bus_size_and_assign_resources(dev->subordinate);
+			/*
+			 * The bridge may have been empty during an earlier
+			 * scan, leaving its windows unassigned (e.g. the
+			 * Thunderbolt NHI appearing after the root port was
+			 * hot-added).  Assign the bridge itself as well,
+			 * not just the devices below it.
+			 */
+			pci_assign_unassigned_bridge_resources(dev);
 		}
 	}
 }
@@ -736,6 +743,15 @@ static void acpiphp_sanitize_bus(struct pci_bus *bus)
 	unsigned long type_mask = IORESOURCE_IO | IORESOURCE_MEM;
 
 	list_for_each_entry_safe_reverse(dev, tmp, &bus->devices, bus_list) {
+		/*
+		 * Assignment in enable_slot() also covers devices below
+		 * bridges on this bus, so sanitize those hierarchies too;
+		 * otherwise pci_bus_add_devices() would add a device
+		 * whose required resources were never assigned.
+		 */
+		if (dev->subordinate)
+			acpiphp_sanitize_bus(dev->subordinate);
+
 		for (i = 0; i < PCI_BRIDGE_RESOURCES; i++) {
 			struct resource *res = &dev->resource[i];
 			if ((res->flags & type_mask) && !res->start &&
