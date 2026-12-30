@@ -285,6 +285,7 @@ static void rtl92c_dm_ctrl_initgain_by_rssi(struct ieee80211_hw *hw)
 {
 	struct rtl_priv *rtlpriv = rtl_priv(hw);
 	struct dig_t *digtable = &rtlpriv->dm_digtable;
+	struct rtl_mac *mac = rtl_mac(rtlpriv);
 	u32 isbt;
 
 	/* modify DIG lower bound, deal with abnormally large false alarm */
@@ -344,8 +345,13 @@ static void rtl92c_dm_ctrl_initgain_by_rssi(struct ieee80211_hw *hw)
 			digtable->back_val = DM_DIG_BACKOFF_DEFAULT;
 		}
 	} else {
-		/* Adjust initial gain by false alarm */
-		if (rtlpriv->falsealm_cnt.cnt_all > 1000)
+		/* Adjust initial gain by false alarm. An AP has no beacon RSSI to
+		 * start from, so leave a false alarm flood in large steps.
+		 */
+		if (mac->opmode == NL80211_IFTYPE_AP &&
+		    rtlpriv->falsealm_cnt.cnt_all > 10000)
+			digtable->cur_igvalue = digtable->pre_igvalue + 8;
+		else if (rtlpriv->falsealm_cnt.cnt_all > 1000)
 			digtable->cur_igvalue = digtable->pre_igvalue + 2;
 		else if (rtlpriv->falsealm_cnt.cnt_all > 750)
 			digtable->cur_igvalue = digtable->pre_igvalue + 1;
