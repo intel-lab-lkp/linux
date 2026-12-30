@@ -151,6 +151,7 @@ arp_test_gratuitous() {
 		printf "    TEST: %-60s  [ OK ]\n" "${test_msg[*]}"
 	else
 		printf "    TEST: %-60s  [FAIL]\n" "${test_msg[*]}"
+		EXIT_STATUS=$ksft_fail
 	fi
 	cleanup
 	set +e
@@ -211,6 +212,7 @@ ndisc_test_untracked_advertisements() {
 		printf "    TEST: %-60s  [ OK ]\n" "${test_msg[*]}"
 	else
 		printf "    TEST: %-60s  [FAIL]\n" "${test_msg[*]}"
+		EXIT_STATUS=$ksft_fail
 	fi
 
 	cleanup_v6
@@ -268,6 +270,11 @@ if [ ! -x "$(command -v arping)" ]; then
 	exit $ksft_skip
 fi
 
+# Preserve a verifier failure if a later setup step or help exits early.
+trap 'if [ "$EXIT_STATUS" -eq "$ksft_fail" ]; then
+	exit "$ksft_fail"
+fi' EXIT
+
 # start clean
 cleanup &> /dev/null
 cleanup_v6 &> /dev/null
@@ -281,3 +288,5 @@ do
 	help) echo "Test names: $TESTS"; exit 0;;
 esac
 done
+
+exit "$EXIT_STATUS"
