@@ -986,7 +986,6 @@ static void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,
 	 * set this in the common mac op tx function.
 	 */
 	skb_cb->ar = ar;
-	is_prb_rsp = ieee80211_is_probe_resp(hdr->frame_control);
 
 	if (info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
 		eth = (struct ethhdr *)skb->data;
@@ -996,6 +995,12 @@ static void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,
 	} else if (ieee80211_is_mgmt(hdr->frame_control)) {
 		if (sta && sta->mlo)
 			skb_cb->flags |= ATH12K_SKB_MLO_STA;
+
+		is_prb_rsp = ieee80211_is_probe_resp(hdr->frame_control);
+
+		/* This is case only for P2P_GO */
+		if (vif->type == NL80211_IFTYPE_AP && vif->p2p)
+			ath12k_mac_add_p2p_noa_ie(ar, vif, skb, is_prb_rsp);
 
 		ret = ath12k_mac_mgmt_tx(ar, skb, is_prb_rsp);
 		if (ret) {
@@ -1014,10 +1019,6 @@ static void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,
 		if (ahsta && ahsta->enable_4addr)
 			arsta = rcu_dereference(ahsta->link[link_id]);
 	}
-
-	/* This is case only for P2P_GO */
-	if (vif->type == NL80211_IFTYPE_AP && vif->p2p)
-		ath12k_mac_add_p2p_noa_ie(ar, vif, skb, is_prb_rsp);
 
 	dp_pdev = ath12k_dp_to_pdev_dp(ar->ab->dp, ar->pdev_idx);
 	if (!dp_pdev) {
