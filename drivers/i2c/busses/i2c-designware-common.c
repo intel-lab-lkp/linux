@@ -31,6 +31,7 @@
 #include <linux/regmap.h>
 #include <linux/swab.h>
 #include <linux/types.h>
+#include <linux/unaligned.h>
 #include <linux/units.h>
 
 #include <linux/designware_i2c.h>
@@ -303,6 +304,63 @@ static void i2c_dw_acpi_params(struct device *device, char method[],
 	kfree(buf.pointer);
 }
 
+/*
+ * AMD platforms can provide the SCL HCNT/LCNT values to use for fast mode
+ * (plus) through a _DSM on the AMDI0010 device. Function 1 returns a 4-byte
+ * buffer: LCNT in bits [15:0], HCNT in bits [31:16]. This is what the AMD
+ * Windows I2C driver uses. Without it, Linux computes its own, more
+ * aggressive values, which can lead to "lost arbitration" on some boards.
+ */
+static const guid_t i2c_dw_amd_dsm_guid =
+	GUID_INIT(0xd93e4d1c, 0x58bb, 0x493c,
+		  0xa0, 0x6a, 0x60, 0x5a, 0x71, 0x7f, 0x9e, 0x2e);
+
+#define I2C_DW_AMD_DSM_REV		0
+#define I2C_DW_AMD_DSM_FN_SCL_CNT	1
+
+static void i2c_dw_acpi_amd_dsm(struct device *device)
+{
+	struct dw_i2c_dev *dev = dev_get_drvdata(device);
+	acpi_handle handle = ACPI_HANDLE(device);
+	union acpi_object *obj;
+	u16 hcnt, lcnt;
+
+	if (!acpi_dev_hid_match(ACPI_COMPANION(device), "AMDI0010"))
+		return;
+
+	if (!acpi_check_dsm(handle, &i2c_dw_amd_dsm_guid, I2C_DW_AMD_DSM_REV,
+			    BIT(I2C_DW_AMD_DSM_FN_SCL_CNT)))
+		return;
+
+	obj = acpi_evaluate_dsm_typed(handle, &i2c_dw_amd_dsm_guid,
+				      I2C_DW_AMD_DSM_REV,
+				      I2C_DW_AMD_DSM_FN_SCL_CNT, NULL,
+				      ACPI_TYPE_BUFFER);
+	if (!obj)
+		return;
+
+	if (obj->buffer.length >= 4) {
+		lcnt = get_unaligned_le16(obj->buffer.pointer);
+		hcnt = get_unaligned_le16(obj->buffer.pointer + 2);
+
+		if (hcnt && lcnt) {
+			/* Values from FMCN/FPCN, if any, take precedence */
+			if (!dev->fs_hcnt || !dev->fs_lcnt) {
+				dev->fs_hcnt = hcnt;
+				dev->fs_lcnt = lcnt;
+			}
+			if (!dev->fp_hcnt || !dev->fp_lcnt) {
+				dev->fp_hcnt = hcnt;
+				dev->fp_lcnt = lcnt;
+			}
+			dev_dbg(device, "using SCL HCNT:LCNT %u:%u from AMD _DSM\n",
+				hcnt, lcnt);
+		}
+	}
+
+	ACPI_FREE(obj);
+}
+
 static void i2c_dw_acpi_configure(struct device *device)
 {
 	struct dw_i2c_dev *dev = dev_get_drvdata(device);
@@ -317,6 +375,9 @@ static void i2c_dw_acpi_configure(struct device *device)
 	i2c_dw_acpi_params(device, "FMCN", &dev->fs_hcnt, &dev->fs_lcnt, &fs_ht);
 	i2c_dw_acpi_params(device, "FPCN", &dev->fp_hcnt, &dev->fp_lcnt, &fp_ht);
 	i2c_dw_acpi_params(device, "HSCN", &dev->hs_hcnt, &dev->hs_lcnt, &hs_ht);
+
+	/* AMD: fall back to the SCL counts provided by the platform _DSM */
+	i2c_dw_acpi_amd_dsm(device);
 
 	switch (t->bus_freq_hz) {
 	case I2C_MAX_STANDARD_MODE_FREQ:
