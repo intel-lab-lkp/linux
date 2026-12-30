@@ -1143,19 +1143,42 @@ EXPORT_SYMBOL_GPL(register_fprobe_ips);
  */
 int register_fprobe_syms(struct fprobe *fp, const char **syms, int num)
 {
-	unsigned long *addrs;
-	int ret;
+	struct module **mods __free(kfree) = NULL;
+	unsigned long *addrs __free(kfree) = NULL;
+	int i, ret;
 
 	if (!fp || !syms || num <= 0)
 		return -EINVAL;
+
+	mods = kzalloc_objs(*mods, num);
+	if (!mods)
+		return -ENOMEM;
 
 	addrs = get_ftrace_locations(syms, num);
 	if (IS_ERR(addrs))
 		return PTR_ERR(addrs);
 
-	ret = register_fprobe_ips(fp, addrs, num);
+	/* Pin owning modules so they cannot unload before registration completes. */
+	ret = 0;
+	scoped_guard(rcu) {
+		for (i = 0; i < num; i++) {
+			struct module *mod = __module_text_address(addrs[i]);
 
-	kfree(addrs);
+			if (mod && (READ_ONCE(mod->state) != MODULE_STATE_LIVE ||
+				    !try_module_get(mod))) {
+				ret = -ENOENT;
+				break;
+			}
+			mods[i] = mod;
+		}
+	}
+
+	if (!ret)
+		ret = register_fprobe_ips(fp, addrs, num);
+	for (i = 0; i < num; i++) {
+		if (mods[i])
+			module_put(mods[i]);
+	}
 
 	return ret;
 }
