@@ -941,6 +941,7 @@ static int kmx61_write_event_config(struct iio_dev *indio_dev,
 
 	if (!state && data->motion_trig_on) {
 		data->ev_enable_state = false;
+		kmx61_set_power_state(data, false, KMX61_ACC);
 		return ret;
 	}
 
@@ -1013,6 +1014,7 @@ static int kmx61_data_rdy_trigger_set_state(struct iio_trigger *trig,
 
 	if (!state && data->ev_enable_state && data->motion_trig_on) {
 		data->motion_trig_on = false;
+		kmx61_set_power_state(data, false, KMX61_ACC);
 		return ret;
 	}
 
