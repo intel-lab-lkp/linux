@@ -502,7 +502,7 @@ static int init_ixp_crypto(struct device *dev)
 
 	npe_c = npe_request(npe_id);
 	if (!npe_c)
-		return ret;
+		return -ENODEV;
 
 	if (!npe_running(npe_c)) {
 		ret = npe_load_firmware(npe_c, npe_name(npe_c), dev);
