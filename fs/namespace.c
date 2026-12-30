@@ -5287,9 +5287,24 @@ static void mount_setattr_commit(struct mount_kattr *kattr, struct mount *mnt)
 	touch_mnt_namespace(mnt->mnt_ns);
 }
 
+static int may_mount_setattr(struct mount *mnt)
+{
+	if (check_mnt(mnt))
+		return 0;
+
+	if (!anon_ns_root(mnt))
+		return -EINVAL;
+
+	if (!ns_capable(mnt->mnt_ns->user_ns, CAP_SYS_ADMIN))
+		return -EPERM;
+
+	return 0;
+}
+
 static int do_mount_setattr(const struct path *path, struct mount_kattr *kattr)
 {
 	struct mount *mnt = real_mount(path->mnt);
+	bool namespace_locked = false;
 	int err = 0;
 
 	if (!path_mounted(path))
@@ -5310,10 +5325,11 @@ static int do_mount_setattr(const struct path *path, struct mount_kattr *kattr)
 		 * propagation.
 		 */
 		namespace_lock();
-		/* invent_group_ids() walks the tree, only walk a mounted one */
-		if (!anon_ns_root(mnt) && !check_mnt(mnt)) {
+		namespace_locked = true;
+		err = may_mount_setattr(mnt);
+		if (err) {
 			namespace_unlock();
-			return -EINVAL;
+			return err;
 		}
 		if (kattr->propagation == MS_SHARED) {
 			err = invent_group_ids(mnt, kattr->kflags & MOUNT_KATTR_RECURSE);
@@ -5327,7 +5343,23 @@ static int do_mount_setattr(const struct path *path, struct mount_kattr *kattr)
 	err = -EINVAL;
 	lock_mount_hash();
 
-	/* Checked under namespace_sem already if the propagation changes. */
+	/*
+	 * Detached mounts need namespace_sem for authorization and revalidation.
+	 * Drop mount_lock before taking it, since the capability check may sleep.
+	 */
+	if (!namespace_locked && !check_mnt(mnt)) {
+		unlock_mount_hash();
+		namespace_lock();
+		namespace_locked = true;
+		err = may_mount_setattr(mnt);
+		if (err) {
+			namespace_unlock();
+			return err;
+		}
+		lock_mount_hash();
+	}
+
+	/* Recheck after taking mount_lock. */
 	if (!anon_ns_root(mnt) && !check_mnt(mnt))
 		goto out;
 
@@ -5343,8 +5375,8 @@ static int do_mount_setattr(const struct path *path, struct mount_kattr *kattr)
 out:
 	unlock_mount_hash();
 
-	if (kattr->propagation) {
-		if (err)
+	if (namespace_locked) {
+		if (kattr->propagation && err)
 			cleanup_group_ids(mnt, NULL);
 		namespace_unlock();
 	}
