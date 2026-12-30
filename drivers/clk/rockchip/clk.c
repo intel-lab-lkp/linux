@@ -134,10 +134,15 @@ struct rockchip_clk_frac {
 
 	bool					rate_change_remuxed;
 	int					rate_change_idx;
+
+	unsigned long				max_prate;
 };
 
 #define to_rockchip_clk_frac_nb(nb) \
 			container_of(nb, struct rockchip_clk_frac, clk_nb)
+
+#define to_rockchip_clk_frac_div(_div) \
+			container_of(_div, struct rockchip_clk_frac, div)
 
 static int rockchip_clk_frac_notifier_cb(struct notifier_block *nb,
 					 unsigned long event, void *data)
@@ -177,20 +182,31 @@ static int rockchip_clk_frac_notifier_cb(struct notifier_block *nb,
 /*
  * fractional divider must set that denominator is 20 times larger than
  * numerator to generate precise clock frequency.
+ *
+ * Some fractional dividers do not work above a maximum input rate. In that
+ * case let the integer divider in front of them bring the rate below it.
  */
 static void rockchip_fractional_approximation(struct clk_hw *hw,
 		unsigned long rate, unsigned long *parent_rate,
 		unsigned long *m, unsigned long *n)
 {
 	struct clk_fractional_divider *fd = to_clk_fd(hw);
-	unsigned long p_rate, p_parent_rate;
+	struct rockchip_clk_frac *frac = to_rockchip_clk_frac_div(fd);
+	unsigned long max_prate = frac->max_prate;
+	unsigned long p_rate, p_parent_rate, div;
 	struct clk_hw *p_parent;
 
 	p_rate = clk_hw_get_rate(clk_hw_get_parent(hw));
-	if ((rate * 20 > p_rate) && (p_rate % rate != 0)) {
+	if (((rate * 20 > p_rate) && (p_rate % rate != 0)) ||
+	    (max_prate && p_rate > max_prate)) {
 		p_parent = clk_hw_get_parent(clk_hw_get_parent(hw));
 		p_parent_rate = clk_hw_get_rate(p_parent);
 		*parent_rate = p_parent_rate;
+
+		if (max_prate && p_parent_rate > max_prate) {
+			div = DIV_ROUND_UP(p_parent_rate, max_prate);
+			*parent_rate = DIV_ROUND_UP(p_parent_rate, div);
+		}
 	}
 
 	fd->flags |= CLK_FRAC_DIVIDER_POWER_OF_TWO_PS;
@@ -204,7 +220,7 @@ static struct clk *rockchip_clk_register_frac_branch(
 		void __iomem *base, int muxdiv_offset, u8 div_flags,
 		int gate_offset, u8 gate_shift, u8 gate_flags,
 		unsigned long flags, struct rockchip_clk_branch *child,
-		spinlock_t *lock)
+		unsigned long max_prate, spinlock_t *lock)
 {
 	struct clk_hw *hw;
 	struct rockchip_clk_frac *frac;
@@ -243,6 +259,7 @@ static struct clk *rockchip_clk_register_frac_branch(
 	div->nwidth = 16;
 	div->lock = lock;
 	div->approximation = rockchip_fractional_approximation;
+	frac->max_prate = max_prate;
 	div_ops = &clk_fractional_divider_ops;
 
 	hw = clk_hw_register_composite(NULL, name, parent_names, num_parents,
@@ -587,7 +604,7 @@ void rockchip_clk_register_branches(struct rockchip_clk_provider *ctx,
 				list->div_flags,
 				list->gate_offset, list->gate_shift,
 				list->gate_flags, flags, list->child,
-				&ctx->lock);
+				list->max_prate, &ctx->lock);
 			break;
 		case branch_fraction_divider_v2:
 			clk = rockchip_clk_register_frac_v2(NULL, list->name,
