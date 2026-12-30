@@ -45,6 +45,7 @@
 #include <linux/mmu_notifier.h>
 #include <linux/cred.h>
 #include <linux/nmi.h>
+#include <linux/psi.h>
 
 #include <asm/tlb.h>
 #include "internal.h"
@@ -1218,6 +1219,7 @@ void pagefault_out_of_memory(void)
 {
 	static DEFINE_RATELIMIT_STATE(pfoom_rs, DEFAULT_RATELIMIT_INTERVAL,
 				      DEFAULT_RATELIMIT_BURST);
+	unsigned long pflags;
 
 	if (mem_cgroup_oom_synchronize(true))
 		return;
@@ -1227,6 +1229,16 @@ void pagefault_out_of_memory(void)
 
 	if (__ratelimit(&pfoom_rs))
 		pr_warn("Huh VM_FAULT_OOM leaked out to the #PF handler. Retrying PF\n");
+
+	/*
+	 * Returning retries the fault. If the OOM killer found no eligible
+	 * victim in a memcg at its limit, nothing has freed any memory and
+	 * the retry fails the same way. No locks are held here, so give other
+	 * tasks some time to free memory or to raise the limit.
+	 */
+	psi_memstall_enter(&pflags);
+	schedule_timeout_killable(HZ / 10);
+	psi_memstall_leave(&pflags);
 }
 
 #ifdef CONFIG_MMU
