@@ -470,7 +470,8 @@ mt76_connac2_mac_write_txwi_80211(struct mt76_dev *dev, __le32 *txwi,
 
 	if (ieee80211_is_beacon(fc)) {
 		txwi[3] &= ~cpu_to_le32(MT_TXD3_SW_POWER_MGMT);
-		txwi[3] |= cpu_to_le32(MT_TXD3_REM_TX_COUNT);
+		if (multicast)
+			txwi[3] |= cpu_to_le32(MT_TXD3_REM_TX_COUNT);
 	}
 
 	if (info->flags & IEEE80211_TX_CTL_INJECTED) {
