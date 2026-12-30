@@ -33,6 +33,7 @@
 #include <linux/writeback.h>
 #include <linux/backing-dev.h>
 #include <linux/backing-file.h>
+#include <linux/blk-cgroup.h>
 #include <linux/folio_batch.h>
 #include <linux/security.h>
 #include <linux/cpuset.h>
@@ -3365,6 +3366,73 @@ static int lock_folio_maybe_drop_mmap(struct vm_fault *vmf, struct folio *folio,
 }
 
 /*
+ * Whether a miss at @index, right below @nr cached pages and right above
+ * @nr uncached ones, comes from a stream that runs towards lower offsets.
+ */
+static bool filemap_descending(struct address_space *mapping, pgoff_t index,
+			       unsigned long nr)
+{
+	void *entry;
+
+	if (index < nr)
+		return false;
+	rcu_read_lock();
+	entry = xa_load(&mapping->i_pages, index + nr);
+	rcu_read_unlock();
+	if (!entry || xa_is_value(entry))
+		return false;
+	return !filemap_range_has_page(mapping,
+				       (loff_t)(index - nr) << PAGE_SHIFT,
+				       ((loff_t)index << PAGE_SHIFT) - 1);
+}
+
+/*
+ * Cap max THP order at 2MB: this is the common PMD-sized hugepage size, and it
+ * avoids memory pressure from very large forced readahead when
+ * mapping_max_folio_order() is high (for example, 128MB with 64K base pages on
+ * arm64).
+ */
+static unsigned int filemap_thp_order(const struct address_space *mapping)
+{
+	return min_t(unsigned int, mapping_max_folio_order(mapping),
+		     get_order(SZ_2M));
+}
+
+/*
+ * Read the folio of @order below @index, and mark it so that the fault that
+ * reaches it reads the next one below.
+ */
+static void filemap_ra_below(struct readahead_control *ractl, pgoff_t index,
+			     unsigned int order)
+{
+	struct file_ra_state *ra = ractl->ra;
+
+	ra->size = 1UL << order;
+	ra->async_size = ra->size;
+	ra->order = order;
+	ractl->_index = index - ra->size;
+	page_cache_ra_order(ractl, ra);
+}
+
+/*
+ * Whether the fault on marked @folio comes from a VM_HUGEPAGE stream that runs
+ * towards lower offsets. Leave the cases in which page_cache_async_ra() does
+ * not read ahead to it.
+ */
+static bool filemap_ra_marker_descending(struct vm_fault *vmf,
+					 struct folio *folio)
+{
+	struct address_space *mapping = vmf->vma->vm_file->f_mapping;
+
+	return vma_test(vmf->vma, VMA_HUGEPAGE_BIT) &&
+	       folio_test_large(folio) &&
+	       folio_order(folio) == filemap_thp_order(mapping) &&
+	       vmf->pgoff == folio_next_index(folio) - 1 &&
+	       !folio_test_writeback(folio) && !blk_cgroup_congested() &&
+	       filemap_descending(mapping, folio->index, folio_nr_pages(folio));
+}
+
+/*
  * Synchronous readahead happens when we don't even find a page in the page
  * cache at all.  We don't want to perform IO under the mmap sem, so if we have
  * to drop the mmap sem we return the file that was pinned in order for us to do
@@ -3386,17 +3454,9 @@ static struct file *do_sync_mmap_readahead(struct vm_fault *vmf)
 	/* Use the readahead code, even if readahead is disabled */
 	if (IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE) &&
 	    vma_test(vma, VMA_HUGEPAGE_BIT)) {
-		/*
-		 * Cap max THP order at 2MB: this is the common PMD-sized
-		 * hugepage size, and it avoids memory pressure from very
-		 * large forced readahead when mapping_max_folio_order() is
-		 * high (for example, 128MB with 64K base pages on arm64).
-		 */
 		if (mapping_large_folio_support(mapping)) {
 			force_thp_readahead = true;
-			thp_order = min_t(unsigned int,
-					  mapping_max_folio_order(mapping),
-					  get_order(SZ_2M));
+			thp_order = filemap_thp_order(mapping);
 		}
 	}
 
@@ -3435,20 +3495,35 @@ static struct file *do_sync_mmap_readahead(struct vm_fault *vmf)
 
 	if (force_thp_readahead) {
 		unsigned long folio_nr_pages = 1UL << thp_order;
+		const pgoff_t index = vmf->pgoff & ~(folio_nr_pages - 1);
 		const bool random_read = vma_test(vma, VMA_RAND_READ_BIT);
+		/*
+		 * A stream that runs towards lower offsets enters each folio
+		 * through its last page. Random reads seldom hit that page.
+		 */
+		const bool descending = !random_read &&
+			vmf->pgoff == index + folio_nr_pages - 1 &&
+			filemap_descending(mapping, index, folio_nr_pages);
 
 		fpin = maybe_unlock_mmap_for_io(vmf, fpin);
-		ractl._index &= ~(folio_nr_pages - 1);
+		ractl._index = index;
 		ra->size = folio_nr_pages;
 		/*
 		 * Fetch two folios so we get the chance to actually
 		 * readahead, unless we've been told not to.
 		 */
-		if (!random_read)
+		if (!random_read && !descending)
 			ra->size *= 2;
-		ra->async_size = folio_nr_pages;
+		ra->async_size = descending ? 0 : folio_nr_pages;
 		ra->order = thp_order;
 		page_cache_ra_order(&ractl, ra);
+		/*
+		 * For a stream that runs towards lower offsets, the second
+		 * folio is the one below. Read it on its own, so that failing
+		 * to add it does not split the faulting one.
+		 */
+		if (descending)
+			filemap_ra_below(&ractl, index, thp_order);
 		return fpin;
 	}
 
@@ -3527,8 +3602,16 @@ static struct file *do_async_mmap_readahead(struct vm_fault *vmf,
 	}
 
 	if (folio_test_readahead(folio)) {
+		bool descending = filemap_ra_marker_descending(vmf, folio);
+
 		fpin = maybe_unlock_mmap_for_io(vmf, fpin);
-		page_cache_async_ra(&ractl, folio, ra->ra_pages);
+		if (descending) {
+			folio_clear_readahead(folio);
+			filemap_ra_below(&ractl, folio->index,
+					 folio_order(folio));
+		} else {
+			page_cache_async_ra(&ractl, folio, ra->ra_pages);
+		}
 	}
 	return fpin;
 }
