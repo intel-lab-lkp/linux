@@ -4151,11 +4151,8 @@ static __le32 smb2_file_attributes(struct ksmbd_tree_connect *tcon,
 
 static int smb2_creat(struct ksmbd_work *work,
 		      struct path *path, char *name, int open_flags,
-		      umode_t posix_mode, bool is_dir)
+		      umode_t mode, bool is_dir)
 {
-	struct ksmbd_tree_connect *tcon = work->tcon;
-	struct ksmbd_share_config *share = tcon->share_conf;
-	umode_t mode;
 	int rc;
 
 	if (!(open_flags & O_CREAT))
@@ -4165,14 +4162,12 @@ static int smb2_creat(struct ksmbd_work *work,
 	if (is_dir == true) {
 		ksmbd_debug(SMB, "creating directory\n");
 
-		mode = share_config_directory_mode(share, posix_mode);
 		rc = ksmbd_vfs_mkdir(work, name, mode);
 		if (rc)
 			return rc;
 	} else {
 		ksmbd_debug(SMB, "creating regular file\n");
 
-		mode = share_config_create_mode(share, posix_mode);
 		rc = ksmbd_vfs_create(work, name, mode);
 		if (rc)
 			return rc;
@@ -4790,7 +4785,7 @@ int smb2_open(struct ksmbd_work *work)
 	bool attrib_only, supersede;
 	int share_ret, need_truncate = 0;
 	u64 time, alloc_size = 0;
-	umode_t posix_mode = 0;
+	umode_t create_mode = (umode_t)-1;
 	__le32 requested, daccess, maximal_access = 0, file_attrs = 0;
 	u32 dos_attr;
 	int iov_len = 0;
@@ -4833,7 +4828,7 @@ int smb2_open(struct ksmbd_work *work)
 			}
 			ksmbd_debug(SMB, "get posix context\n");
 
-			posix_mode = get_unaligned_le32(smb2_context_data(context));
+			create_mode = get_unaligned_le32(smb2_context_data(context));
 			posix_ctxt = true;
 		}
 	}
@@ -5397,9 +5392,13 @@ resolve_path:
 
 	/*create file if not present */
 	if (!file_present) {
-		rc = smb2_creat(work, &path, name, open_flags,
-				posix_ctxt ? posix_mode : (umode_t)-1,
-				req->CreateOptions & FILE_DIRECTORY_FILE_LE);
+		bool is_dir = req->CreateOptions & FILE_DIRECTORY_FILE_LE;
+
+		if (is_dir)
+			create_mode = share_config_directory_mode(share, create_mode);
+		else
+			create_mode = share_config_create_mode(share, create_mode);
+		rc = smb2_creat(work, &path, name, open_flags, create_mode, is_dir);
 		if (rc) {
 			if (rc == -ENOENT) {
 				rc = -EIO;
@@ -5562,21 +5561,17 @@ resolve_path:
 			goto err_out;
 
 		if (rc == -ENOENT) {
-			if (test_share_config_flag(work->tcon->share_conf,
-						   KSMBD_SHARE_FLAG_ACL_XATTR)) {
-				rc = smb_inherit_dacl(conn, &path,
-					from_kuid(&init_user_ns,
-						vfsuid_into_kuid(i_uid_into_vfsuid(idmap, inode))),
-					from_kgid(&init_user_ns,
-						vfsgid_into_kgid(i_gid_into_vfsgid(idmap, inode))));
-			}
+			bool acl_xattr = test_share_config_flag(share, KSMBD_SHARE_FLAG_ACL_XATTR);
+
+			if (acl_xattr)
+				rc = smb_inherit_dacl(conn, &path, create_mode,
+						      ksmbd_user_authenticated(sess->user));
 			if (rc) {
 				if (posix_acl_rc)
 					ksmbd_vfs_set_init_posix_acl(idmap,
 								     &path);
 
-				if (test_share_config_flag(work->tcon->share_conf,
-							   KSMBD_SHARE_FLAG_ACL_XATTR)) {
+				if (acl_xattr) {
 					struct smb_fattr fattr;
 					struct smb_ntsd *pntsd;
 					int pntsd_size;

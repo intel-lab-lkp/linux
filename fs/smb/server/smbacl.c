@@ -996,9 +996,98 @@ static void smb_append_inherited_ace(struct ksmbd_sd *sd, u16 *ace_cnt,
 	ace->sid = sid;
 }
 
-int smb_inherit_dacl(struct ksmbd_conn *conn,
-		     const struct path *path,
-		     unsigned int uid, unsigned int gid)
+/* Whether the caller's credentials hold the group of an S-1-22-2-<gid> SID */
+static bool smb_sid_in_group(const struct smb_sid *sid)
+{
+	gid_t gid;
+
+	if (sid->num_subauth != sid_unix_groups.num_subauth + 1 ||
+	    compare_sids(sid, &sid_unix_groups))
+		return false;
+	gid = le32_to_cpu(sid->sub_auth[sid->num_subauth - 1]);
+	/*
+	 * ksmbd_override_fsids() builds the caller's credentials with
+	 * make_kgid(&init_user_ns, ...), so the group membership test must
+	 * compare in that space. Applying the mount idmap here (as when
+	 * resolving a SID to an on-disk gid) would mismatch on idmapped
+	 * mounts.
+	 */
+	return in_group_p(make_kgid(&init_user_ns, gid));
+}
+
+/* The credentials can only tell the group membership of the caller. */
+static bool caller_is_owner(const struct mnt_idmap *idmap, const struct inode *inode)
+{
+	return vfsuid_eq_kuid(i_uid_into_vfsuid(idmap, inode), current_fsuid());
+}
+
+static int set_owner_mode(const struct path *path, kuid_t uid, umode_t perms,
+			  umode_t create_mode)
+{
+	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
+	struct inode *inode = d_inode(path->dentry);
+	struct iattr attrs = { .ia_valid = ATTR_MODE | ATTR_CTIME };
+	int rc;
+
+	rc = mnt_want_write(path->mnt);
+	if (rc)
+		return rc;
+	inode_lock(inode);
+	attrs.ia_mode = (inode->i_mode & ~0700) | (create_mode & (perms << 6));
+	if (uid_eq(uid, inode->i_uid) && attrs.ia_mode != inode->i_mode)
+		rc = notify_change(idmap, path->dentry, &attrs, NULL);
+	inode_unlock(inode);
+	mnt_drop_write(path->mnt);
+	return rc;
+}
+
+/*
+ * POSIX checks ACL_USER_OBJ before named users and groups. If the DACL
+ * names the new owner, one of its groups or Authenticated Users, resolve
+ * all of the ACEs that match the owner in inherited order.
+ */
+static int set_inherited_owner_mode(const struct path *path, const struct ksmbd_sd *sd,
+				    umode_t create_mode, bool authenticated)
+{
+	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
+	struct inode *inode = d_inode(path->dentry);
+	struct posix_ace_state owner = {};
+	kuid_t uid = inode->i_uid;
+	bool owner_found = false, caller = caller_is_owner(idmap, inode);
+	int i;
+
+	for (i = 0; i < sd->num_aces; i++) {
+		const struct ksmbd_ace *ace = &sd->aces[i];
+		__le32 mask;
+		bool deny;
+
+		if (ace->flags & INHERIT_ONLY_ACE || ace->obj_len ||
+		    !ace->sid->num_subauth || !posix_ace_type(ace->type, &deny))
+			continue;
+		if (smb_sid_equal(ace->sid, &sid_authusers)) {
+			/* The default ACL cannot leave out guests. */
+			owner_found = true;
+			if (caller && !authenticated)
+				continue;
+		} else if (!smb_sid_equal(ace->sid, &sid_everyone)) {
+			if (!uid_eq(named_user_uid(idmap, ace->sid), uid) &&
+			    !(caller && smb_sid_in_group(ace->sid)))
+				continue;
+			owner_found = true;
+		}
+		mask = smb_map_generic_desired_access(cpu_to_le32(ace->mask));
+		apply_ace(&owner, access_flags_to_mode(le32_to_cpu(mask)), deny);
+	}
+	if (!owner_found)
+		return 0;
+
+	if (S_ISDIR(inode->i_mode))
+		allow_dir_search(&owner);
+	return set_owner_mode(path, uid, owner.allow, create_mode);
+}
+
+int smb_inherit_dacl(struct ksmbd_conn *conn, const struct path *path,
+		     umode_t create_mode, bool authenticated)
 {
 	const struct smb_sid *psid, *creator = NULL;
 	const struct ksmbd_ace *parent_aces;
@@ -1009,12 +1098,22 @@ int smb_inherit_dacl(struct ksmbd_conn *conn,
 	int inherited_flags = 0, flags = 0, i;
 	int rc;
 	u16 num_aces, ace_cnt = 0;
-	bool is_dir = S_ISDIR(d_inode(path->dentry)->i_mode);
+	struct inode *inode = d_inode(path->dentry);
+	bool is_dir = S_ISDIR(inode->i_mode);
+	bool default_acl = false;
+	struct posix_acl *acl;
 
 	parent = dget_parent(path->dentry);
 	if (!d_inode(parent)) {
 		dput(parent);
 		return -ENOENT;
+	}
+	if (IS_ENABLED(CONFIG_FS_POSIX_ACL)) {
+		acl = get_inode_acl(d_inode(parent), ACL_TYPE_DEFAULT);
+		if (!IS_ERR_OR_NULL(acl)) {
+			default_acl = true;
+			posix_acl_release(acl);
+		}
 	}
 	rc = ksmbd_vfs_get_sd_xattr(conn, idmap, parent, &parent_pntsd);
 	dput(parent);
@@ -1053,12 +1152,18 @@ int smb_inherit_dacl(struct ksmbd_conn *conn,
 		}
 
 		if (smb_sid_equal(&creator_owner, parent_aces->sid)) {
+			vfsuid_t uid = i_uid_into_vfsuid(idmap, inode);
+
 			creator = &creator_owner;
-			id_to_sid(uid, SIDOWNER, &owner_sid);
+			id_to_sid(from_kuid(&init_user_ns, vfsuid_into_kuid(uid)),
+				  SIDOWNER, &owner_sid);
 			psid = &owner_sid;
 		} else if (smb_sid_equal(&creator_group, parent_aces->sid)) {
+			vfsgid_t gid = i_gid_into_vfsgid(idmap, inode);
+
 			creator = &creator_group;
-			id_to_sid(gid, SIDUNIX_GROUP, &group_sid);
+			id_to_sid(from_kgid(&init_user_ns, vfsgid_into_kgid(gid)),
+				  SIDUNIX_GROUP, &group_sid);
 			psid = &group_sid;
 		} else {
 			creator = NULL;
@@ -1091,11 +1196,11 @@ int smb_inherit_dacl(struct ksmbd_conn *conn,
 		if (rc)
 			goto free_aces_base;
 
-		/*
-		 * If the filesystem refuses this SD, the caller tries the SD
-		 * built from the inode, which may fit.
-		 */
-		rc = ksmbd_vfs_set_sd_xattr(conn, idmap, path, pntsd, pntsd_size);
+		/* The NTACL hash includes the final POSIX permissions. */
+		if (default_acl)
+			rc = set_inherited_owner_mode(path, sd, create_mode, authenticated);
+		if (!rc)
+			rc = ksmbd_vfs_set_sd_xattr(conn, idmap, path, pntsd, pntsd_size);
 		kvfree(pntsd);
 	}
 free_aces_base:
@@ -1116,25 +1221,6 @@ bool smb_inherit_flags(int flags, bool is_dir)
 	if (flags & CONTAINER_INHERIT_ACE)
 		return true;
 	return false;
-}
-
-/* Whether the caller's credentials hold the group of an S-1-22-2-<gid> SID */
-static bool smb_sid_in_group(const struct smb_sid *sid)
-{
-	gid_t gid;
-
-	if (sid->num_subauth != sid_unix_groups.num_subauth + 1 ||
-	    compare_sids(sid, &sid_unix_groups))
-		return false;
-	gid = le32_to_cpu(sid->sub_auth[sid->num_subauth - 1]);
-	/*
-	 * ksmbd_override_fsids() builds the caller's credentials with
-	 * make_kgid(&init_user_ns, ...), so the group membership test must
-	 * compare in that space. Applying the mount idmap here (as when
-	 * resolving a SID to an on-disk gid) would mismatch on idmapped
-	 * mounts.
-	 */
-	return in_group_p(make_kgid(&init_user_ns, gid));
 }
 
 /*
