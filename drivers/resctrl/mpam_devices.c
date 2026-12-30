@@ -2356,7 +2356,7 @@ static int __setup_ppi(struct mpam_msc *msc)
 {
 	int cpu;
 
-	msc->error_dev_id = alloc_percpu(struct mpam_msc *);
+	msc->error_dev_id = devm_alloc_percpu(&msc->pdev->dev, struct mpam_msc *);
 	if (!msc->error_dev_id)
 		return -ENOMEM;
 
@@ -2426,6 +2426,10 @@ static void mpam_msc_destroy(struct mpam_msc *msc)
 	list_del_rcu(&msc->all_msc_list);
 	synchronize_srcu(&mpam_srcu);
 	mpam_pcc_chan_put(msc->pcc_chan);
+	if (msc->error_dev_id) {
+		devm_free_percpu(&pdev->dev, msc->error_dev_id);
+		msc->error_dev_id = NULL;
+	}
 	platform_set_drvdata(pdev, NULL);
 
 	add_to_garbage(msc);
