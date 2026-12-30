@@ -651,6 +651,8 @@ int expect_str_buf_eq(size_t expr, const char *buf, size_t val, int llen, const 
 enum strtox_func {
 	strtox_func_strtol,
 	strtox_func_strtoul,
+	strtox_func_strtoll,
+	strtox_func_strtoull,
 };
 
 #define EXPECT_STRTOX(cond, func, input, base, expected, chars, expected_errno)				\
@@ -668,6 +670,10 @@ int expect_strtox(int llen, enum strtox_func func, const char *input, int base, 
 		r = strtol(input, &endptr, base);
 	} else if (func == strtox_func_strtoul) {
 		r = strtoul(input, &endptr, base);
+	} else if (func == strtox_func_strtoll) {
+		r = strtoll(input, &endptr, base);
+	} else if (func == strtox_func_strtoull) {
+		r = strtoull(input, &endptr, base);
 	} else {
 		result(llen, FAIL);
 		return 1;
@@ -675,7 +681,7 @@ int expect_strtox(int llen, enum strtox_func func, const char *input, int base, 
 	actual_errno = errno;
 	actual_chars = endptr - input;
 
-	if (func == strtox_func_strtoul)
+	if (func == strtox_func_strtoul || func == strtox_func_strtoull)
 		llen += printf(" %ju = %ju", (uintmax_t)expected, (uintmax_t)r);
 	else
 		llen += printf(" %jd = %jd", expected, r);
