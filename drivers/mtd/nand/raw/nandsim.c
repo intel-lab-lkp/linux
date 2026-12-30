@@ -2265,15 +2265,15 @@ static int __init ns_init_module(void)
 
 	ret = ns_parse_weakblocks();
 	if (ret)
-		goto free_ns_struct;
+		goto free_wb_list;
 
 	ret = ns_parse_weakpages();
 	if (ret)
-		goto free_wb_list;
+		goto free_wp_list;
 
 	ret = ns_parse_gravepages();
 	if (ret)
-		goto free_wp_list;
+		goto free_gp_list;
 
 	nand_controller_init(&ns->base);
 	ns->base.ops = &ns_controller_ops;
