@@ -1862,7 +1862,7 @@ static u32 rtw_fw_csa_after(struct rtw_dev *rtwdev, u32 interval)
 		     rtw_fw_csa_guard(rtwdev, interval));
 }
 
-static u32 rtw_fw_csa_hold(struct rtw_dev *rtwdev, u32 interval)
+static u32 rtw_fw_bcn_dl_hold(struct rtw_dev *rtwdev, u32 interval)
 {
 	u32 rem;
 
@@ -1919,15 +1919,28 @@ void rtw_fw_csa_stop(struct rtw_dev *rtwdev, struct ieee80211_vif *vif)
 void rtw_fw_update_beacon_work(struct work_struct *work)
 {
 	struct rtw_dev *rtwdev = container_of(work, struct rtw_dev,
-					      update_beacon_work);
+					      update_beacon_work.work);
+	u32 interval, hold;
 
 	mutex_lock(&rtwdev->mutex);
 
-	if (!rtw_fw_csa_active(rtwdev)) {
-		rtw_fw_download_rsvd_page(rtwdev);
-		rtw_send_rsvd_page_h2c(rtwdev);
+	if (rtw_fw_csa_active(rtwdev))
+		goto out;
+
+	interval = rtw_read16(rtwdev, REG_MBSSID_BCN_SPACE);
+	interval = ieee80211_tu_to_usec(interval);
+	hold = interval ? rtw_fw_bcn_dl_hold(rtwdev, interval) : 0;
+	if (hold) {
+		ieee80211_queue_delayed_work(rtwdev->hw,
+					     &rtwdev->update_beacon_work,
+					     usecs_to_jiffies(hold));
+		goto out;
 	}
 
+	rtw_fw_download_rsvd_page(rtwdev);
+	rtw_send_rsvd_page_h2c(rtwdev);
+
+out:
 	mutex_unlock(&rtwdev->mutex);
 }
 
@@ -1936,7 +1949,7 @@ void rtw_fw_csa_beacon_work(struct work_struct *work)
 	struct rtw_dev *rtwdev = container_of(work, struct rtw_dev,
 					      csa.beacon_work.work);
 	struct ieee80211_vif *vif;
-	u32 hold;
+	u32 interval, hold;
 	u8 count;
 
 	mutex_lock(&rtwdev->mutex);
@@ -1945,8 +1958,8 @@ void rtw_fw_csa_beacon_work(struct work_struct *work)
 	if (!vif || !vif->bss_conf.csa_active)
 		goto out;
 
-	hold = rtw_fw_csa_hold(rtwdev,
-			       ieee80211_tu_to_usec(vif->bss_conf.beacon_int));
+	interval = ieee80211_tu_to_usec(vif->bss_conf.beacon_int);
+	hold = rtw_fw_bcn_dl_hold(rtwdev, interval);
 	if (hold) {
 		ieee80211_queue_delayed_work(rtwdev->hw,
 					     &rtwdev->csa.beacon_work,

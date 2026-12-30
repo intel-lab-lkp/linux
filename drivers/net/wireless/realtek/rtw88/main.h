@@ -2102,7 +2102,7 @@ struct rtw_dev {
 	struct work_struct c2h_work;
 	struct work_struct ips_work;
 	struct work_struct fw_recovery_work;
-	struct work_struct update_beacon_work;
+	struct delayed_work update_beacon_work;
 	struct rtw_csa csa;
 	u32 bcn_airtime;
 

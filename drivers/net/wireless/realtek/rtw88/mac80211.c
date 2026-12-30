@@ -614,7 +614,7 @@ static int rtw_ops_set_tim(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
 {
 	struct rtw_dev *rtwdev = hw->priv;
 
-	ieee80211_queue_work(hw, &rtwdev->update_beacon_work);
+	ieee80211_queue_delayed_work(hw, &rtwdev->update_beacon_work, 0);
 
 	return 0;
 }
