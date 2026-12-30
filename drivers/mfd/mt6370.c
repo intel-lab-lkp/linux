@@ -12,6 +12,7 @@
 #include <linux/kernel.h>
 #include <linux/mfd/core.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/regmap.h>
 
 #include "mt6370.h"
@@ -137,12 +138,13 @@ static const struct mfd_cell mt6370_devices[] = {
 		    NULL, NULL, 0, 0, "mediatek,mt6370-charger"),
 	MFD_CELL_OF("mt6370-flashlight",
 		    NULL, NULL, 0, 0, "mediatek,mt6370-flashlight"),
-	MFD_CELL_OF("mt6370-indicator",
-		    NULL, NULL, 0, 0, "mediatek,mt6370-indicator"),
 	MFD_CELL_OF("mt6370-tcpc",
 		    NULL, NULL, 0, 0, "mediatek,mt6370-tcpc"),
 	MFD_CELL_RES("mt6370-regulator", mt6370_regulator_irqs),
 };
+
+static const struct mfd_cell mt6370_indicator =
+	MFD_CELL_OF("mt6370-indicator", NULL, NULL, 0, 0, "mediatek,mt6370-indicator");
 
 static const struct mfd_cell mt6370_exclusive_devices[] = {
 	MFD_CELL_OF("mt6370-backlight",
@@ -286,10 +288,21 @@ static int mt6370_probe(struct i2c_client *i2c)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to add the exclusive devices\n");
 
-	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO,
-				    mt6370_devices, ARRAY_SIZE(mt6370_devices),
-				    NULL, 0,
-				    regmap_irq_get_domain(info->irq_data));
+	ret = devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO,
+				   mt6370_devices, ARRAY_SIZE(mt6370_devices),
+				   NULL, 0, regmap_irq_get_domain(info->irq_data));
+	if (ret)
+		return ret;
+
+	/* Only boards with an indicator describe its LED outputs. */
+	for_each_available_child_of_node_scoped(dev->of_node, child) {
+		if (of_device_is_compatible(child, mt6370_indicator.of_compatible))
+			return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO,
+						    &mt6370_indicator, 1, NULL, 0,
+						    regmap_irq_get_domain(info->irq_data));
+	}
+
+	return 0;
 }
 
 static const struct of_device_id mt6370_match_table[] = {
