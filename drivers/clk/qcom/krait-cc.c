@@ -323,10 +323,10 @@ err:
 	return pri_mux;
 }
 
-static struct clk *krait_of_get(struct of_phandle_args *clkspec, void *data)
+static struct clk_hw *krait_of_get(struct of_phandle_args *clkspec, void *data)
 {
 	unsigned int idx = clkspec->args[0];
-	struct clk **clks = data;
+	struct clk_hw **clks = data;
 
 	if (idx >= clks_max) {
 		pr_err("%s: invalid clock index %d\n", __func__, idx);
@@ -348,8 +348,8 @@ static int krait_cc_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	unsigned long cur_rate, aux_rate;
 	int cpu;
-	struct clk_hw *mux, *l2_pri_mux;
-	struct clk *clk, **clks;
+	struct clk_hw *mux, *l2_pri_mux, **clks;
+	struct clk *clk;
 	bool unique_aux = !!device_get_match_data(dev);
 
 	/* Rate is 1 because 0 causes problems for __clk_mux_determine_rate */
@@ -373,13 +373,13 @@ static int krait_cc_probe(struct platform_device *pdev)
 		mux = krait_add_clks(dev, cpu, unique_aux);
 		if (IS_ERR(mux))
 			return PTR_ERR(mux);
-		clks[cpu] = mux->clk;
+		clks[cpu] = mux;
 	}
 
 	l2_pri_mux = krait_add_clks(dev, -1, unique_aux);
 	if (IS_ERR(l2_pri_mux))
 		return PTR_ERR(l2_pri_mux);
-	clks[l2_mux] = l2_pri_mux->clk;
+	clks[l2_mux] = l2_pri_mux;
 
 	/*
 	 * We don't want the CPU or L2 clocks to be turned off at late init
@@ -388,9 +388,10 @@ static int krait_cc_probe(struct platform_device *pdev)
 	 * that the clocks have already been prepared and enabled by the time
 	 * they take over.
 	 */
+	clk = l2_pri_mux->clk;
 	for_each_online_cpu(cpu) {
-		clk_prepare_enable(clks[l2_mux]);
-		WARN(clk_prepare_enable(clks[cpu]),
+		clk_prepare_enable(clk);
+		WARN(clk_prepare_enable(clks[cpu]->clk),
 		     "Unable to turn on CPU%d clock", cpu);
 	}
 
@@ -405,18 +406,18 @@ static int krait_cc_probe(struct platform_device *pdev)
 	 * two different rates to force a HFPLL reinit under all
 	 * circumstances.
 	 */
-	cur_rate = clk_get_rate(clks[l2_mux]);
+	cur_rate = clk_get_rate(clk);
 	aux_rate = 384000000;
 	if (cur_rate < aux_rate) {
 		pr_info("L2 @ Undefined rate. Forcing new rate.\n");
 		cur_rate = aux_rate;
 	}
-	clk_set_rate(clks[l2_mux], aux_rate);
-	clk_set_rate(clks[l2_mux], 2);
-	clk_set_rate(clks[l2_mux], cur_rate);
-	pr_info("L2 @ %lu KHz\n", clk_get_rate(clks[l2_mux]) / 1000);
+	clk_set_rate(clk, aux_rate);
+	clk_set_rate(clk, 2);
+	clk_set_rate(clk, cur_rate);
+	pr_info("L2 @ %lu KHz\n", clk_get_rate(clk) / 1000);
 	for_each_possible_cpu(cpu) {
-		clk = clks[cpu];
+		clk = clks[cpu]->clk;
 		cur_rate = clk_get_rate(clk);
 		if (cur_rate < aux_rate) {
 			pr_info("CPU%d @ Undefined rate. Forcing new rate.\n", cpu);
@@ -429,9 +430,7 @@ static int krait_cc_probe(struct platform_device *pdev)
 		pr_info("CPU%d @ %lu KHz\n", cpu, clk_get_rate(clk) / 1000);
 	}
 
-	of_clk_add_provider(dev->of_node, krait_of_get, clks);
-
-	return 0;
+	return devm_of_clk_add_hw_provider(dev, krait_of_get, clks);
 }
 
 static struct platform_driver krait_cc_driver = {
