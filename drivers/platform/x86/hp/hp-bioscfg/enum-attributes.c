@@ -285,12 +285,15 @@ int hp_populate_enumeration_package_data(union acpi_object *enum_obj,
 					 struct kobject *attr_name_kobj)
 {
 	struct enumeration_data *enum_data = &bioscfg_drv.enumeration_data[instance_id];
+	int ret;
 
 	enum_data->attr_name_kobj = attr_name_kobj;
+	ret = hp_populate_enumeration_elements_from_package(enum_obj,
+							    enum_obj_count,
+							    instance_id);
+	if (ret)
+		return ret;
 
-	hp_populate_enumeration_elements_from_package(enum_obj,
-						      enum_obj_count,
-						      instance_id);
 	hp_update_attribute_permissions(enum_data->common.is_readonly,
 					&enumeration_current_val);
 	/*

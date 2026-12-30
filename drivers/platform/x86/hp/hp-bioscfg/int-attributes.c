@@ -161,7 +161,10 @@ static int hp_populate_integer_elements_from_package(union acpi_object *integer_
 				str_value = hp_convert_acpi_string(integer_obj[elem].string.pointer,
 								   integer_obj[elem].string.length);
 				if (IS_ERR(str_value)) {
+					ret = PTR_ERR(str_value);
 					str_value = NULL;
+					if (ret == -ENOMEM)
+						return ret;
 					continue;
 				}
 			}
@@ -240,11 +243,15 @@ int hp_populate_integer_package_data(union acpi_object *integer_obj,
 				     struct kobject *attr_name_kobj)
 {
 	struct integer_data *integer_data = &bioscfg_drv.integer_data[instance_id];
+	int ret;
 
 	integer_data->attr_name_kobj = attr_name_kobj;
-	hp_populate_integer_elements_from_package(integer_obj,
-						  integer_obj_count,
-						  instance_id);
+	ret = hp_populate_integer_elements_from_package(integer_obj,
+							integer_obj_count,
+							instance_id);
+	if (ret)
+		return ret;
+
 	hp_update_attribute_permissions(integer_data->common.is_readonly,
 					&integer_current_val);
 	hp_friendly_user_name_update(integer_data->common.path,
