@@ -196,7 +196,7 @@ impl<T: DriverObject> Object<T> {
         let mut map: MaybeUninit<bindings::iosys_map> = MaybeUninit::uninit();
         let guard = DmaResvGuard::new(self);
 
-        // SAFETY: `drm_gem_shmem_vmap()` can be called with the DMA reservation lock held.
+        // SAFETY: `drm_gem_shmem_vmap_locked()` can be called with the DMA reservation lock held.
         to_result(unsafe {
             bindings::drm_gem_shmem_vmap_locked(self.as_raw_shmem(), map.as_mut_ptr())
         })?;
