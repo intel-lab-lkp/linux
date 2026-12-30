@@ -772,6 +772,8 @@ parse_server_interfaces(struct network_interface_info_ioctl_rsp *buf,
 		/* no match. insert the entry in the list */
 		info = kmalloc_obj(struct cifs_server_iface);
 		if (!info) {
+			if (!list_entry_is_head(iface, &ses->iface_list, iface_head))
+				kref_put(&iface->refcount, release_iface);
 			rc = -ENOMEM;
 			goto out;
 		}
