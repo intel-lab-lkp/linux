@@ -116,6 +116,12 @@ static ssize_t pty_write(struct tty_struct *tty, const u8 *buf, size_t c)
 	return tty_insert_flip_string_and_push_buffer(to->port, buf, c);
 }
 
+static void pty_send_xchar(struct tty_struct *tty, u8 ch)
+{
+	/* Flow control characters must pass even when output is stopped. */
+	tty_insert_flip_string_and_push_buffer(tty->link->port, &ch, 1);
+}
+
 /**
  *	pty_write_room	-	write space
  *	@tty: tty we are writing from
@@ -493,6 +499,7 @@ static const struct tty_operations master_pty_ops_bsd = {
 	.open = pty_open,
 	.close = pty_close,
 	.write = pty_write,
+	.send_xchar = pty_send_xchar,
 	.write_room = pty_write_room,
 	.flush_buffer = pty_flush_buffer,
 	.unthrottle = pty_unthrottle,
@@ -508,6 +515,7 @@ static const struct tty_operations slave_pty_ops_bsd = {
 	.open = pty_open,
 	.close = pty_close,
 	.write = pty_write,
+	.send_xchar = pty_send_xchar,
 	.write_room = pty_write_room,
 	.flush_buffer = pty_flush_buffer,
 	.unthrottle = pty_unthrottle,
@@ -723,6 +731,7 @@ static const struct tty_operations ptm_unix98_ops = {
 	.open = pty_open,
 	.close = pty_close,
 	.write = pty_write,
+	.send_xchar = pty_send_xchar,
 	.write_room = pty_write_room,
 	.flush_buffer = pty_flush_buffer,
 	.unthrottle = pty_unthrottle,
@@ -740,6 +749,7 @@ static const struct tty_operations pty_unix98_ops = {
 	.open = pty_open,
 	.close = pty_close,
 	.write = pty_write,
+	.send_xchar = pty_send_xchar,
 	.write_room = pty_write_room,
 	.flush_buffer = pty_flush_buffer,
 	.unthrottle = pty_unthrottle,
