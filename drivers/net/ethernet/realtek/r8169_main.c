@@ -6649,8 +6649,11 @@ static int rtl_init_phylink(struct rtl8169_private *tp)
 			tp->phylink_config.mac_capabilities |= MAC_1000FD |
 							       MAC_2500FD;
 		else
+			/* The PHY in RTL8168b/8111b (RTL8211B) links at 1000/Full
+			 * but passes no data unless 1000/Half is advertised too.
+			 */
 			if (tp->supports_gmii)
-				tp->phylink_config.mac_capabilities |= MAC_1000FD;
+				tp->phylink_config.mac_capabilities |= MAC_1000;
 
 		if (tp->mac_version < RTL_GIGA_MAC_VER_61)
 			phy_mode = tp->supports_gmii ? PHY_INTERFACE_MODE_GMII :
