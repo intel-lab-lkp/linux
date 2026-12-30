@@ -101,6 +101,7 @@ static int __net_init afs_net_init(struct net *net_ns)
 	refcount_set(&sysnames->usage, 1);
 	net->sysnames = sysnames;
 	rwlock_init(&net->sysnames_lock);
+	mutex_init(&net->address_prefs_lock);
 
 	/* Register the /proc stuff */
 	ret = afs_proc_init(net);

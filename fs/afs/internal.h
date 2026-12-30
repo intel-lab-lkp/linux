@@ -324,6 +324,7 @@ struct afs_net {
 	struct afs_sysnames	*sysnames;
 	rwlock_t		sysnames_lock;
 	struct afs_addr_preference_list __rcu *address_prefs;
+	struct mutex		address_prefs_lock; /* For writing address_prefs */
 	u16			address_pref_version;
 
 	/* Statistics counters */

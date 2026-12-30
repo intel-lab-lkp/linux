@@ -385,11 +385,11 @@ int afs_proc_addr_prefs_write(struct file *file, char *buf, size_t size)
 	char *argv[5];
 	int ret, argc, max_prefs;
 
-	inode_lock(file_inode(file));
+	mutex_lock(&net->address_prefs_lock);
 
 	/* Allocate a candidate new list and initialise it from the old. */
 	old = rcu_dereference_protected(net->address_prefs,
-					lockdep_is_held(&file_inode(file)->i_rwsem));
+					lockdep_is_held(&net->address_prefs_lock));
 
 	if (old)
 		max_prefs = old->nr + 1;
@@ -440,7 +440,7 @@ int afs_proc_addr_prefs_write(struct file *file, char *buf, size_t size)
 
 done:
 	kfree(preflist);
-	inode_unlock(file_inode(file));
+	mutex_unlock(&net->address_prefs_lock);
 	_leave(" = %d", ret);
 	return ret;
 
