@@ -357,7 +357,6 @@ int cx231xx_init_vbi_isoc(struct cx231xx *dev, int max_packets,
 				       dev->vbi_mode.end_point_addr));
 
 	dev->vbi_mode.bulk_ctl.bulk_copy = bulk_copy;
-	dev->vbi_mode.bulk_ctl.num_bufs = num_bufs;
 	dma_q->pos = 0;
 	dma_q->is_partial_line = 0;
 	dma_q->last_sav = 0;
@@ -383,9 +382,11 @@ int cx231xx_init_vbi_isoc(struct cx231xx *dev, int max_packets,
 		dev_err(dev->dev,
 			"cannot allocate memory for usbtransfer\n");
 		kfree(dev->vbi_mode.bulk_ctl.urb);
+		dev->vbi_mode.bulk_ctl.urb = NULL;
 		return -ENOMEM;
 	}
 
+	dev->vbi_mode.bulk_ctl.num_bufs = num_bufs;
 	dev->vbi_mode.bulk_ctl.max_pkt_size = max_pkt_size;
 	dev->vbi_mode.bulk_ctl.buf = NULL;
 

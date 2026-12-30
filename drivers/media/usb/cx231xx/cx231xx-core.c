@@ -998,7 +998,6 @@ int cx231xx_init_isoc(struct cx231xx *dev, int max_packets,
 		return -ENOMEM;
 
 	dev->video_mode.isoc_ctl.isoc_copy = isoc_copy;
-	dev->video_mode.isoc_ctl.num_bufs = num_bufs;
 	dma_q->pos = 0;
 	dma_q->is_partial_line = 0;
 	dma_q->last_sav = 0;
@@ -1024,6 +1023,7 @@ int cx231xx_init_isoc(struct cx231xx *dev, int max_packets,
 		dev_err(dev->dev,
 			"cannot alloc memory for usb buffers\n");
 		kfree(dma_q->p_left_data);
+		dma_q->p_left_data = NULL;
 		return -ENOMEM;
 	}
 
@@ -1033,10 +1033,13 @@ int cx231xx_init_isoc(struct cx231xx *dev, int max_packets,
 		dev_err(dev->dev,
 			"cannot allocate memory for usbtransfer\n");
 		kfree(dev->video_mode.isoc_ctl.urb);
+		dev->video_mode.isoc_ctl.urb = NULL;
 		kfree(dma_q->p_left_data);
+		dma_q->p_left_data = NULL;
 		return -ENOMEM;
 	}
 
+	dev->video_mode.isoc_ctl.num_bufs = num_bufs;
 	dev->video_mode.isoc_ctl.max_pkt_size = max_pkt_size;
 	dev->video_mode.isoc_ctl.buf = NULL;
 
@@ -1135,7 +1138,6 @@ int cx231xx_init_bulk(struct cx231xx *dev, int max_packets,
 	cx231xx_uninit_bulk(dev);
 
 	dev->video_mode.bulk_ctl.bulk_copy = bulk_copy;
-	dev->video_mode.bulk_ctl.num_bufs = num_bufs;
 	dma_q->pos = 0;
 	dma_q->is_partial_line = 0;
 	dma_q->last_sav = 0;
@@ -1168,9 +1170,11 @@ int cx231xx_init_bulk(struct cx231xx *dev, int max_packets,
 		dev_err(dev->dev,
 			"cannot allocate memory for usbtransfer\n");
 		kfree(dev->video_mode.bulk_ctl.urb);
+		dev->video_mode.bulk_ctl.urb = NULL;
 		return -ENOMEM;
 	}
 
+	dev->video_mode.bulk_ctl.num_bufs = num_bufs;
 	dev->video_mode.bulk_ctl.max_pkt_size = max_pkt_size;
 	dev->video_mode.bulk_ctl.buf = NULL;
 
