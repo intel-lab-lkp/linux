@@ -164,13 +164,9 @@ ssize_t uncore_event_show(struct device *dev,
 
 struct intel_uncore_box *uncore_pmu_to_box(struct intel_uncore_pmu *pmu, int cpu)
 {
-	unsigned int dieid = topology_logical_die_id(cpu);
+	int dieid = topology_logical_die_id(cpu);
 
-	/*
-	 * The unsigned check also catches the '-1' return value for non
-	 * existent mappings in the topology map.
-	 */
-	return dieid < uncore_max_dies() ? pmu->boxes[dieid] : NULL;
+	return uncore_die_is_valid(dieid) ? pmu->boxes[dieid] : NULL;
 }
 
 u64 uncore_msr_read_counter(struct intel_uncore_box *box, struct perf_event *event)
