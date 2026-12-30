@@ -840,6 +840,7 @@ static void scsi_disk_release(struct device *dev)
 		ida_free(&sd_index_ida, sdkp->index);
 	put_device(&sdkp->device->sdev_gendev);
 	free_opal_dev(sdkp->opal_dev);
+	mutex_destroy(&sdkp->revalidate_lock);
 
 	kfree(sdkp);
 }
@@ -3847,11 +3848,12 @@ static void sd_revalidate_disk(struct gendisk *disk)
 {
 	struct scsi_disk *sdkp = scsi_disk(disk);
 	struct scsi_device *sdp = sdkp->device;
-	sector_t old_capacity = sdkp->capacity;
 	struct queue_limits *lim = NULL;
 	unsigned char *buffer = NULL;
 	unsigned int dev_max;
 	int err;
+
+	mutex_lock(&sdkp->revalidate_lock);
 
 	SCSI_LOG_HLQUEUE(3, sd_printk(KERN_INFO, sdkp,
 				      "sd_revalidate_disk\n"));
@@ -3861,11 +3863,11 @@ static void sd_revalidate_disk(struct gendisk *disk)
 	 * of the other niceties.
 	 */
 	if (!scsi_device_online(sdp))
-		return;
+		goto out;
 
 	lim = kmalloc_obj(*lim);
 	if (!lim)
-		return;
+		goto out;
 
 	buffer = kmalloc(SD_BUF_SIZE, GFP_KERNEL);
 	if (!buffer)
@@ -3880,6 +3882,8 @@ static void sd_revalidate_disk(struct gendisk *disk)
 	 * react badly if we do.
 	 */
 	if (sdkp->media_present) {
+		sector_t old_capacity = sdkp->capacity;
+
 		sd_read_capacity(sdkp, lim, buffer);
 		/*
 		 * Some USB/UAS devices return generic values for mode pages
@@ -3972,9 +3976,9 @@ static void sd_revalidate_disk(struct gendisk *disk)
 		set_capacity_and_notify(disk, 0);
 
  out:
+	mutex_unlock(&sdkp->revalidate_lock);
 	kfree(buffer);
 	kfree(lim);
-
 }
 
 /**
@@ -4582,6 +4586,8 @@ static int sd_probe(struct scsi_device *sdp)
 	if (!sdkp)
 		goto out;
 
+	mutex_init(&sdkp->revalidate_lock);
+
 	gd = blk_mq_alloc_disk_for_queue(sdp->request_queue,
 					 &sd_bio_compl_lkclass);
 	if (!gd)
@@ -4725,6 +4731,7 @@ static int sd_probe(struct scsi_device *sdp)
  out_put:
 	put_disk(gd);
  out_free:
+	mutex_destroy(&sdkp->revalidate_lock);
 	kfree(sdkp);
  out:
 	scsi_autopm_put_device(sdp);
