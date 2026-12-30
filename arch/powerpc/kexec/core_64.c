@@ -12,6 +12,7 @@
 #include <linux/smp.h>
 #include <linux/thread_info.h>
 #include <linux/init_task.h>
+#include <linux/sched/task.h>
 #include <linux/errno.h>
 #include <linux/kernel.h>
 #include <linux/cpu.h>
@@ -347,13 +348,6 @@ void default_machine_kexec(struct kimage *image)
 
 	printk("kexec: Starting switchover sequence.\n");
 
-	/* switch to a staticly allocated stack.  Based on irq stack code.
-	 * We setup preempt_count to avoid using VMX in memcpy.
-	 * XXX: the task struct will likely be invalid once we do the copy!
-	 */
-	current_thread_info()->flags = 0;
-	current_thread_info()->preempt_count = HARDIRQ_OFFSET;
-
 	/* We need a static PACA, too; copy this CPU's PACA over and switch to
 	 * it. Also poison per_cpu_offset and NULL lppaca to catch anyone using
 	 * non-static data.
@@ -368,6 +362,19 @@ void default_machine_kexec(struct kimage *image)
 				   image->type == KEXEC_TYPE_CRASH)) {
 		uv_unshare_all_pages();
 		printk("kexec: Unshared all shared pages.\n");
+	}
+
+	/*
+	 * The copy may overwrite the task struct of the task that got us
+	 * here, and the preempt count that keeps copy_page() from using VMX
+	 * with it. Have current be init_task, which is in the kernel image:
+	 * no segment may go there, see machine_kexec_prepare(). Nothing is
+	 * copied for a crash kernel, and the dump should show what ran here.
+	 */
+	if (!kdump_in_progress()) {
+		init_task.thread_info.flags = 0;
+		init_task.thread_info.preempt_count = HARDIRQ_OFFSET;
+		kexec_paca.__current = &init_task;
 	}
 
 	paca_ptrs[kexec_paca.paca_index] = &kexec_paca;
