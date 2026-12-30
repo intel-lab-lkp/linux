@@ -942,25 +942,10 @@ static void btc8723b2ant_coex_table_with_type(struct btc_coexist *btcoexist,
 					0x5a5a5a5a, 0xffffff, 0x3);
 		break;
 	case 7:
-		btc8723b2ant_coex_table(btcoexist, force_exec, 0x55dd55dd,
-					0x5ada5ada, 0xffffff, 0x3);
-		break;
 	case 8:
-		btc8723b2ant_coex_table(btcoexist, force_exec, 0x55dd55dd,
-					0x5ada5ada, 0xffffff, 0x3);
-		break;
 	case 9:
-		btc8723b2ant_coex_table(btcoexist, force_exec, 0x55dd55dd,
-					0x5ada5ada, 0xffffff, 0x3);
-		break;
 	case 10:
-		btc8723b2ant_coex_table(btcoexist, force_exec, 0x55dd55dd,
-					0x5ada5ada, 0xffffff, 0x3);
-		break;
 	case 11:
-		btc8723b2ant_coex_table(btcoexist, force_exec, 0x55dd55dd,
-					0x5ada5ada, 0xffffff, 0x3);
-		break;
 	case 12:
 		btc8723b2ant_coex_table(btcoexist, force_exec, 0x55dd55dd,
 					0x5ada5ada, 0xffffff, 0x3);
