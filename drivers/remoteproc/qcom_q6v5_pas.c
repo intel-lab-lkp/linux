@@ -81,6 +81,7 @@ struct qcom_pas_data {
 	int region_assign_idx;
 	int region_assign_count;
 	bool region_assign_shared;
+	bool region_assign_on_ssr;
 	int region_assign_vmid;
 	bool early_boot;
 	bool needs_tzmem;
@@ -132,6 +133,8 @@ struct qcom_pas {
 	int region_assign_idx;
 	int region_assign_count;
 	bool region_assign_shared;
+	bool region_assign_on_ssr;
+	bool region_assigned;
 	int region_assign_vmid;
 	u64 region_assign_owners[MAX_ASSIGN_COUNT];
 
@@ -305,6 +308,88 @@ static int qcom_pas_map_carveout(struct rproc *rproc, phys_addr_t mem_phys, size
 	return ret;
 }
 
+/*
+ * SCM updates each owner mask only on success. Keep failed transfers
+ * visible so that a later start can retry reclaiming those regions.
+ */
+static int qcom_pas_reclaim_memory(struct qcom_pas *pas)
+{
+	struct qcom_scm_vmperm perm = {
+		.vmid = QCOM_SCM_VMID_HLOS,
+		.perm = QCOM_SCM_PERM_RW,
+	};
+	int err = 0;
+	int offset;
+	int ret;
+
+	for (offset = pas->region_assign_count - 1; offset >= 0; offset--) {
+		if (pas->region_assign_owners[offset] == BIT(QCOM_SCM_VMID_HLOS))
+			continue;
+
+		ret = qcom_scm_assign_mem(pas->region_assign_phys[offset],
+					  pas->region_assign_size[offset],
+					  &pas->region_assign_owners[offset],
+					  &perm, 1);
+		if (ret) {
+			dev_err(pas->dev, "failed to reclaim region %d: %d\n",
+				offset, ret);
+			err = ret;
+		}
+	}
+
+	pas->region_assigned = !!err;
+
+	return err;
+}
+
+static void qcom_pas_unassign_memory_region(struct qcom_pas *pas)
+{
+	if (!pas->region_assigned || !pas->region_assign_idx || pas->region_assign_shared)
+		return;
+
+	qcom_pas_reclaim_memory(pas);
+}
+
+static int qcom_pas_assign_memory_region(struct qcom_pas *pas)
+{
+	struct qcom_scm_vmperm perm[2];
+	unsigned int count = 0;
+	int offset;
+	int ret;
+
+	if (!pas->region_assign_idx)
+		return 0;
+
+	if (pas->region_assigned) {
+		ret = qcom_pas_reclaim_memory(pas);
+		if (ret)
+			return ret;
+	}
+
+	if (pas->region_assign_shared) {
+		perm[count].vmid = QCOM_SCM_VMID_HLOS;
+		perm[count++].perm = QCOM_SCM_PERM_RW;
+	}
+	perm[count].vmid = pas->region_assign_vmid;
+	perm[count++].perm = QCOM_SCM_PERM_RW;
+
+	for (offset = 0; offset < pas->region_assign_count; offset++) {
+		ret = qcom_scm_assign_mem(pas->region_assign_phys[offset],
+					  pas->region_assign_size[offset],
+					  &pas->region_assign_owners[offset],
+					  perm, count);
+		if (ret) {
+			dev_err(pas->dev, "failed to assign region %d: %d\n",
+				offset, ret);
+			qcom_pas_reclaim_memory(pas);
+			return ret;
+		}
+	}
+	pas->region_assigned = true;
+
+	return 0;
+}
+
 static int qcom_pas_start(struct rproc *rproc)
 {
 	struct qcom_pas *pas = rproc->priv;
@@ -314,9 +399,15 @@ static int qcom_pas_start(struct rproc *rproc)
 	if (ret)
 		return ret;
 
+	if (pas->region_assign_on_ssr) {
+		ret = qcom_pas_assign_memory_region(pas);
+		if (ret)
+			goto disable_irqs;
+	}
+
 	ret = qcom_pas_pds_enable(pas, pas->proxy_pds, pas->proxy_pd_count);
 	if (ret < 0)
-		goto disable_irqs;
+		goto unassign_mem;
 
 	ret = clk_prepare_enable(pas->xo);
 	if (ret)
@@ -407,6 +498,9 @@ disable_xo_clk:
 	clk_disable_unprepare(pas->xo);
 disable_proxy_pds:
 	qcom_pas_pds_disable(pas, pas->proxy_pds, pas->proxy_pd_count);
+unassign_mem:
+	if (pas->region_assign_on_ssr)
+		qcom_pas_unassign_memory_region(pas);
 disable_irqs:
 	qcom_q6v5_unprepare(&pas->q6v5);
 
@@ -464,8 +558,15 @@ static int qcom_pas_stop(struct rproc *rproc)
 	if (handover)
 		qcom_pas_handover(&pas->q6v5);
 
-	if (pas->smem_host_id)
-		ret = qcom_smem_bust_hwspin_lock_by_host(pas->smem_host_id);
+	if (pas->region_assign_on_ssr && !ret)
+		qcom_pas_unassign_memory_region(pas);
+
+	if (pas->smem_host_id) {
+		int err = qcom_smem_bust_hwspin_lock_by_host(pas->smem_host_id);
+
+		if (!ret)
+			ret = err;
+	}
 
 	return ret;
 }
@@ -773,10 +874,8 @@ static int qcom_pas_alloc_memory_region(struct qcom_pas *pas)
 	return 0;
 }
 
-static int qcom_pas_assign_memory_region(struct qcom_pas *pas)
+static int qcom_pas_init_assign_memory_region(struct qcom_pas *pas)
 {
-	struct qcom_scm_vmperm perm[MAX_ASSIGN_COUNT];
-	unsigned int perm_size;
 	int offset;
 	int ret;
 
@@ -795,55 +894,12 @@ static int qcom_pas_assign_memory_region(struct qcom_pas *pas)
 			return ret;
 		}
 
-		if (pas->region_assign_shared)  {
-			perm[0].vmid = QCOM_SCM_VMID_HLOS;
-			perm[0].perm = QCOM_SCM_PERM_RW;
-			perm[1].vmid = pas->region_assign_vmid;
-			perm[1].perm = QCOM_SCM_PERM_RW;
-			perm_size = 2;
-		} else {
-			perm[0].vmid = pas->region_assign_vmid;
-			perm[0].perm = QCOM_SCM_PERM_RW;
-			perm_size = 1;
-		}
-
 		pas->region_assign_phys[offset] = res.start;
 		pas->region_assign_size[offset] = resource_size(&res);
 		pas->region_assign_owners[offset] = BIT(QCOM_SCM_VMID_HLOS);
-
-		ret = qcom_scm_assign_mem(pas->region_assign_phys[offset],
-					  pas->region_assign_size[offset],
-					  &pas->region_assign_owners[offset],
-					  perm, perm_size);
-		if (ret < 0) {
-			dev_err(pas->dev, "assign memory %d failed\n", offset);
-			return ret;
-		}
 	}
 
 	return 0;
-}
-
-static void qcom_pas_unassign_memory_region(struct qcom_pas *pas)
-{
-	struct qcom_scm_vmperm perm;
-	int offset;
-	int ret;
-
-	if (!pas->region_assign_idx || pas->region_assign_shared)
-		return;
-
-	for (offset = 0; offset < pas->region_assign_count; ++offset) {
-		perm.vmid = QCOM_SCM_VMID_HLOS;
-		perm.perm = QCOM_SCM_PERM_RW;
-
-		ret = qcom_scm_assign_mem(pas->region_assign_phys[offset],
-					  pas->region_assign_size[offset],
-					  &pas->region_assign_owners[offset],
-					  &perm, 1);
-		if (ret < 0)
-			dev_err(pas->dev, "unassign memory %d failed\n", offset);
-	}
 }
 
 static int qcom_pas_setup_tmd(struct qcom_pas *pas, const struct qcom_pas_data *desc)
@@ -964,6 +1020,12 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	pas->region_assign_count = min_t(int, MAX_ASSIGN_COUNT, desc->region_assign_count);
 	pas->region_assign_vmid = desc->region_assign_vmid;
 	pas->region_assign_shared = desc->region_assign_shared;
+
+	/* SDX75 and Hawi also list SM8650 as a fallback compatible. */
+	pas->region_assign_on_ssr = desc->region_assign_on_ssr &&
+		of_property_match_string(pdev->dev.of_node, "compatible",
+					 "qcom,sm8650-mpss-pas") == 0;
+
 	if (dtb_fw_name) {
 		pas->dtb_firmware_name = dtb_fw_name;
 		pas->dtb_pas_id = desc->dtb_pas_id;
@@ -978,9 +1040,15 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	if (ret)
 		goto free_rproc;
 
-	ret = qcom_pas_assign_memory_region(pas);
+	ret = qcom_pas_init_assign_memory_region(pas);
 	if (ret)
 		goto free_rproc;
+
+	if (!pas->region_assign_on_ssr) {
+		ret = qcom_pas_assign_memory_region(pas);
+		if (ret)
+			goto unassign_mem;
+	}
 
 	ret = qcom_pas_init_clock(pas);
 	if (ret)
@@ -1891,6 +1959,7 @@ static const struct qcom_pas_data sm8650_mpss_resource = {
 	.smem_host_id = 1,
 	.region_assign_idx = 2,
 	.region_assign_count = 3,
+	.region_assign_on_ssr = true,
 	.region_assign_vmid = QCOM_SCM_VMID_MSS_MSA,
 };
 
