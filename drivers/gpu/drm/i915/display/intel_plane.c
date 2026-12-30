@@ -656,12 +656,16 @@ void intel_plane_set_invisible(struct intel_crtc_state *crtc_state,
 	plane_state->uapi.visible = false;
 }
 
-static bool intel_plane_is_scaled(const struct intel_plane_state *plane_state)
+bool intel_plane_is_scaled(const struct intel_plane_state *plane_state)
 {
 	int src_w = drm_rect_width(&plane_state->uapi.src) >> 16;
 	int src_h = drm_rect_height(&plane_state->uapi.src) >> 16;
 	int dst_w = drm_rect_width(&plane_state->uapi.dst);
 	int dst_h = drm_rect_height(&plane_state->uapi.dst);
+
+	/* src is in fb orientation, dst in pipe orientation */
+	if (drm_rotation_90_or_270(plane_state->hw.rotation))
+		swap(dst_w, dst_h);
 
 	return src_w != dst_w || src_h != dst_h;
 }
