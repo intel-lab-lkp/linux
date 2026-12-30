@@ -1102,7 +1102,7 @@ static void nfsd4_layout_recall_retry(struct work_struct *work)
 }
 
 /*
- * The client can still write through its layouts while it has no backchannel,
+ * The client can still write through its layouts while a recall cannot be sent,
  * so keep the recall. Retry once a second, like the first retry of the fence
  * worker, until the layouts are returned or the client is fenced.
  */
