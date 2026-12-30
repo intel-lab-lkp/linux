@@ -84,6 +84,7 @@ struct group_device {
 	 */
 	bool blocked;
 	unsigned int reset_depth;
+	u64 reset_cookie;
 };
 
 /* Iterate over each struct group_device in a struct iommu_group */
@@ -143,6 +144,9 @@ static int __iommu_device_set_domain(struct iommu_group *group,
 				     struct iommu_domain *new_domain,
 				     struct iommu_domain *old_domain,
 				     unsigned int flags);
+static int __iommu_group_attach_device(struct iommu_group *group,
+				       struct group_device *gdev,
+				       bool *attach_skipped);
 static int __iommu_group_set_domain_internal(struct iommu_group *group,
 					     struct iommu_domain *new_domain,
 					     unsigned int flags);
@@ -546,7 +550,9 @@ err_free:
 	return ret;
 }
 
-static void iommu_deinit_device(struct device *dev)
+static void iommu_deinit_device(struct device *dev,
+				struct iommu_domain *old_domain,
+				bool attach_release)
 {
 	struct iommu_group *group = dev->iommu_group;
 	const struct iommu_ops *ops = dev_iommu_ops(dev);
@@ -572,7 +578,7 @@ static void iommu_deinit_device(struct device *dev)
 	 * Regardless, if a delayed attach never occurred, then the release
 	 * should still avoid touching any hardware configuration either.
 	 */
-	if (!dev->iommu->attach_deferred && ops->release_domain) {
+	if (attach_release && !dev->iommu->attach_deferred && ops->release_domain) {
 		struct iommu_domain *release_domain = ops->release_domain;
 
 		/*
@@ -584,8 +590,7 @@ static void iommu_deinit_device(struct device *dev)
 		    release_domain == ops->blocked_domain)
 			release_domain = ops->identity_domain;
 
-		release_domain->ops->attach_dev(release_domain, dev,
-						group->domain);
+		release_domain->ops->attach_dev(release_domain, dev, old_domain);
 	}
 
 	if (ops->release_device)
@@ -628,6 +633,7 @@ static int __iommu_probe_device(struct device *dev, struct list_head *group_list
 {
 	struct iommu_group *group;
 	struct group_device *gdev;
+	bool attach_skipped = false;
 	int ret;
 
 	/*
@@ -670,8 +676,7 @@ static int __iommu_probe_device(struct device *dev, struct list_head *group_list
 	if (group->default_domain)
 		iommu_create_device_direct_mappings(group->default_domain, dev);
 	if (group->domain) {
-		ret = __iommu_device_set_domain(group, dev, group->domain, NULL,
-						0);
+		ret = __iommu_group_attach_device(group, gdev, &attach_skipped);
 		if (ret)
 			goto err_remove_gdev;
 	} else if (!group->default_domain && !group_list) {
@@ -703,7 +708,7 @@ err_remove_gdev:
 	list_del(&gdev->list);
 	__iommu_group_free_device(group, gdev);
 err_put_group:
-	iommu_deinit_device(dev);
+	iommu_deinit_device(dev, group->domain, !attach_skipped);
 	mutex_unlock(&group->mutex);
 	iommu_group_put(group);
 
@@ -752,20 +757,30 @@ static void __iommu_group_free_device(struct iommu_group *group,
 }
 
 /* Remove the iommu_group from the struct device. */
-static void __iommu_group_remove_device(struct device *dev)
+static void __iommu_group_remove_device_locked(struct device *dev)
 {
 	struct iommu_group *group = dev->iommu_group;
+	struct iommu_domain *old_domain;
 	struct group_device *device;
 
+	lockdep_assert_held(&iommu_probe_device_lock);
 	mutex_lock(&group->mutex);
 	for_each_group_device(group, device) {
 		if (device->dev != dev)
 			continue;
 
+		old_domain = device->blocked ? group->blocking_domain : group->domain;
+		if (device->reset_depth) {
+			device->reset_depth = 0;
+			device->reset_cookie = 0;
+			device->blocked = false;
+			if (!WARN_ON(group->recovery_cnt == 0))
+				group->recovery_cnt--;
+		}
 		list_del(&device->list);
 		__iommu_group_free_device(group, device);
 		if (dev_has_iommu(dev))
-			iommu_deinit_device(dev);
+			iommu_deinit_device(dev, old_domain, true);
 		else
 			dev->iommu_group = NULL;
 		break;
@@ -779,14 +794,18 @@ static void __iommu_group_remove_device(struct device *dev)
 	iommu_group_put(group);
 }
 
+static void __iommu_group_remove_device(struct device *dev)
+{
+	guard(mutex)(&iommu_probe_device_lock);
+	__iommu_group_remove_device_locked(dev);
+}
+
 static void iommu_release_device(struct device *dev)
 {
-	struct iommu_group *group = dev->iommu_group;
+	guard(mutex)(&iommu_probe_device_lock);
 
-	if (group)
-		__iommu_group_remove_device(dev);
-
-	/* Free any fwspec if no iommu_driver was ever attached */
+	if (dev->iommu_group)
+		__iommu_group_remove_device_locked(dev);
 	if (dev->iommu)
 		dev_iommu_free(dev);
 }
@@ -4124,6 +4143,43 @@ err_unlock:
 }
 EXPORT_SYMBOL_NS_GPL(iommu_replace_group_handle, "IOMMUFD_INTERNAL");
 
+
+static struct iommu_group *pci_reset_group_lock(struct pci_dev *pdev);
+static bool pci_reset_group_alias_unsupported(struct pci_dev *pdev,
+					      struct iommu_group *group,
+					      struct group_device *gdev);
+static u64 pci_reset_cookie;
+
+static bool pci_reset_done_stale_locked(struct pci_dev *pdev)
+{
+	lockdep_assert_held(&iommu_probe_device_lock);
+	if (!pdev->reset_iommu_depth)
+		return false;
+	if (!--pdev->reset_iommu_depth)
+		pdev->reset_iommu_cookie = 0;
+	return true;
+}
+
+static void pci_reset_done_without_group(struct pci_dev *pdev)
+{
+	mutex_lock(&iommu_probe_device_lock);
+	pci_reset_done_stale_locked(pdev);
+	mutex_unlock(&iommu_probe_device_lock);
+}
+
+static int pci_reset_prepare_without_group(struct pci_dev *pdev)
+{
+	int ret = 0;
+
+	mutex_lock(&iommu_probe_device_lock);
+	if (pdev->reset_iommu_depth ||
+	    (pci_ats_supported(pdev) && dev_has_iommu(&pdev->dev) &&
+	     pdev->dev.iommu_group))
+		ret = -EAGAIN;
+	mutex_unlock(&iommu_probe_device_lock);
+	return ret;
+}
+
 /**
  * pci_dev_reset_iommu_prepare() - Block IOMMU to prepare for a PCI device reset
  * @pdev: PCI device that is going to enter a reset routine
@@ -4150,27 +4206,56 @@ EXPORT_SYMBOL_NS_GPL(iommu_replace_group_handle, "IOMMUFD_INTERNAL");
  */
 int pci_dev_reset_iommu_prepare(struct pci_dev *pdev)
 {
-	struct iommu_group *group = pdev->dev.iommu_group;
+	struct iommu_group *group = NULL;
 	struct group_device *gdev;
 	unsigned long pasid;
 	void *entry;
 	int ret;
 
-	if (!pci_ats_supported(pdev) || !dev_has_iommu(&pdev->dev))
-		return 0;
 
-	guard(mutex)(&group->mutex);
+	group = pci_reset_group_lock(pdev);
+	if (IS_ERR(group))
+		return PTR_ERR(group);
+	if (!group)
+		return pci_reset_prepare_without_group(pdev);
 
 	gdev = __dev_to_gdev(&pdev->dev);
-	if (WARN_ON(!gdev))
+	if (WARN_ON(!gdev)) {
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
 		return -ENODEV;
+	}
 
-	if (gdev->reset_depth++)
+	if (pdev->reset_iommu_depth || gdev->reset_depth) {
+		if (!pdev->reset_iommu_depth || !gdev->reset_depth ||
+		    gdev->reset_cookie != pdev->reset_iommu_cookie) {
+			mutex_unlock(&group->mutex);
+			iommu_group_put(group);
+			mutex_unlock(&iommu_probe_device_lock);
+			return -EAGAIN;
+		}
+		gdev->reset_depth++;
+		pdev->reset_iommu_depth++;
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
 		return 0;
+	}
+	if (pci_reset_group_alias_unsupported(pdev, group, gdev)) {
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
+		return -EOPNOTSUPP;
+	}
+	gdev->reset_depth = 1;
 
 	ret = __iommu_group_alloc_blocking_domain(group);
 	if (ret) {
 		gdev->reset_depth--;
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
 		return ret;
 	}
 
@@ -4185,6 +4270,9 @@ int pci_dev_reset_iommu_prepare(struct pci_dev *pdev)
 					    old_domain);
 		if (ret) {
 			gdev->reset_depth--;
+			mutex_unlock(&group->mutex);
+			iommu_group_put(group);
+			mutex_unlock(&iommu_probe_device_lock);
 			return ret;
 		}
 	}
@@ -4211,7 +4299,13 @@ int pci_dev_reset_iommu_prepare(struct pci_dev *pdev)
 		}
 	}
 
+	gdev->reset_cookie = ++pci_reset_cookie;
+	pdev->reset_iommu_cookie = gdev->reset_cookie;
+	pdev->reset_iommu_depth = 1;
 	group->recovery_cnt++;
+	mutex_unlock(&group->mutex);
+	iommu_group_put(group);
+	mutex_unlock(&iommu_probe_device_lock);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(pci_dev_reset_iommu_prepare);
@@ -4251,6 +4345,90 @@ static bool group_device_dma_alias_is_blocked(struct iommu_group *group,
 	return false;
 }
 
+static int __iommu_group_attach_device(struct iommu_group *group,
+				       struct group_device *gdev,
+				       bool *attach_skipped)
+{
+	lockdep_assert_held(&group->mutex);
+	if (group_device_dma_alias_is_blocked(group, gdev)) {
+		if (attach_skipped)
+			*attach_skipped = true;
+		return -EBUSY;
+	}
+	return __iommu_device_set_domain(group, gdev->dev, group->domain, NULL, 0);
+}
+
+static bool pci_reset_group_alias_unsupported(struct pci_dev *pdev,
+					      struct iommu_group *group,
+					      struct group_device *gdev)
+{
+	struct group_device *sibling;
+
+	lockdep_assert_held(&group->mutex);
+	for_each_group_device(group, sibling) {
+		if (sibling == gdev || !dev_is_pci(sibling->dev) ||
+		    !dev_has_iommu(sibling->dev))
+			continue;
+		if (pci_for_each_dma_alias(pdev, group_device_cmp_dma_alias,
+					   to_pci_dev(sibling->dev)))
+			return true;
+	}
+	return false;
+}
+
+static struct iommu_group *pci_reset_group_lock(struct pci_dev *pdev)
+{
+	struct iommu_group *group;
+
+	mutex_lock(&iommu_probe_device_lock);
+	if (!pci_ats_supported(pdev) || !dev_has_iommu(&pdev->dev)) {
+		mutex_unlock(&iommu_probe_device_lock);
+		return NULL;
+	}
+	group = pdev->dev.iommu_group;
+	if (!group) {
+		mutex_unlock(&iommu_probe_device_lock);
+		return ERR_PTR(-ENODEV);
+	}
+	iommu_group_ref_get(group);
+	mutex_lock(&group->mutex);
+	return group;
+}
+
+bool pci_dev_reset_iommu_required(struct pci_dev *pdev)
+{
+	guard(mutex)(&iommu_probe_device_lock);
+	return pci_ats_supported(pdev) && dev_has_iommu(&pdev->dev);
+}
+EXPORT_SYMBOL_GPL(pci_dev_reset_iommu_required);
+
+bool pci_dev_reset_iommu_alias_unsupported(struct pci_dev *pdev)
+{
+	struct iommu_group *group = NULL;
+	struct group_device *gdev;
+	bool unsupported;
+
+	group = pci_reset_group_lock(pdev);
+	if (IS_ERR(group))
+		return true;
+	if (!group)
+		return false;
+	gdev = __dev_to_gdev(&pdev->dev);
+	if (WARN_ON(!gdev)) {
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
+		return true;
+	}
+
+	unsupported = pci_reset_group_alias_unsupported(pdev, group, gdev);
+	mutex_unlock(&group->mutex);
+	iommu_group_put(group);
+	mutex_unlock(&iommu_probe_device_lock);
+	return unsupported;
+}
+EXPORT_SYMBOL_GPL(pci_dev_reset_iommu_alias_unsupported);
+
 /**
  * pci_dev_reset_iommu_done() - Restore IOMMU after a PCI device reset is done
  * @pdev: PCI device that has finished a reset routine
@@ -4267,28 +4445,60 @@ static bool group_device_dma_alias_is_blocked(struct iommu_group *group,
  */
 void pci_dev_reset_iommu_done(struct pci_dev *pdev)
 {
-	struct iommu_group *group = pdev->dev.iommu_group;
+	struct iommu_group *group = NULL;
 	struct group_device *gdev;
 	unsigned long pasid;
 	void *entry;
 
-	if (!pci_ats_supported(pdev) || !dev_has_iommu(&pdev->dev))
-		return;
 
-	guard(mutex)(&group->mutex);
+	group = pci_reset_group_lock(pdev);
+	if (IS_ERR(group) || !group) {
+		pci_reset_done_without_group(pdev);
+		return;
+	}
 
 	gdev = __dev_to_gdev(&pdev->dev);
-	if (WARN_ON(!gdev))
+	if (WARN_ON(!gdev)) {
+		pci_reset_done_stale_locked(pdev);
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
 		return;
+	}
+
+	if (gdev->reset_cookie != pdev->reset_iommu_cookie) {
+		if (!pci_reset_done_stale_locked(pdev))
+			WARN_ON(1);
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
+		return;
+	}
 
 	/* Unbalanced done() calls would underflow the counter */
-	if (WARN_ON(gdev->reset_depth == 0))
+	if (WARN_ON(!gdev->reset_depth || !pdev->reset_iommu_depth)) {
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
 		return;
-	if (--gdev->reset_depth)
+	}
+	gdev->reset_depth--;
+	pdev->reset_iommu_depth--;
+	if (gdev->reset_depth) {
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
 		return;
+	}
+	pdev->reset_iommu_cookie = 0;
+	gdev->reset_cookie = 0;
 
-	if (WARN_ON(!group->blocking_domain))
+	if (WARN_ON(!group->blocking_domain)) {
+		mutex_unlock(&group->mutex);
+		iommu_group_put(group);
+		mutex_unlock(&iommu_probe_device_lock);
 		return;
+	}
 
 	if (group_device_dma_alias_is_blocked(group, gdev)) {
 		/*
@@ -4341,6 +4551,9 @@ void pci_dev_reset_iommu_done(struct pci_dev *pdev)
 
 	if (!WARN_ON(group->recovery_cnt == 0))
 		group->recovery_cnt--;
+	mutex_unlock(&group->mutex);
+	iommu_group_put(group);
+	mutex_unlock(&iommu_probe_device_lock);
 }
 EXPORT_SYMBOL_GPL(pci_dev_reset_iommu_done);
 

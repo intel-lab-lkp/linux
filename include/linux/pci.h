@@ -593,6 +593,10 @@ struct pci_dev {
 
 	/* These methods index pci_reset_fn_methods[] */
 	u8 reset_methods[PCI_NUM_RESET_METHODS]; /* In priority order */
+#ifdef CONFIG_IOMMU_API
+	u64 reset_iommu_cookie;
+	unsigned int reset_iommu_depth;
+#endif
 
 	struct gpio_desc *wake;		/* WAKE# GPIO */
 

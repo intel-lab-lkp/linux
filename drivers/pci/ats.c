@@ -43,8 +43,11 @@ bool pci_ats_supported(struct pci_dev *dev)
 	if (!dev->ats_cap || dev->untrusted)
 		return false;
 
-	if (dev->is_virtfn)
-		return pci_ats_supported(pci_physfn(dev));
+	if (dev->is_virtfn) {
+		if (!dev->physfn)
+			return false;
+		return pci_ats_supported(dev->physfn);
+	}
 
 	return true;
 }

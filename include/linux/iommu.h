@@ -1225,6 +1225,8 @@ void iommu_free_global_pasid(ioasid_t pasid);
 /* PCI device reset functions */
 int pci_dev_reset_iommu_prepare(struct pci_dev *pdev);
 void pci_dev_reset_iommu_done(struct pci_dev *pdev);
+bool pci_dev_reset_iommu_required(struct pci_dev *pdev);
+bool pci_dev_reset_iommu_alias_unsupported(struct pci_dev *pdev);
 #else /* CONFIG_IOMMU_API */
 
 struct iommu_ops {};
@@ -1556,6 +1558,16 @@ static inline int pci_dev_reset_iommu_prepare(struct pci_dev *pdev)
 
 static inline void pci_dev_reset_iommu_done(struct pci_dev *pdev)
 {
+}
+
+static inline bool pci_dev_reset_iommu_required(struct pci_dev *pdev)
+{
+	return false;
+}
+
+static inline bool pci_dev_reset_iommu_alias_unsupported(struct pci_dev *pdev)
+{
+	return false;
 }
 #endif /* CONFIG_IOMMU_API */
 
