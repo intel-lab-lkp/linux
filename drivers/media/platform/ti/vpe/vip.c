@@ -3165,9 +3165,10 @@ static void free_stream(struct vip_stream *stream)
 
 	dev = stream->port->dev;
 	/*
-	 * Quiesce the IRQ handler and recovery worker, then drop the stream
-	 * from cap_streams[], before releasing stream-owned resources.
+	 * Unregister the video device and stop any active streaming before
+	 * quiescing the stream and releasing stream-owned resources.
 	 */
+	vb2_video_unregister_device(stream->vfd);
 	vip_quiesce_stream(stream);
 	stream->port->cap_streams[stream->stream_id] = NULL;
 
@@ -3179,8 +3180,6 @@ static void free_stream(struct vip_stream *stream)
 		list_del(pos);
 		kfree(buf);
 	}
-
-	video_unregister_device(stream->vfd);
 	vpdma_hwlist_release(dev->shared->vpdma, stream->list_num);
 	kfree(stream);
 }
@@ -3667,6 +3666,7 @@ static void vip_remove(struct platform_device *pdev)
 		if (!dev)
 			continue;
 
+		devm_free_irq(&pdev->dev, dev->irq, dev);
 		free_port(dev->ports[VIP_PORTA]);
 		free_port(dev->ports[VIP_PORTB]);
 	}
