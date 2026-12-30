@@ -149,6 +149,30 @@ static const struct snd_soc_tplg_kcontrol_ops io_ops[] = {
 		snd_soc_dapm_put_pin_switch, snd_soc_dapm_info_pin_switch},
 };
 
+static bool soc_tplg_kcontrol_op_valid(u32 type, u32 op_id)
+{
+	switch (op_id) {
+	case SND_SOC_TPLG_CTL_VOLSW:
+	case SND_SOC_TPLG_CTL_VOLSW_SX:
+	case SND_SOC_TPLG_CTL_VOLSW_XR_SX:
+	case SND_SOC_TPLG_CTL_RANGE:
+	case SND_SOC_TPLG_CTL_STROBE:
+	case SND_SOC_TPLG_DAPM_CTL_VOLSW:
+	case SND_SOC_TPLG_DAPM_CTL_PIN:
+		return type == SND_SOC_TPLG_TYPE_MIXER;
+	case SND_SOC_TPLG_CTL_ENUM:
+	case SND_SOC_TPLG_CTL_ENUM_VALUE:
+	case SND_SOC_TPLG_DAPM_CTL_ENUM_DOUBLE:
+	case SND_SOC_TPLG_DAPM_CTL_ENUM_VIRT:
+	case SND_SOC_TPLG_DAPM_CTL_ENUM_VALUE:
+		return type == SND_SOC_TPLG_TYPE_ENUM;
+	case SND_SOC_TPLG_CTL_BYTES:
+		return type == SND_SOC_TPLG_TYPE_BYTES;
+	default:
+		return true;
+	}
+}
+
 struct soc_tplg_map {
 	int uid;
 	int kid;
@@ -466,7 +490,13 @@ static int soc_tplg_kcontrol_bind_io(struct snd_soc_tplg_ctl_hdr *hdr,
 {
 	const struct snd_soc_tplg_kcontrol_ops *ops;
 	const struct snd_soc_tplg_bytes_ext_ops *ext_ops;
+	u32 type = le32_to_cpu(hdr->type);
 	int num_ops, i;
+
+	if (!soc_tplg_kcontrol_op_valid(type, le32_to_cpu(hdr->ops.info)) ||
+	    !soc_tplg_kcontrol_op_valid(type, le32_to_cpu(hdr->ops.get)) ||
+	    !soc_tplg_kcontrol_op_valid(type, le32_to_cpu(hdr->ops.put)))
+		return -EINVAL;
 
 	if (le32_to_cpu(hdr->ops.info) == SND_SOC_TPLG_CTL_BYTES
 		&& k->iface & SNDRV_CTL_ELEM_IFACE_MIXER
