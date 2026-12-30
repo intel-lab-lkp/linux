@@ -1363,6 +1363,7 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 	int i, k;
 	sector_t sectors;
 	int max_sectors;
+	sector_t reshape_position;
 	bool atomic = bio->bi_opf & REQ_ATOMIC;
 
 retry:
@@ -1387,16 +1388,33 @@ retry:
 	     : (bio->bi_iter.bi_sector + sectors > conf->reshape_safe &&
 		bio->bi_iter.bi_sector < conf->reshape_progress))) {
 		/* Need to update reshape_position in metadata */
-		mddev->reshape_position = conf->reshape_progress;
+		reshape_position = conf->reshape_progress;
+		mddev->reshape_position = reshape_position;
 		set_mask_bits(&mddev->sb_flags, 0,
 			      BIT(MD_SB_CHANGE_DEVS) | BIT(MD_SB_CHANGE_PENDING));
 		md_wakeup_thread(mddev->thread);
 		mddev_add_trace_msg(conf->mddev,
 			"raid10 wait reshape metadata");
+		allow_barrier(conf);
 		wait_event(mddev->sb_wait,
 			   !test_bit(MD_SB_CHANGE_PENDING, &mddev->sb_flags));
+		wait_barrier(conf);
 
-		conf->reshape_safe = mddev->reshape_position;
+		/*
+		 * reshape_position is written now.  reshape_request() can
+		 * have advanced mddev->reshape_position while the barrier
+		 * was released, and that value is not necessarily written
+		 * yet, so only move reshape_safe to the position that this
+		 * write asked for.
+		 */
+		if (conf->reshape_progress != MaxSector &&
+		    (mddev->reshape_backwards
+		     ? reshape_position < conf->reshape_safe
+		     : reshape_position > conf->reshape_safe))
+			conf->reshape_safe = reshape_position;
+
+		allow_barrier(conf);
+		goto retry;
 	}
 
 	/* first select target devices under rcu_lock and
@@ -4738,8 +4756,10 @@ static sector_t reshape_request(struct mddev *mddev, sector_t sector_nr,
 		conf->reshape_checkpoint = jiffies;
 		set_bit(MD_SB_CHANGE_DEVS, &mddev->sb_flags);
 		md_wakeup_thread(mddev->thread);
+		allow_barrier(conf);
 		wait_event(mddev->sb_wait, mddev->sb_flags == 0 ||
 			   test_bit(MD_RECOVERY_INTR, &mddev->recovery));
+		wait_barrier(conf);
 		if (test_bit(MD_RECOVERY_INTR, &mddev->recovery)) {
 			allow_barrier(conf);
 			return sectors_done;
