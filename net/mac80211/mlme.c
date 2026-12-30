@@ -3468,6 +3468,8 @@ ieee80211_sta_process_chanswitch(struct ieee80211_link_data *link,
 		if (csa_ie.mode) {
 			link->u.mgd.csa.blocked_tx = true;
 			ieee80211_vif_block_queues_csa(sdata);
+			/* even an unchanged beacon must be parsed to end this */
+			link->u.mgd.beacon_crc_valid = false;
 		}
 		return;
 	}
