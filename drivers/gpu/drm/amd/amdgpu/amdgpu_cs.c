@@ -1453,6 +1453,23 @@ static void amdgpu_cs_parser_fini(struct amdgpu_cs_parser *parser)
 	amdgpu_bo_unref(&parser->uf_bo);
 }
 
+/* Mark userptr BOs invalidated during the CS again, their PTEs can be stale */
+static void amdgpu_cs_invalidate_userptrs(struct amdgpu_cs_parser *p)
+{
+	struct amdgpu_bo_list_entry *e;
+	unsigned int i = 0;
+
+	if (!p->num_ranges)
+		return;
+
+	mutex_lock(&p->adev->notifier_lock);
+	amdgpu_bo_list_for_each_userptr_entry(e, p->bo_list) {
+		if (!amdgpu_hmm_range_valid(p->ranges[i++]))
+			amdgpu_vm_bo_invalidate(e->bo, false);
+	}
+	mutex_unlock(&p->adev->notifier_lock);
+}
+
 int amdgpu_cs_ioctl(struct drm_device *dev, void *data, struct drm_file *filp)
 {
 	struct amdgpu_device *adev = drm_to_adev(dev);
@@ -1500,21 +1517,23 @@ int amdgpu_cs_ioctl(struct drm_device *dev, void *data, struct drm_file *filp)
 
 	r = amdgpu_cs_vm_handling(&parser);
 	if (r)
-		goto error_fini;
+		goto error_invalidate;
 
 	r = amdgpu_cs_sync_rings(&parser);
 	if (r)
-		goto error_fini;
+		goto error_invalidate;
 
 	trace_amdgpu_cs_ibs(&parser);
 
 	r = amdgpu_cs_submit(&parser, data);
 	if (r)
-		goto error_fini;
+		goto error_invalidate;
 
 	amdgpu_cs_parser_fini(&parser);
 	return 0;
 
+error_invalidate:
+	amdgpu_cs_invalidate_userptrs(&parser);
 error_fini:
 	amdgpu_cs_parser_fini(&parser);
 	return r;
