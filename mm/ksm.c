@@ -365,8 +365,11 @@ static void set_advisor_defaults(void)
 
 static inline void advisor_start_scan(void)
 {
-	if (ksm_advisor == KSM_ADVISOR_SCAN_TIME)
+	if (ksm_advisor == KSM_ADVISOR_SCAN_TIME) {
 		advisor_ctx.start_scan = ktime_get();
+		if (!advisor_ctx.cpu_time)
+			advisor_ctx.cpu_time = task_sched_runtime(current);
+	}
 }
 
 /*
