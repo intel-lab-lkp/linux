@@ -4633,15 +4633,18 @@ static int sad_cfg_iio_topology(struct intel_uncore_type *type, u8 *sad_pmon_map
 	struct pci_dev *dev = NULL;
 
 	while ((dev = pci_get_device(PCI_VENDOR_ID_INTEL, SNR_ICX_MESH2IIO_MMAP_DID, dev))) {
+		die = uncore_pcibus_to_dieid(dev->bus);
+		if (die < 0)
+			continue;
+
 		ret = pci_read_config_dword(dev, SNR_ICX_SAD_CONTROL_CFG, &sad_cfg);
 		if (ret) {
 			ret = pcibios_err_to_errno(ret);
 			break;
 		}
 
-		die = uncore_pcibus_to_dieid(dev->bus);
 		stack_id = SAD_CONTROL_STACK_ID(sad_cfg);
-		if (die < 0 || stack_id >= type->num_boxes) {
+		if (stack_id >= type->num_boxes) {
 			ret = -EPERM;
 			break;
 		}
@@ -5417,6 +5420,7 @@ static int discover_upi_topology(struct intel_uncore_type *type, int ubox_did, i
 	int idx, lgc_pkg, ret = -EPERM;
 	struct intel_uncore_topology *upi;
 	unsigned int devfn;
+	bool found = false;
 
 	/* GIDNIDMAP method supports machines which have less than 8 sockets. */
 	if (uncore_max_dies() > 8)
@@ -5430,10 +5434,9 @@ static int discover_upi_topology(struct intel_uncore_type *type, int ubox_did, i
 		}
 
 		lgc_pkg = topology_gidnid_map(nid, gid);
-		if (lgc_pkg < 0) {
-			ret = -EPERM;
-			goto err;
-		}
+		if (lgc_pkg < 0)
+			continue;
+
 		for (idx = 0; idx < type->num_boxes; idx++) {
 			upi = &type->topology[lgc_pkg][idx];
 			devfn = PCI_DEVFN(dev_link0 + idx, ICX_UPI_REGS_ADDR_FUNCTION);
@@ -5445,9 +5448,13 @@ static int discover_upi_topology(struct intel_uncore_type *type, int ubox_did, i
 				pci_dev_put(dev);
 				if (ret)
 					goto err;
+				found = true;
 			}
 		}
 	}
+
+	if (!ret && !found)
+		ret = -EPERM;
 err:
 	pci_dev_put(ubox);
 	return ret;
