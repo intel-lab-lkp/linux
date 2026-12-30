@@ -232,12 +232,14 @@ int cros_ec_register(struct cros_ec_device *ec_dev)
 	struct device *dev = ec_dev->dev;
 	int err;
 
-	/* Send RWSIG continue to jump to RW for devices using RWSIG. */
-	err = cros_ec_rwsig_continue(ec_dev);
-	if (err)
-		dev_info(dev, "Failed to continue RWSIG: %d\n", err);
+	scoped_guard(mutex, &ec_dev->lock) {
+		/* Send RWSIG continue to jump to RW for devices using RWSIG. */
+		err = cros_ec_rwsig_continue(ec_dev);
+		if (err)
+			dev_info(dev, "Failed to continue RWSIG: %d\n", err);
 
-	err = cros_ec_query_all(ec_dev);
+		err = cros_ec_query_all(ec_dev);
+	}
 	if (err) {
 		dev_err(dev, "Cannot identify the EC: error %d\n", err);
 		goto exit;
