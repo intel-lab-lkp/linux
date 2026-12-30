@@ -653,17 +653,19 @@ int input_open_device(struct input_handle *handle)
 		if (dev->going_away)
 			return -ENODEV;
 
-		handle->open++;
+		scoped_guard(spinlock_irq, &dev->event_lock)
+			handle->open++;
 
 		if (!handle->handler->passive_observer) {
 			error = input_start_device(dev);
 			if (error) {
-				handle->open--;
 				/*
-				 * Make sure we are not delivering any more
-				 * events through this handle.
+				 * Synchronize with input_pass_values() (which
+				 * runs under dev->event_lock) so no more events
+				 * are delivered through this handle.
 				 */
-				synchronize_rcu();
+				scoped_guard(spinlock_irq, &dev->event_lock)
+					handle->open--;
 				return error;
 			}
 		}
@@ -719,14 +721,13 @@ void input_close_device(struct input_handle *handle)
 		}
 	}
 
-	if (!--handle->open) {
-		/*
-		 * synchronize_rcu() makes sure that input_pass_values()
-		 * completed and that no more input events are delivered
-		 * through this handle
-		 */
-		synchronize_rcu();
-	}
+	/*
+	 * Synchronize with input_pass_values() (which runs under
+	 * dev->event_lock) so that once handle->open reaches 0 no more
+	 * input events are delivered through this handle.
+	 */
+	scoped_guard(spinlock_irq, &dev->event_lock)
+		handle->open--;
 }
 EXPORT_SYMBOL(input_close_device);
 
