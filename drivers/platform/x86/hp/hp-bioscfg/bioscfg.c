@@ -15,6 +15,7 @@
 #include <linux/string_helpers.h>
 #include <linux/wmi.h>
 #include "bioscfg.h"
+#include <linux/ctype.h>
 #include <linux/nls.h>
 #include <linux/errno.h>
 
@@ -399,6 +400,20 @@ static int hp_alloc_attributes_data(int attr_type)
 	}
 }
 
+/**
+ * hp_convert_hexstr_to_str() - Convert an ACPI package string to plain text
+ *
+ * @input: ACPI string contents
+ * @input_len: Length of @input
+ * @str: Allocated plain-text result
+ * @len: Length of @str
+ *
+ * HP BIOS packages commonly encode binary data as space-separated "0xNN"
+ * tokens (the ACPI ToString() format), but some elements (such as paths,
+ * prerequisites, and password names) are plain ACPI strings. Unused
+ * enumeration slots may also be empty strings. Decode the hex-token form
+ * when present and otherwise copy the string as-is.
+ */
 int hp_convert_hexstr_to_str(const char *input, u32 input_len, char **str, int *len)
 {
 	int ret = 0;
@@ -408,11 +423,16 @@ int hp_convert_hexstr_to_str(const char *input, u32 input_len, char **str, int *
 	long  ch;
 	int i;
 
-	if (input_len <= 0 || !input || !str || !len)
+	if (!input || !str || !len)
 		return -EINVAL;
 
 	*len = 0;
 	*str = NULL;
+
+	if (!input_len) {
+		*str = kstrdup("", GFP_KERNEL);
+		return *str ? 0 : -ENOMEM;
+	}
 
 	new_str = kzalloc(2 * DIV_ROUND_UP(input_len, 5) + 1, GFP_KERNEL);
 	if (!new_str)
@@ -448,7 +468,25 @@ int hp_convert_hexstr_to_str(const char *input, u32 input_len, char **str, int *
 		else
 			ret = -ENOMEM;
 	} else {
-		ret = -EFAULT;
+		kfree(new_str);
+		new_str = NULL;
+
+		/*
+		 * A string that starts with a hex token but fails to decode is
+		 * malformed hex-token data; anything else is a plain ACPI
+		 * string.
+		 */
+		if (input_len >= 4 && input[0] == '0' &&
+		    (input[1] == 'x' || input[1] == 'X') &&
+		    isxdigit(input[2]) && isxdigit(input[3])) {
+			ret = -EFAULT;
+		} else {
+			*str = kmemdup_nul(input, input_len, GFP_KERNEL);
+			if (*str)
+				*len = input_len;
+			else
+				ret = -ENOMEM;
+		}
 	}
 
 	if (ret)
