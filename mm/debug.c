@@ -302,7 +302,6 @@ void dump_vmg(const struct vma_merge_struct *vmg, const char *reason)
 	}
 #endif
 }
-EXPORT_SYMBOL(dump_vmg);
 
 static bool page_init_poisoning __read_mostly = true;
 
