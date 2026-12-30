@@ -808,6 +808,7 @@ static void go7007_usb_read_video_pipe_complete(struct urb *urb)
 static void go7007_usb_read_audio_pipe_complete(struct urb *urb)
 {
 	struct go7007 *go = (struct go7007 *)urb->context;
+	void (*audio_deliver)(struct go7007 *go, u8 *buf, int length);
 	int r, status = urb->status;
 
 	if (!vb2_is_streaming(&go->vidq))
@@ -821,8 +822,9 @@ static void go7007_usb_read_audio_pipe_complete(struct urb *urb)
 		dev_err(go->dev, "short read in audio pipe!\n");
 		return;
 	}
-	if (go->audio_deliver != NULL)
-		go->audio_deliver(go, urb->transfer_buffer, urb->actual_length);
+	audio_deliver = READ_ONCE(go->audio_deliver);
+	if (audio_deliver)
+		audio_deliver(go, urb->transfer_buffer, urb->actual_length);
 	r = usb_submit_urb(urb, GFP_ATOMIC);
 	if (r < 0)
 		dev_err(go->dev, "error in audio pipe: %d\n", r);

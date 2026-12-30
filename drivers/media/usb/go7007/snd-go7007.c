@@ -40,7 +40,6 @@ struct go7007_snd {
 	int w_idx;
 	int hw_ptr;
 	int avail;
-	int capturing;
 };
 
 static const struct snd_pcm_hardware go7007_snd_capture_hw = {
@@ -64,16 +63,25 @@ static const struct snd_pcm_hardware go7007_snd_capture_hw = {
 static void parse_audio_stream_data(struct go7007 *go, u8 *buf, int length)
 {
 	struct go7007_snd *gosnd = go->snd_context;
-	struct snd_pcm_runtime *runtime = gosnd->substream->runtime;
-	int frames = bytes_to_frames(runtime, length);
+	struct snd_pcm_substream *substream;
+	struct snd_pcm_runtime *runtime;
 	unsigned long flags;
+	int frames;
 
 	spin_lock_irqsave(&gosnd->lock, flags);
+	substream = gosnd->substream;
+	if (!substream)
+		goto unlock;
+	snd_pcm_stream_lock(substream);
+	spin_unlock(&gosnd->lock);
+	if (!snd_pcm_running(substream))
+		goto unlock_stream;
+	runtime = substream->runtime;
+	frames = bytes_to_frames(runtime, length);
 	gosnd->hw_ptr += frames;
 	if (gosnd->hw_ptr >= runtime->buffer_size)
 		gosnd->hw_ptr -= runtime->buffer_size;
 	gosnd->avail += frames;
-	spin_unlock_irqrestore(&gosnd->lock, flags);
 	if (gosnd->w_idx + length > runtime->dma_bytes) {
 		int cpy = runtime->dma_bytes - gosnd->w_idx;
 
@@ -84,15 +92,15 @@ static void parse_audio_stream_data(struct go7007 *go, u8 *buf, int length)
 	}
 	memcpy(runtime->dma_area + gosnd->w_idx, buf, length);
 	gosnd->w_idx += length;
-	spin_lock_irqsave(&gosnd->lock, flags);
-	if (gosnd->avail < runtime->period_size) {
-		spin_unlock_irqrestore(&gosnd->lock, flags);
-		return;
+	if (gosnd->avail >= runtime->period_size) {
+		gosnd->avail -= runtime->period_size;
+		snd_pcm_period_elapsed_under_stream_lock(substream);
 	}
-	gosnd->avail -= runtime->period_size;
+unlock_stream:
+	snd_pcm_stream_unlock_irqrestore(substream, flags);
+	return;
+unlock:
 	spin_unlock_irqrestore(&gosnd->lock, flags);
-	if (gosnd->capturing)
-		snd_pcm_period_elapsed(gosnd->substream);
 }
 
 static int go7007_snd_hw_params(struct snd_pcm_substream *substream,
@@ -100,7 +108,7 @@ static int go7007_snd_hw_params(struct snd_pcm_substream *substream,
 {
 	struct go7007 *go = snd_pcm_substream_chip(substream);
 
-	go->audio_deliver = parse_audio_stream_data;
+	WRITE_ONCE(go->audio_deliver, parse_audio_stream_data);
 	return 0;
 }
 
@@ -108,7 +116,7 @@ static int go7007_snd_hw_free(struct snd_pcm_substream *substream)
 {
 	struct go7007 *go = snd_pcm_substream_chip(substream);
 
-	go->audio_deliver = NULL;
+	WRITE_ONCE(go->audio_deliver, NULL);
 	return 0;
 }
 
@@ -134,8 +142,14 @@ static int go7007_snd_capture_close(struct snd_pcm_substream *substream)
 {
 	struct go7007 *go = snd_pcm_substream_chip(substream);
 	struct go7007_snd *gosnd = go->snd_context;
+	unsigned long flags;
 
+	spin_lock_irqsave(&gosnd->lock, flags);
 	gosnd->substream = NULL;
+	spin_unlock_irqrestore(&gosnd->lock, flags);
+	/* Wait for a completion that still uses the substream */
+	snd_pcm_stream_lock_irq(substream);
+	snd_pcm_stream_unlock_irq(substream);
 	return 0;
 }
 
@@ -151,13 +165,8 @@ static int go7007_snd_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
-		/* Just set a flag to indicate we should signal ALSA when
-		 * sound comes in */
-		gosnd->capturing = 1;
-		return 0;
 	case SNDRV_PCM_TRIGGER_STOP:
 		gosnd->hw_ptr = gosnd->w_idx = gosnd->avail = 0;
-		gosnd->capturing = 0;
 		return 0;
 	default:
 		return -EINVAL;
@@ -219,7 +228,6 @@ int go7007_snd_init(struct go7007 *go)
 		return -ENOMEM;
 	spin_lock_init(&gosnd->lock);
 	gosnd->hw_ptr = gosnd->w_idx = gosnd->avail = 0;
-	gosnd->capturing = 0;
 	ret = snd_card_new(go->dev, index[dev], id[dev], THIS_MODULE, 0,
 			   &gosnd->card);
 	if (ret < 0)
