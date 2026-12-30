@@ -11,6 +11,7 @@
 #include "xfs_inode.h"
 #include "xfs_trans.h"
 #include "xfs_bmap.h"
+#include "xfs_bmap_util.h"
 #include "xfs_iomap.h"
 #include "xfs_pnfs.h"
 #include <linux/exportfs_block.h>
@@ -295,6 +296,123 @@ xfs_pnfs_validate_isize(
 	return 0;
 }
 
+/* Copy a range past EOF from disk into the locked folio with EOF. */
+static int
+xfs_pnfs_read_past_eof(
+	struct xfs_inode	*ip,
+	struct folio		*folio,
+	loff_t			pos,
+	loff_t			end)
+{
+	struct xfs_buftarg	*btp = xfs_inode_buftarg(ip);
+	unsigned int		blocksize = i_blocksize(VFS_I(ip));
+	void			*buf;
+	int			error = 0;
+
+	if (pos >= end)
+		return 0;
+
+	buf = kmalloc(blocksize, GFP_NOFS);
+	if (!buf)
+		return -ENOMEM;
+
+	while (pos < end) {
+		unsigned int		off = pos & (blocksize - 1);
+		size_t			len = min_t(loff_t, blocksize - off,
+						    end - pos);
+		struct xfs_bmbt_irec	imap;
+		int			nimaps = 1;
+		unsigned int		lock_mode;
+
+		lock_mode = xfs_ilock_data_map_shared(ip);
+		error = xfs_bmapi_read(ip, XFS_B_TO_FSBT(ip->i_mount, pos), 1,
+				&imap, &nimaps, 0);
+		xfs_iunlock(ip, lock_mode);
+		if (error)
+			break;
+
+		if (xfs_bmap_is_written_extent(&imap)) {
+			error = bdev_rw_virt(btp->bt_bdev,
+					xfs_fsb_to_db(ip, imap.br_startblock),
+					buf, blocksize, REQ_OP_READ);
+			if (error) {
+				/* Report -EIO, as a buffered read does. */
+				error = -EIO;
+				break;
+			}
+			memcpy_to_folio(folio, offset_in_folio(folio, pos),
+					buf + off, len);
+		} else {
+			folio_zero_range(folio, offset_in_folio(folio, pos),
+					len);
+		}
+		pos += len;
+	}
+
+	kfree(buf);
+	return error;
+}
+
+/*
+ * A client can write past EOF without the server's page cache noticing. Bring
+ * the folio with EOF up to date, then move i_size to new_size. The folio cannot
+ * be dropped instead, as an mmap store can have dirtied it, and a direct I/O
+ * read into a mapping of it can have it pinned.
+ *
+ * Writeback zeroes a folio past i_size, so i_size has to move before the folio
+ * is unlocked.
+ */
+static int
+xfs_pnfs_extend_isize(
+	struct xfs_inode	*ip,
+	loff_t			new_size)
+{
+	struct inode		*inode = VFS_I(ip);
+	loff_t			old_size = i_size_read(inode);
+	loff_t			eof;
+	struct folio		*folio;
+	int			error;
+
+	folio = filemap_lock_folio(inode->i_mapping, old_size >> PAGE_SHIFT);
+	if (IS_ERR(folio)) {
+		i_size_write(inode, new_size);
+		return 0;
+	}
+	folio_wait_writeback(folio);
+
+	/* Any later writeback writes all of the block with the old EOF. */
+	eof = min_t(u64, new_size, round_up((u64)old_size, i_blocksize(inode)));
+	error = xfs_pnfs_read_past_eof(ip, folio, old_size, eof);
+	if (error)
+		goto out_unlock;
+
+	/*
+	 * The client can still be writing to the blocks behind that one. If
+	 * they get inside EOF, write a dirty folio back first, while i_size
+	 * keeps writeback away from them. It also makes the next mmap store
+	 * fault, so that the store reserves the blocks inside EOF by then.
+	 * fsync() of the local writer reports a writeback error.
+	 */
+	if (new_size > eof && folio_test_dirty(folio)) {
+		i_size_write(inode, eof);
+		folio_unlock(folio);
+		filemap_write_and_wait_range(inode->i_mapping, old_size,
+				new_size - 1);
+		folio_lock(folio);
+		folio_wait_writeback(folio);
+	}
+
+	error = xfs_pnfs_read_past_eof(ip, folio, eof,
+			min(new_size, folio_next_pos(folio)));
+	if (!error)
+		i_size_write(inode, new_size);
+
+out_unlock:
+	folio_unlock(folio);
+	folio_put(folio);
+	return error;
+}
+
 /*
  * Make sure the blocks described by maps are stable on disk.  This includes
  * converting any unwritten extents, flushing the disk cache and updating the
@@ -376,6 +494,13 @@ xfs_fs_commit_blocks(
 		error = xfs_pnfs_validate_isize(ip, size);
 		if (error)
 			goto out_drop_iolock;
+
+		/* Delalloc without dirty data must not end up inside EOF. */
+		xfs_free_posteof_delalloc(ip);
+
+		error = xfs_pnfs_extend_isize(ip, new_size);
+		if (error)
+			goto out_drop_iolock;
 	}
 
 	error = xfs_trans_alloc(mp, &M_RES(mp)->tr_ichange, 0, 0, 0, &tp);
@@ -391,10 +516,8 @@ xfs_fs_commit_blocks(
 	inode_set_atime_to_ts(inode, now);
 	inode_set_mtime_to_ts(inode, now);
 
-	if (update_isize) {
-		i_size_write(inode, new_size);
+	if (update_isize)
 		ip->i_disk_size = new_size;
-	}
 
 	error = xfs_trans_commit(tp);
 	if (error)
