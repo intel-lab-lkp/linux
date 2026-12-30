@@ -11,6 +11,8 @@
 #include <linux/sunrpc/svc.h>
 
 struct module;
+struct rpc_clnt;
+struct rpc_create_args;
 
 struct svc_xprt_ops {
 	struct svc_xprt	*(*xpo_create)(struct svc_serv *,
@@ -82,6 +84,9 @@ struct svc_xprt {
 	const struct cred	*xpt_cred;
 	struct rpc_xprt		*xpt_bc_xprt;	/* NFSv4.1 backchannel */
 	struct rpc_xprt_switch	*xpt_bc_xps;	/* NFSv4.1 backchannel */
+
+	/* Serializes the test and set of xpt_bc_xprt and xpt_bc_xps */
+	struct mutex		xpt_bc_mutex;
 };
 
 /* flag bits for xpt_flags */
@@ -165,6 +170,7 @@ int	svc_reg_xprt_class(struct svc_xprt_class *);
 void	svc_unreg_xprt_class(struct svc_xprt_class *);
 void	svc_xprt_init(struct net *, struct svc_xprt_class *, struct svc_xprt *,
 		      struct svc_serv *);
+struct rpc_clnt *svc_xprt_create_bc_clnt(struct rpc_create_args *args);
 int	svc_xprt_create_from_sa(struct svc_serv *serv, const char *xprt_name,
 				struct net *net, struct sockaddr *sap,
 				int flags, const struct cred *cred);

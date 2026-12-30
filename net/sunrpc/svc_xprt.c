@@ -12,6 +12,7 @@
 #include <linux/slab.h>
 #include <net/sock.h>
 #include <linux/sunrpc/addr.h>
+#include <linux/sunrpc/clnt.h>
 #include <linux/sunrpc/stats.h>
 #include <linux/sunrpc/svc_xprt.h>
 #include <linux/sunrpc/svcsock.h>
@@ -208,12 +209,34 @@ void svc_xprt_init(struct net *net, struct svc_xprt_class *xcl,
 	INIT_LIST_HEAD(&xprt->xpt_deferred);
 	INIT_LIST_HEAD(&xprt->xpt_users);
 	mutex_init(&xprt->xpt_mutex);
+	mutex_init(&xprt->xpt_bc_mutex);
 	spin_lock_init(&xprt->xpt_lock);
 	set_bit(XPT_BUSY, &xprt->xpt_flags);
 	xprt->xpt_net = get_net_track(net, &xprt->ns_tracker, GFP_ATOMIC);
 	strcpy(xprt->xpt_remotebuf, "uninitialized");
 }
 EXPORT_SYMBOL_GPL(svc_xprt_init);
+
+/**
+ * svc_xprt_create_bc_clnt - Create an rpc_clnt for a backchannel
+ * @args: rpc_create() arguments; @args->bc_xprt is not NULL
+ *
+ * Callers that pass the same bc_xprt share one rpc_xprt and rpc_xprt_switch.
+ *
+ * Context: Process context. Takes and releases xpt_bc_mutex. May sleep.
+ * Return: a new rpc_clnt, or an ERR_PTR.
+ */
+struct rpc_clnt *svc_xprt_create_bc_clnt(struct rpc_create_args *args)
+{
+	struct svc_xprt *xprt = args->bc_xprt;
+	struct rpc_clnt *clnt;
+
+	mutex_lock(&xprt->xpt_bc_mutex);
+	clnt = rpc_create(args);
+	mutex_unlock(&xprt->xpt_bc_mutex);
+	return clnt;
+}
+EXPORT_SYMBOL_GPL(svc_xprt_create_bc_clnt);
 
 /**
  * svc_xprt_received - start next receiver thread

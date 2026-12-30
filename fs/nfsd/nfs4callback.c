@@ -1271,7 +1271,10 @@ static int setup_callback_client(struct nfs4_client *clp, struct nfs4_cb_conn *c
 		args.authflavor = ses->se_cb_sec.flavor;
 	}
 	/* Create RPC client */
-	client = rpc_create(&args);
+	if (args.bc_xprt)
+		client = svc_xprt_create_bc_clnt(&args);
+	else
+		client = rpc_create(&args);
 	if (IS_ERR(client)) {
 		trace_nfsd_cb_setup_err(clp, PTR_ERR(client));
 		return PTR_ERR(client);
@@ -1822,6 +1825,9 @@ static struct nfsd4_conn * __nfsd4_find_backchannel(struct nfs4_client *clp)
  * work items at once.  So, for example, clp->cl_callback_wq handles all
  * access of cl_cb_client, and all calls to rpc_create or
  * rpc_shutdown_client.
+ *
+ * nfs4_clients with sessions on one connection share a svc_xprt, so
+ * svc_xprt_create_bc_clnt() serializes their rpc_create() calls.
  *
  * cl_cb_session is written only from cl_callback_wq (via
  * rcu_assign_pointer) and read from rpciod under rcu_read_lock (via
