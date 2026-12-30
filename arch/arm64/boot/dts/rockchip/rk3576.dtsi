@@ -1396,8 +1396,9 @@
 			compatible = "rockchip,rk3576-iommu", "rockchip,rk3568-iommu";
 			reg = <0x0 0x27b00800 0x0 0x40>, <0x0 0x27b00900 0x0 0x40>;
 			interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH>;
-			clocks = <&cru CLK_RKVDEC_CORE>, <&cru HCLK_RKVDEC>;
-			clock-names = "aclk", "iface";
+			clocks = <&cru CLK_RKVDEC_CORE>, <&cru HCLK_RKVDEC>,
+				 <&cru ACLK_RKVDEC_ROOT_BAK>;
+			clock-names = "aclk", "iface", "aclk_bak";
 			power-domains = <&power RK3576_PD_VDEC>;
 			rockchip,disable-mmu-reset;
 			#iommu-cells = <0>;
