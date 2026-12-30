@@ -1740,6 +1740,7 @@ static ssize_t ucma_migrate_id(struct ucma_file *new_file,
 	list_add_tail(&ctx->list, &new_file->ctx_list);
 	list_splice_tail(&event_list, &new_file->event_list);
 	mutex_unlock(&new_file->mut);
+	wake_up_interruptible(&new_file->poll_wait);
 
 	if (copy_to_user(u64_to_user_ptr(cmd.response),
 			 &resp, sizeof(resp)))
