@@ -494,6 +494,14 @@ uintmax_t __strtox(const char *nptr, char **endptr, int base, intmax_t lower_lim
 
 		nptr++;
 		old_val = val;
+
+		/*
+		 * val * base >= 2^64 if the top 16 bits alone force it;
+		 * the rest is caught by val < old_val
+		 */
+		if ((uint32_t)(val >> 48) * base >= (1U << 16))
+			overflow = 1;
+
 		val *= base;
 		val += c;
 
