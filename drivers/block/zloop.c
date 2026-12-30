@@ -135,6 +135,7 @@ struct zloop_zone {
 	enum blk_zone_cond	cond;
 	sector_t		start;
 	sector_t		wp;
+	atomic_t		nr_writes;	/* only used with a limit */
 	loff_t			flushed_size;
 	unsigned int		wr_se_id;
 	unsigned int		rd_se_id;
@@ -187,6 +188,7 @@ struct zloop_cmd {
 	sector_t		sector;
 	sector_t		nr_sectors;
 	long			ret;
+	struct zloop_zone	*busy_zone;
 	struct kiocb		iocb;
 	struct bio_vec		*bvec;
 };
@@ -225,7 +227,8 @@ static inline bool zloop_can_open_zone(struct zloop_device *zlo)
 /*
  * If we have reached the maximum open zones limit, attempt to close an
  * implicitly open zone (if we have any) so that we can implicitly open another
- * zone without exceeding the maximum number of open zones.
+ * zone without exceeding the maximum number of open zones. A zone with writes
+ * that are not completed yet cannot be closed.
  */
 static bool zloop_close_imp_open_zone(struct zloop_device *zlo)
 {
@@ -237,7 +240,8 @@ static bool zloop_close_imp_open_zone(struct zloop_device *zlo)
 		return true;
 
 	list_for_each_entry(zone, &zlo->open_zones_lru_list, open_zone_entry) {
-		if (zone->cond == BLK_ZONE_COND_IMP_OPEN) {
+		if (zone->cond == BLK_ZONE_COND_IMP_OPEN &&
+		    !atomic_read(&zone->nr_writes)) {
 			zone->cond = BLK_ZONE_COND_CLOSED;
 			list_del_init(&zone->open_zone_entry);
 			zlo->nr_open_zones--;
@@ -315,6 +319,13 @@ static bool zloop_do_open_zone(struct zloop_device *zlo,
 	}
 
 	ret = zloop_set_zone_open(zone, explicit);
+
+	/*
+	 * An implicit open is always for a write. Count it before releasing the
+	 * lock, so that the zone stays open until the write completes.
+	 */
+	if (!explicit)
+		atomic_inc(&zone->nr_writes);
 
 unlock:
 	spin_unlock(&zlo->open_zones_lock);
@@ -639,6 +650,10 @@ static void zloop_rw_complete(struct kiocb *iocb, long ret)
 {
 	struct zloop_cmd *cmd = container_of(iocb, struct zloop_cmd, iocb);
 
+	/* From now on, the zone can be implicitly closed. */
+	if (cmd->busy_zone)
+		atomic_dec(&cmd->busy_zone->nr_writes);
+
 	kiocb_end_write_iter(iocb);
 	cmd->ret = ret;
 	zloop_put_cmd(cmd);
@@ -777,6 +792,8 @@ static int zloop_seq_write_prep(struct zloop_cmd *cmd)
 		ret = -EIO;
 		goto out_unlock;
 	}
+	if (zlo->max_open_zones)
+		cmd->busy_zone = zone;
 
 	/*
 	 * Advance the write pointer. If the write fails, the write pointer
@@ -806,6 +823,7 @@ static void zloop_rw(struct zloop_cmd *cmd)
 	cmd->sector = blk_rq_pos(rq);
 	cmd->nr_sectors = nr_sectors;
 	cmd->ret = 0;
+	cmd->busy_zone = NULL;
 
 	if (WARN_ON_ONCE(is_append && !zlo->zone_append))
 		goto out;
@@ -1619,6 +1637,7 @@ static int zloop_init_zone(struct zloop_device *zlo, struct zloop_options *opts,
 	mutex_init(&zone->lock);
 	INIT_LIST_HEAD(&zone->open_zone_entry);
 	spin_lock_init(&zone->wp_lock);
+	atomic_set(&zone->nr_writes, 0);
 	zone->start = (sector_t)zone_no << zlo->zone_shift;
 
 	/* If we are emulating storage elements, assign one to the zone. */
