@@ -1311,14 +1311,6 @@ static enum scan_result collapse_huge_page(struct mm_struct *mm,
 		goto out_nolock;
 	}
 
-	if (is_pmd_order(order)) {
-		pgtable = alloc_deposit_pte_table(mm);
-		if (!pgtable) {
-			result = SCAN_ALLOC_HUGE_PAGE_FAIL;
-			goto out_nolock;
-		}
-	}
-
 	mmap_read_lock(mm);
 	result = hugepage_vma_revalidate(mm, pmd_addr, /*expect_anon=*/ true,
 					 &vma, cc, order);
@@ -1331,6 +1323,22 @@ static enum scan_result collapse_huge_page(struct mm_struct *mm,
 	if (result != SCAN_SUCCEED) {
 		mmap_read_unlock(mm);
 		goto out_nolock;
+	}
+
+	/*
+	 * khugepaged only holds a reference on mm_count, so the page table must
+	 * not be allocated before hugepage_vma_revalidate() has checked that the
+	 * mm is not exiting. From then on, the mmap_lock keeps exit_mmap() away,
+	 * and with it arch_exit_mmap(), which on powerpc releases the page table
+	 * fragments cached in the mm.
+	 */
+	if (is_pmd_order(order)) {
+		pgtable = alloc_deposit_pte_table(mm);
+		if (!pgtable) {
+			mmap_read_unlock(mm);
+			result = SCAN_ALLOC_HUGE_PAGE_FAIL;
+			goto out_nolock;
+		}
 	}
 
 	if (cc->scan_unmapped) {
