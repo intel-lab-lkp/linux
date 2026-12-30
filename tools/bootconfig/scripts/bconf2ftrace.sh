@@ -62,17 +62,17 @@ if [ -z "$TRACEFS" ]; then
 	fi
 fi
 
-if [ x"$INIT" != x ]; then
-	. `dirname $0`/ftrace.sh
-	(cd "$TRACEFS" && initialize_ftrace) || exit 1
-fi
-
 . `dirname $0`/xbc.sh
 
 ######## main #########
 set -e
 
 xbc_init $BCONF
+
+if [ x"$INIT" != x ]; then
+	. `dirname $0`/ftrace.sh
+	(cd "$TRACEFS" && initialize_ftrace) || exit 1
+fi
 
 set_value_of() { # key file
 	if xbc_has_key $1; then
