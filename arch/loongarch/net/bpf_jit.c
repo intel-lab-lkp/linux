@@ -831,6 +831,8 @@ static int add_exception_handler(const struct bpf_insn *insn,
 	return 0;
 }
 
+static void emit_extension(struct jit_ctx *ctx, int rd, int rj, u8 size, bool sign);
+
 static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool extra_pass)
 {
 	u8 tm = -1;
@@ -1389,7 +1391,7 @@ static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool ext
 				u8 reg = regmap[BPF_REG_1 + i];
 				bool sign = m->arg_flags[i] & BTF_FMODEL_SIGNED_ARG;
 
-				emit_abi_ext(ctx, reg, m->arg_size[i], sign);
+				emit_extension(ctx, reg, reg, m->arg_size[i], sign);
 			}
 		}
 
@@ -2055,9 +2057,9 @@ int arch_protect_bpf_trampoline(void *image, unsigned int size)
 }
 
 /*
- * Sign-extend the register if necessary
+ * Emit proper extension according to ABI requirements.
  */
-static void sign_extend(struct jit_ctx *ctx, int rd, int rj, u8 size, bool sign)
+static void emit_extension(struct jit_ctx *ctx, int rd, int rj, u8 size, bool sign)
 {
 	/* ABI requires unsigned char/short to be zero-extended */
 	if (!sign && (size == 1 || size == 2)) {
@@ -2081,7 +2083,7 @@ static void sign_extend(struct jit_ctx *ctx, int rd, int rj, u8 size, bool sign)
 			move_reg(ctx, rd, rj);
 		break;
 	default:
-		pr_warn("bpf_jit: invalid size %d for sign_extend\n", size);
+		pr_warn("bpf_jit: invalid size %d for extension\n", size);
 	}
 }
 
@@ -2341,8 +2343,8 @@ static int __arch_prepare_bpf_trampoline(struct jit_ctx *ctx, struct bpf_tramp_i
 	if (save_ret) {
 		emit_insn(ctx, ldd, regmap[BPF_REG_0], LOONGARCH_GPR_FP, -(retval_off - 8));
 		if (is_struct_ops)
-			sign_extend(ctx, LOONGARCH_GPR_A0, regmap[BPF_REG_0],
-				    m->ret_size, m->ret_flags & BTF_FMODEL_SIGNED_ARG);
+			emit_extension(ctx, LOONGARCH_GPR_A0, regmap[BPF_REG_0],
+				       m->ret_size, m->ret_flags & BTF_FMODEL_SIGNED_ARG);
 		else
 			emit_insn(ctx, ldd, LOONGARCH_GPR_A0, LOONGARCH_GPR_FP, -retval_off);
 	}
