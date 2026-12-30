@@ -40,6 +40,10 @@
 	status = "okay";
 };
 
+&panel {
+	compatible = "samsung,s6e3fa5";
+};
+
 &slpi_pil {
 	firmware-name = "qcom/msm8996/oneplus3t/slpi.mbn";
 	px-supply = <&vreg_lvs2a>;
