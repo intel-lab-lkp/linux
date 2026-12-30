@@ -322,28 +322,25 @@ static int policy_to_clkpm_state(struct pcie_link_state *link)
 	return 0;
 }
 
-static void pci_update_aspm_saved_state(struct pci_dev *dev)
+static void pci_update_aspm_saved_state(struct pci_dev *dev, u16 clear, u16 set)
 {
 	struct pci_cap_saved_state *save_state;
-	u16 *cap, lnkctl, aspm_ctl;
+	u16 *cap;
 
 	save_state = pci_find_saved_cap(dev, PCI_CAP_ID_EXP);
 	if (!save_state)
 		return;
 
-	pcie_capability_read_word(dev, PCI_EXP_LNKCTL, &lnkctl);
-
 	/*
-	 * Update ASPM and CLKREQ bits of LNKCTL in save_state. We only
-	 * write PCI_EXP_LNKCTL_CCC during enumeration, so it shouldn't
-	 * change after being captured in save_state.
+	 * Update only the changed bits of LNKCTL in save_state. Don't read
+	 * them back from the device: it may be in D3cold, where a read returns
+	 * all ones, and platform firmware may have set Link Disable in the
+	 * port above it, which must not be restored on resume.
+	 *
+	 * Depends on pci_save_pcie_state(): cap[1] is LNKCTL
 	 */
-	aspm_ctl = lnkctl & (PCI_EXP_LNKCTL_ASPMC | PCI_EXP_LNKCTL_CLKREQ_EN);
-	lnkctl &= ~(PCI_EXP_LNKCTL_ASPMC | PCI_EXP_LNKCTL_CLKREQ_EN);
-
-	/* Depends on pci_save_pcie_state(): cap[1] is LNKCTL */
 	cap = (u16 *)&save_state->cap.data[0];
-	cap[1] = lnkctl | aspm_ctl;
+	cap[1] = (cap[1] & ~clear) | set;
 }
 
 static void pcie_set_clkpm_nocheck(struct pcie_link_state *link, int enable)
@@ -356,7 +353,8 @@ static void pcie_set_clkpm_nocheck(struct pcie_link_state *link, int enable)
 		pcie_capability_clear_and_set_word(child, PCI_EXP_LNKCTL,
 						   PCI_EXP_LNKCTL_CLKREQ_EN,
 						   val);
-		pci_update_aspm_saved_state(child);
+		pci_update_aspm_saved_state(child, PCI_EXP_LNKCTL_CLKREQ_EN,
+					    val);
 	}
 	link->clkpm_enabled = !!enable;
 }
@@ -471,7 +469,14 @@ static void pcie_aspm_configure_common_clock(struct pcie_link_state *link)
 							   child_old_ccc[PCI_FUNC(child->devfn)]);
 		pcie_capability_clear_and_set_word(parent, PCI_EXP_LNKCTL,
 						   PCI_EXP_LNKCTL_CCC, parent_old_ccc);
+		return;
 	}
+
+	/*
+	 * The state of the parent may have been saved before a hotplug. The
+	 * state of the children is saved later, when they are added.
+	 */
+	pci_update_aspm_saved_state(parent, PCI_EXP_LNKCTL_CCC, ccc);
 }
 
 /* Convert L0s latency encoding to ns */
@@ -1107,9 +1112,10 @@ static void pcie_config_aspm_link(struct pcie_link_state *link, u32 state)
 
 	/* Update latest ASPM configuration in saved context */
 	pci_save_aspm_l1ss_state(link->downstream);
-	pci_update_aspm_saved_state(link->downstream);
+	pci_update_aspm_saved_state(link->downstream, PCI_EXP_LNKCTL_ASPMC,
+				    dwstream);
 	pci_save_aspm_l1ss_state(parent);
-	pci_update_aspm_saved_state(parent);
+	pci_update_aspm_saved_state(parent, PCI_EXP_LNKCTL_ASPMC, upstream);
 }
 
 static void pcie_config_aspm_path(struct pcie_link_state *link)
