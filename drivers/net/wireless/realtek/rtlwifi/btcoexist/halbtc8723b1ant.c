@@ -1056,10 +1056,10 @@ static void halbtc8723b1ant_ps_tdma(struct btc_coexist *btcoexist,
 	if (coex_sta->scan_ap_num <= 5) {
 		wifi_duration_adjust = 5;
 
-		if (coex_sta->a2dp_bit_pool >= 35)
-			wifi_duration_adjust = -10;
-		else if (coex_sta->a2dp_bit_pool >= 45)
+		if (coex_sta->a2dp_bit_pool >= 45)
 			wifi_duration_adjust = -15;
+		else if (coex_sta->a2dp_bit_pool >= 35)
+			wifi_duration_adjust = -10;
 	} else if (coex_sta->scan_ap_num >= 40) {
 		wifi_duration_adjust = -15;
 
@@ -1075,10 +1075,10 @@ static void halbtc8723b1ant_ps_tdma(struct btc_coexist *btcoexist,
 	} else {
 		wifi_duration_adjust = 0;
 
-		if (coex_sta->a2dp_bit_pool >= 35)
-			wifi_duration_adjust = -10;
-		else if (coex_sta->a2dp_bit_pool >= 45)
+		if (coex_sta->a2dp_bit_pool >= 45)
 			wifi_duration_adjust = -15;
+		else if (coex_sta->a2dp_bit_pool >= 35)
+			wifi_duration_adjust = -10;
 	}
 
 	if ((type == 1) || (type == 2) || (type == 9) || (type == 11) ||
