@@ -273,6 +273,8 @@ struct page *alloc_contig_frozen_pages_noprof(unsigned long nr_pages,
 					      nodemask_t *nodemask);
 #define alloc_contig_frozen_pages(...) \
 	alloc_hooks(alloc_contig_frozen_pages_noprof(__VA_ARGS__))
+
+void free_contig_frozen_range(unsigned long pfn, unsigned long nr_pages);
 #endif
 
 #ifdef CONFIG_NUMA

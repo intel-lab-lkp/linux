@@ -398,7 +398,6 @@ struct page *alloc_contig_pages_noprof(unsigned long nr_pages, gfp_t gfp_mask,
 #define alloc_contig_pages(...)	\
 	alloc_hooks(alloc_contig_pages_noprof(__VA_ARGS__))
 
-void free_contig_frozen_range(unsigned long pfn, unsigned long nr_pages);
 void free_contig_range(unsigned long pfn, unsigned long nr_pages);
 #endif
 
