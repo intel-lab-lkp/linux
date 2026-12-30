@@ -511,6 +511,7 @@ static unsigned long return_free_pages_to_mm(struct virtio_balloon *vb,
 {
 	unsigned long num_returned = 0;
 	struct page *page, *next;
+	LIST_HEAD(pages);
 
 	if (unlikely(!num_to_return))
 		return 0;
@@ -518,13 +519,17 @@ static unsigned long return_free_pages_to_mm(struct virtio_balloon *vb,
 	spin_lock_irq(&vb->free_page_list_lock);
 
 	list_for_each_entry_safe(page, next, &vb->free_page_list, lru) {
-		list_del(&page->lru);
-		__free_pages(page, VIRTIO_BALLOON_HINT_BLOCK_ORDER);
+		list_move(&page->lru, &pages);
 		if (++num_returned == num_to_return)
 			break;
 	}
 	vb->num_free_page_blocks -= num_returned;
 	spin_unlock_irq(&vb->free_page_list_lock);
+
+	list_for_each_entry_safe(page, next, &pages, lru) {
+		list_del(&page->lru);
+		__free_pages(page, VIRTIO_BALLOON_HINT_BLOCK_ORDER);
+	}
 
 	return num_returned;
 }
