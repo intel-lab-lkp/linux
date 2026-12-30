@@ -2278,7 +2278,7 @@ static int test_scanf(void)
 		return __LINE__;
 
 	/* test literal percent */
-	if (sscanf("a%1", "a%%%d", &i) != 1)
+	if (sscanf("a %1", "a%%%d", &i) != 1)
 		return __LINE__;
 
 	if (i != 1)
