@@ -316,7 +316,6 @@ static int __aafs_setup_d_inode(struct inode *dir, struct dentry *dentry,
 		inode->i_fop = fops;
 	}
 	d_instantiate(dentry, inode);
-	dget(dentry);
 
 	return 0;
 }
@@ -366,6 +365,8 @@ static struct dentry *aafs_create(const char *name, umode_t mode,
 	}
 
 	error = __aafs_setup_d_inode(dir, dentry, mode, data, link, fops, iops);
+	if (!error)
+		dget(dentry);
 	simple_done_creating(dentry);
 	if (error)
 		goto fail;
