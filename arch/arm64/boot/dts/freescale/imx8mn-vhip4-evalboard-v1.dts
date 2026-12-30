@@ -19,7 +19,7 @@
 };
 
 &ifm_led {
-	pinctrl-1 = <&pinctrl_gpio_led_v1>;
+	pinctrl-0 = <&pinctrl_gpio_led>, <&pinctrl_gpio_led_v1>;
 
 	led-2 {
 		function = LED_FUNCTION_STATUS;

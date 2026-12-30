@@ -27,7 +27,7 @@
 };
 
 &ifm_led {
-	pinctrl-1 = <&pinctrl_gpio_led_v2>;
+	pinctrl-0 = <&pinctrl_gpio_led>, <&pinctrl_gpio_led_v2>;
 
 	rgb_0: rgb-led-red {
 		color = <LED_COLOR_ID_RED>;
