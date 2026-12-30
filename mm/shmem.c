@@ -286,7 +286,6 @@ bool shmem_mapping(const struct address_space *mapping)
 {
 	return mapping->a_ops == &shmem_aops;
 }
-EXPORT_SYMBOL_GPL(shmem_mapping);
 
 bool vma_is_anon_shmem(const struct vm_area_struct *vma)
 {
