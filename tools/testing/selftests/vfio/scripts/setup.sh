@@ -20,6 +20,7 @@ function main() {
 	local force=""
 	local numvfs
 	local driver
+	local driver_override
 	local opt
 
 	while getopts "fh" opt; do
@@ -58,6 +59,12 @@ function main() {
 			exit 0
 		fi
 
+		# sysfs reports an unset driver_override as "(null)".
+		IFS= read -r driver_override < /sys/bus/pci/devices/${device_bdf}/driver_override
+		if [ "${driver_override}" = "(null)" ]; then
+			driver_override=""
+		fi
+
 		mkdir -p ${device_dir}
 
 		numvfs=$(get_sriov_numvfs ${device_bdf})
@@ -73,7 +80,7 @@ function main() {
 		fi
 
 		set_driver_override ${device_bdf} vfio-pci
-		touch ${device_dir}/driver_override
+		printf '%s\n' "${driver_override}" > "${device_dir}/driver_override"
 
 		bind ${device_bdf} vfio-pci
 		touch ${device_dir}/vfio-pci
