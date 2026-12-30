@@ -24242,6 +24242,15 @@ static int nl80211_netlink_notify(struct notifier_block * nb,
 	for_each_rdev(rdev) {
 		struct cfg80211_sched_scan_request *sched_scan_req;
 
+		/*
+		 * Netlink portids are only unique within a network namespace,
+		 * so a socket in a different namespace can share the portid of
+		 * an object's owner here. Only releases from the wiphy's own
+		 * namespace can refer to its owners; skip all others.
+		 */
+		if (!net_eq(wiphy_net(&rdev->wiphy), notify->net))
+			continue;
+
 		list_for_each_entry_rcu(sched_scan_req,
 					&rdev->sched_scan_req_list,
 					list) {
