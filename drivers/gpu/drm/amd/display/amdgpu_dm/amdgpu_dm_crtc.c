@@ -93,6 +93,8 @@ int amdgpu_dm_crtc_set_vupdate_irq(struct drm_crtc *crtc, bool enable)
 	irq_source = IRQ_TYPE_VUPDATE + acrtc->otg_inst;
 
 	rc = amdgpu_dm_irq_set(adev, irq_source, enable) ? 0 : -EBUSY;
+	if (enable)
+		atomic64_set(&acrtc->dm_irq_params.vupdate_irq_on_time, ktime_get());
 
 	DRM_DEBUG_VBL("crtc %d - vupdate irq %sabling: r=%d\n",
 		      acrtc->crtc_id, enable ? "en" : "dis", rc);
@@ -271,6 +273,8 @@ static int amdgpu_dm_program_vblank_irq(struct amdgpu_crtc *acrtc, bool enable)
 		if (enable) {
 			rc = amdgpu_irq_get(adev, &adev->vupdate_irq, irq_type);
 			drm_dbg_vbl(crtc->dev, "Get vupdate_irq ret=%d\n", rc);
+			atomic64_set(&acrtc->dm_irq_params.vupdate_irq_on_time,
+				     ktime_get());
 		} else {
 			rc = amdgpu_irq_put(adev, &adev->vupdate_irq, irq_type);
 			drm_dbg_vbl(crtc->dev, "Put vupdate_irq ret=%d\n", rc);
