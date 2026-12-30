@@ -592,10 +592,17 @@ static int bd7181x_probe(struct platform_device *pdev)
 
 		desc = &bd71815_regulators[i].desc;
 
-		if (i == BD71815_LDO4)
+		if (i == BD71815_LDO4) {
+			/*
+			 * The regulator core takes over the lifecycle
+			 * management of the GPIO descriptor, so take it
+			 * out of devres.
+			 */
+			devm_gpiod_unhinge(&pdev->dev, ldo4_en);
 			config.ena_gpiod = ldo4_en;
-		else
+		} else {
 			config.ena_gpiod = NULL;
+		}
 
 		rdev = devm_regulator_register(&pdev->dev, desc, &config);
 		if (IS_ERR(rdev))
