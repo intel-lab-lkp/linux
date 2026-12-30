@@ -476,11 +476,12 @@ static void stats_handle_request(struct virtio_balloon *vb)
 	unsigned int len, num_stats;
 	int err;
 
-	num_stats = update_balloon_stats(vb);
-
 	vq = vb->stats_vq;
 	if (!virtqueue_get_buf(vq, &len))
 		return;
+
+	num_stats = update_balloon_stats(vb);
+
 	sg_init_one(&sg, vb->stats, sizeof(vb->stats[0]) * num_stats);
 	err = virtqueue_add_outbuf(vq, &sg, 1, vb, GFP_KERNEL);
 	if (WARN_ON_ONCE(err))
