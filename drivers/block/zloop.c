@@ -201,38 +201,25 @@ static unsigned int rq_zone_no(struct request *rq)
 	return blk_rq_pos(rq) >> zlo->zone_shift;
 }
 
-/*
- * Open an already open zone. This is mostly a no-op, except for the imp open ->
- * exp open condition change that may happen. We also move a zone at the tail of
- * the list of open zones so that if we need to
- * implicitly close one open zone, we can do so in LRU order.
- */
-static inline void zloop_lru_rotate_open_zone(struct zloop_device *zlo,
-					      struct zloop_zone *zone)
-{
-	if (zlo->max_open_zones) {
-		spin_lock(&zlo->open_zones_lock);
-		list_move_tail(&zone->open_zone_entry,
-			       &zlo->open_zones_lru_list);
-		spin_unlock(&zlo->open_zones_lock);
-	}
-}
-
 static inline void zloop_lru_remove_open_zone(struct zloop_device *zlo,
 					      struct zloop_zone *zone)
 {
+	/* Without a limit, open zones are not tracked. */
+	if (!zlo->max_open_zones)
+		return;
+
+	spin_lock(&zlo->open_zones_lock);
 	if (zone->cond == BLK_ZONE_COND_IMP_OPEN ||
 	    zone->cond == BLK_ZONE_COND_EXP_OPEN) {
-		spin_lock(&zlo->open_zones_lock);
 		list_del_init(&zone->open_zone_entry);
 		zlo->nr_open_zones--;
-		spin_unlock(&zlo->open_zones_lock);
 	}
+	spin_unlock(&zlo->open_zones_lock);
 }
 
 static inline bool zloop_can_open_zone(struct zloop_device *zlo)
 {
-	return !zlo->max_open_zones || zlo->nr_open_zones < zlo->max_open_zones;
+	return zlo->nr_open_zones < zlo->max_open_zones;
 }
 
 /*
@@ -261,60 +248,78 @@ static bool zloop_close_imp_open_zone(struct zloop_device *zlo)
 	return false;
 }
 
-static bool zloop_open_closed_or_empty_zone(struct zloop_device *zlo,
-					    struct zloop_zone *zone,
-					    bool explicit)
+/*
+ * Set the condition of a zone that can be opened, or that is open already.
+ */
+static bool zloop_set_zone_open(struct zloop_zone *zone, bool explicit)
 {
-	spin_lock(&zlo->open_zones_lock);
-
-	if (explicit) {
-		/*
-		 * Explicit open: we cannot allow this if we have reached the
-		 * maximum open zones limit.
-		 */
-		if (!zloop_can_open_zone(zlo))
-			goto fail;
-		zone->cond = BLK_ZONE_COND_EXP_OPEN;
-	} else {
-		/*
-		 * Implicit open case: if we have reached the maximum open zones
-		 * limit, try to close an implicitly open zone first.
-		 */
-		if (!zloop_close_imp_open_zone(zlo))
-			goto fail;
-		zone->cond = BLK_ZONE_COND_IMP_OPEN;
+	switch (zone->cond) {
+	case BLK_ZONE_COND_EXP_OPEN:
+		return true;
+	case BLK_ZONE_COND_IMP_OPEN:
+	case BLK_ZONE_COND_EMPTY:
+	case BLK_ZONE_COND_CLOSED:
+		zone->cond = explicit ? BLK_ZONE_COND_EXP_OPEN :
+					BLK_ZONE_COND_IMP_OPEN;
+		return true;
+	default:
+		return false;
 	}
-
-	zlo->nr_open_zones++;
-	list_add_tail(&zone->open_zone_entry,
-		      &zlo->open_zones_lru_list);
-
-	spin_unlock(&zlo->open_zones_lock);
-
-	return true;
-
-fail:
-	spin_unlock(&zlo->open_zones_lock);
-
-	return false;
 }
 
 static bool zloop_do_open_zone(struct zloop_device *zlo,
 			       struct zloop_zone *zone, bool explicit)
 {
+	bool ret = false;
+
+	if (!zlo->max_open_zones)
+		return zloop_set_zone_open(zone, explicit);
+
+	/*
+	 * Opening another zone may implicitly close this one with only
+	 * open_zones_lock held. So check the zone condition with this lock
+	 * held.
+	 */
+	spin_lock(&zlo->open_zones_lock);
+
 	switch (zone->cond) {
 	case BLK_ZONE_COND_IMP_OPEN:
 	case BLK_ZONE_COND_EXP_OPEN:
-		if (explicit)
-			zone->cond = BLK_ZONE_COND_EXP_OPEN;
-		zloop_lru_rotate_open_zone(zlo, zone);
-		return true;
+		/*
+		 * Move the zone to the tail of the list, so that zones are
+		 * implicitly closed in LRU order.
+		 */
+		list_move_tail(&zone->open_zone_entry,
+			       &zlo->open_zones_lru_list);
+		break;
 	case BLK_ZONE_COND_EMPTY:
 	case BLK_ZONE_COND_CLOSED:
-		return zloop_open_closed_or_empty_zone(zlo, zone, explicit);
+		/*
+		 * An explicit open fails if the maximum open zones limit is
+		 * reached. For an implicit open, try to close an implicitly
+		 * open zone first.
+		 */
+		if (explicit) {
+			if (!zloop_can_open_zone(zlo))
+				goto unlock;
+		} else {
+			if (!zloop_close_imp_open_zone(zlo))
+				goto unlock;
+		}
+		zlo->nr_open_zones++;
+		list_add_tail(&zone->open_zone_entry,
+			      &zlo->open_zones_lru_list);
+		break;
 	default:
-		return false;
+		goto unlock;
 	}
+
+	ret = zloop_set_zone_open(zone, explicit);
+
+unlock:
+	spin_unlock(&zlo->open_zones_lock);
+
+	return ret;
 }
 
 static void zloop_set_zone_cond(struct zloop_device *zlo,
