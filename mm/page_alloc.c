@@ -2604,24 +2604,26 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
  */
 bool decay_pcp_high(struct zone *zone, struct per_cpu_pages *pcp)
 {
-	int high_min, to_drain, to_drain_batched, batch;
+	int high_min, to_drain, to_drain_batched, batch, max_drain;
 	bool todo = false;
 
 	high_min = READ_ONCE(pcp->high_min);
 	batch = READ_ONCE(pcp->batch);
+	max_drain = batch << CONFIG_PCP_BATCH_SCALE_MAX;
 	/*
 	 * Decrease pcp->high periodically to try to free possible
 	 * idle PCP pages.  And, avoid to free too many pages to
 	 * control latency.  This caps pcp->high decrement too.
 	 */
 	if (pcp->high > high_min) {
-		pcp->high = max3(pcp->count - (batch << CONFIG_PCP_BATCH_SCALE_MAX),
-				 pcp->high - (pcp->high >> 3), high_min);
+		int decay = clamp(pcp->high >> 3, 1, max_drain);
+
+		pcp->high = max(pcp->high - decay, high_min);
 		if (pcp->high > high_min)
 			todo = true;
 	}
 
-	to_drain = pcp->count - pcp->high;
+	to_drain = min(pcp->count - pcp->high, max_drain);
 	while (to_drain > 0) {
 		to_drain_batched = min(to_drain, batch);
 		pcp_spin_lock_nopin(pcp);
