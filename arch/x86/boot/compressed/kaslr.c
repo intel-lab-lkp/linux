@@ -252,9 +252,12 @@ static void handle_mem_options(void)
 
 	while (*args) {
 		args = next_arg(args, &param, &val);
-		/* Stop at -- */
-		if (!val && strcmp(param, "--") == 0)
-			break;
+		if (!val) {
+			/* Stop at -- */
+			if (strcmp(param, "--") == 0)
+				break;
+			continue;
+		}
 
 		if (!strcmp(param, "memmap")) {
 			mem_avoid_memmap(val);
