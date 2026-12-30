@@ -36,7 +36,8 @@ properties:
     minItems: 1
     maxItems: 2
     description:
-      Should be configured with type IRQ_TYPE_EDGE_RISING.
+      Should be configured with type IRQ_TYPE_EDGE_RISING or
+      IRQ_TYPE_EDGE_FALLING.
       If two interrupts are provided, expected order is INT1 and INT2.
 
 required:
