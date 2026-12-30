@@ -627,7 +627,15 @@ static int mlx90614_probe(struct i2c_client *client)
 		pm_runtime_enable(&client->dev);
 	}
 
-	return iio_device_register(indio_dev);
+	ret = iio_device_register(indio_dev);
+	if (ret && data->wakeup_gpio) {
+		pm_runtime_disable(&client->dev);
+		if (!pm_runtime_status_suspended(&client->dev))
+			mlx90614_sleep(data);
+		pm_runtime_set_suspended(&client->dev);
+	}
+
+	return ret;
 }
 
 static void mlx90614_remove(struct i2c_client *client)
