@@ -2839,7 +2839,13 @@ static int prepare_vmcs02(struct kvm_vcpu *vcpu, struct vmcs12 *vmcs12,
 		vmcs_write64(GUEST_PDPTR3, vmcs12->guest_pdptr3);
 	}
 
-	if ((vmcs12->vm_entry_controls & VM_ENTRY_LOAD_IA32_PERF_GLOBAL_CTRL) &&
+	/*
+	 * Load vmcs12's PERF_GLOBAL_CTRL only on an actual nested VM-Enter
+	 * (matching nested_vmx_load_msr()), as on state restore KVM_SET_MSRS
+	 * already restores L2's current value.
+	 */
+	if (from_vmentry &&
+	    (vmcs12->vm_entry_controls & VM_ENTRY_LOAD_IA32_PERF_GLOBAL_CTRL) &&
 	    kvm_pmu_has_perf_global_ctrl(pmu)) {
 		r = __kvm_emulate_msr_write(vcpu, MSR_CORE_PERF_GLOBAL_CTRL,
 					    vmcs12->guest_ia32_perf_global_ctrl);
