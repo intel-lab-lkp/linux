@@ -2434,7 +2434,7 @@ static struct folio *shmem_swap_alloc_folio(struct inode *inode,
 	struct shmem_inode_info *info = SHMEM_I(inode);
 
 	if ((vmf && unlikely(userfaultfd_armed(vmf->vma))) ||
-	     !zswap_never_enabled())
+	    !zswap_large_swapin_ok(entry, order))
 		order = 0;
 
 again:

@@ -4926,14 +4926,6 @@ static unsigned long thp_swapin_suitable_orders(struct swap_info_struct *si,
 		return 0;
 
 	/*
-	 * A large swapped out folio could be partially or fully in zswap. We
-	 * lack handling for such cases, so fallback to swapping in order-0
-	 * folio.
-	 */
-	if (!zswap_never_enabled())
-		return 0;
-
-	/*
 	 * Neighbouring slots of a swap file can lie in two extents, and a folio
 	 * is read with one bio. The flag is set in swapon() and stays, so the
 	 * race is benign.
@@ -4962,12 +4954,16 @@ static unsigned long thp_swapin_suitable_orders(struct swap_info_struct *si,
 
 	/*
 	 * For do_swap_page, find the highest order where the aligned range is
-	 * completely swap entries with contiguous swap offsets.
+	 * completely swap entries with contiguous swap offsets. zswap cannot
+	 * serve a large folio, so skip orders whose range has a zswap slot.
 	 */
 	order = highest_order(orders);
 	while (orders) {
 		addr = ALIGN_DOWN(vmf->address, PAGE_SIZE << order);
-		if (can_swapin_thp(vmf, pte + pte_index(addr), 1 << order))
+		if (can_swapin_thp(vmf, pte + pte_index(addr), 1 << order) &&
+		    zswap_large_swapin_ok(
+			    softleaf_from_pte(ptep_get(pte + pte_index(addr))),
+			    order))
 			break;
 		order = next_order(&orders, order);
 	}

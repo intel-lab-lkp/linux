@@ -1720,6 +1720,29 @@ bool zswap_is_present(swp_entry_t entry, unsigned int nr)
 }
 
 /**
+ * zswap_large_swapin_ok() - Check whether a large swap-in can bypass zswap.
+ * @entry: Swap entry identifying the first page of the swap-in range.
+ * @order: Allocation order of the swap-in range.
+ *
+ * Returns true if the swap-in can proceed without requiring pages from
+ * zswap. Large swap-ins are allowed when zswap is disabled or when no
+ * pages within the aligned swap-entry range are present in zswap.
+ *
+ * Returns false if any page in the range is present in zswap.
+ */
+bool zswap_large_swapin_ok(swp_entry_t entry, unsigned int order)
+{
+	unsigned long nr = 1UL << order;
+
+	if (!order || zswap_never_enabled())
+		return true;
+
+	entry = swp_entry(swp_type(entry), round_down(swp_offset(entry), nr));
+
+	return !zswap_is_present(entry, nr);
+}
+
+/**
  * zswap_load() - load a folio from zswap
  * @folio: folio to load
  *
