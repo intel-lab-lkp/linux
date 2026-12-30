@@ -172,6 +172,21 @@ static int rocket_core_hw_index(struct device *dev)
 	return -ENODEV;
 }
 
+/*
+ * Runs after the devres of a core is gone: its resets, clocks and interrupt
+ * handler point to rdev->cores.
+ */
+static void rocket_release_device(void *data)
+{
+	if (rdev->num_cores > 0)
+		return;
+
+	/* Last core removed, deinitialize DRM device. */
+	rocket_device_fini(rdev);
+	rdev = NULL;
+	devres_release_group(&drm_dev->dev, rdev_group);
+}
+
 static int rocket_probe(struct platform_device *pdev)
 {
 	int index = rocket_core_hw_index(&pdev->dev);
@@ -197,6 +212,10 @@ static int rocket_probe(struct platform_device *pdev)
 		devres_close_group(&drm_dev->dev, rdev_group);
 	}
 
+	ret = devm_add_action_or_reset(&pdev->dev, rocket_release_device, NULL);
+	if (ret)
+		return ret;
+
 	unsigned int core = rdev->num_cores;
 
 	dev_set_drvdata(&pdev->dev, rdev);
@@ -208,15 +227,8 @@ static int rocket_probe(struct platform_device *pdev)
 	rdev->num_cores++;
 
 	ret = rocket_core_init(&rdev->cores[core]);
-	if (ret) {
+	if (ret)
 		rdev->num_cores--;
-
-		if (rdev->num_cores == 0) {
-			rocket_device_fini(rdev);
-			rdev = NULL;
-			devres_release_group(&drm_dev->dev, rdev_group);
-		}
-	}
 
 	return ret;
 }
@@ -233,13 +245,6 @@ static void rocket_remove(struct platform_device *pdev)
 
 	rocket_core_fini(&rdev->cores[core]);
 	rdev->num_cores--;
-
-	if (rdev->num_cores == 0) {
-		/* Last core removed, deinitialize DRM device. */
-		rocket_device_fini(rdev);
-		rdev = NULL;
-		devres_release_group(&drm_dev->dev, rdev_group);
-	}
 }
 
 static const struct of_device_id dt_match[] = {
