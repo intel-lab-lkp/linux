@@ -575,6 +575,27 @@ static void vsock_deassign_transport(struct vsock_sock *vsk)
 	vsk->transport = NULL;
 }
 
+/* Drop the transport left by an earlier connect() so the socket can be reused.
+ * The binding is kept. Must be called with the sock lock held.
+ */
+static void vsock_drop_transport(struct vsock_sock *vsk)
+{
+	struct sock *sk = sk_vsock(vsk);
+
+	if (!vsk->transport)
+		return;
+
+	vsk->transport->release(vsk);
+	vsock_deassign_transport(vsk);
+
+	/* transport's release() and destruct() can touch some socket state,
+	 * let's reset these fields to have a clean state.
+	 */
+	sock_reset_flag(sk, SOCK_DONE);
+	sk->sk_state = TCP_CLOSE;
+	WRITE_ONCE(vsk->peer_shutdown, 0);
+}
+
 /* Assign a transport to a socket and call the .init transport callback.
  *
  * Note: for connection oriented socket this must be called when vsk->remote_addr
@@ -663,25 +684,11 @@ int vsock_assign_transport(struct vsock_sock *vsk, struct vsock_sock *psk)
 	 */
 	mutex_unlock(&vsock_register_mutex);
 
-	if (vsk->transport) {
-		/* transport->release() must be called with sock lock acquired.
-		 * This path can only be taken during vsock_connect(), where we
-		 * have already held the sock lock. In the other cases, this
-		 * function is called on a new socket which is not assigned to
-		 * any transport.
-		 */
-		vsk->transport->release(vsk);
-		vsock_deassign_transport(vsk);
-
-		/* transport's release() and destruct() can touch some socket
-		 * state, since we are reassigning the socket to a new transport
-		 * during vsock_connect(), let's reset these fields to have a
-		 * clean state.
-		 */
-		sock_reset_flag(sk, SOCK_DONE);
-		sk->sk_state = TCP_CLOSE;
-		WRITE_ONCE(vsk->peer_shutdown, 0);
-	}
+	/* This path can only be taken during vsock_connect(), where we have
+	 * already held the sock lock. In the other cases, this function is
+	 * called on a new socket which is not assigned to any transport.
+	 */
+	vsock_drop_transport(vsk);
 
 	if (sk->sk_type == SOCK_SEQPACKET) {
 		if (!new_transport->seqpacket_allow ||
@@ -1993,6 +2000,12 @@ static int vsock_listen(struct socket *sock, int backlog)
 		err = -EINVAL;
 		goto out;
 	}
+
+	/* A failed connect() leaves its transport assigned. Listeners must not
+	 * have one: packets for them can arrive from any transport, which would
+	 * then misinterpret vsk->trans.
+	 */
+	vsock_drop_transport(vsk);
 
 	sk->sk_max_ack_backlog = backlog;
 	sk->sk_state = TCP_LISTEN;
