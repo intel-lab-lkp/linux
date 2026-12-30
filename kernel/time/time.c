@@ -394,12 +394,17 @@ unsigned int jiffies_to_msecs(const unsigned long j)
 #if HZ > MSEC_PER_SEC && !(HZ % MSEC_PER_SEC)
 	return (j + (HZ / MSEC_PER_SEC) - 1)/(HZ / MSEC_PER_SEC);
 #else
-# if BITS_PER_LONG == 32
-	return (HZ_TO_MSEC_MUL32 * j + (1ULL << HZ_TO_MSEC_SHR32) - 1) >>
-	       HZ_TO_MSEC_SHR32;
-# else
-	return DIV_ROUND_UP(j * HZ_TO_MSEC_NUM, HZ_TO_MSEC_DEN);
-# endif
+	const u64 scaled = (u64)HZ_TO_MSEC_NUM << 32;
+
+	/*
+	 * With a remainder of at most one, truncating the multiplier
+	 * loses less than 1 / HZ_TO_MSEC_DEN for any 32-bit j. This
+	 * cannot change the result when rounding up to milliseconds.
+	 */
+	if (BITS_PER_LONG == 32 && scaled % HZ_TO_MSEC_DEN <= 1)
+		return (j * (scaled / HZ_TO_MSEC_DEN) + U32_MAX) >> 32;
+
+	return DIV_ROUND_UP_ULL((u64)j * HZ_TO_MSEC_NUM, HZ_TO_MSEC_DEN);
 #endif
 }
 EXPORT_SYMBOL(jiffies_to_msecs);

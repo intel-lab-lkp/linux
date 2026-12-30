@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1+
 
 #include <kunit/test.h>
+#include <linux/jiffies.h>
 #include <linux/time.h>
 
 /*
@@ -102,7 +103,18 @@ static void time64_to_tm_test_wide_day_count(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, result.tm_wday, 6);
 }
 
+static void jiffies_to_msecs_test(struct kunit *test)
+{
+	unsigned int j;
+
+	for (j = 0; j <= HZ; j++)
+		KUNIT_ASSERT_EQ_MSG(test, jiffies_to_msecs(j),
+				    DIV_ROUND_UP(j * MSEC_PER_SEC, HZ),
+				    "jiffies=%u HZ=%d", j, HZ);
+}
+
 static struct kunit_case time_test_cases[] = {
+	KUNIT_CASE(jiffies_to_msecs_test),
 	KUNIT_CASE_SLOW(time64_to_tm_test_date_range),
 	KUNIT_CASE(time64_to_tm_test_wide_day_count),
 	{}
