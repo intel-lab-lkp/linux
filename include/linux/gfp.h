@@ -388,11 +388,6 @@ typedef unsigned int __bitwise acr_flags_t;
 #define ACR_FLAGS_CMA ((__force acr_flags_t)BIT(0)) // allocate for CMA
 
 /* The below functions must be run on a range from a single zone. */
-int alloc_contig_frozen_range_noprof(unsigned long start, unsigned long end,
-		acr_flags_t alloc_flags, gfp_t gfp_mask);
-#define alloc_contig_frozen_range(...)	\
-	alloc_hooks(alloc_contig_frozen_range_noprof(__VA_ARGS__))
-
 int alloc_contig_range_noprof(unsigned long start, unsigned long end,
 		acr_flags_t alloc_flags, gfp_t gfp_mask);
 #define alloc_contig_range(...)	\
