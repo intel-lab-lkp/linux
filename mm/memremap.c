@@ -411,7 +411,6 @@ struct dev_pagemap *get_dev_pagemap(unsigned long pfn)
 
 	return pgmap;
 }
-EXPORT_SYMBOL_GPL(get_dev_pagemap);
 
 /**
  * pfn_has_dev_pagemap() - does @pfn belong to a dev_pagemap, dead or alive
