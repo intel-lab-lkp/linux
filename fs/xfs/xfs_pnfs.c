@@ -196,6 +196,13 @@ xfs_fs_map_blocks(
 	if (WARN_ON_ONCE(error))
 		goto out_unlock;
 
+	/*
+	 * Writeback can leave speculative preallocation past EOF as delalloc,
+	 * and does not come back for it without dirty data. A layout cannot
+	 * describe it.
+	 */
+	xfs_free_posteof_delalloc(ip);
+
 	end_fsb = XFS_B_TO_FSB(mp, (xfs_ufsize_t)offset + length);
 	offset_fsb = XFS_B_TO_FSBT(mp, offset);
 
