@@ -205,9 +205,14 @@ static int adp5055_of_parse_cb(struct device_node *np,
 	id = desc->id;
 
 	if (of_property_read_bool(np, "enable-gpios")) {
-		adp5055->en_gpiod[id] = devm_fwnode_gpiod_get(config->dev,
-						of_fwnode_handle(np), "enable",
-						GPIOD_OUT_LOW, "enable");
+		/*
+		 * Do not use devm_* here: the regulator core takes over the
+		 * lifecycle management of the GPIO descriptor.
+		 */
+		adp5055->en_gpiod[id] = fwnode_gpiod_get_index(of_fwnode_handle(np),
+							       "enable", 0,
+							       GPIOD_OUT_LOW,
+							       "enable");
 		if (IS_ERR(adp5055->en_gpiod[id]))
 			return dev_err_probe(config->dev, PTR_ERR(adp5055->en_gpiod[id]),
 					"Failed to get enable GPIO\n");
