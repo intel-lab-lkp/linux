@@ -336,6 +336,10 @@ int main(int argc, char **argv)
 
 	ksft_print_header();
 
+	ret = prctl(PR_GET_TAGGED_ADDR_CTRL, 0, 0, 0, 0);
+	if (ret < 0 && errno == EINVAL)
+		ksft_exit_skip("Pointer masking not supported\n");
+
 	for (int i = 0; i < ARRAY_SIZE(tests); i++)
 		plan += tests[i].nr_tests;
 
