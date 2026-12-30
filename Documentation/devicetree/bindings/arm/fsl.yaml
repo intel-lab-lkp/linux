@@ -1686,6 +1686,12 @@ properties:
           - const: variscite,var-dart-mx95 # Variscite DART-MX95 SOM
           - const: fsl,imx95
 
+      - description: Variscite DART-MX952 based Boards
+        items:
+          - const: variscite,var-dart-mx952-sonata # Variscite DART-MX952 SOM on Sonata Development Board
+          - const: variscite,var-dart-mx952 # Variscite DART-MX952 SOM
+          - const: fsl,imx952
+
       - description: i.MXRT1050 based Boards
         items:
           - enum:
