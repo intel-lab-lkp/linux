@@ -28,7 +28,7 @@
 #define NHMEX_U_PMON_GLOBAL_PMI_CORE_SEL	0x0000001e
 #define NHMEX_U_PMON_GLOBAL_EN_ALL		(1 << 28)
 #define NHMEX_U_PMON_GLOBAL_RST_ALL		(1 << 29)
-#define NHMEX_U_PMON_GLOBAL_FRZ_ALL		(1 << 31)
+#define NHMEX_U_PMON_GLOBAL_FRZ_ALL		(1U << 31)
 
 #define NHMEX_U_PMON_RAW_EVENT_MASK		\
 		(NHMEX_PMON_CTL_EV_SEL_MASK |	\
@@ -795,7 +795,7 @@ static int nhmex_mbox_hw_config(struct intel_uncore_box *box, struct perf_event 
 			return -EINVAL;
 
 		reg1->idx &= ~(0xff << (reg_idx * 8));
-		reg1->reg &= ~(0xffff << (reg_idx * 16));
+		reg1->reg &= ~(0xffffU << (reg_idx * 16));
 		reg1->idx |= nhmex_mbox_extra_reg_idx(er) << (reg_idx * 8);
 		reg1->reg |= msr << (reg_idx * 16);
 		reg1->config = event->attr.config1;
