@@ -1201,16 +1201,29 @@ int ufshcd_scale_clks(struct ufs_hba *hba, unsigned long freq, bool scale_up)
 		ret = ufshcd_opp_set_rate(hba, freq);
 	else
 		ret = ufshcd_set_clk_freq(hba, scale_up);
-	if (ret)
+	if (ret) {
+		/*
+		 * A partial rate change can leave the link in Hibern8 with
+		 * inconsistent timers. Block dispatch before unquiescing.
+		 */
+		if (ufshcd_is_hba_active(hba))
+			ufshcd_force_error_recovery(hba);
 		goto out;
+	}
 
 	ret = ufshcd_vops_clk_scale_notify(hba, scale_up, freq, POST_CHANGE);
 	if (ret) {
-		if (hba->use_pm_opp)
+		if (hba->use_pm_opp && hba->devfreq)
 			ufshcd_opp_set_rate(hba,
 					    hba->devfreq->previous_freq);
-		else
+		else if (!hba->use_pm_opp)
 			ufshcd_set_clk_freq(hba, !scale_up);
+		/*
+		 * POST_CHANGE may fail in ufshcd_uic_hibern8_exit(), leaving
+		 * the link stuck in Hibern8 while operational.
+		 */
+		if (ufshcd_is_hba_active(hba))
+			ufshcd_force_error_recovery(hba);
 		goto out;
 	}
 
@@ -1512,10 +1525,12 @@ static int ufshcd_devfreq_scale(struct ufs_hba *hba, unsigned long freq,
 				bool scale_up)
 {
 	u32 old_gear = hba->pwr_info.gear_rx;
-	u32 new_gear = 0;
+	int new_gear;
 	int ret = 0;
 
 	new_gear = ufshcd_vops_freq_to_gear_speed(hba, freq);
+	if (new_gear < 0)
+		return new_gear;
 
 	ret = ufshcd_clock_scaling_prepare(hba, 1 * USEC_PER_SEC);
 	if (ret)
@@ -1530,7 +1545,7 @@ static int ufshcd_devfreq_scale(struct ufs_hba *hba, unsigned long freq,
 
 	ret = ufshcd_scale_clks(hba, freq, scale_up);
 	if (ret) {
-		if (!scale_up)
+		if (!scale_up && hba->ufshcd_state == UFSHCD_STATE_OPERATIONAL)
 			ufshcd_scale_gear(hba, old_gear, true);
 		goto out_unprepare;
 	}
@@ -8319,8 +8334,11 @@ static int ufshcd_host_reset_and_restore(struct ufs_hba *hba)
 	hba->silence_err_logs = false;
 
 	/* scale up clocks to max frequency before full reinitialization */
-	if (ufshcd_is_clkscaling_supported(hba))
-		ufshcd_scale_clks(hba, ULONG_MAX, true);
+	if (ufshcd_is_clkscaling_supported(hba)) {
+		err = ufshcd_scale_clks(hba, ULONG_MAX, true);
+		if (err)
+			goto out;
+	}
 
 	err = ufshcd_hba_enable(hba);
 
@@ -8334,6 +8352,7 @@ static int ufshcd_host_reset_and_restore(struct ufs_hba *hba)
 		ufshcd_process_probe_result(hba, probe_start, err);
 	}
 
+out:
 	if (err)
 		dev_err(hba->dev, "%s: Host init failed %d\n", __func__, err);
 	ufshcd_update_evt_hist(hba, UFS_EVT_HOST_RESET, (u32)err);

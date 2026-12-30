@@ -126,8 +126,8 @@ static const struct {
 };
 
 static void ufs_qcom_get_default_testbus_cfg(struct ufs_qcom_host *host);
-static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
-						   unsigned long freq, char *name);
+static long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
+					  unsigned long freq, char *name);
 static int ufs_qcom_set_core_clk_ctrl(struct ufs_hba *hba, bool is_scale_up, unsigned long freq);
 
 static struct ufs_qcom_host *rcdev_to_ufs_host(struct reset_controller_dev *rcd)
@@ -690,7 +690,7 @@ static int ufs_qcom_cfg_timers(struct ufs_hba *hba, bool is_pre_scale_up, unsign
 {
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	struct ufs_clk_info *clki;
-	unsigned long clk_freq = 0;
+	long clk_freq = 0;
 	u32 core_clk_cycles_per_us;
 
 	/*
@@ -704,6 +704,8 @@ static int ufs_qcom_cfg_timers(struct ufs_hba *hba, bool is_pre_scale_up, unsign
 
 	if (hba->use_pm_opp && freq != ULONG_MAX) {
 		clk_freq = ufs_qcom_opp_freq_to_clk_freq(hba, freq, "core_clk");
+		if (clk_freq < 0)
+			return clk_freq;
 		if (clk_freq)
 			goto cfg_timers;
 	}
@@ -1839,11 +1841,13 @@ static int ufs_qcom_set_core_clk_ctrl(struct ufs_hba *hba, bool is_scale_up, uns
 	struct ufs_clk_info *clki;
 	u32 cycles_in_1us = 0;
 	u32 core_clk_ctrl_reg;
-	unsigned long clk_freq;
+	long clk_freq;
 	int err;
 
 	if (hba->use_pm_opp && freq != ULONG_MAX) {
 		clk_freq = ufs_qcom_opp_freq_to_clk_freq(hba, freq, "core_clk_unipro");
+		if (clk_freq < 0)
+			return clk_freq;
 		if (clk_freq) {
 			cycles_in_1us = ceil(clk_freq, HZ_PER_MHZ);
 			goto set_core_clk_ctrl;
@@ -1993,7 +1997,7 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
 		}
 
 		ufs_qcom_icc_update_bw(host);
-		ufshcd_uic_hibern8_exit(hba);
+		return ufshcd_uic_hibern8_exit(hba);
 	}
 
 	return 0;
@@ -2501,8 +2505,8 @@ enable:
 	return 0;
 }
 
-static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
-						   unsigned long freq, char *name)
+static long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
+					  unsigned long freq, char *name)
 {
 	struct ufs_clk_info *clki;
 	struct dev_pm_opp *opp;
@@ -2513,7 +2517,7 @@ static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
 	opp = dev_pm_opp_find_freq_exact_indexed(hba->dev, freq, 0, true);
 	if (IS_ERR(opp)) {
 		dev_err(hba->dev, "Failed to find OPP for exact frequency %lu\n", freq);
-		return 0;
+		return PTR_ERR(opp);
 	}
 
 	list_for_each_entry(clki, &hba->clk_list_head, list) {
@@ -2528,7 +2532,7 @@ static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
 	if (!found) {
 		dev_err(hba->dev, "Failed to find clock '%s' in clk list\n", name);
 		dev_pm_opp_put(opp);
-		return 0;
+		return -ENOENT;
 	}
 
 	clk_freq = dev_pm_opp_get_freq_indexed(opp, idx);
@@ -2538,15 +2542,17 @@ static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
 	return clk_freq;
 }
 
-static u32 ufs_qcom_freq_to_gear_speed(struct ufs_hba *hba, unsigned long freq)
+static int ufs_qcom_freq_to_gear_speed(struct ufs_hba *hba, unsigned long freq)
 {
 	u32 gear = UFS_HS_DONT_CHANGE;
-	unsigned long unipro_freq;
+	long unipro_freq;
 
 	if (!hba->use_pm_opp)
 		return gear;
 
 	unipro_freq = ufs_qcom_opp_freq_to_clk_freq(hba, freq, "core_clk_unipro");
+	if (unipro_freq < 0)
+		return unipro_freq;
 	switch (unipro_freq) {
 	case 403000000:
 		gear = UFS_HS_G5;
