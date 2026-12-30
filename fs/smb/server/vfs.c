@@ -152,6 +152,18 @@ void ksmbd_vfs_query_maximal_access(const struct mnt_idmap *idmap,
 	dput(parent);
 }
 
+/* Creating a file needs FILE_ADD_FILE, which has the value of FILE_WRITE_DATA. */
+static int ksmbd_vfs_check_create_access(struct ksmbd_work *work,
+					 const struct path *parent, bool is_dir)
+{
+	struct ksmbd_user *user = work->sess->user;
+	__le32 daccess = is_dir ? FILE_ADD_SUBDIRECTORY_LE : FILE_WRITE_DATA_LE;
+
+	return smb_check_perm_dacl(work->conn, parent, &daccess, daccess,
+				   user->uid, ksmbd_user_authenticated(user),
+				   true);
+}
+
 /**
  * ksmbd_vfs_create() - vfs helper for smb create file
  * @work:	work
@@ -176,6 +188,10 @@ int ksmbd_vfs_create(struct ksmbd_work *work, const char *name, umode_t mode)
 		return err;
 	}
 
+	err = ksmbd_vfs_check_create_access(work, &path, false);
+	if (err)
+		goto out;
+
 	mode |= S_IFREG;
 	err = vfs_create(mnt_idmap(path.mnt), dentry, mode, NULL);
 	if (!err) {
@@ -185,6 +201,7 @@ int ksmbd_vfs_create(struct ksmbd_work *work, const char *name, umode_t mode)
 		pr_err("File(%s): creation failed (err:%d)\n", name, err);
 	}
 
+out:
 	end_creating_path(&path, dentry);
 	return err;
 }
@@ -212,6 +229,12 @@ int ksmbd_vfs_mkdir(struct ksmbd_work *work, const char *name, umode_t mode)
 		if (err != -EEXIST)
 			ksmbd_debug(VFS, "path create failed for %s, err %d\n",
 				    name, err);
+		return err;
+	}
+
+	err = ksmbd_vfs_check_create_access(work, &path, true);
+	if (err) {
+		end_creating_path(&path, dentry);
 		return err;
 	}
 
