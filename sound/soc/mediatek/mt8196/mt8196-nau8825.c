@@ -102,8 +102,6 @@ static const struct snd_kcontrol_new mt8196_nau8825_controls[] = {
 	SOC_DAPM_PIN_SWITCH("Headset Mic"),
 };
 
-#define EXT_SPK_AMP_W_NAME "Ext_Speaker_Amp"
-
 static const struct snd_soc_dapm_widget mt8196_nau8825_card_widgets[] = {
 	/* SOF Uplink */
 	SND_SOC_DAPM_MIXER("SOF_DMA_UL0", SND_SOC_NOPM, 0, 0, NULL, 0),
@@ -128,10 +126,6 @@ static const struct snd_soc_dapm_route mt8196_nau8825_card_routes[] = {
 	/* SOF Uplink */
 	{"SOF_DMA_UL2", NULL, "UL2_CH1"},
 	{"SOF_DMA_UL2", NULL, "UL2_CH2"},
-};
-
-static const struct snd_kcontrol_new mt8196_nau8825_card_controls[] = {
-	SOC_DAPM_PIN_SWITCH(EXT_SPK_AMP_W_NAME),
 };
 
 /*
@@ -805,8 +799,6 @@ static struct snd_soc_card mt8196_nau8825_soc_card = {
 	.num_dapm_widgets = ARRAY_SIZE(mt8196_nau8825_card_widgets),
 	.dapm_routes = mt8196_nau8825_card_routes,
 	.num_dapm_routes = ARRAY_SIZE(mt8196_nau8825_card_routes),
-	.controls = mt8196_nau8825_card_controls,
-	.num_controls = ARRAY_SIZE(mt8196_nau8825_card_controls),
 };
 
 static const struct mtk_soundcard_pdata mt8196_nau8825_card = {
