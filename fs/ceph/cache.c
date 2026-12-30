@@ -85,6 +85,21 @@ void ceph_fscache_invalidate(struct inode *inode, bool dio_write)
 			   dio_write ? FSCACHE_INVAL_DIO_WRITE : 0);
 }
 
+/*
+ * Invalidate the fscache cookie even if it has already become quiescent
+ * (e.g. after close() while writeback was still in flight).
+ */
+void ceph_fscache_invalidate_writeback(struct inode *inode)
+{
+	struct ceph_inode_info *ci = ceph_inode(inode);
+
+	if (ceph_fscache_cookie(ci)) {
+		ceph_fscache_use_cookie(inode, true);
+		ceph_fscache_invalidate(inode, false);
+		ceph_fscache_unuse_cookie(inode, true);
+	}
+}
+
 int ceph_fscache_register_fs(struct ceph_fs_client* fsc, struct fs_context *fc)
 {
 	const struct ceph_fsid *fsid = &fsc->client->fsid;

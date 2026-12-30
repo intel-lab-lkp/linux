@@ -25,6 +25,7 @@ void ceph_fscache_unuse_cookie(struct inode *inode, bool update);
 
 void ceph_fscache_update(struct inode *inode);
 void ceph_fscache_invalidate(struct inode *inode, bool dio_write);
+void ceph_fscache_invalidate_writeback(struct inode *inode);
 
 static inline struct fscache_cookie *ceph_fscache_cookie(struct ceph_inode_info *ci)
 {
@@ -88,6 +89,10 @@ static inline void ceph_fscache_update(struct inode *inode)
 }
 
 static inline void ceph_fscache_invalidate(struct inode *inode, bool dio_write)
+{
+}
+
+static inline void ceph_fscache_invalidate_writeback(struct inode *inode)
 {
 }
 
