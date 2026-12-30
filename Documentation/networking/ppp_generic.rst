@@ -323,7 +323,9 @@ channel are:
   not be part of a bridge at the same time as being part of a unit.
   This ioctl will return an EALREADY error if the channel is already
   part of a bridge or unit, or ENXIO if the requested channel does not
-  exist.
+  exist.  It will return an EPERM error if the file belongs to a channel
+  in another network namespace and the caller does not have CAP_NET_ADMIN
+  in its own network namespace.
 
 * PPPIOCUNBRIDGECHAN performs the inverse of PPPIOCBRIDGECHAN, unbridging
   a channel pair.  This ioctl will return an EINVAL error if the channel

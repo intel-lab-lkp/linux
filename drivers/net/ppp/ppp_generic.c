@@ -747,6 +747,7 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		struct channel *pch, *pchb;
 		struct ppp_channel *chan;
 		struct ppp_net *pn;
+		struct net *net;
 
 		pch = PF_TO_CHANNEL(pf);
 
@@ -764,8 +765,17 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		case PPPIOCBRIDGECHAN:
 			if (get_user(unit, p))
 				break;
+			net = current->nsproxy->net_ns;
+			/* The file can come from another network namespace.
+			 * Reaching a channel of the caller's namespace with
+			 * it takes privileges in that namespace.
+			 */
+			err = -EPERM;
+			if (!net_eq(net, pch->chan_net) &&
+			    !ns_capable(net->user_ns, CAP_NET_ADMIN))
+				break;
 			err = -ENXIO;
-			pn = ppp_pernet(current->nsproxy->net_ns);
+			pn = ppp_pernet(net);
 			spin_lock_bh(&pn->all_channels_lock);
 			pchb = ppp_find_channel(pn, unit);
 			/* Hold a reference to prevent pchb being freed while
