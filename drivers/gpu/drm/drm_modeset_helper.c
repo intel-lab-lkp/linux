@@ -22,6 +22,7 @@
 
 #include <linux/export.h>
 
+#include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_client_event.h>
 #include <drm/drm_fourcc.h>
@@ -262,3 +263,26 @@ int drm_mode_config_helper_resume(struct drm_device *dev)
 	return ret;
 }
 EXPORT_SYMBOL(drm_mode_config_helper_resume);
+
+/**
+ * drm_mode_config_helper_discard_state - drop the state saved by suspend
+ * @dev: DRM device
+ *
+ * drm_mode_config_helper_suspend() keeps the modeset state, and with it a
+ * reference on @dev, for drm_mode_config_helper_resume(). A driver whose
+ * device can go away without having been resumed calls this when the device
+ * is removed. It does nothing if there is no saved state.
+ *
+ * The caller must not run concurrently with suspend or resume.
+ */
+void drm_mode_config_helper_discard_state(struct drm_device *dev)
+{
+	struct drm_atomic_commit *state = dev->mode_config.suspend_state;
+
+	if (!state)
+		return;
+
+	dev->mode_config.suspend_state = NULL;
+	drm_atomic_commit_put(state);
+}
+EXPORT_SYMBOL(drm_mode_config_helper_discard_state);
