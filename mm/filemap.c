@@ -1912,7 +1912,6 @@ pgoff_t page_cache_prev_miss(struct address_space *mapping,
 	/* Return start of the range - 1 when no hole is found */
 	return xas.xa_index - 1;
 }
-EXPORT_SYMBOL(page_cache_prev_miss);
 
 /*
  * Lockless page cache protocol:
