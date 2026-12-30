@@ -99,8 +99,19 @@ xfs_buf_log_check_iovec(
 	if (offsetof(struct xfs_buf_log_format, blf_data_map) > iovec->iov_len)
 		return false;
 
+	/*
+	 * A buffer that gets replayed never needs more than
+	 * XFS_BLF_DATAMAP_SIZE words.  Remote attr value buffers that were
+	 * cancelled by kernels before v5.6 can have more, but the bitmap of a
+	 * cancelled buffer is never used.
+	 */
+	if (!(blfp->blf_flags & XFS_BLF_CANCEL) &&
+	    blfp->blf_map_size > XFS_BLF_DATAMAP_SIZE)
+		return false;
+
 	item_end = (char *)iovec->iov_base + iovec->iov_len;
-	bmp_end = (char *)&blfp->blf_data_map[blfp->blf_map_size];
+	bmp_end = (char *)blfp->blf_data_map +
+			blfp->blf_map_size * sizeof(blfp->blf_data_map[0]);
 	return bmp_end <= item_end;
 }
 
