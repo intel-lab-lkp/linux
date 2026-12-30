@@ -12,9 +12,11 @@
 #include <linux/slab.h>
 #include <linux/module.h>
 #include <linux/acpi.h>
+#include <linux/delay.h>
 #include <linux/reset.h>
 #include <linux/suspend.h>
 #include <linux/bitfield.h>
+#include <linux/platform_data/x86/apple.h>
 
 #include "xhci.h"
 #include "xhci-trace.h"
@@ -254,6 +256,62 @@ static int xhci_pci_reinit(struct xhci_hcd *xhci, struct pci_dev *pdev)
 	return 0;
 }
 
+#ifdef CONFIG_ACPI
+static bool xhci_apple_has_sdcard_power(struct pci_dev *pdev)
+{
+	return acpi_has_method(ACPI_HANDLE(&pdev->dev), "SPWR");
+}
+
+static void xhci_apple_sdcard_power(struct pci_dev *pdev, bool on)
+{
+	acpi_status status;
+
+	status = acpi_execute_simple_method(ACPI_HANDLE(&pdev->dev), "SPWR", on);
+	if (ACPI_FAILURE(status))
+		dev_warn(&pdev->dev, "failed to switch SD card reader %s\n",
+			 on ? "on" : "off");
+}
+
+/* Powering off the SD card reader triggers wake on disconnect */
+static void xhci_apple_sdcard_disable_wake(struct xhci_hcd *xhci,
+					   struct pci_dev *pdev)
+{
+	struct xhci_hub *rhub = &xhci->usb3_rhub;
+	struct acpi_device *rh, *adev;
+	struct acpi_pld_info *pld;
+	unsigned long flags;
+	bool visible;
+	u32 portsc;
+
+	rh = acpi_find_child_device(ACPI_COMPANION(&pdev->dev), 0, false);
+	if (!rh)
+		return;
+
+	for (int i = 0; i < rhub->num_ports; i++) {
+		adev = acpi_find_child_by_adr(rh, rhub->ports[i]->hw_portnum + 1);
+		if (!adev ||
+		    !acpi_get_physical_device_location(adev->handle, &pld))
+			continue;
+		visible = pld->user_visible;
+		ACPI_FREE(pld);
+		if (visible)
+			continue;
+
+		spin_lock_irqsave(&xhci->lock, flags);
+		portsc = xhci_portsc_readl(rhub->ports[i]);
+		portsc = xhci_port_state_to_neutral(portsc);
+		portsc &= ~PORT_WKDISC_E;
+		xhci_portsc_writel(rhub->ports[i], portsc);
+		spin_unlock_irqrestore(&xhci->lock, flags);
+	}
+}
+#else
+static inline bool xhci_apple_has_sdcard_power(struct pci_dev *pdev) { return false; }
+static inline void xhci_apple_sdcard_power(struct pci_dev *pdev, bool on) { }
+static inline void xhci_apple_sdcard_disable_wake(struct xhci_hcd *xhci,
+						  struct pci_dev *pdev) { }
+#endif
+
 static void xhci_pci_quirks(struct device *dev, struct xhci_hcd *xhci)
 {
 	struct pci_dev                  *pdev = to_pci_dev(dev);
@@ -374,6 +432,11 @@ static void xhci_pci_quirks(struct device *dev, struct xhci_hcd *xhci)
 		xhci->quirks |= XHCI_SPURIOUS_REBOOT;
 		xhci->quirks |= XHCI_SPURIOUS_WAKEUP;
 	}
+	/* Apple internal SD card reader hangs if left powered across S3 */
+	if (pdev->vendor == PCI_VENDOR_ID_INTEL &&
+	    x86_apple_machine &&
+	    xhci_apple_has_sdcard_power(pdev))
+		xhci->quirks |= XHCI_APPLE_SDCARD_POWER;
 	if (pdev->vendor == PCI_VENDOR_ID_INTEL &&
 		(pdev->device == PCI_DEVICE_ID_INTEL_SUNRISEPOINT_LP_XHCI ||
 		 pdev->device == PCI_DEVICE_ID_INTEL_SUNRISEPOINT_H_XHCI ||
@@ -902,6 +965,14 @@ static int xhci_pci_suspend(struct usb_hcd *hcd, bool do_wakeup)
 	if (ret && (xhci->quirks & XHCI_SSIC_PORT_UNUSED))
 		xhci_ssic_port_unused_quirk(hcd, false);
 
+	/* Runtime suspend leaves the reader powered for card detection */
+	if (!ret && (xhci->quirks & XHCI_APPLE_SDCARD_POWER) &&
+	    pdev->dev.power.runtime_status != RPM_SUSPENDING) {
+		xhci_apple_sdcard_disable_wake(xhci, pdev);
+		xhci_apple_sdcard_power(pdev, false);
+		xhci->apple_sdcard_off = 1;
+	}
+
 	return ret;
 }
 
@@ -940,6 +1011,17 @@ static int xhci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
 
 	if (xhci->quirks & XHCI_PME_STUCK_QUIRK)
 		xhci_pme_quirk(hcd);
+
+	if (xhci->quirks & XHCI_APPLE_SDCARD_POWER) {
+		/* Left powered by the boot kernel: power cycle the reader */
+		if (power_lost) {
+			xhci_apple_sdcard_power(pdev, false);
+			msleep(50);
+		}
+		if (power_lost || xhci->apple_sdcard_off)
+			xhci_apple_sdcard_power(pdev, true);
+		xhci->apple_sdcard_off = 0;
+	}
 
 	return xhci_resume(xhci, power_lost, is_auto_resume);
 }
