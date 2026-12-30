@@ -404,8 +404,15 @@ static void fb_flashcursor(struct work_struct *work)
 	/* instead we just fail to flash the cursor if we can't get
 	 * the lock instead of blocking fbcon deinit */
 	ret = console_trylock();
-	if (ret == 0)
+	if (ret == 0) {
+		/*
+		 * Try again at the next blink. If the blinking was stopped
+		 * meanwhile, that run sees cursor_blink_on and ends it.
+		 */
+		queue_delayed_work(system_power_efficient_wq, &par->cursor_work,
+				   par->cur_blink_jiffies);
 		return;
+	}
 
 	/* protected by console_lock */
 	info = par->info;
