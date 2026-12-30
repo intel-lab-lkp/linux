@@ -638,6 +638,7 @@
 &pcie2a_phy {
 	vdda-phy-supply = <&vreg_l4d>;
 	vdda-pll-supply = <&vreg_l6d>;
+	vdda-qref-supply = <&vreg_l9d>;
 
 	status = "okay";
 };
@@ -683,6 +684,7 @@
 &pcie4_phy {
 	vdda-phy-supply = <&vreg_l4d>;
 	vdda-pll-supply = <&vreg_l6d>;
+	vdda-qref-supply = <&vreg_l9d>;
 
 	status = "okay";
 };
