@@ -45,7 +45,6 @@ struct tps65185_data {
 	struct regmap *regmap;
 	struct gpio_desc *pgood_gpio;
 	struct gpio_desc *pwrup_gpio;
-	struct gpio_desc *vcom_ctrl_gpio;
 	struct gpio_desc *wakeup_gpio;
 	struct completion pgood_completion;
 	int pgood_irq;
@@ -365,10 +364,15 @@ static int tps65185_probe(struct i2c_client *client)
 				     PTR_ERR(data->wakeup_gpio),
 				     "failed to get wakeup gpio\n");
 
-	data->vcom_ctrl_gpio = devm_gpiod_get_optional(&client->dev, "vcom-ctrl", GPIOD_OUT_LOW);
-	if (IS_ERR(data->vcom_ctrl_gpio))
-		return dev_err_probe(&client->dev,
-				     PTR_ERR(data->vcom_ctrl_gpio),
+	/*
+	 * Not devm: the regulator core takes over the descriptor when the
+	 * VCOM regulator is registered. Until then it is put when probe
+	 * returns.
+	 */
+	struct gpio_desc *vcom_ctrl_gpio __free(gpiod_put) =
+		gpiod_get_optional(&client->dev, "vcom-ctrl", GPIOD_OUT_LOW);
+	if (IS_ERR(vcom_ctrl_gpio))
+		return dev_err_probe(&client->dev, PTR_ERR(vcom_ctrl_gpio),
 				     "failed to get vcm ctrl gpio\n");
 
 	ret = devm_regulator_get_enable(&client->dev, "vin");
@@ -421,7 +425,8 @@ static int tps65185_probe(struct i2c_client *client)
 					     regulators[i].name);
 	}
 
-	config.ena_gpiod = data->vcom_ctrl_gpio;
+	/* From here the regulator core puts the GPIO, also on failure. */
+	config.ena_gpiod = no_free_ptr(vcom_ctrl_gpio);
 	rdev = devm_regulator_register(&client->dev, &vcom_regulator_desc, &config);
 	if (IS_ERR(rdev))
 		return dev_err_probe(&client->dev, PTR_ERR(rdev),
