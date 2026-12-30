@@ -2615,6 +2615,10 @@ static int __init init_ppc64_pmu(void)
 		return 0;
 	}
 
+	/* Prefer the PMU described in the device tree, else use the built-ins */
+	if (!init_dts_pmu())
+		return 0;
+
 	/* run through all the pmu drivers one at a time */
 	if (!init_power5_pmu())
 		return 0;
