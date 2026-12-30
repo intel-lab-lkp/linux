@@ -453,6 +453,8 @@ int hfs_extend_file(struct inode *inode)
 		} else if (res == -ENOSPC)
 			goto insert_extent;
 	}
+	if (res)
+		hfs_clear_vbm_bits(sb, start, len);
 out:
 	mutex_unlock(&HFS_I(inode)->extents_lock);
 	if (!res) {
@@ -468,8 +470,10 @@ out:
 insert_extent:
 	hfs_dbg("insert new extent\n");
 	res = hfs_ext_write_extent(inode);
-	if (res)
+	if (res) {
+		hfs_clear_vbm_bits(sb, start, len);
 		goto out;
+	}
 
 	memset(HFS_I(inode)->cached_extents, 0, sizeof(hfs_extent_rec));
 	HFS_I(inode)->cached_extents[0].block = cpu_to_be16(start);
