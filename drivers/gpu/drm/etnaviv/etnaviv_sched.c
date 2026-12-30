@@ -23,6 +23,9 @@ static struct dma_fence *etnaviv_sched_run_job(struct drm_sched_job *sched_job)
 	struct etnaviv_gem_submit *submit = to_etnaviv_submit(sched_job);
 	struct dma_fence *fence = NULL;
 
+	if (unlikely(READ_ONCE(submit->gpu->unbinding)))
+		return ERR_PTR(-ECANCELED);
+
 	if (likely(!sched_job->s_fence->finished.error))
 		fence = etnaviv_gpu_submit(submit);
 	else
@@ -38,6 +41,9 @@ static enum drm_gpu_sched_stat etnaviv_sched_timedout_job(struct drm_sched_job
 	struct etnaviv_gpu *gpu = submit->gpu;
 	u32 dma_addr, primid = 0;
 	int change;
+
+	if (READ_ONCE(gpu->unbinding))
+		return DRM_GPU_SCHED_STAT_NO_HANG;
 
 	/*
 	 * If the GPU managed to complete this jobs fence, the timeout has
@@ -98,10 +104,27 @@ static void etnaviv_sched_free_job(struct drm_sched_job *sched_job)
 	etnaviv_submit_put(submit);
 }
 
+static void etnaviv_sched_cancel_job(struct drm_sched_job *sched_job)
+{
+	struct dma_fence *fence = sched_job->s_fence->parent;
+	unsigned long flags;
+
+	if (!fence)
+		return;
+
+	dma_fence_lock_irqsave(fence, flags);
+	if (!dma_fence_is_signaled_locked(fence)) {
+		dma_fence_set_error(fence, -ECANCELED);
+		dma_fence_signal_locked(fence);
+	}
+	dma_fence_unlock_irqrestore(fence, flags);
+}
+
 static const struct drm_sched_backend_ops etnaviv_sched_ops = {
 	.run_job = etnaviv_sched_run_job,
 	.timedout_job = etnaviv_sched_timedout_job,
 	.free_job = etnaviv_sched_free_job,
+	.cancel_job = etnaviv_sched_cancel_job,
 };
 
 int etnaviv_sched_push_job(struct etnaviv_gem_submit *submit)
@@ -115,6 +138,11 @@ int etnaviv_sched_push_job(struct etnaviv_gem_submit *submit)
 	 * allocated in drm_sched_job_arm.
 	 */
 	mutex_lock(&gpu->sched_lock);
+
+	if (unlikely(READ_ONCE(gpu->unbinding))) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
 
 	ret = xa_alloc_cyclic(&gpu->user_fences, &submit->out_fence_id,
 			      NULL, xa_limit_32b, &gpu->next_user_fence,
