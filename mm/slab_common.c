@@ -537,7 +537,6 @@ fail:
 
 	return NULL;
 }
-EXPORT_SYMBOL(kmem_buckets_create);
 
 /*
  * For a given kmem_cache, kmem_cache_destroy() should only be called
