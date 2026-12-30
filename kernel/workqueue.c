@@ -254,6 +254,9 @@ struct worker_pool {
 /*
  * Per-pool_workqueue statistics. These can be monitored using
  * tools/workqueue/wq_monitor.py.
+ *
+ * drain_workqueue() relies on PWQ_STAT_STARTED being incremented under
+ * pool->lock for every work item started and never reset.
  */
 enum pool_workqueue_stats {
 	PWQ_STAT_STARTED,	/* work items started execution */
@@ -283,7 +286,6 @@ struct pool_workqueue {
 	int			total_in_flight; /* L: sum of nr_in_flight[] */
 	int			nr_in_flight[WORK_NR_COLORS];
 						/* L: nr of in_flight works */
-	unsigned long		nr_started;	/* L: see drain_workqueue() */
 	struct list_head	flush_node;	/* FN: node on wq_flush_pnode->pwqs */
 	bool			plugged;	/* L: execution suspended */
 
@@ -3481,7 +3483,6 @@ __acquires(&pool->lock)
 	 */
 	set_work_pool_and_clear_pending(work, pool->id, pool_offq_flags(pool));
 
-	pwq->nr_started++;
 	pwq->stats[PWQ_STAT_STARTED]++;
 
 	rcu_read_lock();
@@ -4478,9 +4479,9 @@ out_unlock:
 EXPORT_SYMBOL(__flush_workqueue);
 
 /*
- * Return 0 if any pwq of @wq is busy. Otherwise, return the sum of nr_started
- * of all pwqs encoded as 2 * sum + 1, which is always odd, so that 0 can only
- * mean busy.
+ * Return 0 if any pwq of @wq is busy. Otherwise, return the sum of
+ * PWQ_STAT_STARTED across all pwqs encoded as 2 * sum + 1, which is
+ * always odd, so that 0 can only mean busy.
  */
 static unsigned long pwqs_nr_started(struct workqueue_struct *wq)
 {
@@ -4494,7 +4495,7 @@ static unsigned long pwqs_nr_started(struct workqueue_struct *wq)
 
 		raw_spin_lock_irq(&pwq->pool->lock);
 		empty = pwq_is_empty(pwq);
-		sum += pwq->nr_started;
+		sum += pwq->stats[PWQ_STAT_STARTED];
 		raw_spin_unlock_irq(&pwq->pool->lock);
 
 		if (!empty)
@@ -4539,7 +4540,7 @@ reflush:
 	 * a pwq it already found empty. Anything slipping past the second pass
 	 * needs a work item that was in flight at its pwq's first check, or
 	 * that started between its pwq's two checks. The first makes the first
-	 * pass fail, the second changes nr_started. wq->mutex keeps the set of
+	 * pass fail, the second changes the sum. wq->mutex keeps the set of
 	 * pwqs stable across both passes.
 	 */
 	started = pwqs_nr_started(wq);
