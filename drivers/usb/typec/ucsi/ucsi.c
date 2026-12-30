@@ -2187,6 +2187,16 @@ static int ucsi_init(struct ucsi *ucsi)
 
 	ucsi->ntfy = ntfy;
 
+	/*
+	 * A connector may have changed after it was registered but before
+	 * notifications were enabled. Check each connector again.
+	 */
+	for (i = 0; i < ucsi->cap.num_connectors; i++) {
+		mutex_lock(&connector[i].lock);
+		ucsi_check_connection(&connector[i]);
+		mutex_unlock(&connector[i].lock);
+	}
+
 	mutex_lock(&ucsi->ppm_lock);
 	ret = ucsi->ops->read_cci(ucsi, &cci);
 	mutex_unlock(&ucsi->ppm_lock);
