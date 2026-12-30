@@ -421,6 +421,11 @@ static int tps65185_probe(struct i2c_client *client)
 					     regulators[i].name);
 	}
 
+	/*
+	 * The regulator core takes over the lifecycle management of the
+	 * GPIO descriptor, so take it out of devres.
+	 */
+	devm_gpiod_unhinge(&client->dev, data->vcom_ctrl_gpio);
 	config.ena_gpiod = data->vcom_ctrl_gpio;
 	rdev = devm_regulator_register(&client->dev, &vcom_regulator_desc, &config);
 	if (IS_ERR(rdev))
