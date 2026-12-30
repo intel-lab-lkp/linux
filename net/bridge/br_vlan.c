@@ -2295,7 +2295,7 @@ static int br_vlan_rtm_process_one(struct net_device *dev,
 
 		/* notify first if anything changed */
 		if (changed)
-			br_ifinfo_notify(cmdmap, br, p);
+			br_ifinfo_notify(RTM_NEWLINK, br, p);
 
 		if (err)
 			return err;
