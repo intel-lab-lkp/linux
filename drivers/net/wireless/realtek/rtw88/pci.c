@@ -1860,6 +1860,15 @@ static const struct dmi_system_id rtw_pci_quirks[] = {
 		},
 		.driver_data = (void *)BIT(QUIRK_DIS_CAP_PCI_ASPM),
 	},
+	{
+		.callback = rtw_pci_disable_caps,
+		.ident = "ASUS VivoBook 15_ASUS Laptop X540UAR",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC."),
+			DMI_MATCH(DMI_PRODUCT_NAME, "VivoBook 15_ASUS Laptop X540UAR"),
+		},
+		.driver_data = (void *)BIT(QUIRK_DIS_CAP_PCI_ASPM),
+	},
 	{}
 };
 
