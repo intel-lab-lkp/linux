@@ -1772,6 +1772,17 @@ static int rtw_download_beacon(struct rtw_dev *rtwdev, struct sk_buff *beacon)
 	return ret;
 }
 
+static u32 rtw_fw_bcn_airtime(struct rtw_dev *rtwdev, u32 len)
+{
+	len += FCS_LEN;
+
+	/* 1 Mb/s with the long preamble on 2.4 GHz, 6 Mb/s on 5 GHz */
+	if (rtwdev->hal.current_band_type == RTW_BAND_2G)
+		return 192 + len * 8;
+
+	return 20 + DIV_ROUND_UP(22 + len * 8, 24) * 4;
+}
+
 int rtw_fw_download_rsvd_page(struct rtw_dev *rtwdev)
 {
 	struct sk_buff *beacon = NULL;
@@ -1802,6 +1813,8 @@ int rtw_fw_download_rsvd_page(struct rtw_dev *rtwdev)
 		goto free;
 	}
 
+	rtwdev->bcn_airtime = rtw_fw_bcn_airtime(rtwdev, beacon->len);
+
 free:
 	dev_kfree_skb(beacon);
 	kfree(buf);
@@ -1817,7 +1830,6 @@ bool rtw_fw_csa_active(struct rtw_dev *rtwdev)
 }
 
 #define RTW_CSA_TBTT_MARGIN_US	10000
-#define RTW_CSA_TBTT_AFTER_US	5000
 
 static u64 rtw_fw_read_tsf(struct rtw_dev *rtwdev)
 {
@@ -1839,9 +1851,15 @@ static u32 rtw_fw_csa_margin(u32 interval)
 	return min_t(u32, RTW_CSA_TBTT_MARGIN_US, interval / 4);
 }
 
-static u32 rtw_fw_csa_after(u32 interval)
+static u32 rtw_fw_csa_guard(struct rtw_dev *rtwdev, u32 interval)
 {
-	return max_t(u32, rtw_fw_csa_margin(interval), RTW_CSA_TBTT_AFTER_US);
+	return rtw_tbtt_hold_us(interval) + rtwdev->bcn_airtime;
+}
+
+static u32 rtw_fw_csa_after(struct rtw_dev *rtwdev, u32 interval)
+{
+	return max_t(u32, rtw_fw_csa_margin(interval),
+		     rtw_fw_csa_guard(rtwdev, interval));
 }
 
 static u32 rtw_fw_csa_hold(struct rtw_dev *rtwdev, u32 interval)
@@ -1849,10 +1867,10 @@ static u32 rtw_fw_csa_hold(struct rtw_dev *rtwdev, u32 interval)
 	u32 rem;
 
 	div_u64_rem(rtw_fw_read_tsf(rtwdev), interval, &rem);
-	if (rem < RTW_CSA_TBTT_AFTER_US)
-		return rtw_fw_csa_after(interval) - rem;
+	if (rem < rtw_fw_csa_guard(rtwdev, interval))
+		return rtw_fw_csa_after(rtwdev, interval) - rem;
 	if (interval - rem < rtw_fw_csa_margin(interval))
-		return interval - rem + rtw_fw_csa_after(interval);
+		return interval - rem + rtw_fw_csa_after(rtwdev, interval);
 
 	return 0;
 }
@@ -1866,7 +1884,7 @@ static void rtw_fw_csa_queue(struct rtw_dev *rtwdev, struct ieee80211_vif *vif)
 	delay = interval - rem;
 	if (delay < rtw_fw_csa_margin(interval))
 		delay += interval;
-	delay += rtw_fw_csa_after(interval);
+	delay += rtw_fw_csa_after(rtwdev, interval);
 
 	ieee80211_queue_delayed_work(rtwdev->hw, &rtwdev->csa.beacon_work,
 				     usecs_to_jiffies(delay));

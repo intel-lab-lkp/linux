@@ -2484,17 +2484,44 @@ bool rtw_core_check_sta_active(struct rtw_dev *rtwdev)
 	return false;
 }
 
+static u32 rtw_tbtt_hold_time(u32 interval)
+{
+	return clamp_t(u32, interval / 4 / TBTT_HOLD_TIME_UNIT_US,
+		       TBTT_HOLD_TIME_STOP_BCN, TBTT_HOLD_TIME_BCN);
+}
+
+u32 rtw_tbtt_hold_us(u32 interval)
+{
+	return rtw_tbtt_hold_time(interval) * TBTT_HOLD_TIME_UNIT_US;
+}
+
+void rtw_core_set_tbtt_hold(struct rtw_dev *rtwdev, bool beaconing)
+{
+	u32 hold = TBTT_HOLD_TIME_STOP_BCN;
+	u16 bcn_int;
+
+	if (beaconing) {
+		bcn_int = rtw_read16(rtwdev, REG_MBSSID_BCN_SPACE);
+		hold = rtw_tbtt_hold_time(ieee80211_tu_to_usec(bcn_int));
+	}
+
+	rtw_write32_mask(rtwdev, REG_TBTT_PROHIBIT, BIT_MASK_TBTT_HOLD_TIME_AP,
+			 hold);
+}
+
 void rtw_core_enable_beacon(struct rtw_dev *rtwdev, bool enable)
 {
 	if (!rtwdev->ap_active)
 		return;
 
 	if (enable) {
+		rtw_core_set_tbtt_hold(rtwdev, true);
 		rtw_write32_set(rtwdev, REG_BCN_CTRL, BIT_EN_BCN_FUNCTION);
 		rtw_write8_clr(rtwdev, REG_TXPAUSE, BIT_HIGH_QUEUE);
 	} else {
 		rtw_write32_clr(rtwdev, REG_BCN_CTRL, BIT_EN_BCN_FUNCTION);
 		rtw_write8_set(rtwdev, REG_TXPAUSE, BIT_HIGH_QUEUE);
+		rtw_core_set_tbtt_hold(rtwdev, false);
 	}
 }
 

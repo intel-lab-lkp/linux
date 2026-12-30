@@ -2104,6 +2104,7 @@ struct rtw_dev {
 	struct work_struct fw_recovery_work;
 	struct work_struct update_beacon_work;
 	struct rtw_csa csa;
+	u32 bcn_airtime;
 
 	/* used to protect txqs list */
 	spinlock_t txq_lock;
@@ -2305,6 +2306,8 @@ void rtw_update_channel(struct rtw_dev *rtwdev, u8 center_channel,
 			enum rtw_bandwidth bandwidth);
 void rtw_core_port_switch(struct rtw_dev *rtwdev, struct ieee80211_vif *vif);
 bool rtw_core_check_sta_active(struct rtw_dev *rtwdev);
+u32 rtw_tbtt_hold_us(u32 interval);
+void rtw_core_set_tbtt_hold(struct rtw_dev *rtwdev, bool beaconing);
 void rtw_core_enable_beacon(struct rtw_dev *rtwdev, bool enable);
 void rtw_set_ampdu_factor(struct rtw_dev *rtwdev, struct ieee80211_vif *vif,
 			  struct ieee80211_bss_conf *bss_conf);

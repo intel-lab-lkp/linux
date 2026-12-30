@@ -460,9 +460,12 @@ static void rtw_ops_bss_info_changed(struct ieee80211_hw *hw,
 			coex_stat->wl_beacon_interval = conf->beacon_int;
 		else if ((vif->type == NL80211_IFTYPE_AP ||
 			  vif->type == NL80211_IFTYPE_ADHOC) &&
-			 rtwvif->port == RTW_PORT_0)
+			 rtwvif->port == RTW_PORT_0) {
 			rtw_write16(rtwdev, REG_MBSSID_BCN_SPACE,
 				    conf->beacon_int);
+			if (conf->enable_beacon)
+				rtw_core_set_tbtt_hold(rtwdev, true);
+		}
 	}
 
 	if (changed & BSS_CHANGED_BEACON) {
@@ -484,6 +487,7 @@ static void rtw_ops_bss_info_changed(struct ieee80211_hw *hw,
 		else
 			rtw_write32_clr(rtwdev, REG_FWHW_TXQ_CTRL,
 					BIT_EN_BCNQ_DL);
+		rtw_core_set_tbtt_hold(rtwdev, conf->enable_beacon);
 		if (!conf->enable_beacon)
 			rtw_fw_csa_stop(rtwdev, vif);
 		else if (conf->csa_active)
