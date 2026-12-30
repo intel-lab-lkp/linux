@@ -3,6 +3,7 @@
  * Copyright © 2019 Intel Corporation
  */
 
+#include <linux/smp.h>
 #include <linux/string_helpers.h>
 
 #include <drm/intel/display_parent_interface.h>
@@ -863,8 +864,44 @@ static int rps_set(struct intel_rps *rps, u8 val, bool update)
 	return 0;
 }
 
+/*
+ * On CHV, CPU cores entering or leaving C6S or deeper while the Punit
+ * changes GT frequency/voltage (including changes it commits itself as
+ * the GT wakes from RC6) have been observed to hard-hang the SoC. Limit
+ * the CPUs to C1/C6N while the GT is unparked, whether or not RPS is
+ * enabled. The request only exists on CHV, so the helpers below check it
+ * is active. See also __vlv_punit_get().
+ */
+#define CHV_GT_ACTIVE_CPU_LATENCY_US 150
+
+static void chv_cpu_qos_hold(struct intel_rps *rps)
+{
+	if (!cpu_latency_qos_request_active(&rps->chv_cpu_qos))
+		return;
+
+	cpu_latency_qos_update_request(&rps->chv_cpu_qos,
+				       CHV_GT_ACTIVE_CPU_LATENCY_US);
+
+	/*
+	 * The QoS core wakes idle CPUs when the limit changes, but does not
+	 * wait for them. Per the intel_idle CHT table, leaving C6S or deeper
+	 * can take 200us or more, so without a synchronous kick the caller
+	 * could write to the Punit while CPUs are still on their way out.
+	 */
+	kick_all_cpus_sync();
+}
+
+static void chv_cpu_qos_release(struct intel_rps *rps)
+{
+	if (cpu_latency_qos_request_active(&rps->chv_cpu_qos))
+		cpu_latency_qos_update_request(&rps->chv_cpu_qos,
+					       PM_QOS_DEFAULT_VALUE);
+}
+
 void intel_rps_unpark(struct intel_rps *rps)
 {
+	chv_cpu_qos_hold(rps);
+
 	if (!intel_rps_is_enabled(rps))
 		return;
 
@@ -899,10 +936,10 @@ void intel_rps_park(struct intel_rps *rps)
 	int adj;
 
 	if (!intel_rps_is_enabled(rps))
-		return;
+		goto out_release_qos;
 
 	if (!intel_rps_clear_active(rps))
-		return;
+		goto out_release_qos;
 
 	if (intel_rps_uses_timer(rps))
 		rps_stop_timer(rps);
@@ -910,7 +947,7 @@ void intel_rps_park(struct intel_rps *rps)
 		rps_disable_interrupts(rps);
 
 	if (rps->last_freq <= rps->idle_freq)
-		return;
+		goto out_release_qos;
 
 	/*
 	 * The punit delays the write of the frequency and voltage until it
@@ -952,6 +989,9 @@ void intel_rps_park(struct intel_rps *rps)
 	}
 
 	GT_TRACE(rps_to_gt(rps), "park:%x\n", rps->cur_freq);
+
+out_release_qos:
+	chv_cpu_qos_release(rps);
 }
 
 u32 intel_rps_get_boost_frequency(struct intel_rps *rps)
@@ -1999,6 +2039,17 @@ void intel_rps_init_early(struct intel_rps *rps)
 	timer_setup(&rps->timer, rps_timer, 0);
 
 	atomic_set(&rps->num_waiters, 0);
+
+	/* Must exist before the GT can first be unparked */
+	if (IS_CHERRYVIEW(rps_to_i915(rps)))
+		cpu_latency_qos_add_request(&rps->chv_cpu_qos, PM_QOS_DEFAULT_VALUE);
+}
+
+void intel_rps_fini(struct intel_rps *rps)
+{
+	/* Pairs with intel_rps_init_early(), the GT can no longer be unparked */
+	if (cpu_latency_qos_request_active(&rps->chv_cpu_qos))
+		cpu_latency_qos_remove_request(&rps->chv_cpu_qos);
 }
 
 void intel_rps_init(struct intel_rps *rps)

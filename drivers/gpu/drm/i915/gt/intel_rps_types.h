@@ -9,6 +9,7 @@
 #include <linux/atomic.h>
 #include <linux/ktime.h>
 #include <linux/mutex.h>
+#include <linux/pm_qos.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
@@ -93,6 +94,12 @@ struct intel_rps {
 	u8 rp1_freq;		/* "less than" RP0 power/frequency */
 	u8 rp0_freq;		/* Non-overclocked max frequency. */
 	u16 gpll_ref_freq;	/* vlv/chv GPLL reference frequency */
+
+	/*
+	 * CHV: CPU latency request held while the GT is unparked, keeping the
+	 * CPUs out of C6S and deeper while the Punit changes GT frequency/voltage.
+	 */
+	struct pm_qos_request chv_cpu_qos;
 
 	int last_adj;
 
