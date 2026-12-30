@@ -7773,7 +7773,6 @@ retry:
 	}
 	return NULL;
 }
-EXPORT_SYMBOL(alloc_contig_frozen_pages_noprof);
 
 /**
  * alloc_contig_pages() -- tries to find and allocate contiguous range of pages
