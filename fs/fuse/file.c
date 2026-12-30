@@ -276,6 +276,10 @@ static int fuse_open(struct inode *inode, struct file *file)
 	if (is_wb_truncate || vdax_truncate)
 		inode_lock(inode);
 
+	/* A read racing with open(O_TRUNC) could return zeroes past EOF */
+	if (is_truncate)
+		down_write(&fi->truncate_sem);
+
 	if (vdax_truncate) {
 		filemap_invalidate_lock(inode->i_mapping);
 		err = fuse_vdax_break_layouts(inode, 0, -1);
@@ -307,6 +311,8 @@ static int fuse_open(struct inode *inode, struct file *file)
 out_unlock:
 	if (vdax_truncate)
 		filemap_invalidate_unlock(inode->i_mapping);
+	if (is_truncate)
+		up_write(&fi->truncate_sem);
 	if (is_wb_truncate || vdax_truncate)
 		inode_unlock(inode);
 
@@ -1181,6 +1187,8 @@ static ssize_t fuse_cache_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = iocb->ki_filp->f_mapping->host;
 	struct fuse_conn *fc = get_fuse_conn(inode);
+	struct fuse_inode *fi = get_fuse_inode(inode);
+	ssize_t res;
 
 	/*
 	 * In auto invalidate mode, always update attributes on read.
@@ -1195,7 +1203,17 @@ static ssize_t fuse_cache_read_iter(struct kiocb *iocb, struct iov_iter *to)
 			return err;
 	}
 
-	return generic_file_read_iter(iocb, to);
+	/* A read racing with truncate could return zeroes past EOF */
+	if (iocb->ki_flags & IOCB_NOWAIT) {
+		if (!down_read_trylock(&fi->truncate_sem))
+			return -EAGAIN;
+	} else if (down_read_killable(&fi->truncate_sem)) {
+		return -EINTR;
+	}
+	res = generic_file_read_iter(iocb, to);
+	up_read(&fi->truncate_sem);
+
+	return res;
 }
 
 static void fuse_write_args_fill(struct fuse_io_args *ia, struct fuse_file *ff,
@@ -1756,11 +1774,23 @@ ssize_t fuse_do_direct_io(struct fuse_io_priv *io, struct iov_iter *iter,
 		}
 	}
 	if (!cuse && filemap_range_has_writeback(mapping, pos, (pos + count - 1))) {
-		if (!write)
+		if (write) {
+			fuse_sync_writes(inode);
+		} else if (fopen_direct_io) {
 			inode_lock(inode);
-		fuse_sync_writes(inode);
-		if (!write)
+			fuse_sync_writes(inode);
 			inode_unlock(inode);
+		} else {
+			/*
+			 * Reached from fuse_cache_read_iter() with
+			 * fi->truncate_sem held.  fuse_sync_writes() needs
+			 * i_rwsem, which a truncate holds while waiting for
+			 * fi->truncate_sem, so wait only for writeback of
+			 * this read's range instead.
+			 */
+			filemap_fdatawait_range_keep_errors(mapping, pos,
+							    pos + count - 1);
+		}
 	}
 
 	if (fopen_direct_io && write) {
@@ -1943,6 +1973,8 @@ static ssize_t fuse_splice_read(struct file *in, loff_t *ppos,
 				unsigned int flags)
 {
 	struct fuse_file *ff = in->private_data;
+	struct fuse_inode *fi = get_fuse_inode(file_inode(in));
+	ssize_t res;
 
 	/* FOPEN_DIRECT_IO overrides FOPEN_PASSTHROUGH */
 
@@ -1950,8 +1982,14 @@ static ssize_t fuse_splice_read(struct file *in, loff_t *ppos,
 		return copy_splice_read(in, ppos, pipe, len, flags);
 	else if (fuse_is_passthrough(ff))
 		return fuse_passthrough_splice_read(in, ppos, pipe, len, flags);
-	else
-		return filemap_splice_read(in, ppos, pipe, len, flags);
+
+	/* A read racing with truncate could return zeroes past EOF */
+	if (down_read_killable(&fi->truncate_sem))
+		return -EINTR;
+	res = filemap_splice_read(in, ppos, pipe, len, flags);
+	up_read(&fi->truncate_sem);
+
+	return res;
 }
 
 static ssize_t fuse_splice_write(struct pipe_inode_info *pipe, struct file *out,
@@ -3272,6 +3310,7 @@ void fuse_init_file_inode(struct inode *inode, unsigned int flags)
 	fi->iocachectr = 0;
 	init_waitqueue_head(&fi->page_waitq);
 	init_waitqueue_head(&fi->direct_io_waitq);
+	init_rwsem(&fi->truncate_sem);
 
 	if (IS_ENABLED(CONFIG_FUSE_VDAX))
 		fuse_vdax_inode_init(inode, flags);

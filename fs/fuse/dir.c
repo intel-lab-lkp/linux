@@ -2494,6 +2494,8 @@ int fuse_do_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		if (WARN_ON(!S_ISREG(inode->i_mode)))
 			return -EIO;
 		is_truncate = true;
+		/* A read racing with truncate could return zeroes past EOF */
+		down_write(&fi->truncate_sem);
 	}
 
 	if (FUSE_IS_VDAX(inode) && is_truncate) {
@@ -2504,7 +2506,8 @@ int fuse_do_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 			goto unlock;
 	} else if (FUSE_IS_EXTMAP_DAX(inode) && is_truncate) {
 		/* No truncate for DAX yet */
-		return -EINVAL;
+		err = -EINVAL;
+		goto unlock;
 	}
 
 	if (attr->ia_valid & ATTR_OPEN) {
@@ -2639,6 +2642,8 @@ int fuse_do_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 out:
 	if (fault_blocked)
 		filemap_invalidate_unlock(mapping);
+	if (is_truncate)
+		up_write(&fi->truncate_sem);
 
 	return 0;
 
@@ -2651,6 +2656,8 @@ error:
 unlock:
 	if (fault_blocked)
 		filemap_invalidate_unlock(mapping);
+	if (is_truncate)
+		up_write(&fi->truncate_sem);
 	return err;
 }
 

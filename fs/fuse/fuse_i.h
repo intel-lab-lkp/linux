@@ -193,6 +193,13 @@ struct fuse_inode {
 
 			/** @direct_io_waitq: waitq for direct-io completion */
 			wait_queue_head_t direct_io_waitq;
+
+			/**
+			 * @truncate_sem: Read/write semaphore held exclusively
+			 * by a truncate until i_size and the page cache are
+			 * updated, and shared by cached reads
+			 */
+			struct rw_semaphore truncate_sem;
 		};
 
 		/** @rdc: readdir cache (directory only) */
