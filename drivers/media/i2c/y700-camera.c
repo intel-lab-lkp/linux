@@ -107,6 +107,7 @@ struct y700_sensor {
 	struct clk *mclk;
 	struct gpio_desc *reset;
 	struct regulator_bulk_data supplies[3];
+	struct regulator *vaf;		/* GT9768 VCM supply */
 
 	struct v4l2_subdev sd;
 	struct media_pad pad;
@@ -115,6 +116,7 @@ struct y700_sensor {
 	struct v4l2_ctrl *pixel_rate;
 	struct v4l2_ctrl *exposure;
 	struct v4l2_ctrl *analog_gain;
+	struct v4l2_ctrl *focus;
 	s64 link_freq_menu[1];
 	/* Protects the sensor state and V4L2 control handler. */
 	struct mutex lock;
@@ -173,6 +175,59 @@ static int y700_write(struct y700_sensor *s, u16 reg, u8 value)
 	return 0;
 }
 
+/* 1-byte register address devices on the same CCI bus (GT9768 VCM). */
+static int y700_write_addr(struct y700_sensor *s, u16 addr, u8 reg, u8 value)
+{
+	struct i2c_client *client = s->client;
+	u8 buf[2] = { reg, value };
+	struct i2c_msg msg = {
+		.addr = addr,
+		.flags = 0,
+		.len = sizeof(buf),
+		.buf = buf,
+	};
+	int ret;
+
+	ret = i2c_transfer(client->adapter, &msg, 1);
+	if (ret < 0)
+		return ret;
+	return ret == 1 ? 0 : -EIO;
+}
+
+/* GT9768 initSetting from TXD_ov13b10.bin (actuatorDriver regSetting). */
+static const struct y700_reg gt9768_init[] = {
+	{ 0x02, 0x00 },
+	{ 0x03, 0x00 },
+	{ 0x04, 0x00 },
+	{ 0x06, 0x00 },
+	{ 0x07, 0x01 },
+	{ 0x08, 0x20 },
+	{ 0x09, 0x00 },
+	{ 0x0a, 0x00 },
+};
+
+#define GT9768_I2C_ADDR	0x0c
+
+static int y700_vcm_init(struct y700_sensor *s)
+{
+	unsigned int i;
+	int ret;
+
+	/* VAF is already enabled by the OV13B10 power sequence. */
+	for (i = 0; i < ARRAY_SIZE(gt9768_init); i++) {
+		ret = y700_write_addr(s, GT9768_I2C_ADDR, gt9768_init[i].addr,
+				      gt9768_init[i].val);
+		if (ret) {
+			dev_err(s->dev, "GT9768 init write %02x failed: %d\n",
+				gt9768_init[i].addr, ret);
+			return ret;
+		}
+		usleep_range(100, 150);
+	}
+
+	return 0;
+}
+
 static int y700_write_table(struct y700_sensor *s, const struct y700_reg *regs,
 			    unsigned int num)
 {
@@ -219,11 +274,22 @@ static int y700_power_on(struct device *dev)
 		if (ret)
 			goto ov_err_vio;
 
+		/*
+		 * The GT9768 VCM shares the I2C bus with the OV13B10.
+		 * Enable VAF after MCLK and before releasing reset.
+		 */
+		if (s->vaf) {
+			ret = regulator_enable(s->vaf);
+			if (ret)
+				goto ov_err_clk;
+		}
 		usleep_range(10000, 10500);
 		gpiod_set_value_cansleep(s->reset, 0);
 		usleep_range(2000, 2500);
 		return 0;
 
+ov_err_clk:
+		clk_disable_unprepare(s->mclk);
 ov_err_vio:
 		regulator_disable(s->supplies[2].consumer);
 ov_err_vdig:
@@ -273,6 +339,8 @@ static int y700_power_off(struct device *dev)
 		gpiod_set_value_cansleep(s->reset, 1);
 		usleep_range(2000, 2500);
 		clk_disable_unprepare(s->mclk);
+		if (s->vaf)
+			regulator_disable(s->vaf);
 		regulator_disable(s->supplies[2].consumer);
 		regulator_disable(s->supplies[1].consumer);
 		regulator_disable(s->supplies[0].consumer);
@@ -362,6 +430,19 @@ static int y700_apply_controls(struct y700_sensor *s)
 			return ret;
 	}
 
+	if (s->variant->id == Y700_OV13B10 && s->focus) {
+		u16 dac = clamp_t(u16, s->focus->val, 0, 1023);
+
+		ret = y700_write_addr(s, GT9768_I2C_ADDR, 0x03, dac >> 8);
+		if (ret)
+			return ret;
+		usleep_range(100, 150);
+		ret = y700_write_addr(s, GT9768_I2C_ADDR, 0x04, dac & 0xff);
+		if (ret)
+			return ret;
+		usleep_range(100, 150);
+	}
+
 	return 0;
 }
 
@@ -378,6 +459,12 @@ static int y700_start_streaming(struct y700_sensor *s)
 	if (ret)
 		return ret;
 	usleep_range(10000, 10500);
+
+	if (s->variant->id == Y700_OV13B10) {
+		ret = y700_vcm_init(s);
+		if (ret)
+			return ret;
+	}
 
 	ret = y700_apply_controls(s);
 	if (ret)
@@ -549,7 +636,7 @@ static int y700_init_controls(struct y700_sensor *s)
 
 	s->link_freq_menu[0] = s->mode->link_freq;
 
-	v4l2_ctrl_handler_init(hdl, 4);
+	v4l2_ctrl_handler_init(hdl, 5);
 	s->link_freq = v4l2_ctrl_new_int_menu(hdl, &y700_ctrl_ops,
 					      V4L2_CID_LINK_FREQ, 0, 0,
 					      s->link_freq_menu);
@@ -574,6 +661,9 @@ static int y700_init_controls(struct y700_sensor *s)
 		s->analog_gain = v4l2_ctrl_new_std(hdl, &y700_ctrl_ops,
 						   V4L2_CID_ANALOGUE_GAIN,
 						   0x80, 0x7c0, 1, 0x3e0);
+		s->focus = v4l2_ctrl_new_std(hdl, &y700_ctrl_ops,
+					     V4L2_CID_FOCUS_ABSOLUTE,
+					     0, 1023, 1, 0x200);
 	}
 
 	ret = hdl->error;
@@ -656,6 +746,13 @@ static int y700_get_resources(struct y700_sensor *s)
 				      s->supplies);
 	if (ret)
 		return dev_err_probe(s->dev, ret, "failed to get regulators\n");
+
+	if (s->variant->id == Y700_OV13B10) {
+		s->vaf = devm_regulator_get(s->dev, "vaf");
+		if (IS_ERR(s->vaf))
+			return dev_err_probe(s->dev, PTR_ERR(s->vaf),
+					     "failed to get VAF regulator\n");
+	}
 
 	return 0;
 }
