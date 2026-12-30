@@ -133,7 +133,9 @@ config X509_PARSER_KUNIT_TEST
 	help
 	  Enable KUnit tests for the X.509 certificate parser.  The tests build
 	  small certificates in memory and check which Subject and Issuer
-	  names x509_cert_parse() accepts.
+	  names x509_cert_parse() accepts, and how it uses the obsolete
+	  authorityKeyIdentifier extension.  Some cases are skipped without
+	  CRYPTO_SHA256, CRYPTO_RSA and CRYPTO_ECDSA.
 
 	  If unsure, say N.
 
