@@ -58,7 +58,8 @@ int mt7915_run(struct ieee80211_hw *hw)
 	}
 
 	ret = mt7915_mcu_set_thermal_throttling(phy,
-						MT7915_THERMAL_THROTTLE_MAX);
+						MT7915_THERMAL_THROTTLE_MAX -
+						phy->cdev_state);
 
 	if (ret)
 		goto out;
