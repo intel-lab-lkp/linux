@@ -16,6 +16,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/poll.h>
+#include <linux/rcupdate.h>
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/input.h>
@@ -95,6 +96,7 @@ struct mousedev_client {
 	struct fasync_struct *fasync;
 	struct mousedev *mousedev;
 	struct list_head node;
+	struct rcu_head rcu;
 
 	struct mousedev_motion packets[PACKET_QUEUE_LEN];
 	unsigned int head, tail;
@@ -514,7 +516,6 @@ static void mousedev_detach_client(struct mousedev *mousedev,
 	spin_lock(&mousedev->client_lock);
 	list_del_rcu(&client->node);
 	spin_unlock(&mousedev->client_lock);
-	synchronize_rcu();
 }
 
 static int mousedev_release(struct inode *inode, struct file *file)
@@ -523,7 +524,7 @@ static int mousedev_release(struct inode *inode, struct file *file)
 	struct mousedev *mousedev = client->mousedev;
 
 	mousedev_detach_client(mousedev, client);
-	kfree(client);
+	kfree_rcu(client, rcu);
 
 	mousedev->close_device(mousedev);
 
@@ -564,7 +565,7 @@ static int mousedev_open(struct inode *inode, struct file *file)
 
  err_free_client:
 	mousedev_detach_client(mousedev, client);
-	kfree(client);
+	kfree_rcu(client, rcu);
 	return error;
 }
 
