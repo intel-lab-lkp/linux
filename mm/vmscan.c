@@ -3796,10 +3796,14 @@ static void update_batch_size(struct lru_gen_mm_walk *walk, struct folio *folio,
 static void reset_batch_size(struct lru_gen_mm_walk *walk)
 {
 	int gen, type, zone;
-	struct lruvec *lruvec = lruvec_live_lock_irq(walk->lruvec);
-	struct lru_gen_folio *lrugen = &lruvec->lrugen;
+	struct lruvec *lruvec;
+	struct lru_gen_folio *lrugen;
 
 	walk->batched = 0;
+
+	rcu_read_lock();
+	lruvec = __lruvec_get_live(walk->lruvec);
+	lrugen = &lruvec->lrugen;
 
 	for_each_gen_type_zone(gen, type, zone) {
 		int delta = walk->nr_pages[gen][type][zone];
@@ -3818,15 +3822,17 @@ static void reset_batch_size(struct lru_gen_mm_walk *walk)
 			int delta = walk->nr_activated[type][zone];
 
 			if (delta) {
-				__update_lru_size(lruvec, lru + LRU_ACTIVE,
-						  zone, delta);
-				__update_lru_size(lruvec, lru, zone, -delta);
+				__update_lru_size_lockless(lruvec,
+							   lru + LRU_ACTIVE,
+							   zone, delta);
+				__update_lru_size_lockless(lruvec, lru,
+							   zone, -delta);
 				walk->nr_activated[type][zone] = 0;
 			}
 		}
 	}
 
-	lruvec_unlock_irq(lruvec);
+	rcu_read_unlock();
 }
 
 static int should_skip_vma(unsigned long start, unsigned long end, struct mm_walk *args)

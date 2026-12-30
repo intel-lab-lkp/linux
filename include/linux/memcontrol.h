@@ -1568,18 +1568,6 @@ static inline struct lruvec *__lruvec_get_live(struct lruvec *lruvec)
 	return lruvec;
 }
 
-static inline struct lruvec *lruvec_live_lock_irq(struct lruvec *lruvec)
-{
-#ifdef CONFIG_MEMCG
-	rcu_read_lock();
-	lruvec = __lruvec_get_live(lruvec);
-	spin_lock_irq(&lruvec->lru_lock);
-#else
-	lruvec_lock_irq(lruvec);
-#endif
-	return lruvec;
-}
-
 static inline void lruvec_unlock(struct lruvec *lruvec)
 {
 	spin_unlock(&lruvec->lru_lock);
