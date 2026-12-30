@@ -599,6 +599,9 @@ int u_audio_start_capture(struct g_audio *audio_dev)
 	int req_len, i, ret;
 
 	prm = &uac->c_prm;
+	if (prm->ep_enabled)
+		u_audio_stop_capture(audio_dev);
+
 	dev_dbg(dev, "start capture with rate %d\n", prm->srate);
 	ep = audio_dev->out_ep;
 	ret = config_ep_by_speed(gadget, &audio_dev->func, ep);
@@ -609,18 +612,21 @@ int u_audio_start_capture(struct g_audio *audio_dev)
 
 	req_len = ep->maxpacket;
 
-	prm->ep_enabled = true;
 	ret = usb_ep_enable(ep);
 	if (ret < 0) {
 		dev_err(dev, "usb_ep_enable failed for out_ep (%d)\n", ret);
 		return ret;
 	}
 
+	prm->ep_enabled = true;
+
 	for (i = 0; i < params->req_number; i++) {
 		if (!prm->reqs[i]) {
 			req = usb_ep_alloc_request(ep, GFP_ATOMIC);
-			if (req == NULL)
-				return -ENOMEM;
+			if (!req) {
+				ret = -ENOMEM;
+				goto err_out_ep;
+			}
 
 			prm->reqs[i] = req;
 
@@ -657,18 +663,23 @@ int u_audio_start_capture(struct g_audio *audio_dev)
 	req_len = ep_fback->maxpacket;
 
 	req_fback = usb_ep_alloc_request(ep_fback, GFP_ATOMIC);
-	if (req_fback == NULL)
-		return -ENOMEM;
+	if (!req_fback) {
+		ret = -ENOMEM;
+		goto err_fback_ep;
+	}
+
+	req_fback->buf = kzalloc(req_len, GFP_ATOMIC);
+	if (!req_fback->buf) {
+		usb_ep_free_request(ep_fback, req_fback);
+		ret = -ENOMEM;
+		goto err_fback_ep;
+	}
 
 	prm->req_fback = req_fback;
 	req_fback->zero = 0;
 	req_fback->context = prm;
 	req_fback->length = req_len;
 	req_fback->complete = u_audio_iso_fback_complete;
-
-	req_fback->buf = kzalloc(req_len, GFP_ATOMIC);
-	if (!req_fback->buf)
-		return -ENOMEM;
 
 	/*
 	 * Configure the feedback endpoint's reported frequency.
@@ -685,6 +696,8 @@ int u_audio_start_capture(struct g_audio *audio_dev)
 
 	return 0;
 
+err_fback_ep:
+	free_ep_fback(prm, ep_fback);
 err_out_ep:
 	set_active(prm, false);
 	free_ep(prm, ep);
@@ -719,6 +732,9 @@ int u_audio_start_playback(struct g_audio *audio_dev)
 	unsigned int p_pktsize;
 
 	prm = &uac->p_prm;
+	if (prm->ep_enabled)
+		u_audio_stop_playback(audio_dev);
+
 	dev_dbg(dev, "start playback with rate %d\n", prm->srate);
 	ep = audio_dev->in_ep;
 	ret = config_ep_by_speed(gadget, &audio_dev->func, ep);
@@ -750,18 +766,21 @@ int u_audio_start_playback(struct g_audio *audio_dev)
 	req_len = p_pktsize;
 	uac->p_residue_mil = 0;
 
-	prm->ep_enabled = true;
 	ret = usb_ep_enable(ep);
 	if (ret < 0) {
 		dev_err(dev, "usb_ep_enable failed for in_ep (%d)\n", ret);
 		return ret;
 	}
 
+	prm->ep_enabled = true;
+
 	for (i = 0; i < params->req_number; i++) {
 		if (!prm->reqs[i]) {
 			req = usb_ep_alloc_request(ep, GFP_ATOMIC);
-			if (req == NULL)
+			if (!req) {
+				free_ep(prm, ep);
 				return -ENOMEM;
+			}
 
 			prm->reqs[i] = req;
 
