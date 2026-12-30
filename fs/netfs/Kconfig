@@ -3,6 +3,7 @@
 config NETFS_SUPPORT
 	tristate
 	select ITER_BVECQ
+	select ITER_XARRAY
 	help
 	  This option enables support for network filesystems, including
 	  helpers for high-level buffered I/O, abstracting out read

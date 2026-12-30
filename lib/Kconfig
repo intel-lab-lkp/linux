@@ -490,6 +490,12 @@ config ITER_BVECQ
 	  Support for I/O iterators over a segmented queue of bio_vec[] arrays
 	  (struct bvecq).  Selected by the users of iov_iter_bvec_queue().
 
+config ITER_XARRAY
+	bool
+	help
+	  Support for I/O iterators over the pages in an xarray.  Selected by
+	  the users of iov_iter_xarray().
+
 config SG_SPLIT
 	def_bool n
 	help

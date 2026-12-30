@@ -767,6 +767,7 @@ void iov_iter_bvec_queue(struct iov_iter *i, unsigned int direction,
 EXPORT_SYMBOL(iov_iter_bvec_queue);
 #endif /* CONFIG_ITER_BVECQ */
 
+#ifdef CONFIG_ITER_XARRAY
 /**
  * iov_iter_xarray - Initialise an I/O iterator to use the pages in an xarray
  * @i: The iterator to initialise.
@@ -794,6 +795,7 @@ void iov_iter_xarray(struct iov_iter *i, unsigned int direction,
 	};
 }
 EXPORT_SYMBOL(iov_iter_xarray);
+#endif /* CONFIG_ITER_XARRAY */
 
 void iov_iter_dmabuf_map(struct iov_iter *i, unsigned int direction,
 			 struct dma_buf_io_map *map,
