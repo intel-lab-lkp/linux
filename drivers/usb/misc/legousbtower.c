@@ -191,7 +191,7 @@ struct lego_usb_tower {
 	unsigned char		minor;		/* the starting minor number for this device */
 
 	int			open_count;	/* number of times this port has been opened */
-	unsigned long		disconnected:1;
+	bool			disconnected;
 
 	char			*read_buffer;
 	size_t			read_buffer_length; /* this much came in */
@@ -408,7 +408,7 @@ static int tower_release(struct inode *inode, struct file *file)
 
 	mutex_lock(&dev->lock);
 
-	if (dev->disconnected)
+	if (READ_ONCE(dev->disconnected))
 		goto out_unlock;
 
 	/* wait until write transfer is finished */
@@ -461,11 +461,11 @@ static __poll_t tower_poll(struct file *file, poll_table *wait)
 
 	dev = file->private_data;
 
-	if (dev->disconnected)
-		return EPOLLERR | EPOLLHUP;
-
 	poll_wait(file, &dev->read_wait, wait);
 	poll_wait(file, &dev->write_wait, wait);
+
+	if (READ_ONCE(dev->disconnected))
+		return EPOLLERR | EPOLLHUP;
 
 	tower_check_for_read_packet(dev);
 	if (dev->read_packet_length > 0)
@@ -506,7 +506,7 @@ static ssize_t tower_read(struct file *file, char __user *buffer, size_t count, 
 	}
 
 	/* verify that the device wasn't unplugged */
-	if (dev->disconnected) {
+	if (READ_ONCE(dev->disconnected)) {
 		retval = -ENODEV;
 		goto unlock_exit;
 	}
@@ -527,9 +527,17 @@ static ssize_t tower_read(struct file *file, char __user *buffer, size_t count, 
 			retval = -EAGAIN;
 			goto unlock_exit;
 		}
-		retval = wait_event_interruptible_timeout(dev->read_wait, dev->interrupt_in_done, dev->packet_timeout_jiffies);
+		retval = wait_event_interruptible_timeout(dev->read_wait,
+							  dev->interrupt_in_done ||
+							  READ_ONCE(dev->disconnected),
+							  dev->packet_timeout_jiffies);
 		if (retval < 0)
 			goto unlock_exit;
+
+		if (READ_ONCE(dev->disconnected)) {
+			retval = -ENODEV;
+			goto unlock_exit;
+		}
 
 		/* reset read timeout during read or write activity */
 		if (read_timeout
@@ -588,7 +596,7 @@ static ssize_t tower_write(struct file *file, const char __user *buffer, size_t 
 	}
 
 	/* verify that the device wasn't unplugged */
-	if (dev->disconnected) {
+	if (READ_ONCE(dev->disconnected)) {
 		retval = -ENODEV;
 		goto unlock_exit;
 	}
@@ -606,9 +614,15 @@ static ssize_t tower_write(struct file *file, const char __user *buffer, size_t 
 			goto unlock_exit;
 		}
 		retval = wait_event_interruptible(dev->write_wait,
-						  !dev->interrupt_out_busy);
+						  !dev->interrupt_out_busy ||
+						  READ_ONCE(dev->disconnected));
 		if (retval)
 			goto unlock_exit;
+
+		if (READ_ONCE(dev->disconnected)) {
+			retval = -ENODEV;
+			goto unlock_exit;
+		}
 	}
 
 	/* write the data into interrupt_out_buffer from userspace */
@@ -851,20 +865,18 @@ static void tower_disconnect(struct usb_interface *interface)
 	/* give back our minor and prevent further open() */
 	usb_deregister_dev(interface, &tower_class);
 
+	WRITE_ONCE(dev->disconnected, true);
+
 	/* stop I/O */
 	usb_poison_urb(dev->interrupt_in_urb);
 	usb_poison_urb(dev->interrupt_out_urb);
 
+	/* wake up waiters and pollers */
+	wake_up_interruptible_all(&dev->read_wait);
+	wake_up_interruptible_all(&dev->write_wait);
+
+	/* Wait for ongoing file operations to finish. */
 	mutex_lock(&dev->lock);
-
-	dev->disconnected = 1;
-
-	if (dev->open_count) {
-		/* wake up pollers */
-		wake_up_interruptible_all(&dev->read_wait);
-		wake_up_interruptible_all(&dev->write_wait);
-	}
-
 	mutex_unlock(&dev->lock);
 
 	kref_put(&dev->kref, tower_delete);
