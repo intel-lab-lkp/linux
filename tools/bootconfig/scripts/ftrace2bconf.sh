@@ -281,10 +281,14 @@ instance_options() { # [instance-name]
 		i=${i%]}; val=${i#[}
 	done
 	[ $val != "local" ] && emit_kv $PREFIX.trace_clock = $val
-	val=`cat $INSTANCE/buffer_size_kb`
-	if echo $val | grep -vq "expanded" ; then
-		emit_kv $PREFIX.buffer_size = $val"KB"
-	fi
+	val=$(cat "$INSTANCE/buffer_size_kb")
+	case "$val" in
+	X)
+		echo "# WARN: $PREFIX.buffer_size needs equal per-CPU buffer sizes." >&2;;
+	*"expanded"*) ;;
+	*)
+		emit_kv $PREFIX.buffer_size = "${val}KB";;
+	esac
 	if grep -q "is allocated" $INSTANCE/snapshot ; then
 		emit_kv $PREFIX.alloc_snapshot
 	fi
