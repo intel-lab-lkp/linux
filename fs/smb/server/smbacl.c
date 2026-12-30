@@ -592,6 +592,10 @@ static int parse_dacl(const struct mnt_idmap *idmap,
 			allow_dir_search(&acl_state.groups->aces[0].perms);
 	}
 
+	/* Restore permissions cleared by earlier DACL updates. */
+	fattr->cf_mode &= ~(acl_state.owner.deny << 6);
+	fattr->cf_mode &= ~(acl_state.group.deny << 3);
+	fattr->cf_mode |= (acl_state.owner.allow << 6) | (acl_state.group.allow << 3);
 	if (others_found)
 		fattr->cf_mode = (fattr->cf_mode & ~0007) | acl_state.other.allow;
 
@@ -1530,6 +1534,42 @@ static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
 	return rights & want;
 }
 
+/* With an extended ACL, the group bits of the mode are its mask. */
+static umode_t acl_mask_mode(const struct posix_acl *acl)
+{
+	const struct posix_acl_entry *pa, *end;
+	umode_t perms = 0;
+
+	FOREACH_ACL_ENTRY(pa, acl, end)
+		if (pa->e_tag == ACL_USER || pa->e_tag == ACL_GROUP_OBJ ||
+		    pa->e_tag == ACL_GROUP)
+			perms |= pa->e_perm;
+	return perms << 3;
+}
+
+/*
+ * Replace the mask in the group bits with the permissions of the owning
+ * group. Otherwise the group gets the mask when the ACL is removed.
+ */
+static umode_t mode_without_mask(struct inode *inode)
+{
+	const struct posix_acl_entry *pa, *end;
+	umode_t mode = inode->i_mode;
+	struct posix_acl *acl;
+
+	if (!IS_ENABLED(CONFIG_FS_POSIX_ACL))
+		return mode;
+
+	acl = get_inode_acl(inode, ACL_TYPE_ACCESS);
+	if (IS_ERR_OR_NULL(acl))
+		return mode;
+	FOREACH_ACL_ENTRY(pa, acl, end)
+		if (pa->e_tag == ACL_GROUP_OBJ)
+			mode &= ~0070 | (pa->e_perm << 3);
+	posix_acl_release(acl);
+	return mode;
+}
+
 int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 		 const struct path *path, struct smb_ntsd *pntsd, int ntsd_len,
 		 bool type_check, bool posix_open,
@@ -1544,12 +1584,13 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 	struct inode *inode = d_inode(path->dentry);
 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
 	struct iattr newattrs;
+	umode_t mode = mode_without_mask(inode);
 
 	fattr.cf_uid = INVALID_UID;
 	fattr.cf_gid = INVALID_GID;
 	fattr.cf_inode_uid = inode->i_uid;
 	fattr.cf_inode_gid = inode->i_gid;
-	fattr.cf_mode = inode->i_mode;
+	fattr.cf_mode = mode;
 
 	rc = parse_sec_desc(idmap, pntsd, ntsd_len, &fattr, &sd,
 			    type_check && !posix_open);
@@ -1557,7 +1598,7 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 		goto out;
 	if (fattr.cf_posix_mode && !dacl_requested) {
 		fattr.cf_posix_mode = false;
-		fattr.cf_mode = inode->i_mode;
+		fattr.cf_mode = mode;
 	}
 	if (fattr.cf_posix_mode && !posix_open) {
 		if (!type_check) {
@@ -1639,21 +1680,25 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 		goto out;
 
 	/* Update posix acls */
-	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && fattr.cf_dacls) {
+	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && fattr.cf_acls) {
 		rc = set_posix_acl(idmap, path->dentry,
 				   ACL_TYPE_ACCESS, fattr.cf_acls);
-		if (rc < 0)
+		/* Keep chmod from masking permissions that the DACL grants. */
+		if (!rc)
+			newattrs.ia_mode = (newattrs.ia_mode & ~0070) |
+					   acl_mask_mode(fattr.cf_acls);
+		else
 			ksmbd_debug(SMB,
 				    "Set posix acl(ACL_TYPE_ACCESS) failed, rc : %d\n",
 				    rc);
-		if (S_ISDIR(inode->i_mode) && fattr.cf_dacls) {
-			rc = set_posix_acl(idmap, path->dentry,
-					   ACL_TYPE_DEFAULT, fattr.cf_dacls);
-			if (rc)
-				ksmbd_debug(SMB,
-					    "Set posix acl(ACL_TYPE_DEFAULT) failed, rc : %d\n",
-					    rc);
-		}
+	}
+	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && fattr.cf_dacls) {
+		rc = set_posix_acl(idmap, path->dentry,
+				   ACL_TYPE_DEFAULT, fattr.cf_dacls);
+		if (rc)
+			ksmbd_debug(SMB,
+				    "Set posix acl(ACL_TYPE_DEFAULT) failed, rc : %d\n",
+				    rc);
 	}
 
 	inode_lock(inode);
