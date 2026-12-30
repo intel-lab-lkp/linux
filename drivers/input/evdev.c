@@ -13,6 +13,7 @@
 #define EVDEV_BUF_PACKETS	8
 
 #include <linux/poll.h>
+#include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -47,6 +48,7 @@ struct evdev_client {
 	struct fasync_struct *fasync;
 	struct evdev *evdev;
 	struct list_head node;
+	struct rcu_head rcu;
 	enum input_clock_type clk_type;
 	bool revoked;
 	unsigned long *evmasks[EV_CNT];
@@ -379,7 +381,6 @@ static void evdev_detach_client(struct evdev *evdev,
 	spin_lock(&evdev->client_lock);
 	list_del_rcu(&client->node);
 	spin_unlock(&evdev->client_lock);
-	synchronize_rcu();
 }
 
 static int evdev_open_device(struct evdev *evdev)
@@ -432,6 +433,7 @@ static int evdev_release(struct inode *inode, struct file *file)
 {
 	struct evdev_client *client = file->private_data;
 	struct evdev *evdev = client->evdev;
+	unsigned long *evmasks[EV_CNT];
 	unsigned int i;
 
 	mutex_lock(&evdev->mutex);
@@ -444,10 +446,15 @@ static int evdev_release(struct inode *inode, struct file *file)
 
 	evdev_detach_client(evdev, client);
 
-	for (i = 0; i < EV_CNT; ++i)
-		bitmap_free(client->evmasks[i]);
+	spin_lock_irq(&client->buffer_lock);
+	memcpy(evmasks, client->evmasks, sizeof(evmasks));
+	memset(client->evmasks, 0, sizeof(client->evmasks));
+	spin_unlock_irq(&client->buffer_lock);
 
-	kvfree(client);
+	for (i = 0; i < EV_CNT; ++i)
+		bitmap_free(evmasks[i]);
+
+	kvfree_rcu(client, rcu);
 
 	evdev_close_device(evdev);
 
@@ -491,7 +498,7 @@ static int evdev_open(struct inode *inode, struct file *file)
 
  err_free_client:
 	evdev_detach_client(evdev, client);
-	kvfree(client);
+	kvfree_rcu(client, rcu);
 	return error;
 }
 
