@@ -236,6 +236,7 @@ struct sh_mmcif_host {
 	bool ccs_enable;		/* Command Completion Signal support */
 	bool clk_ctrl2_enable;
 	struct mutex thread_lock;
+	int irq[2];
 	u32 clkdiv_map;         /* see CE_CLK_CTRL::CLKDIV */
 
 	/* DMA support */
@@ -1452,6 +1453,9 @@ static int sh_mmcif_probe(struct platform_device *pdev)
 
 	spin_lock_init(&host->lock);
 	mutex_init(&host->thread_lock);
+	INIT_DELAYED_WORK(&host->timeout_work, sh_mmcif_timeout_work);
+	host->irq[0] = -EINVAL;
+	host->irq[1] = -EINVAL;
 
 	mmc->ops = &sh_mmcif_ops;
 	sh_mmcif_init_ocr(host);
@@ -1488,8 +1492,6 @@ static int sh_mmcif_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_clk;
 
-	INIT_DELAYED_WORK(&host->timeout_work, sh_mmcif_timeout_work);
-
 	sh_mmcif_sync_reset(host);
 	sh_mmcif_writel(host->addr, MMCIF_CE_INT_MASK, MASK_ALL);
 
@@ -1498,12 +1500,14 @@ static int sh_mmcif_probe(struct platform_device *pdev)
 					sh_mmcif_irqt, 0, name, host);
 	if (ret)
 		goto err_clk;
+	host->irq[0] = irq[0];
 	if (irq[1] >= 0) {
 		ret = devm_request_threaded_irq(dev, irq[1],
 						sh_mmcif_intr, sh_mmcif_irqt,
 						0, "sh_mmc:int", host);
 		if (ret)
 			goto err_clk;
+		host->irq[1] = irq[1];
 	}
 
 	ret = mmc_add_host(mmc);
@@ -1521,6 +1525,11 @@ static int sh_mmcif_probe(struct platform_device *pdev)
 	return ret;
 
 err_clk:
+	if (host->irq[1] >= 0)
+		devm_free_irq(dev, host->irq[1], host);
+	if (host->irq[0] >= 0)
+		devm_free_irq(dev, host->irq[0], host);
+	disable_delayed_work_sync(&host->timeout_work);
 	clk_disable_unprepare(host->clk);
 	pm_runtime_put_sync(dev);
 	pm_runtime_disable(dev);
@@ -1540,12 +1549,11 @@ static void sh_mmcif_remove(struct platform_device *pdev)
 	mmc_remove_host(host->mmc);
 	sh_mmcif_writel(host->addr, MMCIF_CE_INT_MASK, MASK_ALL);
 
-	/*
-	 * FIXME: cancel_delayed_work(_sync)() and free_irq() race with the
-	 * mmc_remove_host() call above. But swapping order doesn't help either
-	 * (a query on the linux-mmc mailing list didn't bring any replies).
-	 */
-	cancel_delayed_work_sync(&host->timeout_work);
+	if (host->irq[1] >= 0)
+		devm_free_irq(&pdev->dev, host->irq[1], host);
+	if (host->irq[0] >= 0)
+		devm_free_irq(&pdev->dev, host->irq[0], host);
+	disable_delayed_work_sync(&host->timeout_work);
 
 	clk_disable_unprepare(host->clk);
 	pm_runtime_put_sync(&pdev->dev);
