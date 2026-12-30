@@ -344,6 +344,10 @@ void nfs_sysfs_link_rpc_client(struct nfs_server *server,
 	char name[RPC_CLIENT_NAME_SIZE];
 	int ret;
 
+	/* The RPC client has no sysfs directory if setting it up failed. */
+	if (!clnt->cl_sysfs)
+		return;
+
 	strscpy(name, clnt->cl_program->name, sizeof(name));
 	strncat(name, uniq ? uniq : "", sizeof(name) - strlen(name) - 1);
 	strncat(name, "_client", sizeof(name) - strlen(name) - 1);
