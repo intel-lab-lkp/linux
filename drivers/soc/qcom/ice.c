@@ -219,13 +219,10 @@ static void qcom_ice_optimization_enable(struct qcom_ice *ice)
  * Wait until the ICE BIST (built-in self-test) has completed.
  *
  * This may be necessary before ICE can be used.
- * Note that we don't really care whether the BIST passed or failed;
- * we really just want to make sure that it isn't still running. This is
- * because (a) the BIST is a FIPS compliance thing that never fails in
- * practice, (b) ICE is documented to reject crypto requests if the BIST
- * fails, so we needn't do it in software too, and (c) properly testing
- * storage encryption requires testing the full storage stack anyway,
- * and not relying on hardware-level self-tests.
+ * In legacy mode we only need to wait until the BIST is no longer running.
+ * In HWKM mode, also verify the HWKM BIST and boot status bits and leave
+ * hwkm_init_complete cleared on any timeout or status mismatch so wrapped
+ * key programming cannot proceed on an uninitialized HWKM.
  */
 static int qcom_ice_wait_bist_status(struct qcom_ice *ice)
 {
@@ -237,6 +234,7 @@ static int qcom_ice_wait_bist_status(struct qcom_ice *ice)
 				 50, 5000);
 	if (err) {
 		dev_err(ice->dev, "Timed out waiting for ICE self-test to complete\n");
+		ice->hwkm_init_complete = false;
 		return err;
 	}
 
@@ -248,11 +246,13 @@ static int qcom_ice_wait_bist_status(struct qcom_ice *ice)
 	     QCOM_ICE_HWKM_CRYPTO_BIST_DONE(ice->hwkm_version) |
 	     QCOM_ICE_HWKM_BIST_DONE(ice->hwkm_version))) {
 		dev_err(ice->dev, "HWKM self-test error!\n");
-		/*
-		 * Too late to revoke use_hwkm here, as it was already
-		 * propagated up the stack into the crypto capabilities.
-		 */
+		ice->hwkm_init_complete = false;
+		return -EIO;
 	}
+
+	if (ice->use_hwkm)
+		ice->hwkm_init_complete = true;
+
 	return 0;
 }
 
@@ -260,6 +260,7 @@ static void qcom_ice_hwkm_init(struct qcom_ice *ice)
 {
 	u32 regval;
 
+	ice->hwkm_init_complete = false;
 	if (!ice->use_hwkm)
 		return;
 
@@ -298,7 +299,6 @@ static void qcom_ice_hwkm_init(struct qcom_ice *ice)
 	/* Clear the HWKM response FIFO. */
 	qcom_ice_writel(ice, QCOM_ICE_HWKM_RSP_FIFO_CLEAR_VAL,
 			QCOM_ICE_REG_HWKM_BANK0_BANKN_IRQ_STATUS);
-	ice->hwkm_init_complete = true;
 }
 
 int qcom_ice_enable(struct qcom_ice *ice)
@@ -324,10 +324,15 @@ int qcom_ice_resume(struct qcom_ice *ice)
 	err = clk_prepare_enable(ice->iface_clk);
 	if (err) {
 		dev_err(dev, "Failed to enable iface clock: %d\n", err);
+		clk_disable_unprepare(ice->core_clk);
 		return err;
 	}
 	qcom_ice_hwkm_init(ice);
-	return qcom_ice_wait_bist_status(ice);
+	err = qcom_ice_wait_bist_status(ice);
+	if (err)
+		qcom_ice_suspend(ice);
+
+	return err;
 }
 EXPORT_SYMBOL_GPL(qcom_ice_resume);
 
