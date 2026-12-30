@@ -1492,18 +1492,18 @@ mtype_group_test(struct htype *h, const struct mtype_elem *d,
  * sizes added to the set
  */
 static int
-mtype_test_cidrs(struct ip_set *set, struct mtype_elem *d,
+mtype_test_cidrs(struct ip_set *set, const struct mtype_elem *orig,
 		 const struct ip_set_ext *ext,
 		 struct ip_set_ext *mext, u32 flags)
 {
 	struct htype *h = set->data;
 	struct net_prefixes *nets0;
+	struct mtype_elem d;
 #ifndef IP_SET_HASH_WITH_MULTI
 	struct mtype_rht_elem *e;
 #endif
 #if IPSET_NET_COUNT == 2
 	struct net_prefixes *nets1;
-	struct mtype_elem orig = *d;
 	unsigned int seq1;
 	int ret, j, k;
 #else
@@ -1514,6 +1514,7 @@ mtype_test_cidrs(struct ip_set *set, struct mtype_elem *d,
 
 	pr_debug("test by nets\n");
 retry:
+	d = *orig;
 	stop = false;
 	nets0 = ipset_dereference_bh_nfnl(h->rnets[0]);
 	seq0 = read_seqcount_begin(&nets0->seq);
@@ -1527,23 +1528,23 @@ retry:
 		if (!p0.count)
 			continue;
 #if IPSET_NET_COUNT == 2
-		mtype_data_reset_elem(d, &orig);
-		mtype_data_netmask(d, p0.cidr, false);
+		mtype_data_reset_elem(&d, orig);
+		mtype_data_netmask(&d, p0.cidr, false);
 		for (k = 0; k < nets1->len && !stop; k++) {
 			struct net_prefix p1 = READ_ONCE(nets1->nets[k]);
 
 			if (!p1.count)
 				continue;
-			mtype_data_netmask(d, p1.cidr, true);
+			mtype_data_netmask(&d, p1.cidr, true);
 #else
-		mtype_data_netmask(d, p0.cidr);
+		mtype_data_netmask(&d, p0.cidr);
 #endif
 #ifdef IP_SET_HASH_WITH_MULTI
-		ret = mtype_group_test(h, d, &stop, ext, mext, set, flags);
+		ret = mtype_group_test(h, &d, &stop, ext, mext, set, flags);
 		if (ret)
 			goto check_retry;
 #else
-		e = rhashtable_lookup(&h->ht, d, mtype_rht_params);
+		e = rhashtable_lookup(&h->ht, &d, mtype_rht_params);
 		if (e) {
 			ret = mtype_data_match(&e->elem, ext, mext, set, flags);
 			if (ret != 0)
