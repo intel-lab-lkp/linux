@@ -160,19 +160,39 @@ where
 
         Ok(())
     }
+}
 
-    /// Read all the remaining data into a [`KVec`].
+impl<'a, I> SBufferIter<I>
+where
+    I: Iterator<Item = &'a [u8]> + Clone,
+{
+    /// Returns the number of remaining bytes in this buffer.
+    pub(crate) fn len(&self) -> usize {
+        self.cur_slice.map_or(0, <[u8]>::len) + self.slices.clone().map(<[u8]>::len).sum::<usize>()
+    }
+
+    /// Reads all remaining data into a [`KVVec`] of `T` (which must be non-zero sized).
     ///
     /// `self` will be empty after this operation.
-    pub(crate) fn flush_into_kvec(&mut self, flags: kernel::alloc::Flags) -> Result<KVec<u8>> {
-        let mut buf = KVec::<u8>::new();
+    ///
+    /// # Errors
+    ///
+    /// - `EINVAL` if the remaining byte length is not a multiple of `size_of::<T>()`.
+    /// - `ENOMEM` if the [`KVVec`] cannot be allocated.
+    pub(crate) fn flush_into_kvvec<T>(&mut self, flags: kernel::alloc::Flags) -> Result<KVVec<T>>
+    where
+        T: Zeroable + FromBytes + IntoBytes,
+    {
+        const_assert!(size_of::<T>() != 0, "size of T cannot be zero");
+        let elem_size = size_of::<T>();
+        let len = self.len();
 
-        if let Some(slice) = core::mem::take(&mut self.cur_slice) {
-            buf.extend_from_slice(slice, flags)?;
+        if len % elem_size != 0 {
+            return Err(EINVAL);
         }
-        for slice in &mut self.slices {
-            buf.extend_from_slice(slice, flags)?;
-        }
+
+        let mut buf = KVVec::zeroed(len / elem_size, flags)?;
+        self.read_exact(buf.as_mut_bytes())?;
 
         Ok(buf)
     }
