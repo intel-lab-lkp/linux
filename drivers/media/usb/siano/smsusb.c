@@ -88,6 +88,10 @@ static void smsusb_onresponse(struct urb *urb)
 	struct smsusb_urb_t *surb = (struct smsusb_urb_t *) urb->context;
 	struct smsusb_device_t *dev = surb->dev;
 
+	if (urb->status == -ENOENT || urb->status == -ECONNRESET ||
+	    urb->status == -EPERM)
+		return;
+
 	if (urb->status == -ESHUTDOWN) {
 		pr_err("error, urb status %d (-ESHUTDOWN), %d bytes\n",
 			urb->status, urb->actual_length);
@@ -143,7 +147,6 @@ static void smsusb_onresponse(struct urb *urb)
 
 
 exit_and_resubmit:
-	INIT_WORK(&surb->wq, do_submit_urb);
 	schedule_work(&surb->wq);
 }
 
@@ -178,9 +181,8 @@ static void smsusb_stop_streaming(struct smsusb_device_t *dev)
 	int i;
 
 	for (i = 0; i < MAX_URBS; i++) {
-		usb_kill_urb(dev->surbs[i].urb);
-		if (dev->surbs[i].wq.func)
-			cancel_work_sync(&dev->surbs[i].wq);
+		usb_poison_urb(dev->surbs[i].urb);
+		cancel_work_sync(&dev->surbs[i].wq);
 
 		if (dev->surbs[i].cb) {
 			smscore_putbuffer(dev->coredev, dev->surbs[i].cb);
@@ -405,6 +407,8 @@ static int smsusb_init_device(struct usb_interface *intf, int board_id)
 	usb_set_intfdata(intf, dev);
 	dev->udev = interface_to_usbdev(intf);
 	dev->state = SMSUSB_DISCONNECTED;
+	for (i = 0; i < MAX_URBS; i++)
+		INIT_WORK(&dev->surbs[i].wq, do_submit_urb);
 
 	for (i = 0; i < intf->cur_altsetting->desc.bNumEndpoints; i++) {
 		struct usb_endpoint_descriptor *desc =
@@ -622,6 +626,8 @@ static int smsusb_resume(struct usb_interface *intf)
 		}
 	}
 
+	for (i = 0; i < MAX_URBS; i++)
+		usb_unpoison_urb(dev->surbs[i].urb);
 	smsusb_start_streaming(dev);
 	return 0;
 }
