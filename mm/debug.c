@@ -226,7 +226,6 @@ void dump_mm(const struct mm_struct *mm)
 		&mm->def_vma_flags
 	);
 }
-EXPORT_SYMBOL(dump_mm);
 
 void dump_vmg(const struct vma_merge_struct *vmg, const char *reason)
 {
