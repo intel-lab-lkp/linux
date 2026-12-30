@@ -256,7 +256,10 @@ static int hp_populate_password_elements_from_package(union acpi_object *passwor
 				str_value = hp_convert_acpi_string(str_obj->string.pointer,
 								   str_obj->string.length);
 				if (IS_ERR(str_value)) {
+					ret = PTR_ERR(str_value);
 					str_value = NULL;
+					if (ret == -ENOMEM)
+						return ret;
 					continue;
 				}
 			}
@@ -409,12 +412,14 @@ int hp_populate_password_package_data(union acpi_object *password_obj, int passw
 				      struct kobject *attr_name_kobj)
 {
 	struct password_data *password_data = &bioscfg_drv.password_data[instance_id];
+	int ret;
 
 	password_data->attr_name_kobj = attr_name_kobj;
-
-	hp_populate_password_elements_from_package(password_obj,
-						   password_obj_count,
-						   instance_id);
+	ret = hp_populate_password_elements_from_package(password_obj,
+							 password_obj_count,
+							 instance_id);
+	if (ret)
+		return ret;
 
 	hp_friendly_user_name_update(password_data->common.path,
 				     attr_name_kobj->name,

@@ -133,7 +133,7 @@ static int hp_populate_ordered_list_elements_from_package(union acpi_object *ord
 							  int instance_id)
 {
 	char *str_value = NULL;
-	int ret;
+	int ret = 0;
 	u32 int_value = 0;
 	int elem;
 	int olist_elem;
@@ -154,7 +154,11 @@ static int hp_populate_ordered_list_elements_from_package(union acpi_object *ord
 				str_value = hp_convert_acpi_string(order_obj[elem].string.pointer,
 								   order_obj[elem].string.length);
 				if (IS_ERR(str_value)) {
+					ret = PTR_ERR(str_value);
 					str_value = NULL;
+					if (ret == -ENOMEM)
+						return ret;
+					ret = 0;
 					continue;
 				}
 			}
@@ -222,8 +226,11 @@ static int hp_populate_ordered_list_elements_from_package(union acpi_object *ord
 			tmpstr = hp_convert_acpi_string(order_obj[elem].string.pointer,
 							order_obj[elem].string.length);
 			if (IS_ERR(tmpstr)) {
+				ret = PTR_ERR(tmpstr);
 				tmpstr = NULL;
 				ordered_list_data->elements_size = 0;
+				if (ret != -ENOMEM)
+					ret = 0;
 				goto exit_list;
 			}
 			if (!tmpstr[0]) {
@@ -256,7 +263,7 @@ static int hp_populate_ordered_list_elements_from_package(union acpi_object *ord
 exit_list:
 	kfree(tmpstr);
 	kfree(str_value);
-	return 0;
+	return ret;
 }
 
 /**
@@ -273,12 +280,15 @@ int hp_populate_ordered_list_package_data(union acpi_object *order_obj, int orde
 					  struct kobject *attr_name_kobj)
 {
 	struct ordered_list_data *ordered_list_data = &bioscfg_drv.ordered_list_data[instance_id];
+	int ret;
 
 	ordered_list_data->attr_name_kobj = attr_name_kobj;
+	ret = hp_populate_ordered_list_elements_from_package(order_obj,
+							     order_obj_count,
+							     instance_id);
+	if (ret)
+		return ret;
 
-	hp_populate_ordered_list_elements_from_package(order_obj,
-						       order_obj_count,
-						       instance_id);
 	hp_update_attribute_permissions(ordered_list_data->common.is_readonly,
 					&ordered_list_current_val);
 	hp_friendly_user_name_update(ordered_list_data->common.path,

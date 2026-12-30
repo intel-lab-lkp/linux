@@ -156,7 +156,10 @@ static int hp_populate_string_elements_from_package(union acpi_object *string_ob
 				str_value = hp_convert_acpi_string(string_obj[elem].string.pointer,
 								   string_obj[elem].string.length);
 				if (IS_ERR(str_value)) {
+					ret = PTR_ERR(str_value);
 					str_value = NULL;
+					if (ret == -ENOMEM)
+						return ret;
 					continue;
 				}
 			}
@@ -231,12 +234,14 @@ int hp_populate_string_package_data(union acpi_object *string_obj,
 				    struct kobject *attr_name_kobj)
 {
 	struct string_data *string_data = &bioscfg_drv.string_data[instance_id];
+	int ret;
 
 	string_data->attr_name_kobj = attr_name_kobj;
-
-	hp_populate_string_elements_from_package(string_obj,
-						 string_obj_count,
-						 instance_id);
+	ret = hp_populate_string_elements_from_package(string_obj,
+						       string_obj_count,
+						       instance_id);
+	if (ret)
+		return ret;
 
 	hp_update_attribute_permissions(string_data->common.is_readonly,
 					&string_current_val);

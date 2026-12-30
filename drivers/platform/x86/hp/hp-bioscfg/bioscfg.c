@@ -563,8 +563,8 @@ char *hp_convert_acpi_string(const char *input, u32 input_len)
  * attribute package uses the same layout for these elements (see
  * struct common_data).
  *
- * Return: 0 on success, or -EINVAL if @obj is too small for the
- * declared PREREQUISITES_SIZE.
+ * Return: 0 on success, -EINVAL if @obj is too small for the declared
+ * PREREQUISITES_SIZE, or -ENOMEM if prerequisite conversion fails.
  */
 int hp_get_common_data_from_package(union acpi_object *obj, int obj_count,
 				    int *elem, int *eloc, u32 int_value,
@@ -621,8 +621,11 @@ int hp_get_common_data_from_package(union acpi_object *obj, int obj_count,
 
 			prereq = hp_convert_acpi_string(obj[*elem + reqs].string.pointer,
 							obj[*elem + reqs].string.length);
-			if (IS_ERR(prereq))
+			if (IS_ERR(prereq)) {
+				if (PTR_ERR(prereq) == -ENOMEM)
+					return -ENOMEM;
 				continue;
+			}
 
 			strscpy(common->prerequisites[reqs], prereq);
 			kfree(prereq);
@@ -803,6 +806,54 @@ unlock_drv_mutex:
 	return ret;
 }
 
+static void hp_cleanup_attribute_kobj(enum hp_wmi_data_type attr_type,
+				      int instance_id,
+				      struct kobject *attr_name_kobj)
+{
+	switch (attr_type) {
+	case HPWMI_STRING_TYPE:
+		if (bioscfg_drv.string_data[instance_id].attr_name_kobj !=
+		    attr_name_kobj)
+			break;
+		memset(&bioscfg_drv.string_data[instance_id], 0,
+		       sizeof(bioscfg_drv.string_data[instance_id]));
+		break;
+	case HPWMI_INTEGER_TYPE:
+		if (bioscfg_drv.integer_data[instance_id].attr_name_kobj !=
+		    attr_name_kobj)
+			break;
+		memset(&bioscfg_drv.integer_data[instance_id], 0,
+		       sizeof(bioscfg_drv.integer_data[instance_id]));
+		break;
+	case HPWMI_ENUMERATION_TYPE:
+		if (bioscfg_drv.enumeration_data[instance_id].attr_name_kobj !=
+		    attr_name_kobj)
+			break;
+		memset(&bioscfg_drv.enumeration_data[instance_id], 0,
+		       sizeof(bioscfg_drv.enumeration_data[instance_id]));
+		break;
+	case HPWMI_ORDERED_LIST_TYPE:
+		if (bioscfg_drv.ordered_list_data[instance_id].attr_name_kobj !=
+		    attr_name_kobj)
+			break;
+		memset(&bioscfg_drv.ordered_list_data[instance_id], 0,
+		       sizeof(bioscfg_drv.ordered_list_data[instance_id]));
+		break;
+	case HPWMI_PASSWORD_TYPE:
+		if (bioscfg_drv.password_data[instance_id].attr_name_kobj !=
+		    attr_name_kobj)
+			break;
+		memset(&bioscfg_drv.password_data[instance_id], 0,
+		       sizeof(bioscfg_drv.password_data[instance_id]));
+		break;
+	default:
+		break;
+	}
+
+	kobject_del(attr_name_kobj);
+	kobject_put(attr_name_kobj);
+}
+
 static int hp_init_bios_package_attribute(enum hp_wmi_data_type attr_type,
 					  union acpi_object *obj,
 					  const char *guid, int min_elements,
@@ -923,6 +974,10 @@ static int hp_init_bios_package_attribute(enum hp_wmi_data_type attr_type,
 		break;
 	}
 
+	if (ret)
+		hp_cleanup_attribute_kobj(attr_type, instance_id,
+					  attr_name_kobj);
+
 pack_attr_exit:
 	kfree(str_value);
 	return ret;
@@ -1029,6 +1084,10 @@ static int hp_init_bios_buffer_attribute(enum hp_wmi_data_type attr_type,
 		pr_debug("Unknown attribute type found: 0x%x\n", attr_type);
 		break;
 	}
+
+	if (ret)
+		hp_cleanup_attribute_kobj(attr_type, instance_id,
+					  attr_name_kobj);
 
 buff_attr_exit:
 	kfree(str_value);
