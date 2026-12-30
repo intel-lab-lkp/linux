@@ -252,6 +252,13 @@ static void update_state_from_header(struct vicodec_ctx *ctx)
 	ctx->state.quantization = ntohl(p_hdr->quantization);
 }
 
+/* Size of a decoded frame in the format that start_streaming() set up */
+static unsigned int vicodec_decoded_size(const struct v4l2_fwht_state *state)
+{
+	return state->coded_width * state->coded_height *
+	       state->info->sizeimage_mult / state->info->sizeimage_div;
+}
+
 static int device_process(struct vicodec_ctx *ctx,
 			  struct vb2_v4l2_buffer *src_vb,
 			  struct vb2_v4l2_buffer *dst_vb)
@@ -315,20 +322,29 @@ static int device_process(struct vicodec_ctx *ctx,
 			return comp_sz_or_errcode;
 		vb2_set_plane_payload(&dst_vb->vb2_buf, 0, comp_sz_or_errcode);
 	} else {
-		struct vicodec_q_data *q_dst;
 		unsigned int comp_frame_size = ntohl(ctx->state.header.size);
+		unsigned int size = vicodec_decoded_size(state);
 
-		q_dst = get_q_data(ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE);
 		if (comp_frame_size > ctx->comp_max_size)
 			return -EINVAL;
-		state->info = q_dst->info;
+		/*
+		 * The decoder writes the visible size, using the format and
+		 * the coded size that start_streaming() stored in the state.
+		 * S_FMT can make the coded size smaller than the visible size,
+		 * and the CAPTURE buffers may have been allocated for a
+		 * smaller format before a stream header changed it.
+		 */
+		if (state->visible_width > state->coded_width ||
+		    state->visible_height > state->coded_height ||
+		    vb2_plane_size(&dst_vb->vb2_buf, 0) < size)
+			return -EINVAL;
 		ret = v4l2_fwht_decode(state, p_src, p_dst);
 		if (ret < 0)
 			return ret;
 		if (!ctx->is_stateless)
 			copy_cap_to_ref(p_dst, ctx->state.info, &ctx->state);
 
-		vb2_set_plane_payload(&dst_vb->vb2_buf, 0, q_dst->sizeimage);
+		vb2_set_plane_payload(&dst_vb->vb2_buf, 0, size);
 		if (ntohl(ctx->state.header.flags) & V4L2_FWHT_FL_I_FRAME)
 			dst_vb->flags |= V4L2_BUF_FLAG_KEYFRAME;
 		else
@@ -1592,6 +1608,7 @@ static int vicodec_start_streaming(struct vb2_queue *q,
 	total_planes_size = total_frame_size(q_data);
 	ctx->comp_max_size = total_planes_size;
 
+	state->info = info;
 	state->visible_width = q_data->visible_width;
 	state->visible_height = q_data->visible_height;
 	state->coded_width = q_data->coded_width;
