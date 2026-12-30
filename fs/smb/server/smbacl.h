@@ -43,6 +43,8 @@ struct ksmbd_sd;
 struct smb_fattr {
 	kuid_t	cf_uid;
 	kgid_t	cf_gid;
+	kuid_t	cf_inode_uid;
+	kgid_t	cf_inode_gid;
 	umode_t	cf_mode;
 	bool	cf_posix_mode;
 	__le32 daccess;

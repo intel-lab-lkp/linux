@@ -364,6 +364,37 @@ static bool smb_sid_equal(const struct smb_sid *a, const struct smb_sid *b)
 	return a->num_subauth == b->num_subauth && !compare_sids(a, b);
 }
 
+/* Both S-1-22-1-0 and the server domain SID with RID 0 map to uid 0. */
+static bool sid_is_root(const struct smb_sid *sid, const struct smb_sid *dom)
+{
+	if (!sid->num_subauth || sid->sub_auth[sid->num_subauth - 1])
+		return false;
+
+	return (sid->num_subauth == sid_unix_users.num_subauth + 1 &&
+		!compare_sids(sid, &sid_unix_users)) ||
+	       (sid->num_subauth == dom->num_subauth + 1 &&
+		!compare_sids(sid, dom));
+}
+
+static bool ksmbd_acl_sid_equal(const struct smb_sid *left,
+				const struct smb_sid *right,
+				const struct smb_sid *dom)
+{
+	return smb_sid_equal(left, right) ||
+	       (sid_is_root(left, dom) && sid_is_root(right, dom));
+}
+
+static kuid_t named_user_uid(const struct mnt_idmap *idmap, const struct smb_sid *sid)
+{
+	struct smb_fattr user;
+
+	if (sid_is_root(sid, &server_conf.domain_sid))
+		return from_vfsuid(idmap, &init_user_ns, VFSUIDT_INIT(GLOBAL_ROOT_UID));
+	if (sid_to_id(idmap, sid, SIDOWNER, &user))
+		return INVALID_UID;
+	return user.cf_uid;
+}
+
 static bool posix_ace_type(u8 type, bool *deny)
 {
 	switch (type) {
@@ -423,6 +454,7 @@ static int parse_dacl(const struct mnt_idmap *idmap,
 	struct ksmbd_ace *ace;
 	struct posix_acl_state acl_state;
 	struct posix_ace_state *perms, *named_user = NULL;
+	kgid_t gid = gid_valid(fattr->cf_gid) ? fattr->cf_gid : fattr->cf_inode_gid;
 	bool owner_found = false, group_found = false, others_found = false;
 	bool nfs_mode_found = false;
 
@@ -468,7 +500,8 @@ static int parse_dacl(const struct mnt_idmap *idmap,
 			fattr->cf_posix_mode = true;
 		} else if (!posix_ace_type(ace->type, &deny)) {
 			continue;
-		} else if (pownersid && smb_sid_equal(ace->sid, pownersid)) {
+		} else if (pownersid && ksmbd_acl_sid_equal(ace->sid, pownersid,
+							    &server_conf.domain_sid)) {
 			apply_ace(&acl_state.owner, bits, deny);
 			owner_found = true;
 		} else if ((pgrpsid && smb_sid_equal(ace->sid, pgrpsid)) ||
@@ -490,17 +523,11 @@ static int parse_dacl(const struct mnt_idmap *idmap,
 		} else if (smb_sid_equal(ace->sid, &sid_authusers)) {
 			continue;
 		} else {
-			struct smb_fattr temp_fattr;
+			kuid_t uid = named_user_uid(idmap, ace->sid);
 
-			temp_fattr.cf_uid = INVALID_UID;
-			ret = sid_to_id(idmap, ace->sid, SIDOWNER, &temp_fattr);
-			if (ret || uid_eq(temp_fattr.cf_uid, INVALID_UID)) {
-				pr_err_ratelimited("%s: Error %d mapping Owner SID to uid\n",
-						   __func__, ret);
+			if (!uid_valid(uid))
 				continue;
-			}
-
-			perms = user_perms(&acl_state, temp_fattr.cf_uid);
+			perms = user_perms(&acl_state, uid);
 			apply_ace(perms, bits, deny);
 			if (!deny)
 				named_user = perms;
@@ -542,11 +569,15 @@ static int parse_dacl(const struct mnt_idmap *idmap,
 		goto out;
 	}
 
-	if (owner_found)
-		*user_perms(&acl_state, fattr->cf_uid) = acl_state.owner;
+	/* The client may omit the owner and group SIDs. */
+	if (owner_found) {
+		kuid_t uid = uid_valid(fattr->cf_uid) ? fattr->cf_uid : fattr->cf_inode_uid;
 
-	if (group_found) {
-		acl_state.groups->aces[0].gid = fattr->cf_gid;
+		*user_perms(&acl_state, uid) = acl_state.owner;
+	}
+
+	if (group_found && gid_valid(gid)) {
+		acl_state.groups->aces[0].gid = gid;
 		acl_state.groups->aces[0].perms = acl_state.group;
 		acl_state.groups->n = 1;
 	}
@@ -585,25 +616,6 @@ out:
 	return ret;
 }
 
-/*
- * Whether a stored ACE is for the principal of a POSIX ACL entry. The entry
- * for uid 0 is shown as S-1-22-1-0. sid_to_id() also maps the server domain
- * SID with RID 0 to uid 0, so a stored ACE with that SID counts as well.
- */
-static bool ace_is_for_entry(const struct smb_sid *ace_sid,
-			     const struct smb_sid *sid, bool root)
-{
-	const struct smb_sid *dom = &server_conf.domain_sid;
-
-	if (ace_sid->num_subauth == sid->num_subauth &&
-	    !compare_sids(ace_sid, sid))
-		return true;
-
-	return root && ace_sid->num_subauth == dom->num_subauth + 1 &&
-	       !compare_sids(ace_sid, dom) &&
-	       !ace_sid->sub_auth[dom->num_subauth];
-}
-
 static void set_posix_acl_entries_dacl(const struct mnt_idmap *idmap,
 				       struct ksmbd_sd *sd,
 				       struct smb_fattr *fattr, u16 *num_aces,
@@ -621,20 +633,14 @@ static void set_posix_acl_entries_dacl(const struct mnt_idmap *idmap,
 	pace = fattr->cf_acls->a_entries;
 	for (i = 0; i < fattr->cf_acls->a_count; i++, pace++) {
 		int flags = 0;
-		bool root = false;
 
 		sid = sids++;
 
 		if (pace->e_tag == ACL_USER) {
 			uid_t uid;
-			unsigned int sid_type = SIDOWNER;
 
 			uid = posix_acl_uid_translate(idmap, pace);
-			if (!uid) {
-				sid_type = SIDUNIX_USER;
-				root = true;
-			}
-			id_to_sid(uid, sid_type, sid);
+			id_to_sid(uid, uid ? SIDOWNER : SIDUNIX_USER, sid);
 		} else if (pace->e_tag == ACL_GROUP) {
 			gid_t gid;
 
@@ -646,7 +652,8 @@ static void set_posix_acl_entries_dacl(const struct mnt_idmap *idmap,
 			continue;
 		}
 		for (j = 0; j < existing_nt_aces; j++) {
-			if (ace_is_for_entry(sd->aces[j].sid, sid, root))
+			if (ksmbd_acl_sid_equal(sd->aces[j].sid, sid,
+						&server_conf.domain_sid))
 				break;
 		}
 		if (j < existing_nt_aces)
@@ -779,14 +786,32 @@ out:
 	sd->num_aces = num_aces;
 }
 
+static const struct smb_sid *dacl_group_sid(const struct mnt_idmap *idmap,
+					    const struct ksmbd_sd *sd,
+					    struct smb_fattr *fattr, struct smb_sid *group)
+{
+	vfsgid_t gid;
+
+	if (sd->group && !sid_to_id(idmap, sd->group, SIDUNIX_GROUP, fattr))
+		return sd->group;
+
+	/* Match the current group without setting ATTR_GID. */
+	gid = make_vfsgid(idmap, &init_user_ns, fattr->cf_inode_gid);
+	if (!vfsgid_valid(gid))
+		return NULL;
+	id_to_sid(from_kgid(&init_user_ns, vfsgid_into_kgid(gid)), SIDUNIX_GROUP, group);
+	return group;
+}
+
 /* Convert CIFS ACL to POSIX form */
 int parse_sec_desc(const struct mnt_idmap *idmap, struct smb_ntsd *pntsd,
 		   int acl_len, struct smb_fattr *fattr, struct ksmbd_sd **psd,
 		   bool strip_nfs_mode)
 {
 	int rc = 0;
-	const struct smb_sid *owner_sid_ptr = NULL, *group_sid_ptr = NULL;
+	const struct smb_sid *owner_sid_ptr = NULL, *group_sid_ptr;
 	struct ksmbd_sd *sd __free(kvfree) = NULL;
+	struct smb_sid inode_owner, inode_group;
 	int pntsd_type;
 
 	if (!pntsd)
@@ -824,15 +849,19 @@ int parse_sec_desc(const struct mnt_idmap *idmap, struct smb_ntsd *pntsd,
 		}
 	}
 
-	if (sd->group) {
-		group_sid_ptr = sd->group;
-		rc = sid_to_id(idmap, group_sid_ptr, SIDUNIX_GROUP, fattr);
-		if (rc) {
-			ksmbd_debug(SMB, "Group SID has no Unix gid mapping\n");
-			group_sid_ptr = NULL;
-			rc = 0;
+	/* Match the current owner without setting ATTR_UID. */
+	if (!owner_sid_ptr) {
+		vfsuid_t vfsuid = make_vfsuid(idmap, &init_user_ns, fattr->cf_inode_uid);
+
+		if (vfsuid_valid(vfsuid)) {
+			uid_t uid = from_kuid(&init_user_ns, vfsuid_into_kuid(vfsuid));
+
+			id_to_sid(uid, uid ? SIDOWNER : SIDUNIX_USER, &inode_owner);
+			owner_sid_ptr = &inode_owner;
 		}
 	}
+
+	group_sid_ptr = dacl_group_sid(idmap, sd, fattr, &inode_group);
 
 	if ((pntsd_type & (DACL_AUTO_INHERITED | DACL_AUTO_INHERIT_REQ)) ==
 	    (DACL_AUTO_INHERITED | DACL_AUTO_INHERIT_REQ))
@@ -1518,6 +1547,8 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 
 	fattr.cf_uid = INVALID_UID;
 	fattr.cf_gid = INVALID_GID;
+	fattr.cf_inode_uid = inode->i_uid;
+	fattr.cf_inode_gid = inode->i_gid;
 	fattr.cf_mode = inode->i_mode;
 
 	rc = parse_sec_desc(idmap, pntsd, ntsd_len, &fattr, &sd,
