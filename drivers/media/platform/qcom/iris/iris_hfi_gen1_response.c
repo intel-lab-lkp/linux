@@ -6,6 +6,8 @@
 #include <linux/bitfield.h>
 #include <media/v4l2-mem2mem.h>
 
+#include <linux/of.h>
+
 #include "iris_hfi_gen1.h"
 #include "iris_hfi_gen1_defines.h"
 #include "iris_instance.h"
@@ -469,8 +471,21 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
 				break;
 		}
 	}
-	if (!found)
+	if (!found) {
+		/*
+		 * Some SM8250 firmware reports drain EOS separately from
+		 * an actual capture buffer. Await the queued buffer returns
+		 * from the output flush above instead of failing the session.
+		 */
+		if (inst->domain == DECODER && uncom_pkt->stream_id == 1 &&
+		    !filled_len && !output_tag && !offset &&
+		    ((hfi_flags & HFI_BUFFERFLAG_EOS) || inst->last_buffer_dequeued) &&
+		    iris_drain_pending(inst) &&
+		    of_device_is_compatible(core->dev->of_node, "qcom,sm8250-venus"))
+			return;
+
 		goto error;
+	}
 
 	buf->data_offset = offset;
 	buf->data_size = filled_len;
