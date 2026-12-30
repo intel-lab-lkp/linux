@@ -457,6 +457,10 @@ static int ksmbd_vfs_stream_write(struct ksmbd_file *fp, char *buf, loff_t *pos,
 		err = v_len;
 		goto out_revert;
 	}
+	/* As for a file, a write of no data does not extend the stream */
+	if (!count)
+		goto out_revert;
+
 	/* Preserve the tail of an existing stream on an in-place write. */
 	size = max_t(size_t, v_len, write_end);
 
