@@ -512,7 +512,7 @@ DEFINE_UNCORE_FORMAT_ATTR(thresh6, thresh, "config:24-29");
 DEFINE_UNCORE_FORMAT_ATTR(thresh5, thresh, "config:24-28");
 DEFINE_UNCORE_FORMAT_ATTR(occ_sel, occ_sel, "config:14-15");
 DEFINE_UNCORE_FORMAT_ATTR(occ_invert, occ_invert, "config:30");
-DEFINE_UNCORE_FORMAT_ATTR(occ_edge, occ_edge, "config:14-51");
+DEFINE_UNCORE_FORMAT_ATTR(occ_edge, occ_edge, "config:31");
 DEFINE_UNCORE_FORMAT_ATTR(occ_edge_det, occ_edge_det, "config:31");
 DEFINE_UNCORE_FORMAT_ATTR(port_en, port_en, "config:32-35");
 DEFINE_UNCORE_FORMAT_ATTR(rs3_sel, rs3_sel, "config:36");
@@ -732,6 +732,7 @@ static struct attribute *snbep_uncore_pcu_formats_attr[] = {
 	&format_attr_thresh5.attr,
 	&format_attr_occ_invert.attr,
 	&format_attr_occ_edge.attr,
+	&format_attr_occ_edge_det.attr,
 	&format_attr_filter_band0.attr,
 	&format_attr_filter_band1.attr,
 	&format_attr_filter_band2.attr,
@@ -1600,6 +1601,7 @@ static struct attribute *ivbep_uncore_pcu_formats_attr[] = {
 	&format_attr_thresh5.attr,
 	&format_attr_occ_invert.attr,
 	&format_attr_occ_edge.attr,
+	&format_attr_occ_edge_det.attr,
 	&format_attr_filter_band0.attr,
 	&format_attr_filter_band1.attr,
 	&format_attr_filter_band2.attr,
