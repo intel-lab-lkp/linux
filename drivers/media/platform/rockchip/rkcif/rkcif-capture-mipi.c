@@ -120,7 +120,7 @@ static const struct rkcif_output_fmt mipi_out_fmts[] = {
 	},
 	/* RGB formats */
 	{
-		.fourcc = V4L2_PIX_FMT_RGB24,
+		.fourcc = V4L2_PIX_FMT_BGR24,
 		.mbus_code = MEDIA_BUS_FMT_RGB888_1X24,
 		.depth = 24,
 		.cplanes = 1,
@@ -130,7 +130,7 @@ static const struct rkcif_output_fmt mipi_out_fmts[] = {
 		},
 	},
 	{
-		.fourcc = V4L2_PIX_FMT_BGR24,
+		.fourcc = V4L2_PIX_FMT_RGB24,
 		.mbus_code = MEDIA_BUS_FMT_BGR888_1X24,
 		.depth = 24,
 		.cplanes = 1,

@@ -470,6 +470,7 @@ static int rkcif_stream_link_validate(struct media_link *link)
 {
 	struct video_device *vdev =
 		media_entity_to_video_device(link->sink->entity);
+	const struct rkcif_output_fmt *fmt;
 	struct v4l2_mbus_framefmt *source_fmt;
 	struct v4l2_subdev *sd;
 	struct v4l2_subdev_state *state;
@@ -498,6 +499,20 @@ static int rkcif_stream_link_validate(struct media_link *link)
 			stream->pix.width, stream->pix.height);
 		goto out;
 	}
+
+	/*
+	 * Accept the old RGB24/BGR24 mappings for applications that already
+	 * account for the component order themselves.
+	 */
+	fmt = rkcif_stream_find_output_fmt(stream, false, stream->pix.pixelformat);
+	if (stream->interface->type == RKCIF_IF_MIPI && fmt &&
+	    fmt->mipi.type == RKCIF_MIPI_TYPE_RGB888 &&
+	    (source_fmt->code == MEDIA_BUS_FMT_RGB888_1X24 ||
+	     source_fmt->code == MEDIA_BUS_FMT_BGR888_1X24) &&
+	    fmt->mbus_code != source_fmt->code)
+		dev_warn_once(stream->rkcif->dev,
+			      "Incorrect pixel format %p4cc for media bus code 0x%04x\n",
+			      &fmt->fourcc, source_fmt->code);
 
 	ret = 0;
 
