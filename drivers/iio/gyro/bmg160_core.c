@@ -1058,7 +1058,6 @@ static irqreturn_t bmg160_data_rdy_trig_poll(int irq, void *private)
 		return IRQ_WAKE_THREAD;
 	else
 		return IRQ_HANDLED;
-
 }
 
 static int bmg160_buffer_preenable(struct iio_dev *indio_dev)
@@ -1141,20 +1140,35 @@ static int bmg160_trigger_probe(struct bmg160_data *data, int irq)
 {
 	struct device *dev = regmap_get_device(data->regmap);
 	struct iio_dev *indio_dev = dev_get_drvdata(dev);
+	bool irq_active_high, irq_open_drain;
+	unsigned int irq_type;
 	int ret;
 
 	irq = bmg160_get_irq(dev, irq, &data->int_pin);
 	if (irq < 0)
 		return irq;
 
-	ret = bmg160_config_int_pin(data, true, false);
+	irq_open_drain = device_property_read_bool(dev, "drive-open-drain");
+
+	irq_type = irq_get_trigger_type(irq);
+	if (irq_type == IRQF_TRIGGER_FALLING) {
+		irq_active_high = false;
+	} else if (irq_type == IRQF_TRIGGER_RISING) {
+		irq_active_high = true;
+	} else {
+		dev_err(dev, "Invalid interrupt type 0x%x specified\n",
+			irq_type);
+		return -EINVAL;
+	}
+
+	ret = bmg160_config_int_pin(data, irq_active_high, irq_open_drain);
 	if (ret < 0)
 		return ret;
 
 	ret = devm_request_threaded_irq(dev, irq,
 					bmg160_data_rdy_trig_poll,
 					bmg160_event_handler,
-					IRQF_TRIGGER_RISING,
+					irq_type,
 					"bmg160_event",
 					indio_dev);
 	if (ret)
