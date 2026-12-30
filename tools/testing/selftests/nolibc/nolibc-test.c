@@ -2208,6 +2208,13 @@ int run_stdlib(int min, int max)
 		CASE_TEST(strtol_underflow);        EXPECT_STRTOX(1, strtol, "-0x8000000000000001", 16, LONG_MIN, -1, ERANGE); break;
 		CASE_TEST(strtoul_negative);        EXPECT_STRTOX(1, strtoul, "-0x1", 16, ULONG_MAX, 4, 0); break;
 		CASE_TEST(strtoul_overflow);        EXPECT_STRTOX(1, strtoul, "0x10000000000000000", 16, ULONG_MAX, -1, ERANGE); break;
+		CASE_TEST(strtoul_overflow_base16); EXPECT_STRTOX(1, strtoul, "0x33333333333333333", 16, ULONG_MAX, -1, ERANGE); break;
+		CASE_TEST(strtoll_ullong_max-1);    EXPECT_STRTOX(1, strtoull, "18446744073709551614", 10, ULLONG_MAX - 1, -1, 0); break;
+		CASE_TEST(strtoll_ullong_max);      EXPECT_STRTOX(1, strtoull, "18446744073709551615", 10, ULLONG_MAX, -1, 0); break;
+		CASE_TEST(strtoll_ullong_max+1);    EXPECT_STRTOX(1, strtoull, "18446744073709551616", 10, ULLONG_MAX, -1, ERANGE); break;
+		CASE_TEST(strtoull_llong_max-1);    EXPECT_STRTOX(1, strtoll, "9223372036854775806", 10, LLONG_MAX - 1, -1, 0); break;
+		CASE_TEST(strtoull_llong_max);      EXPECT_STRTOX(1, strtoll, "9223372036854775807", 10, LLONG_MAX, -1, 0); break;
+		CASE_TEST(strtoull_llong_max+1);    EXPECT_STRTOX(1, strtoll, "9223372036854775808", 10, LLONG_MAX, -1, ERANGE); break;
 		CASE_TEST(strerror_success);        EXPECT_STREQ(is_nolibc, strerror(0), "errno=0"); break;
 		CASE_TEST(strerror_EINVAL);         EXPECT_STREQ(is_nolibc, strerror(EINVAL), "errno=22"); break;
 		CASE_TEST(strerror_int_max);        EXPECT_STREQ(is_nolibc, strerror(INT_MAX), "errno=2147483647"); break;
