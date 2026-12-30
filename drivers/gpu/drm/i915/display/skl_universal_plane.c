@@ -27,6 +27,7 @@
 #include "intel_plane.h"
 #include "intel_psr.h"
 #include "intel_psr_regs.h"
+#include "intel_vblank.h"
 #include "skl_scaler.h"
 #include "skl_universal_plane.h"
 #include "skl_universal_plane_regs.h"
@@ -2383,6 +2384,48 @@ static void clip_damage(struct intel_plane_state *plane_state)
 	drm_rect_intersect(damage, &src);
 }
 
+/*
+ * An odd vertical source size or pan of a semiplanar YUV420 surface needs a
+ * 1 line window between the end of V. Active and the start of the delayed
+ * V. Blank for the chroma upsampler when the image touches the bottom of the
+ * pipe source. Disallow the odd size/pan only if that window can't be
+ * guaranteed, i.e. there is no delayed vblank, no pipe/plane scaling and the
+ * image touches the bottom of the pipe source.
+ */
+static int xe3p_plane_check_semiplanar_odd_ysize(const struct intel_crtc_state *crtc_state,
+						 const struct intel_plane_state *plane_state)
+{
+	struct intel_display *display = to_intel_display(plane_state);
+	struct intel_plane *plane = to_intel_plane(plane_state->uapi.plane);
+	const struct drm_framebuffer *fb = plane_state->hw.fb;
+	const struct drm_display_mode *mode = &crtc_state->hw.adjusted_mode;
+	int src_y = plane_state->uapi.src.y1 >> 16;
+	int src_h = drm_rect_height(&plane_state->uapi.src) >> 16;
+
+	if (DISPLAY_VER(display) < 35 ||
+	    !intel_format_info_is_yuv_semiplanar(fb->format, fb->modifier))
+		return 0;
+
+	if (!(src_y & 1) && !(src_h & 1))
+		return 0;
+
+	if (intel_mode_vblank_delay(mode) > 0)
+		return 0;
+
+	if (crtc_state->pfit.enabled || intel_plane_is_scaled(plane_state))
+		return 0;
+
+	/* chroma upsampler if not at the bottom */
+	if (plane_state->uapi.dst.y2 != drm_rect_height(&crtc_state->pipe_src))
+		return 0;
+
+	drm_dbg_kms(display->drm,
+		    "[PLANE:%d:%s] odd src y/h (%d, %d) not allowed when touching the bottom of the pipe source without scaling or delayed vblank\n",
+		    plane->base.base.id, plane->base.name, src_y, src_h);
+
+	return -EINVAL;
+}
+
 static int skl_plane_check(struct intel_crtc_state *crtc_state,
 			   struct intel_plane_state *plane_state)
 {
@@ -2422,6 +2465,10 @@ static int skl_plane_check(struct intel_crtc_state *crtc_state,
 		return ret;
 
 	ret = intel_plane_check_src_coordinates(plane_state);
+	if (ret)
+		return ret;
+
+	ret = xe3p_plane_check_semiplanar_odd_ysize(crtc_state, plane_state);
 	if (ret)
 		return ret;
 
