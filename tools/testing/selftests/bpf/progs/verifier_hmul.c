@@ -25,7 +25,8 @@
  */
 
 #if defined(__TARGET_ARCH_x86) || defined(__TARGET_ARCH_arm64) || \
-	(defined(__TARGET_ARCH_riscv) && __riscv_xlen == 64)
+	(defined(__TARGET_ARCH_riscv) && __riscv_xlen == 64) || \
+	defined(__TARGET_ARCH_loongarch)
 
 /*
  * BPF_PROG_TEST_RUN reports a 32-bit retval. Fold both halves of

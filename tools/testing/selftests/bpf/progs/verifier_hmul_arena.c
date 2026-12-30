@@ -20,7 +20,7 @@ struct {
 SEC("syscall")
 __description("UHMUL64 with arena pointer dst")
 __failure __msg("UHMUL/SHMUL with arena pointers are not supported")
-__arch_x86_64 __arch_arm64 __arch_riscv64
+__arch_x86_64 __arch_arm64 __arch_riscv64 __arch_loongarch
 __load_if_JITed()
 __naked void uhmul64_arena_ptr(void)
 {
@@ -39,7 +39,7 @@ __naked void uhmul64_arena_ptr(void)
 SEC("syscall")
 __description("SHMUL64 with arena pointer src")
 __failure __msg("UHMUL/SHMUL with arena pointers are not supported")
-__arch_x86_64 __arch_arm64 __arch_riscv64
+__arch_x86_64 __arch_arm64 __arch_riscv64 __arch_loongarch
 __load_if_JITed()
 __naked void shmul64_arena_ptr(void)
 {
