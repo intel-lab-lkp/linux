@@ -459,13 +459,10 @@ int pkcs7_extract_cert(void *context, size_t hdrlen,
 	/* We have to correct for the header so that the X.509 parser can start
 	 * from the beginning.  Note that since X.509 stipulates DER, there
 	 * probably shouldn't be an EOC trailer - but it is in PKCS#7 (which
-	 * stipulates BER).
+	 * stipulates BER).  If there is one, vlen already includes it.
 	 */
 	value -= hdrlen;
 	vlen += hdrlen;
-
-	if (((u8*)value)[1] == 0x80)
-		vlen += 2; /* Indefinite length - there should be an EOC */
 
 	x509 = x509_cert_parse(value, vlen);
 	if (IS_ERR(x509))
