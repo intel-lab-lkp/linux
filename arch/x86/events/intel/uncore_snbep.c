@@ -5696,18 +5696,6 @@ static void spr_uncore_msr_enable_event(struct intel_uncore_box *box,
 	wrmsrq(hwc->config_base, hwc->config);
 }
 
-static void spr_uncore_msr_disable_event(struct intel_uncore_box *box,
-					 struct perf_event *event)
-{
-	struct hw_perf_event *hwc = &event->hw;
-	struct hw_perf_event_extra *reg1 = &hwc->extra_reg;
-
-	if (reg1->idx != EXTRA_REG_NONE)
-		wrmsrq(reg1->reg, 0);
-
-	wrmsrq(hwc->config_base, 0);
-}
-
 static int spr_cha_hw_config(struct intel_uncore_box *box, struct perf_event *event)
 {
 	struct hw_perf_event_extra *reg1 = &event->hw.extra_reg;
@@ -5729,7 +5717,7 @@ static struct intel_uncore_ops spr_uncore_chabox_ops = {
 	.init_box		= intel_generic_uncore_msr_init_box,
 	.disable_box		= intel_generic_uncore_msr_disable_box,
 	.enable_box		= intel_generic_uncore_msr_enable_box,
-	.disable_event		= spr_uncore_msr_disable_event,
+	.disable_event		= intel_generic_uncore_msr_disable_event,
 	.enable_event		= spr_uncore_msr_enable_event,
 	.read_counter		= uncore_msr_read_counter,
 	.hw_config		= spr_cha_hw_config,
