@@ -67,6 +67,26 @@ static int typec_altmode_set_state(struct typec_altmode *adev,
 	return typec_altmode_set_switches(port_altmode, conf, data);
 }
 
+/*
+ * Like typec_altmode_exit() for the partner's alternate mode, but it needs only
+ * the port's. The caller checks that the partner has entered the mode.
+ */
+int typec_port_altmode_exit(struct typec_altmode *adev)
+{
+	int ret;
+
+	if (!adev->ops || !adev->ops->exit)
+		return -EOPNOTSUPP;
+
+	/* Moving to USB Safe State */
+	ret = typec_altmode_set_state(adev, TYPEC_STATE_SAFE, NULL);
+	if (ret)
+		return ret;
+
+	/* Exit Mode command */
+	return adev->ops->exit(adev);
+}
+
 /* -------------------------------------------------------------------------- */
 /* Common API */
 

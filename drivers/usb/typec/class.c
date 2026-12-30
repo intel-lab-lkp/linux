@@ -10,6 +10,7 @@
 #include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/string_choices.h>
 #include <linux/usb/pd_vdo.h>
 #include <linux/usb/typec_mux.h>
@@ -230,6 +231,14 @@ static const char * const usb_modes[] = {
 /* ------------------------------------------------------------------------- */
 /* Alternate Modes */
 
+/*
+ * The alternate modes of a partner and of the cable plugs hold a reference to
+ * the alternate mode of the port. That one only has pointers to them, which
+ * they clear under this lock when they are released. Take it to follow such a
+ * pointer where the port driver can unregister the partner at the same time.
+ */
+static DEFINE_SPINLOCK(altmode_partner_lock);
+
 static int altmode_match(struct device *dev, const void *data)
 {
 	struct typec_altmode *adev = to_typec_altmode(dev);
@@ -258,6 +267,7 @@ static void typec_altmode_set_partner(struct altmode *altmode)
 	altmode->partner = partner;
 
 	/* Bind the partner/plug alt mode to the port alt mode. */
+	guard(spinlock)(&altmode_partner_lock);
 	if (is_typec_plug(adev->dev.parent)) {
 		struct typec_plug *plug = to_typec_plug(adev->dev.parent);
 
@@ -279,14 +289,27 @@ static void typec_altmode_put_partner(struct altmode *altmode)
 	adev = &altmode->adev;
 	partner_adev = &partner->adev;
 
-	if (is_typec_plug(adev->dev.parent)) {
-		struct typec_plug *plug = to_typec_plug(adev->dev.parent);
+	scoped_guard(spinlock, &altmode_partner_lock) {
+		if (is_typec_plug(adev->dev.parent)) {
+			struct typec_plug *plug = to_typec_plug(adev->dev.parent);
 
-		partner->plug[plug->index] = NULL;
-	} else {
-		partner->partner = NULL;
+			partner->plug[plug->index] = NULL;
+		} else {
+			partner->partner = NULL;
+		}
 	}
 	put_device(&partner_adev->dev);
+}
+
+/* For the alternate mode of a port: has the partner entered the mode? */
+static bool altmode_partner_active(struct altmode *altmode)
+{
+	struct altmode *partner;
+
+	guard(spinlock)(&altmode_partner_lock);
+	partner = altmode->partner;
+
+	return partner && partner->adev.active;
 }
 
 /**
@@ -384,8 +407,8 @@ static ssize_t active_store(struct device *dev, struct device_attribute *attr,
 		typec_altmode_update_active(adev, enter);
 
 		/* Make sure that the partner exits the mode before disabling */
-		if (altmode->partner && !enter && altmode->partner->adev.active)
-			typec_altmode_exit(&altmode->partner->adev);
+		if (!enter && altmode_partner_active(altmode))
+			typec_port_altmode_exit(adev);
 	} else if (altmode->partner) {
 		if (enter && !altmode->partner->adev.active) {
 			dev_warn(dev, "port has the mode disabled\n");

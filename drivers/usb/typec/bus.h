@@ -27,4 +27,6 @@ struct altmode {
 
 #define to_altmode(d) container_of(d, struct altmode, adev)
 
+int typec_port_altmode_exit(struct typec_altmode *adev);
+
 #endif /* __USB_TYPEC_ALTMODE_H__ */
