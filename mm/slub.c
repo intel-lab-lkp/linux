@@ -7278,7 +7278,6 @@ void kvfree_atomic(const void *addr)
 	else
 		kfree(addr);
 }
-EXPORT_SYMBOL(kvfree_atomic);
 
 /**
  * kvfree_sensitive - Free a data object containing sensitive information.
