@@ -359,6 +359,7 @@ static int tls_create_new_record(struct tls_offload_context_tx *offload_ctx,
 
 	record->num_frags = 1;
 	record->len = prepend_size;
+	record->flags = 0;
 	offload_ctx->open_record = record;
 	return 0;
 }
@@ -516,6 +517,7 @@ handle_error:
 			zc_pfrag.offset = off;
 			zc_pfrag.size = copy;
 			tls_append_frag(record, &zc_pfrag, copy);
+			record->flags |= SKBFL_SHARED_FRAG;
 		} else if (copy) {
 			copy = min_t(size_t, copy, pfrag->size - pfrag->offset);
 
@@ -1155,6 +1157,7 @@ int tls_set_device_offload(struct sock *sk)
 	start_marker_record->end_seq = tcp_sk(sk)->write_seq;
 	start_marker_record->len = 0;
 	start_marker_record->num_frags = 0;
+	start_marker_record->flags = 0;
 	list_add_tail(&start_marker_record->list, &offload_ctx->records_list);
 
 	clean_acked_data_enable(tcp_sk(sk), &tls_tcp_clean_acked);

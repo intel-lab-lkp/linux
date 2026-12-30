@@ -1664,6 +1664,7 @@ static void chcr_ktls_copy_record_in_skb(struct sk_buff *nskb,
 	}
 
 	skb_shinfo(nskb)->nr_frags = record->num_frags;
+	skb_shinfo(nskb)->flags |= record->flags & SKBFL_SHARED_FRAG;
 	nskb->data_len = record->len;
 	nskb->len += record->len;
 	nskb->truesize += record->len;

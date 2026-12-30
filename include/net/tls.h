@@ -153,6 +153,7 @@ struct tls_record_info {
 	u32 end_seq;
 	int len;
 	int num_frags;
+	u8 flags;
 	skb_frag_t frags[MAX_SKB_FRAGS];
 };
 
