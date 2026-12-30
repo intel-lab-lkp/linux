@@ -3591,7 +3591,7 @@ static int ov64a40_probe(struct i2c_client *client)
 
 	ret = ov64a40_init_controls(ov64a40);
 	if (ret)
-		goto error_poweroff;
+		goto error_pm_disable;
 
 	/* Initialize subdev */
 	ov64a40->sd.internal_ops = &ov64a40_internal_ops;
@@ -3629,6 +3629,9 @@ error_media_entity:
 	media_entity_cleanup(&ov64a40->sd.entity);
 error_handler_free:
 	v4l2_ctrl_handler_free(ov64a40->sd.ctrl_handler);
+error_pm_disable:
+	pm_runtime_disable(&client->dev);
+	pm_runtime_put_noidle(&client->dev);
 error_poweroff:
 	ov64a40_power_off(&client->dev);
 	pm_runtime_set_suspended(&client->dev);
