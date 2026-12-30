@@ -437,7 +437,7 @@ struct ib_mad_agent *ib_register_mad_agent(struct ib_device *device,
 	 * function generated the MAD, so we must avoid using it.
 	 */
 	ret2 = xa_alloc_cyclic(&ib_mad_clients, &mad_agent_priv->agent.hi_tid,
-			mad_agent_priv, XA_LIMIT(0, (1 << 24) - 1),
+			XA_ZERO_ENTRY, XA_LIMIT(0, (1 << 24) - 1),
 			&ib_mad_client_next, GFP_KERNEL);
 	if (ret2 < 0) {
 		ret = ERR_PTR(ret2);
@@ -486,6 +486,13 @@ struct ib_mad_agent *ib_register_mad_agent(struct ib_device *device,
 		}
 	}
 	spin_unlock_irq(&port_priv->reg_lock);
+
+	/*
+	 * hi_tid was reserved with XA_ZERO_ENTRY above, so replacing it
+	 * cannot allocate or fail.
+	 */
+	xa_store(&ib_mad_clients, mad_agent_priv->agent.hi_tid,
+		 mad_agent_priv, 0);
 
 	trace_ib_mad_create_agent(mad_agent_priv);
 	return &mad_agent_priv->agent;
