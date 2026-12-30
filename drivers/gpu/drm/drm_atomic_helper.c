@@ -3903,9 +3903,9 @@ EXPORT_SYMBOL(drm_atomic_helper_commit_duplicated_state);
  * @dev: DRM device
  * @state: atomic state to resume to
  *
- * Calls drm_mode_config_reset() to synchronize hardware and software states,
- * grabs all modeset locks and commits the atomic state object. This can be
- * used in conjunction with the drm_atomic_helper_suspend() helper to
+ * Grabs all modeset locks, calls drm_mode_config_reset() to synchronize
+ * hardware and software states, and commits the atomic state object. This
+ * can be used in conjunction with the drm_atomic_helper_suspend() helper to
  * implement suspend/resume for drivers that support atomic mode-setting.
  *
  * Returns:
@@ -3920,10 +3920,9 @@ int drm_atomic_helper_resume(struct drm_device *dev,
 	struct drm_modeset_acquire_ctx ctx;
 	int err;
 
-	drm_mode_config_reset(dev);
-
 	DRM_MODESET_LOCK_ALL_BEGIN(dev, ctx, 0, err);
 
+	drm_mode_config_reset(dev);
 	err = drm_atomic_helper_commit_duplicated_state(state, &ctx);
 
 	DRM_MODESET_LOCK_ALL_END(dev, ctx, err);
