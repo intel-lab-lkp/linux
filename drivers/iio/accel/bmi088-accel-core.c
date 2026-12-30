@@ -580,9 +580,16 @@ int bmi088_accel_core_probe(struct device *dev, struct regmap *regmap,
 	pm_runtime_put(dev);
 
 	ret = iio_device_register(indio_dev);
-	if (ret)
+	if (ret) {
 		dev_err(dev, "Unable to register iio device\n");
+		goto err_pm_cleanup;
+	}
 
+	return 0;
+
+err_pm_cleanup:
+	pm_runtime_dont_use_autosuspend(dev);
+	pm_runtime_disable(dev);
 	return ret;
 }
 EXPORT_SYMBOL_NS_GPL(bmi088_accel_core_probe, "IIO_BMI088");
