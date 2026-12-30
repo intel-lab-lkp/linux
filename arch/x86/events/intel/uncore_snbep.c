@@ -3777,6 +3777,9 @@ static int pmu_alloc_topology(struct intel_uncore_type *type, int topology_type)
 	return 0;
 clear:
 	for (; die >= 0; die--) {
+		if (!topology[die])
+			continue;
+
 		for (idx = 0; idx < type->num_boxes; idx++)
 			kfree(topology[die][idx].untyped);
 		kfree(topology[die]);
