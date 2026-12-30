@@ -4528,10 +4528,12 @@ static int snr_cha_hw_config(struct intel_uncore_box *box, struct perf_event *ev
 {
 	struct hw_perf_event_extra *reg1 = &event->hw.extra_reg;
 
-	reg1->reg = SNR_C0_MSR_PMON_BOX_FILTER0 +
-		    box->pmu->type->msr_offset * box->pmu->pmu_idx;
-	reg1->config = event->attr.config1 & SKX_CHA_MSR_PMON_BOX_FILTER_TID;
-	reg1->idx = 0;
+	if (event->hw.config & SNBEP_CBO_PMON_CTL_TID_EN) {
+		reg1->reg = SNR_C0_MSR_PMON_BOX_FILTER0 +
+			    box->pmu->type->msr_offset * box->pmu->pmu_idx;
+		reg1->config = event->attr.config1 & SKX_CHA_MSR_PMON_BOX_FILTER_TID;
+		reg1->idx = 0;
+	}
 
 	return 0;
 }
