@@ -8,6 +8,7 @@
 #include <linux/ioctl.h>
 #include <linux/list.h>
 #include <linux/kernel.h>
+#include <linux/mailbox/imx-mailbox.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include "vpu.h"
@@ -19,7 +20,7 @@ static void vpu_mbox_rx_callback(struct mbox_client *cl, void *msg)
 	struct vpu_mbox *rx = container_of(cl, struct vpu_mbox, cl);
 	struct vpu_core *core = container_of(rx, struct vpu_core, rx);
 
-	vpu_isr(core, *(u32 *)msg);
+	vpu_isr(core, imx_mu_from_message(msg));
 }
 
 static int vpu_mbox_request_channel(struct device *dev, struct vpu_mbox *mbox)
@@ -101,11 +102,11 @@ void vpu_mbox_free(struct vpu_core *core)
 
 void vpu_mbox_send_type(struct vpu_core *core, u32 type)
 {
-	mbox_send_message(core->tx_type.ch, &type);
+	mbox_send_message(core->tx_type.ch, imx_mu_to_message(type));
 }
 
 void vpu_mbox_send_msg(struct vpu_core *core, u32 type, u32 data)
 {
-	mbox_send_message(core->tx_data.ch, &data);
-	mbox_send_message(core->tx_type.ch, &type);
+	mbox_send_message(core->tx_data.ch, imx_mu_to_message(data));
+	mbox_send_message(core->tx_type.ch, imx_mu_to_message(type));
 }

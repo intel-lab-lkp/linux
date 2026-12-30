@@ -13,6 +13,7 @@
 #include <linux/iopoll.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
+#include <linux/mailbox/imx-mailbox.h>
 #include <linux/mailbox_controller.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -249,14 +250,13 @@ static int imx_mu_generic_tx(struct imx_mu_priv *priv,
 			     struct imx_mu_con_priv *cp,
 			     void *data)
 {
-	u32 *arg = data;
 	u32 val;
 	int ret, count;
 
 	ret = 0;
 	switch (cp->type) {
 	case IMX_MU_TYPE_TX:
-		imx_mu_write(priv, *arg, priv->dcfg->xTR + cp->idx * 4);
+		imx_mu_write(priv, imx_mu_from_message(data), priv->dcfg->xTR + cp->idx * 4);
 		imx_mu_xcr_rmw(priv, IMX_MU_TCR, IMX_MU_xCR_TIEn(priv->dcfg->type, cp->idx), 0);
 		break;
 	case IMX_MU_TYPE_TXDB:
@@ -295,7 +295,7 @@ static int imx_mu_generic_rx(struct imx_mu_priv *priv,
 	u32 dat;
 
 	dat = imx_mu_read(priv, priv->dcfg->xRR + (cp->idx) * 4);
-	mbox_chan_received_data(cp->chan, (void *)&dat);
+	mbox_chan_received_data(cp->chan, imx_mu_to_message(dat));
 
 	return 0;
 }
@@ -471,6 +471,16 @@ static int imx_mu_seco_tx(struct imx_mu_priv *priv, struct imx_mu_con_priv *cp,
 				     cp->type);
 		return -EINVAL;
 	}
+
+	return 0;
+}
+
+static int imx_mu_seco_rx(struct imx_mu_priv *priv, struct imx_mu_con_priv *cp)
+{
+	u32 dat;
+
+	dat = imx_mu_read(priv, priv->dcfg->xRR + (cp->idx) * 4);
+	mbox_chan_received_data(cp->chan, (void *)&dat);
 
 	return 0;
 }
@@ -1094,7 +1104,7 @@ static const struct imx_mu_dcfg imx_mu_cfg_imx8_scu = {
 
 static const struct imx_mu_dcfg imx_mu_cfg_imx8_seco = {
 	.tx	= imx_mu_seco_tx,
-	.rx	= imx_mu_generic_rx,
+	.rx	= imx_mu_seco_rx,
 	.rxdb	= imx_mu_seco_rxdb,
 	.init	= imx_mu_init_seco,
 	.xTR	= 0x0,

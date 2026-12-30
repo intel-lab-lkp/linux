@@ -9,6 +9,7 @@
 #include <linux/firmware/imx/sci.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/mailbox/imx-mailbox.h>
 #include <linux/mailbox_client.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
@@ -507,7 +508,7 @@ static void imx_dsp_rproc_rx_tx_callback(struct mbox_client *cl, void *data)
 	struct rproc *rproc = dev_get_drvdata(cl->dev);
 	struct imx_dsp_rproc *priv = rproc->priv;
 	struct device *dev = rproc->dev.parent;
-	u32 message = (u32)(*(u32 *)data);
+	u32 message = imx_mu_from_message(data);
 
 	dev_dbg(dev, "mbox msg: 0x%x\n", message);
 
@@ -735,7 +736,6 @@ static void imx_dsp_rproc_kick(struct rproc *rproc, int vqid)
 	struct imx_dsp_rproc *priv = rproc->priv;
 	struct device *dev = rproc->dev.parent;
 	int err;
-	__u32 mmsg;
 
 	if (!priv->tx_ch) {
 		dev_err(dev, "No initialized mbox tx channel\n");
@@ -746,9 +746,7 @@ static void imx_dsp_rproc_kick(struct rproc *rproc, int vqid)
 	 * Send the index of the triggered virtqueue as the mu payload.
 	 * Let remote processor know which virtqueue is used.
 	 */
-	mmsg = vqid;
-
-	err = mbox_send_message(priv->tx_ch, (void *)&mmsg);
+	err = mbox_send_message(priv->tx_ch, imx_mu_to_message(vqid));
 	if (err < 0)
 		dev_err(dev, "%s: failed (%d, err:%d)\n", __func__, vqid, err);
 }
@@ -1174,7 +1172,7 @@ static int imx_dsp_suspend(struct device *dev)
 	reinit_completion(&priv->pm_comp);
 
 	/* Tell DSP that suspend is happening */
-	ret = mbox_send_message(priv->tx_ch, (void *)&mmsg);
+	ret = mbox_send_message(priv->tx_ch, imx_mu_to_message(mmsg));
 	if (ret < 0) {
 		dev_err(dev, "PM mbox_send_message failed: %d\n", ret);
 		return ret;
