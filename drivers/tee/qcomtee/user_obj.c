@@ -619,8 +619,16 @@ int qcomtee_user_object_select(struct tee_context *ctx,
 			ret = qcomtee_cb_params_from_args(params, ureq->args,
 							  num_params, uaddr,
 							  size, ctx);
-			if (ret >= 0)
-				goto done_request;
+			if (ret >= 0) {
+				/* No one is waiting for the response. */
+				if (data->op == QCOMTEE_MSG_OBJECT_OP_RELEASE) {
+					ureq_dequeue(ctxdata, data->id);
+					kfree(ureq);
+				}
+
+				data->np = ret;
+				return 0;
+			}
 
 			/* Something is wrong with the request: */
 			ureq_dequeue(ctxdata, data->id);
@@ -637,18 +645,6 @@ wait_for_request:
 		if (wait_for_completion_interruptible(&ctxdata->req_c))
 			return -ERESTARTSYS;
 	}
-
-done_request:
-	/* No one is waiting for the response. */
-	if (data->op == QCOMTEE_MSG_OBJECT_OP_RELEASE) {
-		scoped_guard(mutex, &ctxdata->reqs_lock)
-			ureq_dequeue(ctxdata, data->id);
-		kfree(ureq);
-	}
-
-	data->np = ret;
-
-	return 0;
 }
 
 /**
@@ -670,6 +666,10 @@ int qcomtee_user_object_submit(struct tee_context *ctx,
 
 	/* See comments for reqs_lock in qcomtee_user_object_select(). */
 	guard(mutex)(&ctxdata->reqs_lock);
+
+	ureq = idr_find(&ctxdata->reqs_idr, req_id);
+	if (!ureq || ureq->state != QCOMTEE_REQ_PROCESSING)
+		return -EINVAL;
 
 	ureq = ureq_dequeue(ctxdata, req_id);
 	if (!ureq)
