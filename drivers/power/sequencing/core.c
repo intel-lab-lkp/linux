@@ -268,8 +268,9 @@ static void pwrseq_device_put(struct pwrseq_device *pwrseq)
  *                      user cannot break the reference counting for others.
  * @pwrseq: Reference to the power sequencing device.
  * @target: Reference to the target this descriptor allows to control.
- * @powered_on: Power state set by the holder of the descriptor (not necessarily
- * corresponding to the actual power state of the device).
+ * @powered_on: Whether this descriptor holds an enable reference.
+ * @post_enable_error: Error from a failed post-enable callback whose
+ * rollback also failed.
  *
  * Note: The user that requested the descriptor from the provider is
  * responsible for the serialization of access to it. Concurrent threads must
@@ -280,6 +281,7 @@ struct pwrseq_desc {
 	struct pwrseq_device *pwrseq;
 	struct pwrseq_target *target;
 	bool powered_on;
+	int post_enable_error;
 };
 
 static const struct bus_type pwrseq_bus = {
@@ -894,6 +896,9 @@ static int pwrseq_unit_disable(struct pwrseq_device *pwrseq,
  * progress, the function will block until it's done and return 0. If this is
  * the first request, the device will be powered up.
  *
+ * If post-enable and its rollback both fail, a subsequent enable request
+ * returns the same error until pwrseq_disable() releases the reference.
+ *
  * Returns:
  * 0 on success, negative error number on failure.
  */
@@ -906,8 +911,10 @@ int pwrseq_enable(struct pwrseq_desc *desc)
 
 	might_sleep();
 
-	if (!desc || desc->powered_on)
+	if (!desc)
 		return 0;
+	if (desc->powered_on)
+		return desc->post_enable_error;
 
 	pwrseq = desc->pwrseq;
 	target = desc->target;
@@ -929,8 +936,10 @@ int pwrseq_enable(struct pwrseq_desc *desc)
 		ret = target->post_enable(pwrseq);
 		if (ret) {
 			scoped_guard(mutex, &pwrseq->state_lock) {
-				pwrseq_unit_disable(pwrseq, unit);
-				desc->powered_on = false;
+				if (pwrseq_unit_disable(pwrseq, unit))
+					desc->post_enable_error = ret;
+				else
+					desc->powered_on = false;
 			}
 		}
 	}
@@ -973,8 +982,10 @@ int pwrseq_disable(struct pwrseq_desc *desc)
 	guard(mutex)(&pwrseq->state_lock);
 
 	ret = pwrseq_unit_disable(pwrseq, unit);
-	if (!ret)
+	if (!ret) {
 		desc->powered_on = false;
+		desc->post_enable_error = 0;
+	}
 
 	return ret;
 }

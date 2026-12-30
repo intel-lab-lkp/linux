@@ -81,6 +81,7 @@ struct pwrseq_test_ctx {
 	int post_enable_calls;
 	bool enable_error_a;
 	bool enable_error_b;
+	bool disable_error_a;
 	bool post_enable_error;
 };
 
@@ -122,6 +123,9 @@ static int pwrseq_test_enable_a(struct pwrseq_device *pwrseq)
 static int pwrseq_test_disable_a(struct pwrseq_device *pwrseq)
 {
 	struct pwrseq_test_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
+
+	if (ctx->disable_error_a)
+		return -EBUSY;
 
 	ctx->disable_count_a++;
 
@@ -841,8 +845,8 @@ static void pwrseq_enable_rollback_on_top_failure(struct kunit *test)
 /*
  * Test target->post_enable() on both the success and failure paths: it must
  * run exactly once per pwrseq_enable() call that actually powers the target
- * unit on, and a failing post_enable() must roll the unit back and clear
- * powered_on so a subsequent pwrseq_enable() is called again.
+ * unit on. Verify that a failed post_enable() either rolls back the unit
+ * or retains the enable reference for cleanup.
  */
 static void pwrseq_enable_post_enable(struct kunit *test)
 {
@@ -918,6 +922,31 @@ static void pwrseq_enable_post_enable(struct kunit *test)
 	ret = pwrseq_enable(desc);
 	KUNIT_EXPECT_EQ(test, ret, -EIO);
 	KUNIT_EXPECT_EQ(test, ctx->enable_count_a, 3);
+
+	/* A failed rollback leaves the enable reference with the descriptor. */
+	ctx->disable_error_a = true;
+	KUNIT_EXPECT_EQ(test, pwrseq_enable(desc), -EIO);
+
+	/* Enable must preserve the failure until the reference is released. */
+	ctx->post_enable_error = false;
+	KUNIT_EXPECT_EQ(test, pwrseq_enable(desc), -EIO);
+	KUNIT_EXPECT_EQ(test, ctx->enable_count_a, 4);
+	KUNIT_EXPECT_EQ(test, ctx->post_enable_calls, 4);
+	KUNIT_EXPECT_EQ(test, pwrseq_disable(desc), -EBUSY);
+
+	ctx->disable_error_a = false;
+	KUNIT_ASSERT_EQ(test, pwrseq_disable(desc), 0);
+	KUNIT_ASSERT_EQ(test, pwrseq_enable(desc), 0);
+	KUNIT_EXPECT_EQ(test, ctx->post_enable_calls, 5);
+	KUNIT_ASSERT_EQ(test, pwrseq_disable(desc), 0);
+
+	/* Releasing the descriptor also retries a failed rollback. */
+	ctx->post_enable_error = true;
+	ctx->disable_error_a = true;
+	KUNIT_EXPECT_EQ(test, pwrseq_enable(desc), -EIO);
+	ctx->disable_error_a = false;
+	kunit_release_action(test, pwrseq_put_wrapper, desc);
+	KUNIT_EXPECT_EQ(test, ctx->disable_count_a, 6);
 }
 
 /*
