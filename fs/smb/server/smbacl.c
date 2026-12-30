@@ -377,13 +377,14 @@ static bool sid_is_root(const struct smb_sid *sid, const struct smb_sid *dom)
 		!compare_sids(sid, dom));
 }
 
-static bool ksmbd_acl_sid_equal(const struct smb_sid *left,
-				const struct smb_sid *right,
-				const struct smb_sid *dom)
+VISIBLE_IF_KUNIT bool ksmbd_acl_sid_equal(const struct smb_sid *left,
+					  const struct smb_sid *right,
+					  const struct smb_sid *dom)
 {
 	return smb_sid_equal(left, right) ||
 	       (sid_is_root(left, dom) && sid_is_root(right, dom));
 }
+EXPORT_SYMBOL_IF_KUNIT(ksmbd_acl_sid_equal);
 
 static kuid_t named_user_uid(const struct mnt_idmap *idmap, const struct smb_sid *sid)
 {
@@ -989,6 +990,7 @@ int parse_sec_desc(const struct mnt_idmap *idmap, struct smb_ntsd *pntsd,
 	*psd = no_free_ptr(sd);
 	return 0;
 }
+EXPORT_SYMBOL_IF_KUNIT(parse_sec_desc);
 
 /* Convert permission bits from mode to equivalent CIFS ACL */
 int build_sec_desc(const struct mnt_idmap *idmap,
@@ -1285,6 +1287,7 @@ out:
 	dput(parent);
 	return rc;
 }
+EXPORT_SYMBOL_IF_KUNIT(smb_inherit_posix_acl);
 
 /*
  * POSIX checks ACL_USER_OBJ before named users and groups. If the DACL
@@ -1474,6 +1477,7 @@ free_parent_pntsd:
 	kvfree(parent_pntsd);
 	return rc;
 }
+EXPORT_SYMBOL_IF_KUNIT(smb_inherit_dacl);
 
 bool smb_inherit_flags(int flags, bool is_dir)
 {
@@ -2079,6 +2083,7 @@ out:
 	posix_acl_release(fattr.cf_dacls);
 	return rc;
 }
+EXPORT_SYMBOL_IF_KUNIT(set_info_sec);
 
 void ksmbd_init_domain(u32 *sub_auth)
 {

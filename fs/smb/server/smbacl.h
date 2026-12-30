@@ -97,6 +97,10 @@ void free_acl_state(struct posix_acl_state *state);
 void posix_state_to_acl(struct posix_acl_state *state,
 			struct posix_acl_entry *pace);
 int compare_sids(const struct smb_sid *ctsid, const struct smb_sid *cwsid);
+#if IS_ENABLED(CONFIG_KUNIT)
+bool ksmbd_acl_sid_equal(const struct smb_sid *left, const struct smb_sid *right,
+			 const struct smb_sid *dom);
+#endif
 bool smb_inherit_flags(int flags, bool is_dir);
 int smb_inherit_posix_acl(const struct path *path, umode_t create_mode, bool acl_xattr);
 int smb_inherit_dacl(struct ksmbd_conn *conn, const struct path *path,
