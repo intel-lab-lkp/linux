@@ -120,7 +120,25 @@ static int xhci_plat_setup(struct usb_hcd *hcd)
 	if (ret)
 		return ret;
 
-	return xhci_gen_setup(hcd, xhci_plat_quirks);
+	ret = xhci_gen_setup(hcd, xhci_plat_quirks);
+	if (ret)
+		return ret;
+
+	/*
+	 * The xHC counts its ports from the extended capabilities, not from
+	 * the PHY list, so it also advertises SuperSpeed ports when only the
+	 * USB2 lanes are wired up.  Polling such a port drives a PHY pipe
+	 * nobody powered and nobody is clocking: the first commands time out
+	 * (GSTS.CSR_TIMEOUT), the controller raises USBSTS.HSE and stops its
+	 * command ring, and then no port can be enabled anymore.  Without a
+	 * usb3-phy the SuperSpeed root hub is unusable, so do not register it.
+	 */
+	if (device_property_present(hcd->self.sysdev, "phys") &&
+	    device_property_match_string(hcd->self.sysdev, "phy-names",
+					 "usb3-phy") < 0)
+		hcd_to_xhci(hcd)->usb3_rhub.num_ports = 0;
+
+	return 0;
 }
 
 static int xhci_plat_start(struct usb_hcd *hcd)
