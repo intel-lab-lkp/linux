@@ -130,8 +130,24 @@ static int cs35l45_dsp_preload_ev(struct snd_soc_dapm_widget *w,
 		if (cs35l45->dsp.cs_dsp.running)
 			return 0;
 
+		/*
+		 * PRE_PMU only queued the firmware download through wm_adsp;
+		 * make sure it has completed before resetting the DSP core.
+		 */
+		flush_work(&cs35l45->dsp.boot_work);
+
 		regmap_set_bits(cs35l45->regmap, CS35L45_PWRMGT_CTL,
 				   CS35L45_MEM_RDY_MASK);
+
+		/*
+		 * Match the vendor boot sequence: reset the DSP core, then keep
+		 * it stopped with PM_REMAP set before wm_adsp_event() starts it.
+		 * Without PM_REMAP the core can run the ROM instead of the loaded
+		 * protection firmware, so the first mailbox command fails.
+		 */
+		regmap_write(cs35l45->regmap, CS35L45_DSP1_CORE_SOFT_RESET, 1);
+		regmap_write(cs35l45->regmap, CS35L45_DSP1_CCM_CORE_CONTROL,
+			     CS35L45_CCM_PM_REMAP_MASK);
 
 		return wm_adsp_event(w, kcontrol, event);
 	case SND_SOC_DAPM_PRE_PMD:
