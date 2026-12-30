@@ -3696,7 +3696,10 @@ pmu_iio_mapping_visible(struct kobject *kobj, struct attribute *attr,
 	struct intel_uncore_pmu *pmu = dev_to_uncore_pmu(kobj_to_dev(kobj));
 	struct intel_uncore_topology *pmut = pmu_topology(pmu, die);
 
-	return (pmut && !pmut->iio->pci_bus_no && pmu->pmu_idx != zero_bus_pmu) ? 0 : attr->mode;
+	if (!pmut || (!pmut->iio->pci_bus_no && pmu->pmu_idx != zero_bus_pmu))
+		return 0;
+
+	return attr->mode;
 }
 
 static umode_t
@@ -3759,6 +3762,8 @@ static int pmu_alloc_topology(struct intel_uncore_type *type, int topology_type)
 		if (!topology[die])
 			goto clear;
 		for (idx = 0; idx < type->num_boxes; idx++) {
+			/* 0 is a valid pmu_idx, so mark the entry as unpopulated */
+			topology[die][idx].pmu_idx = -1;
 			topology[die][idx].untyped = kcalloc(type->num_boxes,
 							     topology_size[topology_type],
 							     GFP_KERNEL);
