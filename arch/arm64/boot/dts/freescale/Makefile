@@ -1150,6 +1150,9 @@ dtb-$(CONFIG_ARCH_MXC) += imx952-evk-mqs.dtb
 
 dtb-$(CONFIG_ARCH_MXC) += imx952-frdm.dtb
 
+dtb-$(CONFIG_ARCH_MXC) += imx952-var-dart-sonata.dtb \
+			   imx952-var-dart-sonata-m7.dtb
+
 imx8mm-kontron-dl-dtbs			:= imx8mm-kontron-bl.dtb imx8mm-kontron-dl.dtbo
 imx8mm-kontron-bl-lte-dtbs		:= imx8mm-kontron-bl.dtb imx8mm-kontron-bl-lte.dtbo
 
