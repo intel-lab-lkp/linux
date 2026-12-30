@@ -2071,8 +2071,21 @@ static int __dwc3_gadget_ep_queue(struct dwc3_ep *dep, struct dwc3_request *req)
 	 */
 	if (usb_endpoint_xfer_isoc(dep->endpoint.desc)) {
 		if (!(dep->flags & DWC3_EP_TRANSFER_STARTED)) {
+			int ret = 0;
+
 			if ((dep->flags & DWC3_EP_PENDING_REQUEST))
-				return __dwc3_gadget_start_isoc(dep);
+				ret = __dwc3_gadget_start_isoc(dep);
+
+			/*
+			 * dwc3 has taken @req, and may have given it back if
+			 * the start failed. After a failed DMA mapping it is
+			 * still pending: take it back and report the error.
+			 */
+			if (ret == -EFAULT) {
+				dwc3_gadget_del_and_unmap_request(dep, req, ret);
+				req->status = DWC3_REQUEST_STATUS_COMPLETED;
+				return ret;
+			}
 
 			return 0;
 		}
