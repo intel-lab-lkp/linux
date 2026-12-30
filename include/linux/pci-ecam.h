@@ -84,6 +84,9 @@ extern const struct pci_ecam_ops pci_generic_ecam_ops;
 /* default CAM ops */
 extern const struct pci_ecam_ops pci_generic_cam_ops;
 
+/* ECAM ops that allow reusing a fixed DT PCI domain */
+extern const struct pci_ecam_ops pci_domain_reuse_ecam_bus_ops;
+
 #if defined(CONFIG_ACPI) && defined(CONFIG_PCI_QUIRKS)
 extern const struct pci_ecam_ops pci_32b_ops;	/* 32-bit accesses only */
 extern const struct pci_ecam_ops pci_32b_read_ops; /* 32-bit read only */

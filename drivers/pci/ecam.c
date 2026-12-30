@@ -11,6 +11,8 @@
 #include <linux/pci-ecam.h>
 #include <linux/slab.h>
 
+#include "pci.h"
+
 /*
  * On 64-bit systems, we do a single ioremap for the whole config space
  * since we have enough virtual address range available.  On 32-bit, we
@@ -220,6 +222,36 @@ const struct pci_ecam_ops pci_generic_cam_ops = {
 	}
 };
 EXPORT_SYMBOL_GPL(pci_generic_cam_ops);
+
+static int pci_domain_reuse_ecam_init(struct pci_config_window *cfg)
+{
+	struct pci_host_bridge *bridge;
+	int domain;
+
+	bridge = platform_get_drvdata(to_platform_device(cfg->parent));
+	if (!bridge)
+		return -ENODEV;
+
+	domain = of_get_pci_domain_nr(cfg->parent->of_node);
+	if (domain < 0)
+		return domain;
+
+	bridge->domain_nr = domain;
+
+	return 0;
+}
+
+const struct pci_ecam_ops pci_domain_reuse_ecam_bus_ops = {
+	.init = pci_domain_reuse_ecam_init,
+	.pci_ops = {
+		.add_bus	= pci_ecam_add_bus,
+		.remove_bus	= pci_ecam_remove_bus,
+		.map_bus	= pci_ecam_map_bus,
+		.read		= pci_generic_config_read,
+		.write		= pci_generic_config_write,
+	},
+};
+EXPORT_SYMBOL_GPL(pci_domain_reuse_ecam_bus_ops);
 
 #if defined(CONFIG_ACPI) && defined(CONFIG_PCI_QUIRKS)
 /* ECAM ops for 32-bit access only (non-compliant) */
