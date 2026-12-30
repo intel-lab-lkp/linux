@@ -422,6 +422,7 @@ struct rk_hdptx_phy {
 	/* clk provider */
 	struct clk_hw hw;
 	bool pll_config_dirty;
+	bool clk_only;
 
 	atomic_t usage_count;
 
@@ -2138,6 +2139,8 @@ static int rk_hdptx_phy_configure(struct phy *phy, union phy_configure_opts *opt
 		if (ret) {
 			dev_err(hdptx->dev, "invalid hdmi params for phy configure\n");
 		} else {
+			hdptx->clk_only = false;
+
 			if (hdptx->hdmi_cfg.mode == PHY_HDMI_MODE_FRL &&
 			    opts->hdmi.frl.set_ffe_level) {
 				dev_dbg(hdptx->dev, "%s ffe_level=%u\n", __func__,
@@ -2217,8 +2220,17 @@ static struct rk_hdptx_phy *to_rk_hdptx_phy(struct clk_hw *hw)
 static int rk_hdptx_phy_clk_prepare(struct clk_hw *hw)
 {
 	struct rk_hdptx_phy *hdptx = to_rk_hdptx_phy(hw);
+	int ret;
 
-	return rk_hdptx_phy_consumer_get(hdptx);
+	ret = pm_runtime_resume_and_get(hdptx->dev);
+	if (ret)
+		return ret;
+
+	ret = rk_hdptx_phy_consumer_get(hdptx);
+	if (ret)
+		pm_runtime_put_sync(hdptx->dev);
+
+	return ret;
 }
 
 static void rk_hdptx_phy_clk_unprepare(struct clk_hw *hw)
@@ -2226,6 +2238,7 @@ static void rk_hdptx_phy_clk_unprepare(struct clk_hw *hw)
 	struct rk_hdptx_phy *hdptx = to_rk_hdptx_phy(hw);
 
 	rk_hdptx_phy_consumer_put(hdptx, true);
+	pm_runtime_put_sync(hdptx->dev);
 }
 
 #define PLL_REF_CLK 24000000ULL
@@ -2405,6 +2418,14 @@ static int rk_hdptx_phy_clk_determine_rate(struct clk_hw *hw,
 {
 	struct rk_hdptx_phy *hdptx = to_rk_hdptx_phy(hw);
 
+	if (hdptx->clk_only || !hdptx->hdmi_cfg.rate) {
+		if (req->rate > HDMI20_MAX_RATE)
+			return -EINVAL;
+
+		hdptx->clk_only = true;
+		return 0;
+	}
+
 	/*
 	 * For uncommitted PLL configuration, invalidate the current clock rate
 	 * to ensure rk_hdptx_phy_clk_set_rate() will be always invoked.
@@ -2427,6 +2448,12 @@ static int rk_hdptx_phy_clk_set_rate(struct clk_hw *hw, unsigned long rate,
 				     unsigned long parent_rate)
 {
 	struct rk_hdptx_phy *hdptx = to_rk_hdptx_phy(hw);
+
+	if (hdptx->clk_only) {
+		hdptx->hdmi_cfg.mode = PHY_HDMI_MODE_TMDS;
+		hdptx->hdmi_cfg.rate = rate;
+		hdptx->hdmi_cfg.bpc = 8;
+	}
 
 	/*
 	 * The link rate would be normally programmed in HW during
