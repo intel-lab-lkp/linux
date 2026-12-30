@@ -1132,7 +1132,9 @@ void nf_flow_offload_refresh(struct nf_flowtable *flowtable,
 	if (!offload)
 		return;
 
-	if (test_bit(NF_FLOW_TEARDOWN, &flow->flags)) {
+	if (test_bit(NF_FLOW_TEARDOWN, &flow->flags) ||
+	    test_bit(NF_FLOW_CLOSING, &flow->flags) ||
+	    test_bit(NF_FLOW_HW_DEAD, &flow->flags)) {
 		clear_bit(NF_FLOW_PENDING, &flow->flags);
 		kfree(offload);
 		return;
