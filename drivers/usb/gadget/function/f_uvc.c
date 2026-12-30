@@ -1050,7 +1050,6 @@ static void uvc_function_unbind(struct usb_configuration *c,
 
 	device_remove_file(&uvc->vdev.dev, &dev_attr_function_name);
 	video_unregister_device(&uvc->vdev);
-	uvcg_video_deinit(video);
 	v4l2_device_unregister(&uvc->v4l2_dev);
 
 	scoped_guard(mutex, &uvc->lock)
@@ -1071,6 +1070,9 @@ static void uvc_function_unbind(struct usb_configuration *c,
 	/* Wait for the video device to be released */
 	wait_for_completion(&vdev_release_done);
 	uvc->vdev_release_done = NULL;
+
+	/* No ioctl or close can use the workers any more. */
+	uvcg_video_deinit(video);
 
 	usb_ep_free_request(cdev->gadget->ep0, uvc->control_req);
 	uvc->control_req = NULL;
