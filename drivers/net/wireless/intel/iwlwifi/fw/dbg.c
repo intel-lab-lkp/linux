@@ -1188,15 +1188,21 @@ static u32 iwl_dump_ini_txf_get_size(struct iwl_fw_runtime *fwrt,
 		       sizeof(struct iwl_fw_ini_error_dump_register);
 
 	while (iwl_ini_txf_iter(fwrt, reg_data, size)) {
-		size += fifo_hdr;
-		if (!reg->fifos.hdr_only)
-			size += iter->fifo_size;
+		if (check_add_overflow(size, fifo_hdr, &size))
+			return 0;
+		if (!reg->fifos.hdr_only &&
+		    check_add_overflow(size, iter->fifo_size, &size))
+			return 0;
 	}
 
 	if (!size)
 		return 0;
 
-	return size + sizeof(struct iwl_fw_ini_error_dump);
+	if (check_add_overflow(size, (u32)sizeof(struct iwl_fw_ini_error_dump),
+			       &size))
+		return 0;
+
+	return size;
 }
 
 static u32 iwl_dump_ini_rxf_get_size(struct iwl_fw_runtime *fwrt,
