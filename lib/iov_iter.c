@@ -735,6 +735,7 @@ void iov_iter_bvec(struct iov_iter *i, unsigned int direction,
 }
 EXPORT_SYMBOL(iov_iter_bvec);
 
+#ifdef CONFIG_ITER_BVECQ
 /**
  * iov_iter_bvec_queue - Initialise an I/O iterator to use a segmented bvec queue
  * @i: The iterator to initialise.
@@ -764,6 +765,7 @@ void iov_iter_bvec_queue(struct iov_iter *i, unsigned int direction,
 	};
 }
 EXPORT_SYMBOL(iov_iter_bvec_queue);
+#endif /* CONFIG_ITER_BVECQ */
 
 /**
  * iov_iter_xarray - Initialise an I/O iterator to use the pages in an xarray

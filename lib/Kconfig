@@ -484,6 +484,12 @@ source "lib/vdso/Kconfig"
 
 source "lib/fonts/Kconfig"
 
+config ITER_BVECQ
+	bool
+	help
+	  Support for I/O iterators over a segmented queue of bio_vec[] arrays
+	  (struct bvecq).  Selected by the users of iov_iter_bvec_queue().
+
 config SG_SPLIT
 	def_bool n
 	help
