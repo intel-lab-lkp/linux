@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,s6e3fa5.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S6E3FA3 and S6E3FA5 AMOLED DSI panels
+
+maintainers:
+  - Vladlen Grachev <webholt@gmail.com>
+
+description:
+  1080x1920 AMOLED command mode DSI panels driven by the Samsung S6E3FA3
+  or S6E3FA5 display driver IC, as used in the OnePlus 3, OnePlus 3T and
+  OnePlus 5.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    enum:
+      - samsung,s6e3fa3
+      - samsung,s6e3fa5
+
+  reg:
+    maxItems: 1
+
+  vddio-supply:
+    description: I/O supply
+
+  vdda-supply:
+    description: Analog supply
+
+required:
+  - compatible
+  - reg
+  - vddio-supply
+  - vdda-supply
+  - enable-gpios
+  - reset-gpios
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,s6e3fa5";
+            reg = <0>;
+
+            vddio-supply = <&vreg_l18a_3p3>;
+            vdda-supply = <&vreg_s5a_2p15>;
+
+            enable-gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&tlmm 8 GPIO_ACTIVE_LOW>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&mdss_dsi0_out>;
+                };
+            };
+        };
+    };
+
+...
