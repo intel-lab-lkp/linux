@@ -619,6 +619,10 @@ static int nilfs_ioctl_move_blocks(struct super_block *sb,
 	for (i = 0, vdesc = buf; i < nmembs; ) {
 		ino = vdesc->vd_ino;
 		cno = vdesc->vd_cno;
+		if (unlikely(ino == NILFS_DAT_INO)) {
+			ret = -EINVAL;
+			goto failed;
+		}
 		inode = nilfs_iget_for_gc(sb, ino, cno);
 		if (IS_ERR(inode)) {
 			ret = PTR_ERR(inode);
