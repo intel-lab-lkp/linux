@@ -616,7 +616,7 @@ bool kvm_riscv_vcpu_aia_imsic_has_interrupt(struct kvm_vcpu *vcpu)
 		 * does not match the imsic->vsfile_cpu hence this function
 		 * must check imsic->vsfile_cpu before accessing HGEIP CSR.
 		 */
-		if (imsic->vsfile_cpu != vcpu->cpu)
+		if (imsic->vsfile_cpu != smp_processor_id())
 			ret = true;
 		else
 			ret = !!(csr_read(CSR_HGEIP) & BIT(imsic->vsfile_hgei));
@@ -647,7 +647,7 @@ void kvm_riscv_vcpu_aia_imsic_put(struct kvm_vcpu *vcpu)
 		return;
 
 	raw_spin_lock_irqsave(&imsic->vsfile_hgei_lock, flags);
-	if (imsic->vsfile_cpu > -1)
+	if (imsic->vsfile_cpu == smp_processor_id())
 		csr_set(CSR_HGEIE, BIT(imsic->vsfile_hgei));
 	raw_spin_unlock_irqrestore(&imsic->vsfile_hgei_lock, flags);
 }
