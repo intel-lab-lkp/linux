@@ -442,8 +442,9 @@ static void hif_usb_start(void *hif_handle)
 static void hif_usb_stop(void *hif_handle)
 {
 	struct hif_device_usb *hif_dev = hif_handle;
-	struct tx_buf *tx_buf = NULL, *tx_buf_tmp = NULL;
+	struct tx_buf *tx_buf;
 	unsigned long flags;
+	struct urb *urb;
 
 	spin_lock_irqsave(&hif_dev->tx.tx_lock, flags);
 	ath9k_skb_queue_complete(hif_dev, &hif_dev->tx.tx_skb_queue, false);
@@ -453,14 +454,13 @@ static void hif_usb_stop(void *hif_handle)
 
 	/* The pending URBs have to be canceled. */
 	spin_lock_irqsave(&hif_dev->tx.tx_lock, flags);
-	list_for_each_entry_safe(tx_buf, tx_buf_tmp,
-				 &hif_dev->tx.tx_pending, list) {
-		usb_get_urb(tx_buf->urb);
+	while (!list_empty(&hif_dev->tx.tx_pending)) {
+		tx_buf = list_first_entry(&hif_dev->tx.tx_pending,
+					  struct tx_buf, list);
+		urb = usb_get_urb(tx_buf->urb);
 		spin_unlock_irqrestore(&hif_dev->tx.tx_lock, flags);
-		usb_kill_urb(tx_buf->urb);
-		list_del(&tx_buf->list);
-		usb_free_urb(tx_buf->urb);
-		kfree(tx_buf);
+		usb_kill_urb(urb);
+		usb_put_urb(urb);
 		spin_lock_irqsave(&hif_dev->tx.tx_lock, flags);
 	}
 	spin_unlock_irqrestore(&hif_dev->tx.tx_lock, flags);
