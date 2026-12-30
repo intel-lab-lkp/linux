@@ -29,6 +29,9 @@
 #define RK3568_MIPI_CTRL0_COMPACT_EN  BIT(6)
 #define RK3568_MIPI_CTRL0_CROP_EN     BIT(5)
 #define RK3568_MIPI_CTRL0_WRDDR(type) ((type) << 1)
+/* RGB888 uses 14-bit byte coordinates and 24-byte line alignment. */
+#define RK3568_MIPI_COORD_MAX          GENMASK(13, 0)
+#define RK3568_MIPI_RGB888_WIDTH_ALIGN     8
 
 #define RK3576_MIPI_CTRL0_HIGH_ALIGN  BIT(11)
 #define RK3576_MIPI_CTRL0_WRDDR(type) ((type) << 8)
@@ -897,6 +900,7 @@ static int rkcif_mipi_start_streaming(struct rkcif_stream *stream)
 	const struct rkcif_mipi_match_data *match_data;
 	struct v4l2_subdev_state *state;
 	u32 ctrl0 = 0, ctrl1 = 0, int_temp = 0, int_mask = 0, vlw = 0;
+	u32 crop_start = 0;
 	u16 height, width;
 	int ret = -EINVAL;
 
@@ -912,6 +916,24 @@ static int rkcif_mipi_start_streaming(struct rkcif_stream *stream)
 	vlw = stream->pix.plane_fmt[0].bytesperline;
 
 	match_data = stream->rkcif->match_data->mipi;
+	if (match_data == &rkcif_rk3568_vicap_mipi_match_data &&
+	    active_out_fmt->mipi.type == RKCIF_MIPI_TYPE_RGB888) {
+		const struct v4l2_rect *crop;
+
+		crop = v4l2_subdev_state_get_crop(state, RKCIF_IF_PAD_SRC,
+						  stream->id);
+		if (!crop || crop->left < 0 || crop->top < 0 ||
+		    crop->left > RK3568_MIPI_COORD_MAX / 3 ||
+		    crop->top > RK3568_MIPI_COORD_MAX ||
+		    width > RK3568_MIPI_COORD_MAX / 3 ||
+		    !IS_ALIGNED(crop->left, 4) ||
+		    !IS_ALIGNED(width, RK3568_MIPI_RGB888_WIDTH_ALIGN))
+			goto out;
+
+		width *= 3;
+		crop_start = RKCIF_XY_COORD(crop->left * 3, crop->top);
+	}
+
 	if (match_data->mipi_ctrl0)
 		ctrl0 = match_data->mipi_ctrl0(stream, active_out_fmt);
 
@@ -935,7 +957,7 @@ static int rkcif_mipi_start_streaming(struct rkcif_stream *stream)
 	rkcif_mipi_stream_write(stream, RKCIF_MIPI_FRAME1_VLW_Y, vlw);
 	rkcif_mipi_stream_write(stream, RKCIF_MIPI_FRAME0_VLW_UV, vlw);
 	rkcif_mipi_stream_write(stream, RKCIF_MIPI_FRAME1_VLW_UV, vlw);
-	rkcif_mipi_stream_write(stream, RKCIF_MIPI_CROP_START, 0x0);
+	rkcif_mipi_stream_write(stream, RKCIF_MIPI_CROP_START, crop_start);
 	rkcif_mipi_stream_write(stream, RKCIF_MIPI_SET_SIZE,
 				RKCIF_XY_COORD(width, height));
 	rkcif_mipi_stream_write(stream, RKCIF_MIPI_CTRL1, ctrl1);
@@ -989,6 +1011,20 @@ static void rkcif_mipi_set_crop(struct rkcif_stream *stream, u16 left, u16 top)
 	rkcif_mipi_stream_write(stream, RKCIF_MIPI_CROP_START, val);
 }
 
+static void rkcif_rk3568_mipi_set_crop(struct rkcif_stream *stream,
+				       u16 left, u16 top)
+{
+	const struct rkcif_output_fmt *active_out_fmt;
+
+	active_out_fmt = rkcif_stream_find_output_fmt(stream, false,
+						      stream->pix.pixelformat);
+	/* RGB888 crop coordinates are set when this stream starts. */
+	if (active_out_fmt && active_out_fmt->mipi.type == RKCIF_MIPI_TYPE_RGB888)
+		return;
+
+	rkcif_mipi_set_crop(stream, left, top);
+}
+
 irqreturn_t rkcif_mipi_isr(int irq, void *ctx)
 {
 	struct device *dev = ctx;
@@ -1039,7 +1075,10 @@ int rkcif_mipi_register(struct rkcif_device *rkcif)
 		interface->type = RKCIF_IF_MIPI;
 		interface->in_fmts = mipi_in_fmts;
 		interface->in_fmts_num = ARRAY_SIZE(mipi_in_fmts);
-		interface->set_crop = rkcif_mipi_set_crop;
+		if (rkcif->match_data->mipi == &rkcif_rk3568_vicap_mipi_match_data)
+			interface->set_crop = rkcif_rk3568_mipi_set_crop;
+		else
+			interface->set_crop = rkcif_mipi_set_crop;
 		interface->streams_num = 0;
 		ret = rkcif_interface_register(rkcif, interface);
 		if (ret)
