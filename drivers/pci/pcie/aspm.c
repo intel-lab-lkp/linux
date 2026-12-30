@@ -844,6 +844,26 @@ static void aspm_l1ss_init(struct pcie_link_state *link)
 
 #define FLAG(x, y, d)	(((x) & (PCIE_LINK_STATE_##y)) ? d : "")
 
+static void pci_update_aspm_l1ss_saved_state(struct pci_dev *dev, u32 enable)
+{
+	struct pci_cap_saved_state *save_state;
+	u32 *cap;
+
+	save_state = pci_find_saved_ext_cap(dev, PCI_EXT_CAP_ID_L1SS);
+	if (!save_state)
+		return;
+
+	/*
+	 * Update only the L1SS enable bits in save_state. Don't read them
+	 * back from the device: it may be in D3cold, where a read returns
+	 * all ones.
+	 *
+	 * Depends on pci_save_aspm_l1ss_state(): cap[1] is PCI_L1SS_CTL1
+	 */
+	cap = &save_state->cap.data[0];
+	cap[1] = (cap[1] & ~PCI_L1SS_CTL1_L1SS_MASK) | enable;
+}
+
 /* Configure the ASPM L1 substates. Caller must disable L1 first. */
 static void pcie_config_aspm_l1ss(struct pcie_link_state *link, u32 state)
 {
@@ -878,6 +898,10 @@ static void pcie_config_aspm_l1ss(struct pcie_link_state *link, u32 state)
 				       PCI_L1SS_CTL1_L1SS_MASK, val);
 	pci_clear_and_set_config_dword(child, child->l1ss + PCI_L1SS_CTL1,
 				       PCI_L1SS_CTL1_L1SS_MASK, val);
+
+	/* Update latest L1SS configuration in saved context */
+	pci_update_aspm_l1ss_saved_state(parent, val);
+	pci_update_aspm_l1ss_saved_state(child, val);
 }
 
 static bool pcie_link_has_aspm_override(const struct pcie_link_state *link,
@@ -1111,10 +1135,8 @@ static void pcie_config_aspm_link(struct pcie_link_state *link, u32 state)
 	link->aspm_enabled = state;
 
 	/* Update latest ASPM configuration in saved context */
-	pci_save_aspm_l1ss_state(link->downstream);
 	pci_update_aspm_saved_state(link->downstream, PCI_EXP_LNKCTL_ASPMC,
 				    dwstream);
-	pci_save_aspm_l1ss_state(parent);
 	pci_update_aspm_saved_state(parent, PCI_EXP_LNKCTL_ASPMC, upstream);
 }
 
