@@ -28,6 +28,9 @@ extern u64 PERF_REG_EXTENDED_MASK;
 static u32 pmu_dts_nr_pmc;
 static char pmu_dts_name[32] = "cpu_dts";
 
+struct dts_field_map dts_field_maps[MAX_FIELDS];
+int dts_field_count;
+
 static u32 mmcr_regs_sprs[MAX_MMCR];
 static int mmcr_count;
 
@@ -161,6 +164,19 @@ static const struct attribute_group *pmu_dts_attr_groups[] = {
 	NULL,
 };
 
+static int dts_compute_mmcr(u64 event[], int n_ev, unsigned int hwc[],
+			    struct mmcr_regs *mmcr,
+			    struct perf_event *pevents[], u32 flags)
+{
+	int ret;
+
+	ret = isa207_compute_mmcr_dts(event, n_ev, hwc, mmcr, pevents, flags);
+	if (!ret)
+		mmcr->mmcr0 |= MMCR0_C56RUN;
+
+	return ret;
+}
+
 static struct power_pmu dts_pmu = {
 	.name                   = pmu_dts_name,
 	.n_counter              = MAX_PMU_COUNTERS,
@@ -168,7 +184,7 @@ static struct power_pmu dts_pmu = {
 	.test_adder             = ISA207_TEST_ADDER,
 	.group_constraint_mask  = CNST_CACHE_PMC4_MASK,
 	.group_constraint_val   = CNST_CACHE_PMC4_VAL,
-	.compute_mmcr           = isa207_compute_mmcr,
+	.compute_mmcr           = dts_compute_mmcr,
 	.get_constraint         = isa207_get_constraint,
 	.get_mem_data_src       = isa207_get_mem_data_src,
 	.get_mem_weight         = isa207_get_mem_weight,
@@ -276,6 +292,137 @@ static int parse_ctrl_regs(struct device_node *pmu_np)
 		pr_err("no control registers found\n");
 		return -EINVAL;
 	}
+
+	return 0;
+}
+
+static int parse_event_code_format(struct device_node *pmu_np)
+{
+	struct device_node *fmt_np, *field_np;
+	bool seen_pmc = false;
+	int nr_prog = 0;
+
+	fmt_np = of_get_child_by_name(pmu_np, "event-code-format");
+	if (!fmt_np) {
+		pr_err("no event-code-format node\n");
+		return -EINVAL;
+	}
+
+	dts_field_count = 0;
+	for_each_child_of_node(fmt_np, field_np) {
+		struct dts_field_map *f;
+		bool has_base, has_pgm;
+		u32 bits[2], pgm[2];
+		int width;
+
+		if (dts_field_count >= MAX_FIELDS) {
+			pr_warn("too many event-code-format fields, ignoring the rest\n");
+			of_node_put(field_np);
+			break;
+		}
+
+		f = &dts_field_maps[dts_field_count];
+		memset(f, 0, sizeof(*f));
+		strscpy(f->name, field_np->name, sizeof(f->name));
+		f->is_pmc = !strcmp(field_np->name, "PMCx");
+
+		if (of_property_read_u32_array(field_np, "bits", bits, 2) ||
+		    of_property_read_u32(field_np, "ibm,mmcr", &f->mmcr)) {
+			pr_warn("%s: missing bits/ibm,mmcr, skipped\n", f->name);
+			continue;
+		}
+
+		if (bits[0] > bits[1] || bits[1] > 63 || f->mmcr >= MAX_MMCR) {
+			pr_warn("%s: invalid bits/ibm,mmcr, skipped\n", f->name);
+			continue;
+		}
+
+		f->bits_start = bits[0];
+		f->bits_end = bits[1];
+		width = bits[1] - bits[0] + 1;
+
+		/*
+		 * The PMC number is taken from the built-in EVENT_PMC_SHIFT/
+		 * EVENT_PMC_MASK layout, so the PMCx field is only checked
+		 * against it.
+		 */
+		if (f->is_pmc) {
+			if (f->bits_start != EVENT_PMC_SHIFT ||
+			    width != hweight64((u64)EVENT_PMC_MASK))
+				pr_warn("PMCx bits differ from the built-in layout, which is used\n");
+			seen_pmc = true;
+			dts_field_count++;
+			continue;
+		}
+
+		/* MMCR0 is built from the counters in use, never from a field */
+		if (!f->mmcr) {
+			pr_warn("%s: fields cannot target MMCR0, skipped\n",
+				f->name);
+			continue;
+		}
+
+		if (!mmcr_regs_sprs[f->mmcr])
+			pr_warn("%s: MMCR%u is not described in ctrl-regs\n",
+				f->name, f->mmcr);
+
+		has_base = !of_property_read_u32(field_np, "ibm,target-field-base",
+						 &f->target_field_base);
+		has_pgm = !of_property_read_u32_array(field_np, "ibm,target-fields",
+						      pgm, 2);
+
+		if (f->mmcr != 4 && has_base) {
+			s64 lo, hi;
+
+			/* per-PMC field: shift = base - pmc * shift */
+			if (of_property_read_u32(field_np, "ibm,target-field-shift",
+						 &f->target_field_shift)) {
+				pr_warn("%s: missing ibm,target-field-shift, skipped\n",
+					f->name);
+				continue;
+			}
+
+			/* Only PMC1 to PMC4 are programmed through the event code */
+			hi = (s64)f->target_field_base - f->target_field_shift;
+			lo = (s64)f->target_field_base -
+			     4 * (s64)f->target_field_shift;
+			if (lo < 0 || hi + width > 64) {
+				pr_warn("%s: target position out of range, skipped\n",
+					f->name);
+				continue;
+			}
+
+			f->use_target_field_shift = true;
+		} else if (has_pgm) {
+			if (has_base)
+				pr_warn("%s: ibm,target-field-base ignored for MMCR%u\n",
+					f->name, f->mmcr);
+
+			if (pgm[0] > 63 || pgm[0] + width > 64) {
+				pr_warn("%s: target position out of range, skipped\n",
+					f->name);
+				continue;
+			}
+
+			f->pgm_start = pgm[0];
+		} else if (has_base) {
+			pr_warn("%s: no target position, skipped\n", f->name);
+			continue;
+		}
+
+		nr_prog++;
+		dts_field_count++;
+	}
+
+	of_node_put(fmt_np);
+
+	if (!nr_prog) {
+		pr_err("no valid event-code-format fields\n");
+		return -EINVAL;
+	}
+
+	if (!seen_pmc)
+		pr_warn("no PMCx field, using the built-in PMC layout\n");
 
 	return 0;
 }
@@ -399,6 +546,10 @@ static int pmu_dts_setup(struct device_node *np)
 	}
 
 	ret = parse_ctrl_regs(np);
+	if (ret)
+		return ret;
+
+	ret = parse_event_code_format(np);
 	if (ret)
 		return ret;
 

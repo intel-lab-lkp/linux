@@ -7,6 +7,7 @@
  * Copyright 2016 Madhavan Srinivasan, IBM Corporation.
  */
 #include "isa207-common.h"
+#include "dts_pmu.h"
 
 PMU_FORMAT_ATTR(event,		"config:0-49");
 PMU_FORMAT_ATTR(pmcxsel,	"config:0-7");
@@ -738,6 +739,132 @@ int isa207_compute_mmcr(u64 event[], int n_ev,
 	mmcr->mmcra = mmcra;
 	mmcr->mmcr2 = mmcr2;
 	mmcr->mmcr3 = mmcr3;
+
+	return 0;
+}
+
+static u64 extract_bits(u64 val, int start, int end)
+{
+	int width = end - start + 1;
+
+	/* a shift by 64 is undefined, so handle the full-width case */
+	return (val >> start) & (width >= 64 ? ~0ULL : (1ULL << width) - 1);
+}
+
+int isa207_compute_mmcr_dts(u64 event[], int n_ev, unsigned int hwc[],
+			    struct mmcr_regs *mmcr, struct perf_event *pevents[],
+			    u32 flags)
+{
+	u64 mmcr_val[MAX_MMCR] = {0};
+	u32 pmc;
+	int i, ev;
+	u32 pmc_inuse = 0;
+	u32 pmc_arr[MAX_HWEVENTS] = {0};
+
+	/* Disable BHRB unless explicitly requested (MMCRA BHRBRD bit) */
+	if (cpu_has_feature(CPU_FTR_ARCH_31))
+		mmcr_val[4] |= MMCRA_BHRB_DISABLE;
+
+	/* PMCs requested explicitly by the events */
+	for (ev = 0; ev < n_ev; ev++) {
+		pmc = (event[ev] >> EVENT_PMC_SHIFT) & EVENT_PMC_MASK;
+		pmc_arr[ev] = pmc;
+		if (pmc)
+			pmc_inuse |= 1 << pmc;
+	}
+
+	/* Give each PMC-less event a free PMC1..4 */
+	for (ev = 0; ev < n_ev; ev++) {
+		if (pmc_arr[ev])
+			continue;
+
+		for (pmc = 1; pmc <= 4; ++pmc) {
+			if (!(pmc_inuse & (1 << pmc)))
+				break;
+		}
+
+		if (pmc > 4)
+			return -1;
+
+		pmc_inuse |= 1 << pmc;
+		pmc_arr[ev] = pmc;
+	}
+
+	for (ev = 0; ev < n_ev; ev++) {
+		pmc = pmc_arr[ev];
+		hwc[ev] = pmc - 1;
+
+		for (i = 0; i < dts_field_count; i++) {
+			struct dts_field_map *f = &dts_field_maps[i];
+			u64 val;
+			s64 shift;
+
+			val = extract_bits(event[ev], f->bits_start,
+					   f->bits_end);
+			if (f->is_pmc)
+				continue;
+
+			if (pmc == 5 || pmc == 6)
+				continue;
+
+			if (f->use_target_field_shift)
+				shift = (s64)f->target_field_base -
+					(s64)pmc * f->target_field_shift;
+			else
+				shift = f->pgm_start;
+
+			/* positions are validated at parse time; stay safe */
+			if (shift < 0 || shift > 63)
+				continue;
+
+			mmcr_val[f->mmcr] |= (val << shift);
+		}
+
+		/* ISA 3.1 takes the threshold compare value from config1 */
+		if (cpu_has_feature(CPU_FTR_ARCH_31) &&
+		    (flags & PPMU_HAS_ATTR_CONFIG1) &&
+		    pmc <= 4 && pevents && pevents[ev]) {
+			u64 cmp = (pevents[ev]->attr.config1 >>
+				   p10_EVENT_THR_CMP_SHIFT) &
+				  p10_EVENT_THR_CMP_MASK;
+
+			mmcr_val[4] |= thresh_cmp_val(cmp);
+		}
+
+		if (cpu_has_feature(CPU_FTR_ARCH_31) &&
+		    ((pevents && pevents[ev] && has_branch_stack(pevents[ev])) ||
+		     (event[ev] & EVENT_WANTS_BHRB)))
+			mmcr_val[4] &= ~MMCRA_BHRB_DISABLE;
+	}
+
+	mmcr->mmcr0 = 0;
+
+	/* pmc_inuse is 1-based */
+	if (pmc_inuse & 2)
+		mmcr->mmcr0 = MMCR0_PMC1CE;
+
+	if (pmc_inuse & 0x7c)
+		mmcr->mmcr0 |= MMCR0_PMCjCE;
+
+	/* If we're not using PMC 5 or 6, freeze them */
+	if (!(pmc_inuse & 0x60))
+		mmcr->mmcr0 |= MMCR0_FC56;
+
+	/*
+	 * Set MMCR0 PMCCEXT on p10, which restricts access to the
+	 * group B registers when MMCR0 PMCC=0b00.
+	 */
+	if (cpu_has_feature(CPU_FTR_ARCH_31))
+		mmcr->mmcr0 |= MMCR0_PMCCEXT;
+
+	/*
+	 * Many places in core-book3s use cpuhw->mmcr for enabling events.
+	 * Till we move away completely to DTS, maintain values in cpu->mmcr.
+	 */
+	mmcr->mmcr1 = mmcr_val[1];
+	mmcr->mmcra = mmcr_val[4];
+	mmcr->mmcr2 = mmcr_val[2];
+	mmcr->mmcr3 = mmcr_val[3];
 
 	return 0;
 }
