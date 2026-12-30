@@ -1628,6 +1628,10 @@ static int delta_open(struct file *file)
 	int ret = 0;
 
 	mutex_lock(&delta->lock);
+	if (!video_is_registered(video_devdata(file)) || !delta->m2m_dev) {
+		ret = -ENODEV;
+		goto err;
+	}
 
 	ctx = kzalloc_obj(*ctx);
 	if (!ctx) {
@@ -1796,13 +1800,32 @@ err:
 
 static void delta_unregister_device(struct delta_dev *delta)
 {
+	struct v4l2_m2m_dev *m2m_dev;
+
 	if (!delta)
 		return;
 
-	if (delta->m2m_dev)
-		v4l2_m2m_release(delta->m2m_dev);
-
 	video_unregister_device(delta->vdev);
+
+	/*
+	 * Pause m2m scheduling and wait for any running job to finish before
+	 * destroying the workqueue and releasing m2m_dev, so no new run_work
+	 * can be queued and no in-flight delta_run_work() can pass a NULL or
+	 * freed m2m_dev to v4l2_m2m_job_finish().
+	 */
+	if (delta->m2m_dev)
+		v4l2_m2m_suspend(delta->m2m_dev);
+
+	destroy_workqueue(delta->work_queue);
+	delta->work_queue = NULL;
+
+	mutex_lock(&delta->lock);
+	m2m_dev = delta->m2m_dev;
+	delta->m2m_dev = NULL;
+	mutex_unlock(&delta->lock);
+
+	if (m2m_dev)
+		v4l2_m2m_release(m2m_dev);
 }
 
 static int delta_probe(struct platform_device *pdev)
@@ -1906,8 +1929,6 @@ static void delta_remove(struct platform_device *pdev)
 	delta_ipc_exit(delta);
 
 	delta_unregister_device(delta);
-
-	destroy_workqueue(delta->work_queue);
 
 	pm_runtime_put_autosuspend(delta->dev);
 	pm_runtime_disable(delta->dev);
