@@ -945,16 +945,48 @@ static void flow_offload_tuple_stats(struct flow_offload_work *offload,
 static void flow_offload_work_stats(struct flow_offload_work *offload)
 {
 	struct flow_stats stats[FLOW_OFFLOAD_DIR_MAX] = {};
-	u64 lastused;
+	unsigned long timeout_val = flow_offload_get_timeout(offload->flow);
+	u32 timeout;
+	s32 best;
+	int i;
 
 	flow_offload_tuple_stats(offload, FLOW_OFFLOAD_DIR_ORIGINAL, &stats[0]);
 	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
 		flow_offload_tuple_stats(offload, FLOW_OFFLOAD_DIR_REPLY,
 					 &stats[1]);
 
-	lastused = max_t(u64, stats[0].lastused, stats[1].lastused);
-	offload->flow->timeout = max_t(u64, offload->flow->timeout,
-				       lastused + flow_offload_get_timeout(offload->flow));
+	timeout = READ_ONCE(offload->flow->timeout);
+	best = nf_flow_timeout_delta(timeout);
+	for (i = 0; i < FLOW_OFFLOAD_DIR_MAX; i++) {
+		u32 expiry;
+		s32 delta;
+
+		/* A zero lastused means no hardware use was reported:
+		 * either the query failed (mtk, mlx5 tc_ct return an
+		 * error without touching the stats) or it succeeded
+		 * with nothing recorded (nfp without merged rules).
+		 */
+		if (!stats[i].lastused)
+			continue;
+
+		expiry = (u32)(stats[i].lastused + timeout_val);
+		delta = nf_flow_timeout_delta(expiry);
+		/* An unsigned max across the directions picks the wrong
+		 * side of a wrap; compare each expiry through the signed
+		 * delta.  A delta outside (0, timeout] cannot come from
+		 * a real lastused: the timestamp is stale by more than
+		 * 2^31 jiffies and aliased by the u32 truncation.
+		 */
+		if (delta <= 0 || (unsigned long)delta > timeout_val ||
+		    delta <= best)
+			continue;
+
+		best = delta;
+		timeout = expiry;
+	}
+
+	if (best > nf_flow_timeout_delta(READ_ONCE(offload->flow->timeout)))
+		WRITE_ONCE(offload->flow->timeout, timeout);
 
 	if (offload->flowtable->flags & NF_FLOWTABLE_COUNTER) {
 		if (stats[0].pkts)
