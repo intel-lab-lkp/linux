@@ -1375,6 +1375,7 @@ void mt7915_unregister_device(struct mt7915_dev *dev)
 	mt7915_unregister_thermal(&dev->phy);
 	mt76_unregister_device(&dev->mt76);
 	mt7915_stop_hardware(dev);
+	mt7915_debugfs_close_fwlog(dev);
 
 	mt76_free_device(&dev->mt76);
 }

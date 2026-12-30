@@ -567,8 +567,9 @@ create_buf_file_cb(const char *filename, struct dentry *parent, umode_t mode,
 static int
 remove_buf_file_cb(struct dentry *f)
 {
-	debugfs_remove(f);
-
+	/* relay requires this callback, but the file is already removed
+	 * together with the debugfs directory of the hw
+	 */
 	return 0;
 }
 
@@ -1308,6 +1309,13 @@ mt7915_debugfs_write_fwlog(struct mt7915_dev *dev, const void *hdr, int hdrlen,
 		relay_flush(dev->relay_fwlog);
 	}
 	spin_unlock_irqrestore(&lock, flags);
+}
+
+/* call after the hw is unregistered and rx is stopped */
+void mt7915_debugfs_close_fwlog(struct mt7915_dev *dev)
+{
+	relay_close(dev->relay_fwlog);
+	dev->relay_fwlog = NULL;
 }
 
 void mt7915_debugfs_rx_fw_monitor(struct mt7915_dev *dev, const void *data, int len)
