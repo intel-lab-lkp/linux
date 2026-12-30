@@ -2673,7 +2673,6 @@ int vm_insert_pages(struct vm_area_struct *vma, unsigned long addr,
 	/* Defer page refcount checking till we're about to map that page. */
 	return insert_pages(vma, addr, pages, num, vma->vm_page_prot);
 }
-EXPORT_SYMBOL(vm_insert_pages);
 
 static void __map_kernel_pages_prepare(struct vm_area_desc *desc)
 {

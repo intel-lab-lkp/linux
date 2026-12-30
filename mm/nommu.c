@@ -353,7 +353,6 @@ int vm_insert_pages(struct vm_area_struct *vma, unsigned long addr,
 {
 	return -EINVAL;
 }
-EXPORT_SYMBOL(vm_insert_pages);
 
 int vm_map_pages(struct vm_area_struct *vma, struct page **pages,
 			unsigned long num)
