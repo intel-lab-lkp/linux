@@ -526,10 +526,18 @@ static void acpiphp_native_scan_bridge(struct pci_dev *bridge)
 
 		max = pci_scan_bridge(bus, dev, max, 1);
 		if (dev->subordinate) {
+			/*
+			 * Keep dev resumed across the survey and assignment
+			 * below: pci_scan_bridge() dropped its PM reference
+			 * without marking dev busy, and bridge_d3 runtime
+			 * suspend must not race the window programming.
+			 */
+			pm_runtime_get_sync(&dev->dev);
 			pcibios_resource_survey_bus(dev->subordinate);
 			/* Assign the bridge itself, not just devices below it. */
 			if (acpiphp_bridge_needs_assignment(dev))
 				pci_assign_unassigned_bridge_resources(dev);
+			pm_runtime_put(&dev->dev);
 		}
 	}
 }
