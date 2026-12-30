@@ -143,7 +143,7 @@ lookup:
 
 	/*
 	 * -ENODEV is the unassigned sentinel; -1 indicates an offline or
-	 * invalid die.
+	 * out-of-range die.
 	 */
 	for (i = 0; i < 256; i++)
 		map->pbus_to_dieid[i] = -ENODEV;
