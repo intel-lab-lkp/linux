@@ -28,11 +28,16 @@ extern u64 PERF_REG_EXTENDED_MASK;
 static u32 pmu_dts_nr_pmc;
 static char pmu_dts_name[32] = "cpu_dts";
 
+struct dts_pmu_constraints dts_constraints;
 struct dts_field_map dts_field_maps[MAX_FIELDS];
 int dts_field_count;
+struct dts_constraint_map *constraint_maps;
+int constraint_map_count;
 
 static u32 mmcr_regs_sprs[MAX_MMCR];
 static int mmcr_count;
+
+static struct dts_constraint_map dts_constraint_maps[MAX_CONSTRAINT_MAPS];
 
 struct pmu_dts_event {
 	struct device_attribute attr;
@@ -177,6 +182,79 @@ static int dts_compute_mmcr(u64 event[], int n_ev, unsigned int hwc[],
 	return ret;
 }
 
+/*
+ * Reject events the PMU cannot honour instead of silently counting
+ * something else: config1 bits beyond thresh_cmp, and exclude_* modes that
+ * the device tree does not list as supported.
+ */
+static int dts_check_attr_config(struct perf_event *ev)
+{
+	const struct dts_privilege_constraints *priv = &dts_constraints.privilege;
+	u64 thr_cmp = 0;
+
+	/* config1 is only used from ISA 3.1 */
+	if (cpu_has_feature(CPU_FTR_ARCH_31))
+		thr_cmp = (u64)p10_EVENT_THR_CMP_MASK << p10_EVENT_THR_CMP_SHIFT;
+
+	if (ev->attr.config1 & ~thr_cmp)
+		return -EINVAL;
+
+	if ((ev->attr.exclude_user && !priv->user) ||
+	    (ev->attr.exclude_kernel && !priv->kernel) ||
+	    (ev->attr.exclude_hv && !priv->hv))
+		return -EINVAL;
+
+	/* Sample value 0x10 is reserved on P10/P11 */
+	if (cpu_has_feature(CPU_FTR_ARCH_31)) {
+		u64 val = (ev->attr.config >> EVENT_SAMPLE_SHIFT) &
+			  EVENT_SAMPLE_MASK;
+
+		if (val == 0x10)
+			return -EINVAL;
+	}
+
+	if (cpu_has_feature(CPU_FTR_ARCH_300))
+		return isa3XX_check_attr_config(ev);
+
+	return 0;
+}
+
+/*
+ * The alternatives table and the PMC4 cache group constraint are not
+ * described by the device tree; they are the fixed ISA 2.07+ encodings
+ * shared with the other Power PMUs. The group constraint mask/value are
+ * replaced by the cache-pmc4 constraint from the device tree when present,
+ * so that both agree on the PMC4 bit.
+ */
+static const unsigned int dts_event_alternatives[][MAX_ALT] = {
+	{ 0x00002, 0x500fa },	/* instructions-alt -> instructions */
+	{ 0x0001e, 0x600f4 },	/* cpu-cycles-alt -> cpu-cycles */
+};
+
+static int dts_get_alternatives(u64 event, unsigned int flags, u64 alt[])
+{
+	unsigned long mask, val;
+	int i, j, n;
+
+	n = isa207_get_alternatives(event, alt,
+				    ARRAY_SIZE(dts_event_alternatives),
+				    flags, dts_event_alternatives);
+
+	/*
+	 * power_check_constraints() ignores a get_constraint() failure for an
+	 * alternative, so drop the ones the device tree constraints reject
+	 * (for example PMC5/6 events that are not listed as valid-events).
+	 * alt[0] is the event itself and is always kept.
+	 */
+	for (i = j = 1; i < n; i++) {
+		if (isa207_get_constraint_dts(alt[i], &mask, &val, 0) < 0)
+			continue;
+		alt[j++] = alt[i];
+	}
+
+	return n ? j : 0;
+}
+
 static struct power_pmu dts_pmu = {
 	.name                   = pmu_dts_name,
 	.n_counter              = MAX_PMU_COUNTERS,
@@ -185,7 +263,9 @@ static struct power_pmu dts_pmu = {
 	.group_constraint_mask  = CNST_CACHE_PMC4_MASK,
 	.group_constraint_val   = CNST_CACHE_PMC4_VAL,
 	.compute_mmcr           = dts_compute_mmcr,
-	.get_constraint         = isa207_get_constraint,
+	.get_constraint         = isa207_get_constraint_dts,
+	.get_alternatives       = dts_get_alternatives,
+	.check_attr_config      = dts_check_attr_config,
 	.get_mem_data_src       = isa207_get_mem_data_src,
 	.get_mem_weight         = isa207_get_mem_weight,
 	.disable_pmc            = isa207_disable_pmc,
@@ -427,6 +507,251 @@ static int parse_event_code_format(struct device_node *pmu_np)
 	return 0;
 }
 
+#define DTS_MAX_PMC	6	/* highest PMC with MMCR2 freeze controls */
+static bool bad_constraint;
+
+static void parse_constraint_field(struct device_node *np,
+				   struct dts_constraint_field *field)
+{
+	u32 val32[2];
+
+	if (!np)
+		return;
+
+	memset(field, 0, sizeof(*field));
+
+	if (!of_property_read_u32_array(np, "event-mask", val32, 2))
+		field->event_mask = ((u64)val32[0] << 32) | val32[1];
+	else if (!of_property_read_u32(np, "event-mask", &val32[0]))
+		field->event_mask = val32[0];
+
+	of_property_read_u32(np, "event-shift", &field->event_shift);
+
+	if (!of_property_read_u32_array(np, "constraint-mask", val32, 2))
+		field->constraint_mask = ((u64)val32[0] << 32) | val32[1];
+	else if (!of_property_read_u32(np, "constraint-mask", &val32[0]))
+		field->constraint_mask = val32[0];
+
+	of_property_read_u32(np, "constraint-shift", &field->constraint_shift);
+	of_property_read_u32(np, "ibm,constraint-type", &field->constraint_type);
+
+	/* Shifts must be valid and the field must fit inside its mask */
+	if (field->event_shift > 63 || field->constraint_shift > 63 ||
+	    ((field->event_mask << field->constraint_shift) >>
+	     field->constraint_shift) != field->event_mask ||
+	    ((field->event_mask << field->constraint_shift) &
+	     ~field->constraint_mask)) {
+		pr_err("%pOFn: invalid constraint field\n", np);
+		bad_constraint = true;
+	}
+}
+
+static void parse_constraint_child(struct device_node *parent,
+				   const char *name,
+				   struct dts_constraint_field *field)
+{
+	struct device_node *np = of_get_child_by_name(parent, name);
+
+	parse_constraint_field(np, field);
+	of_node_put(np);
+}
+
+static void add_constraint_map(const struct dts_constraint_field *field)
+{
+	if (constraint_map_count >= MAX_CONSTRAINT_MAPS) {
+		pr_warn("too many constraint fields\n");
+		return;
+	}
+
+	constraint_maps[constraint_map_count++].field = *field;
+}
+
+static void parse_privilege_mode(struct device_node *parent, const char *name,
+				 bool *supported)
+{
+	struct device_node *np = of_get_child_by_name(parent, name);
+	const char *mode;
+
+	if (!np)
+		return;
+
+	if (of_property_read_string(np, "mode", &mode) || strcmp(mode, name)) {
+		pr_warn("privilege/%s: missing or wrong 'mode', ignored\n",
+			name);
+		of_node_put(np);
+		return;
+	}
+
+	*supported = true;
+	of_node_put(np);
+}
+
+static int parse_constraints(struct device_node *pmu_np)
+{
+	struct device_node *np, *child, *entry;
+	int i = 0;
+
+	constraint_maps = dts_constraint_maps;
+	constraint_map_count = 0;
+	bad_constraint = false;
+
+	dts_constraints.max_counter = min_t(u32, dts_pmu.n_counter,
+					    DTS_MAX_PMC);
+
+	dts_constraints.privilege.user = true;
+	dts_constraints.privilege.kernel = true;
+	dts_constraints.privilege.hv = true;
+
+	/*
+	 * The NC (number of counters) field is an adder field and dts_pmu
+	 * fixes .add_fields/.test_adder to the ISA 2.07 layout, so use that
+	 * layout by default, as isa207_get_constraint() does.
+	 */
+	dts_constraints.nc.mask = CNST_NC_MASK;
+	dts_constraints.nc.shift = CNST_NC_SHIFT;
+	dts_constraints.nc.increment = 1;
+
+	np = of_get_child_by_name(pmu_np, "constraints");
+	if (!np) {
+		pr_err("no constraints node\n");
+		return -EINVAL;
+	}
+
+	child = of_get_child_by_name(np, "pmc-constraints");
+	if (child) {
+		if (of_property_read_u32(child, "max-counter",
+					 &dts_constraints.max_counter))
+			pr_warn("no max-counter, using %u\n",
+				dts_constraints.max_counter);
+
+		if (dts_constraints.max_counter >
+		    min_t(u32, dts_pmu.n_counter, DTS_MAX_PMC)) {
+			dts_constraints.max_counter =
+				min_t(u32, dts_pmu.n_counter, DTS_MAX_PMC);
+			pr_warn("max-counter too large, using %u\n",
+				dts_constraints.max_counter);
+		}
+
+		for_each_child_of_node(child, entry) {
+			if (i >= MAX_RESTRICTED) {
+				of_node_put(entry);
+				break;
+			}
+
+			if (of_property_read_u32(entry, "pmc",
+					&dts_constraints.restricted[i].pmc) ||
+			    of_property_read_u64(entry, "valid-events",
+					&dts_constraints.restricted[i].event))
+				continue;
+			i++;
+		}
+
+		dts_constraints.num_restricted = i;
+		of_node_put(child);
+	}
+
+	parse_constraint_child(np, "sample", &dts_constraints.sample);
+
+	child = of_get_child_by_name(np, "threshold");
+	if (child) {
+		dts_constraints.threshold.supported =
+			of_property_read_bool(child, "supported");
+
+		parse_constraint_child(child, "thresh-sel",
+				       &dts_constraints.threshold.thresh_sel);
+		parse_constraint_child(child, "thresh-cmp",
+				       &dts_constraints.threshold.thresh_cmp);
+		parse_constraint_child(child, "thresh-ctl",
+				       &dts_constraints.threshold.thresh_ctl);
+		of_node_put(child);
+	}
+
+	child = of_get_child_by_name(np, "cache");
+	if (child) {
+		of_property_read_u32(child, "cache-selector-mask",
+				     &dts_constraints.cache_selector_mask);
+
+		dts_constraints.require_cache_selector_zero =
+			of_property_read_bool(child,
+					      "require-cache-selector-zero");
+
+		parse_constraint_child(child, "cache-group",
+				       &dts_constraints.cache_group);
+		parse_constraint_child(child, "cache-pmc4",
+				       &dts_constraints.cache_pmc4);
+		parse_constraint_child(child, "l2l3-group",
+				       &dts_constraints.l2l3_group);
+		of_node_put(child);
+	}
+
+	child = of_get_child_by_name(np, "ebb");
+	if (child) {
+		parse_constraint_field(child, &dts_constraints.ebb);
+		dts_constraints.require_pmc_for_ebb =
+			of_property_read_bool(child, "require-pmc");
+		of_node_put(child);
+	}
+
+	child = of_get_child_by_name(np, "bhrb");
+	if (child) {
+		parse_constraint_field(child, &dts_constraints.bhrb);
+		dts_constraints.bhrb_requires_ebb =
+			of_property_read_bool(child, "requires-ebb");
+		of_node_put(child);
+	}
+
+	parse_constraint_child(np, "l1-qualifier",
+			       &dts_constraints.l1_qualifier);
+	parse_constraint_child(np, "radix-scope",
+			       &dts_constraints.radix_scope);
+
+	child = of_get_child_by_name(np, "nc");
+	if (child) {
+		u64 nc_mask = 0;
+		u32 nc_shift = 0, nc_inc = 0;
+
+		/* Only the built-in NC layout matches add_fields/test_adder */
+		if (of_property_read_u64(child, "constraint-mask", &nc_mask) ||
+		    of_property_read_u32(child, "shift", &nc_shift) ||
+		    of_property_read_u32(child, "increment", &nc_inc) ||
+		    nc_mask != CNST_NC_MASK || nc_shift != CNST_NC_SHIFT ||
+		    nc_inc != 1)
+			pr_warn("nc node invalid or not the ISA 2.07 layout, using mask 0x%x shift %u increment 1\n",
+				CNST_NC_MASK, CNST_NC_SHIFT);
+		of_node_put(child);
+	}
+
+	child = of_get_child_by_name(np, "privilege");
+	if (child) {
+		dts_constraints.privilege.user = false;
+		dts_constraints.privilege.kernel = false;
+		dts_constraints.privilege.hv = false;
+
+		parse_privilege_mode(child, "user",
+				     &dts_constraints.privilege.user);
+		parse_privilege_mode(child, "kernel",
+				     &dts_constraints.privilege.kernel);
+		parse_privilege_mode(child, "hv",
+				     &dts_constraints.privilege.hv);
+		of_node_put(child);
+	}
+
+	/*
+	 * Fields applied by the generic loop in isa207_get_constraint_dts(),
+	 * gated by their "ibm,constraint-type". cache-group, cache-pmc4,
+	 * l2l3-group, ebb and bhrb are handled explicitly there (PMC5/6 only
+	 * take ebb and bhrb) and must not be added here.
+	 */
+	add_constraint_map(&dts_constraints.sample);
+	add_constraint_map(&dts_constraints.threshold.thresh_sel);
+	add_constraint_map(&dts_constraints.threshold.thresh_ctl);
+	add_constraint_map(&dts_constraints.l1_qualifier);
+	add_constraint_map(&dts_constraints.radix_scope);
+
+	of_node_put(np);
+	return bad_constraint ? -EINVAL : 0;
+}
+
 static int parse_events(struct device_node *pmu_np)
 {
 	struct device_node *events_np, *child;
@@ -552,6 +877,17 @@ static int pmu_dts_setup(struct device_node *np)
 	ret = parse_event_code_format(np);
 	if (ret)
 		return ret;
+
+	ret = parse_constraints(np);
+	if (ret)
+		return ret;
+
+	if (dts_constraints.cache_pmc4.constraint_mask) {
+		dts_pmu.group_constraint_mask =
+			dts_constraints.cache_pmc4.constraint_mask;
+		dts_pmu.group_constraint_val =
+			dts_constraints.cache_pmc4.constraint_mask;
+	}
 
 	return parse_events(np);
 }

@@ -751,6 +751,181 @@ static u64 extract_bits(u64 val, int start, int end)
 	return (val >> start) & (width >= 64 ? ~0ULL : (1ULL << width) - 1);
 }
 
+static void apply_constraint(u64 event, struct dts_constraint_field *field,
+			     unsigned long *mask, unsigned long *value)
+{
+	u64 extracted;
+
+	extracted = (event >> field->event_shift) & field->event_mask;
+	*mask |= field->constraint_mask;
+	*value |= (extracted << field->constraint_shift);
+}
+
+static bool constraint_enabled(const struct dts_constraint_field *f, u64 event)
+{
+	unsigned int unit = (event >> EVENT_UNIT_SHIFT) & EVENT_UNIT_MASK;
+	unsigned int pmc = (event >> EVENT_PMC_SHIFT) & EVENT_PMC_MASK;
+
+	switch (f->constraint_type) {
+	case DTS_CNST_ALWAYS:
+		return true;
+	case DTS_CNST_MARKED:
+		return is_event_marked(event);
+	case DTS_CNST_THRESHOLD:
+		return event_is_threshold(event);
+	case DTS_CNST_L1:
+		/* Cache-unit events and PMC5/6 have no L1 qualifier */
+		if ((unit >= 6 && unit <= 9) || pmc >= 5)
+			return false;
+
+		return cpu_has_feature(CPU_FTR_ARCH_300) ||
+		       (event & EVENT_IS_L1);
+	case DTS_CNST_BHRB:
+		return event & EVENT_WANTS_BHRB;
+	case DTS_CNST_RADIX:
+		return cpu_has_feature(CPU_FTR_ARCH_31) && pmc < 5;
+	default:
+		pr_warn_once("dts_pmu: unknown ibm,constraint-type %u\n",
+			     f->constraint_type);
+		return false;
+	}
+}
+
+int isa207_get_constraint_dts(u64 event, unsigned long *maskp,
+			      unsigned long *valp, u64 event_config1)
+{
+	unsigned int pmc, unit, cache, ebb;
+	unsigned long mask = 0;
+	unsigned long value = 0;
+	u64 base_event;
+	int i, valid = 0;
+
+	if (!is_event_valid(event))
+		return -1;
+
+	pmc = (event >> EVENT_PMC_SHIFT) & EVENT_PMC_MASK;
+	unit = (event >> EVENT_UNIT_SHIFT) & EVENT_UNIT_MASK;
+	cache = (event >> EVENT_CACHE_SEL_SHIFT) & EVENT_CACHE_SEL_MASK;
+	ebb = (event >> EVENT_EBB_SHIFT) & EVENT_EBB_MASK;
+	base_event = event & ~EVENT_LINUX_MASK;
+
+	if (pmc > dts_constraints.max_counter)
+		return -1;
+
+	if (pmc >= 5) {
+		for (i = 0; i < dts_constraints.num_restricted; i++) {
+			if (dts_constraints.restricted[i].pmc == pmc &&
+			    dts_constraints.restricted[i].event == base_event) {
+				valid = 1;
+				break;
+			}
+		}
+
+		if (!valid)
+			return -1;
+	}
+
+	if (dts_constraints.require_pmc_for_ebb && !pmc && ebb)
+		return -1;
+
+	if ((event & EVENT_WANTS_BHRB) &&
+	    dts_constraints.bhrb_requires_ebb && !ebb)
+		return -1;
+
+	if (pmc) {
+		mask |= CNST_PMC_MASK(pmc);
+		value |= CNST_PMC_VAL(pmc);
+
+		/* PMC5/6 only take the EBB and BHRB constraints */
+		if (pmc >= 5)
+			goto ebb_bhrb;
+	}
+
+	if (pmc <= 4) {
+		mask |= dts_constraints.nc.mask;
+		value |= ((unsigned long)dts_constraints.nc.increment <<
+			  dts_constraints.nc.shift);
+	}
+
+	if (unit >= 6 && unit <= 9) {
+		if (cpu_has_feature(CPU_FTR_ARCH_31)) {
+			if (unit == 6)
+				apply_constraint(event,
+						 &dts_constraints.l2l3_group,
+						 &mask, &value);
+		} else {
+			/*
+			 * As in isa207_get_constraint(): the cache selector
+			 * is only rejected for cache-unit events on CPUs
+			 * before ISA 3.0. Elsewhere those bits are the L1
+			 * qualifier.
+			 */
+			if (!cpu_has_feature(CPU_FTR_ARCH_300) &&
+			    dts_constraints.require_cache_selector_zero &&
+			    (cache & dts_constraints.cache_selector_mask))
+				return -1;
+
+			apply_constraint(event, &dts_constraints.cache_group,
+					 &mask, &value);
+
+			/*
+			 * As in isa207_get_constraint(): every cache-unit
+			 * event takes the PMC4 mask bit, only PMC4 events
+			 * set the value bit.
+			 */
+			mask |= dts_constraints.cache_pmc4.constraint_mask;
+			if (pmc == 4)
+				value |= dts_constraints.cache_pmc4.constraint_mask;
+		}
+	}
+
+	if (event_is_threshold(event)) {
+		struct dts_constraint_field *cmp =
+			&dts_constraints.threshold.thresh_cmp;
+
+		if (!dts_constraints.threshold.supported)
+			return -1;
+
+		if (cpu_has_feature(CPU_FTR_ARCH_31)) {
+			/* ISA 3.1 takes the compare value from config1 */
+			u64 cmp_cfg = (event_config1 >> p10_EVENT_THR_CMP_SHIFT) &
+				      p10_EVENT_THR_CMP_MASK;
+
+			if (!is_thresh_cmp_valid(cmp_cfg))
+				return -1;
+
+			mask |= cmp->constraint_mask;
+			value |= ((u64)p10_thresh_cmp_val(cmp_cfg) <<
+				  cmp->constraint_shift) & cmp->constraint_mask;
+		} else {
+			if (!is_thresh_cmp_valid(event))
+				return -1;
+
+			apply_constraint(event, cmp, &mask, &value);
+		}
+	}
+
+	for (i = 0; i < constraint_map_count; i++) {
+		if (!constraint_enabled(&constraint_maps[i].field, event))
+			continue;
+
+		apply_constraint(event, &constraint_maps[i].field,
+				 &mask, &value);
+	}
+
+ebb_bhrb:
+	if (constraint_enabled(&dts_constraints.ebb, event))
+		apply_constraint(event, &dts_constraints.ebb, &mask, &value);
+
+	if (constraint_enabled(&dts_constraints.bhrb, event))
+		apply_constraint(event, &dts_constraints.bhrb, &mask, &value);
+
+	*maskp = mask;
+	*valp = value;
+
+	return 0;
+}
+
 int isa207_compute_mmcr_dts(u64 event[], int n_ev, unsigned int hwc[],
 			    struct mmcr_regs *mmcr, struct perf_event *pevents[],
 			    u32 flags)
@@ -835,6 +1010,27 @@ int isa207_compute_mmcr_dts(u64 event[], int n_ev, unsigned int hwc[],
 		    ((pevents && pevents[ev] && has_branch_stack(pevents[ev])) ||
 		     (event[ev] & EVENT_WANTS_BHRB)))
 			mmcr_val[4] &= ~MMCRA_BHRB_DISABLE;
+
+		if (pmc <= 6 && pevents && pevents[ev]) {
+			const struct dts_privilege_constraints *priv =
+				&dts_constraints.privilege;
+
+			if (priv->user && pevents[ev]->attr.exclude_user)
+				mmcr_val[2] |= MMCR2_FCP(pmc);
+
+			if (priv->hv && pevents[ev]->attr.exclude_hv)
+				mmcr_val[2] |= MMCR2_FCH(pmc);
+
+			if (priv->kernel && pevents[ev]->attr.exclude_kernel) {
+				if (cpu_has_feature(CPU_FTR_HVMODE))
+					mmcr_val[2] |= MMCR2_FCH(pmc);
+				else
+					mmcr_val[2] |= MMCR2_FCS(pmc);
+			}
+
+			if (pevents[ev]->attr.exclude_idle)
+				mmcr_val[2] |= MMCR2_FCWAIT(pmc);
+		}
 	}
 
 	mmcr->mmcr0 = 0;
