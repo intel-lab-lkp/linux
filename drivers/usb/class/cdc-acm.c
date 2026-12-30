@@ -160,6 +160,16 @@ static inline int acm_set_control(struct acm *acm, int control)
 #define acm_send_break(acm, ms) \
 	acm_ctrl_msg(acm, USB_CDC_REQ_SEND_BREAK, ms, NULL, 0)
 
+/* devices without a notification endpoint have no control URB */
+static int acm_submit_ctrl_urb(struct acm *acm, gfp_t mem_flags)
+{
+	if (!acm->ctrlurb)
+		return 0;
+
+	acm->ctrlurb->dev = acm->dev;
+	return usb_submit_urb(acm->ctrlurb, mem_flags);
+}
+
 static void acm_poison_urbs(struct acm *acm)
 {
 	int i;
@@ -728,8 +738,7 @@ static int acm_port_activate(struct tty_port *port, struct tty_struct *tty)
 	acm->control->needs_remote_wakeup = 1;
 
 	if (!(acm->quirks & ALWAYS_POLL_CTRL)) {
-		acm->ctrlurb->dev = acm->dev;
-		retval = usb_submit_urb(acm->ctrlurb, GFP_KERNEL);
+		retval = acm_submit_ctrl_urb(acm, GFP_KERNEL);
 		if (retval) {
 			dev_err(&acm->control->dev,
 				"%s - usb_submit_urb(ctrl irq) failed\n", __func__);
@@ -812,8 +821,7 @@ static void acm_port_shutdown(struct tty_port *port)
 	acm_unpoison_urbs(acm);
 
 	if (acm->quirks & ALWAYS_POLL_CTRL) {
-		acm->ctrlurb->dev = acm->dev;
-		if (usb_submit_urb(acm->ctrlurb, GFP_KERNEL))
+		if (acm_submit_ctrl_urb(acm, GFP_KERNEL))
 			dev_dbg(&acm->control->dev,
 				"ctrl polling restart failed after port close\n");
 		/* port_shutdown() cleared DTR/RTS; restore them */
@@ -1377,11 +1385,13 @@ skip_normal_probe:
 	if (!combined_interfaces && intf != control_interface)
 		return -ENODEV;
 
-	if (data_interface->cur_altsetting->desc.bNumEndpoints < 2 ||
-	    control_interface->cur_altsetting->desc.bNumEndpoints == 0)
+	if (data_interface->cur_altsetting->desc.bNumEndpoints < 2)
 		return -EINVAL;
 
-	epctrl = &control_interface->cur_altsetting->endpoint[0].desc;
+	if (control_interface->cur_altsetting->desc.bNumEndpoints)
+		epctrl = &control_interface->cur_altsetting->endpoint[0].desc;
+	else if (!(quirks & NO_NOTIFICATION_EP))
+		return -EINVAL;
 	epread = &data_interface->cur_altsetting->endpoint[0].desc;
 	epwrite = &data_interface->cur_altsetting->endpoint[1].desc;
 
@@ -1403,7 +1413,7 @@ made_compressed_probe:
 	tty_port_init(&acm->port);
 	acm->port.ops = &acm_port_ops;
 
-	ctrlsize = usb_endpoint_maxp(epctrl);
+	ctrlsize = epctrl ? usb_endpoint_maxp(epctrl) : 0;
 	readsize = usb_endpoint_maxp(epread) *
 				(quirks == SINGLE_RX_URB ? 1 : 2);
 	acm->combined_interfaces = combined_interfaces;
@@ -1448,17 +1458,22 @@ made_compressed_probe:
 	init_usb_anchor(&acm->delayed);
 	acm->quirks = quirks;
 
-	buf = usb_alloc_coherent(usb_dev, ctrlsize, GFP_KERNEL, &acm->ctrl_dma);
-	if (!buf)
-		goto err_put_port;
-	acm->ctrl_buffer = buf;
+	if (epctrl) {
+		buf = usb_alloc_coherent(usb_dev, ctrlsize, GFP_KERNEL,
+					 &acm->ctrl_dma);
+		if (!buf)
+			goto err_put_port;
+		acm->ctrl_buffer = buf;
+	}
 
 	if (acm_write_buffers_alloc(acm) < 0)
 		goto err_free_ctrl_buffer;
 
-	acm->ctrlurb = usb_alloc_urb(0, GFP_KERNEL);
-	if (!acm->ctrlurb)
-		goto err_free_write_buffers;
+	if (epctrl) {
+		acm->ctrlurb = usb_alloc_urb(0, GFP_KERNEL);
+		if (!acm->ctrlurb)
+			goto err_free_write_buffers;
+	}
 
 	for (i = 0; i < num_rx_buf; i++) {
 		struct acm_rb *rb = &(acm->read_buffers[i]);
@@ -1547,13 +1562,15 @@ made_compressed_probe:
 	}
 
 skip_countries:
-	usb_fill_int_urb(acm->ctrlurb, usb_dev,
-			 usb_rcvintpipe(usb_dev, epctrl->bEndpointAddress),
-			 acm->ctrl_buffer, ctrlsize, acm_ctrl_irq, acm,
-			 /* works around buggy devices */
-			 epctrl->bInterval ? epctrl->bInterval : 16);
-	acm->ctrlurb->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
-	acm->ctrlurb->transfer_dma = acm->ctrl_dma;
+	if (epctrl) {
+		usb_fill_int_urb(acm->ctrlurb, usb_dev,
+				 usb_rcvintpipe(usb_dev, epctrl->bEndpointAddress),
+				 acm->ctrl_buffer, ctrlsize, acm_ctrl_irq, acm,
+				 /* works around buggy devices */
+				 epctrl->bInterval ? epctrl->bInterval : 16);
+		acm->ctrlurb->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
+		acm->ctrlurb->transfer_dma = acm->ctrl_dma;
+	}
 	acm->notification_buffer = NULL;
 	acm->nb_index = 0;
 	acm->nb_size = 0;
@@ -1587,8 +1604,7 @@ skip_countries:
 	dev_info(&intf->dev, "ttyACM%d: USB ACM device\n", minor);
 
 	if (acm->quirks & ALWAYS_POLL_CTRL) {
-		acm->ctrlurb->dev = acm->dev;
-		if (usb_submit_urb(acm->ctrlurb, GFP_KERNEL))
+		if (acm_submit_ctrl_urb(acm, GFP_KERNEL))
 			dev_warn(&intf->dev,
 				 "failed to start persistent ctrl polling\n");
 		if (acm_submit_read_urbs(acm, GFP_KERNEL))
@@ -1723,7 +1739,7 @@ static int acm_resume(struct usb_interface *intf)
 	acm_unpoison_urbs(acm);
 
 	if (tty_port_initialized(&acm->port) || (acm->quirks & ALWAYS_POLL_CTRL)) {
-		rv = usb_submit_urb(acm->ctrlurb, GFP_ATOMIC);
+		rv = acm_submit_ctrl_urb(acm, GFP_ATOMIC);
 
 		for (;;) {
 			urb = usb_get_from_anchor(&acm->delayed);
@@ -2120,6 +2136,10 @@ static const struct usb_device_id acm_ids[] = {
 	 */
 	{ USB_DEVICE_INTERFACE_CLASS(0x17ef, 0x6161, USB_CLASS_COMM),
 	  .driver_info = VENDOR_CLASS_DATA_IFACE | ALWAYS_POLL_CTRL },
+
+	/* NoronDX arcade controller touch panel, no notification endpoint */
+	{ USB_DEVICE_INTERFACE_CLASS(0x2e3c, 0x5767, USB_CLASS_COMM),
+	  .driver_info = NO_NOTIFICATION_EP },
 
 	/* control interfaces without any protocol set */
 	{ USB_INTERFACE_INFO(USB_CLASS_COMM, USB_CDC_SUBCLASS_ACM,
