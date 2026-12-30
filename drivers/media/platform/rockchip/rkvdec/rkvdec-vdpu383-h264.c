@@ -89,6 +89,27 @@ struct rkvdec_h264_ctx {
 	struct vdpu383_regs_h26x regs;
 };
 
+/* Unlike the older decoders, this one takes an 8x8 list as four 4x4 blocks. */
+static void assemble_hw_scaling_list_8x8(struct rkvdec_h264_run *run,
+					 struct rkvdec_h264_scaling_list *hw)
+{
+	const struct v4l2_ctrl_h264_scaling_matrix *scaling = run->scaling_matrix;
+	unsigned int i, j;
+
+	if (!(run->pps->flags & V4L2_H264_PPS_FLAG_SCALING_MATRIX_PRESENT))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(scaling->scaling_list_8x8); i++) {
+		for (j = 0; j < ARRAY_SIZE(scaling->scaling_list_8x8[i]); j++) {
+			unsigned int x = (j & 0x10) >> 2 | (j & 0x3);
+			unsigned int y = (j & 0x20) >> 3 | (j & 0xc) >> 2;
+
+			hw->scaling_list_8x8[i][j] =
+				scaling->scaling_list_8x8[i][y * 8 + x];
+		}
+	}
+}
+
 static void assemble_hw_pps(struct rkvdec_ctx *ctx,
 			    struct rkvdec_h264_run *run)
 {
@@ -425,6 +446,7 @@ static int rkvdec_h264_run(struct rkvdec_ctx *ctx)
 				    h264_ctx->reflists.b1);
 
 	assemble_hw_scaling_list(&run, &tbl->scaling_list);
+	assemble_hw_scaling_list_8x8(&run, &tbl->scaling_list);
 	assemble_hw_pps(ctx, &run);
 	lookup_ref_buf_idx(ctx, &run);
 	assemble_hw_rps(&reflist_builder, &run, &h264_ctx->reflists, &tbl->rps);
