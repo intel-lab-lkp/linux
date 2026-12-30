@@ -2718,7 +2718,9 @@ static int prepare_vmcs02(struct kvm_vcpu *vcpu, struct vmcs12 *vmcs12,
 {
 	struct vcpu_vmx *vmx = to_vmx(vcpu);
 	struct hv_enlightened_vmcs *evmcs = nested_vmx_evmcs(vmx);
+	struct kvm_pmu *pmu = vcpu_to_pmu(vcpu);
 	bool load_guest_pdptrs_vmcs12 = false;
+	int r;
 
 	if (vmx->nested.dirty_vmcs12 || nested_vmx_is_evmptr12_valid(vmx)) {
 		prepare_vmcs02_rare(vmx, vmcs12);
@@ -2838,11 +2840,21 @@ static int prepare_vmcs02(struct kvm_vcpu *vcpu, struct vmcs12 *vmcs12,
 	}
 
 	if ((vmcs12->vm_entry_controls & VM_ENTRY_LOAD_IA32_PERF_GLOBAL_CTRL) &&
-	    kvm_pmu_has_perf_global_ctrl(vcpu_to_pmu(vcpu)) &&
-	    WARN_ON_ONCE(__kvm_emulate_msr_write(vcpu, MSR_CORE_PERF_GLOBAL_CTRL,
-						 vmcs12->guest_ia32_perf_global_ctrl))) {
-		*entry_failure_code = ENTRY_FAIL_DEFAULT;
-		return -EINVAL;
+	    kvm_pmu_has_perf_global_ctrl(pmu)) {
+		r = __kvm_emulate_msr_write(vcpu, MSR_CORE_PERF_GLOBAL_CTRL,
+					    vmcs12->guest_ia32_perf_global_ctrl);
+		if (WARN_ON_ONCE(r)) {
+			*entry_failure_code = ENTRY_FAIL_DEFAULT;
+			return -EINVAL;
+		}
+	} else if (kvm_vcpu_has_mediated_pmu(vcpu)) {
+		/*
+		 * For a mediated vPMU, vmcs02.GUEST_IA32_PERF_GLOBAL_CTRL is
+		 * loaded unconditionally on VM-Enter into L2.  Propagate
+		 * global_ctrl into vmcs02 whenever PERF_GLOBAL_CTRL is not
+		 * loaded from vmcs12.
+		 */
+		vmcs_write64(GUEST_IA32_PERF_GLOBAL_CTRL, pmu->global_ctrl);
 	}
 
 	kvm_rsp_write(vcpu, vmcs12->guest_rsp);
@@ -4751,8 +4763,10 @@ static void prepare_vmcs12(struct kvm_vcpu *vcpu, struct vmcs12 *vmcs12,
 static void load_vmcs12_host_state(struct kvm_vcpu *vcpu,
 				   struct vmcs12 *vmcs12)
 {
+	struct kvm_pmu *pmu = vcpu_to_pmu(vcpu);
 	enum vm_entry_failure_code ignored;
 	struct kvm_segment seg;
+	int r;
 
 	if (vmcs12->vm_exit_controls & VM_EXIT_LOAD_IA32_EFER)
 		vcpu->arch.efer = vmcs12->host_ia32_efer;
@@ -4819,9 +4833,19 @@ static void load_vmcs12_host_state(struct kvm_vcpu *vcpu,
 		vcpu->arch.pat = vmcs12->host_ia32_pat;
 	}
 	if ((vmcs12->vm_exit_controls & VM_EXIT_LOAD_IA32_PERF_GLOBAL_CTRL) &&
-	    kvm_pmu_has_perf_global_ctrl(vcpu_to_pmu(vcpu)))
-		WARN_ON_ONCE(__kvm_emulate_msr_write(vcpu, MSR_CORE_PERF_GLOBAL_CTRL,
-						     vmcs12->host_ia32_perf_global_ctrl));
+	    kvm_pmu_has_perf_global_ctrl(pmu)) {
+		r = __kvm_emulate_msr_write(vcpu, MSR_CORE_PERF_GLOBAL_CTRL,
+					    vmcs12->host_ia32_perf_global_ctrl);
+		WARN_ON_ONCE(r);
+	} else if (kvm_vcpu_has_mediated_pmu(vcpu)) {
+		/*
+		 * For a mediated vPMU, vmcs01.GUEST_IA32_PERF_GLOBAL_CTRL is
+		 * loaded unconditionally on VM-Enter into L1.  Propagate
+		 * global_ctrl back into vmcs01 whenever L1 inherits L2's
+		 * PERF_GLOBAL_CTRL.
+		 */
+		vmcs_write64(GUEST_IA32_PERF_GLOBAL_CTRL, pmu->global_ctrl);
+	}
 
 	/* Set L1 segment info according to Intel SDM
 	    27.5.2 Loading Host Segment and Descriptor-Table Registers */
