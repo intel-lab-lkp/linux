@@ -1477,6 +1477,12 @@ static int cs35l41_hda_bind(struct device *dev, struct device *master, void *mas
 	}
 
 	ret = cs35l41_create_controls(cs35l41);
+	if (ret) {
+		memset(comp, 0, sizeof(*comp));
+		cs35l41->codec = NULL;
+		mutex_unlock(&cs35l41->fw_mutex);
+		return ret;
+	}
 
 	comp->playback_hook = cs35l41_hda_playback_hook;
 	comp->pre_playback_hook = cs35l41_hda_pre_playback_hook;
