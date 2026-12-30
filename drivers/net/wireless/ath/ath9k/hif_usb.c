@@ -850,6 +850,7 @@ static int ath9k_hif_usb_alloc_tx_urbs(struct hif_device_usb *hif_dev)
 	spin_lock_init(&hif_dev->tx.tx_lock);
 	__skb_queue_head_init(&hif_dev->tx.tx_skb_queue);
 	init_usb_anchor(&hif_dev->mgmt_submitted);
+	hif_dev->tx.flags &= ~HIF_USB_TX_FLUSH;
 
 	for (i = 0; i < MAX_TX_URB_NUM; i++) {
 		tx_buf = kzalloc_flex(*tx_buf, buf, MAX_TX_BUF_SIZE);
