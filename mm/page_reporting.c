@@ -149,9 +149,9 @@ page_reporting_drain(struct page_reporting_dev_info *prdev,
 }
 
 /*
- * The page reporting cycle consists of 4 stages, fill, report, drain, and
- * idle. We will cycle through the first 3 stages until we cannot obtain a
- * full scatterlist of pages, in that case we will switch to idle.
+ * The page reporting cycle consists of 4 stages, fill, report, drain,
+ * and idle. Repeat the first 3 stages until no more pages can be
+ * collected.
  */
 static int
 page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
@@ -162,6 +162,7 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
 	struct list_head *list = &area->free_list[mt];
 	unsigned int page_len = PAGE_SIZE << order;
 	struct page *page, *next;
+	unsigned int nents;
 	long budget;
 	int err = 0;
 
@@ -206,16 +207,22 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
 
 		/* Attempt to pull page from list and place in scatterlist */
 		if (*offset) {
-			if (!__isolate_free_page(page, order)) {
+			if (__isolate_free_page(page, order)) {
+				/* Add page to scatter list */
+				--(*offset);
+				sg_set_page(&sgl[*offset], page, page_len, 0);
+
+				continue;
+			}
+
+			/*
+			 * Pending pages may cause the watermark check to fail.
+			 * Report them before retrying.
+			 */
+			if (*offset == prdev->capacity) {
 				next = page;
 				break;
 			}
-
-			/* Add page to scatter list */
-			--(*offset);
-			sg_set_page(&sgl[*offset], page, page_len, 0);
-
-			continue;
 		}
 
 		/*
@@ -229,10 +236,12 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
 		/* release lock before waiting on report processing */
 		spin_unlock_irq(&zone->lock);
 
-		/* begin processing pages in local list */
-		err = prdev->report(prdev, sgl, prdev->capacity);
+		nents = prdev->capacity - *offset;
 
-		/* reset offset since the full list was reported */
+		/* begin processing pages in local list */
+		err = prdev->report(prdev, &sgl[*offset], nents);
+
+		/* reset offset since the pending pages were reported */
 		*offset = prdev->capacity;
 
 		/* update budget to reflect call to report function */
@@ -242,7 +251,8 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
 		spin_lock_irq(&zone->lock);
 
 		/* flush reported pages from the sg list */
-		page_reporting_drain(prdev, sgl, prdev->capacity, !err);
+		page_reporting_drain(prdev, &sgl[prdev->capacity - nents], nents,
+				     !err);
 
 		/*
 		 * Reset next to first entry, the old next isn't valid
@@ -252,6 +262,15 @@ page_reporting_cycle(struct page_reporting_dev_info *prdev, struct zone *zone,
 
 		/* exit on error */
 		if (err)
+			break;
+
+		/*
+		 * Stop retrying after a partial batch if free memory is
+		 * below the low watermark.
+		 */
+		if (nents < prdev->capacity &&
+		    !zone_watermark_ok(zone, 0, low_wmark_pages(zone), 0,
+				       ALLOC_CMA))
 			break;
 	}
 
