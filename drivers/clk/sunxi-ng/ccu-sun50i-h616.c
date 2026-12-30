@@ -624,26 +624,15 @@ static SUNXI_CCU_M_WITH_MUX_GATE(hdmi_clk, "hdmi", hdmi_parents, 0xb00,
 
 static SUNXI_CCU_GATE(hdmi_slow_clk, "hdmi-slow", "osc24M", 0xb04, BIT(31), 0);
 
-static const char * const hdmi_cec_parents[] = { "osc32k", "pll-periph0-2x" };
-static const struct ccu_mux_fixed_prediv hdmi_cec_predivs[] = {
-	{ .index = 1, .div = 36621 },
-};
+static const char * const hdmi_cec_parents[] = { "osc32k", "pll-system-32k" };
 
 #define SUN50I_H616_HDMI_CEC_CLK_REG		0xb10
 static struct ccu_mux hdmi_cec_clk = {
-	.enable		= BIT(31) | BIT(30),
-
-	.mux		= {
-		.shift	= 24,
-		.width	= 2,
-
-		.fixed_predivs	= hdmi_cec_predivs,
-		.n_predivs	= ARRAY_SIZE(hdmi_cec_predivs),
-	},
+	.enable		= BIT(31),
+	.mux		= _SUNXI_CCU_MUX(24, 2),
 
 	.common		= {
 		.reg		= 0xb10,
-		.features	= CCU_FEATURE_FIXED_PREDIV,
 		.hw.init	= CLK_HW_INIT_PARENTS("hdmi-cec",
 						      hdmi_cec_parents,
 						      &ccu_mux_ops,
@@ -751,8 +740,10 @@ static const struct clk_hw *pll_periph0_2x_hws[] = {
 	&pll_periph0_2x_clk.hw
 };
 
-static CLK_FIXED_FACTOR_HWS(pll_system_32k_clk, "pll-system-32k",
-			    pll_periph0_2x_hws, 36621, 1, 0);
+/* The gate of this clock is in the HDMI CEC clock register */
+static SUNXI_CCU_GATE_HWS_WITH_PREDIV(pll_system_32k_clk, "pll-system-32k",
+				      pll_periph0_2x_hws, 0xb10, BIT(30),
+				      36621, 0);
 
 static const struct clk_hw *pll_periph1_parents[] = {
 	&pll_periph1_clk.common.hw
@@ -881,6 +872,7 @@ static struct ccu_common *sun50i_h616_ccu_clks[] = {
 	&bus_keyadc_clk.common,
 	&hdmi_clk.common,
 	&hdmi_slow_clk.common,
+	&pll_system_32k_clk.common,
 	&hdmi_cec_clk.common,
 	&bus_hdmi_clk.common,
 	&bus_tcon_top_clk.common,
@@ -907,7 +899,7 @@ static struct clk_hw_onecell_data sun50i_h616_hw_clks = {
 		[CLK_PLL_DDR1]		= &pll_ddr1_clk.common.hw,
 		[CLK_PLL_PERIPH0]	= &pll_periph0_clk.common.hw,
 		[CLK_PLL_PERIPH0_2X]	= &pll_periph0_2x_clk.hw,
-		[CLK_PLL_SYSTEM_32K]	= &pll_system_32k_clk.hw,
+		[CLK_PLL_SYSTEM_32K]	= &pll_system_32k_clk.common.hw,
 		[CLK_PLL_PERIPH1]	= &pll_periph1_clk.common.hw,
 		[CLK_PLL_PERIPH1_2X]	= &pll_periph1_2x_clk.hw,
 		[CLK_PLL_GPU]		= &pll_gpu_clk.common.hw,
