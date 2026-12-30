@@ -379,10 +379,13 @@ static int pa12203001_probe(struct i2c_client *client)
 
 	ret = iio_device_register(indio_dev);
 	if (ret < 0)
-		goto out_err;
+		goto out_disable_pm;
 
 	return 0;
 
+out_disable_pm:
+	pm_runtime_disable(&client->dev);
+	pm_runtime_set_suspended(&client->dev);
 out_err:
 	pa12203001_power_chip(indio_dev, PA12203001_CHIP_DISABLE);
 	return ret;
