@@ -1335,6 +1335,7 @@ static void mtdswap_add_mtd(struct mtd_blktrans_ops *tr, struct mtd_info *mtd)
 {
 	struct mtdswap_dev *d;
 	struct mtd_blktrans_dev *mbd_dev;
+	char buf[sizeof(partitions)];
 	char *parts;
 	char *this_opt;
 	unsigned long part;
@@ -1342,9 +1343,15 @@ static void mtdswap_add_mtd(struct mtd_blktrans_ops *tr, struct mtd_info *mtd)
 	uint64_t swap_size, use_size, size_limit;
 	int ret;
 
-	parts = &partitions[0];
-	if (!*parts)
+	if (!partitions[0])
 		return;
+
+	/*
+	 * strsep() writes into the string it parses, and this function runs
+	 * once for every MTD device, so parse a copy of the parameter.
+	 */
+	strscpy(buf, partitions);
+	parts = buf;
 
 	while ((this_opt = strsep(&parts, ",")) != NULL) {
 		if (kstrtoul(this_opt, 0, &part) < 0)
