@@ -153,6 +153,8 @@
 #define SUN6I_DSI_CMD_CTL_TX_FLAG		BIT(9)
 
 #define SUN6I_DSI_CMD_RX_REG(n)		(0x240 + (n) * 0x04)
+/* Long read payload that fits in RX(1)..RX(7) */
+#define SUN6I_DSI_RX_LONG_MAX		28
 
 #define SUN6I_DSI_DEBUG_DATA_REG	0x2f8
 
@@ -927,7 +929,9 @@ static int sun6i_dsi_dcs_write_long(struct sun6i_dsi *dsi,
 static int sun6i_dsi_dcs_read(struct sun6i_dsi *dsi,
 			      const struct mipi_dsi_msg *msg)
 {
-	u32 val;
+	u8 *rx = msg->rx_buf;
+	u32 val, ctl;
+	size_t i, j, len;
 	int ret;
 	u8 byte0;
 
@@ -944,23 +948,48 @@ static int sun6i_dsi_dcs_read(struct sun6i_dsi *dsi,
 		return ret;
 	}
 
-	/*
-	 * TODO: There's some bits (reg 0x200, bits 24/25) that
-	 * apparently can be used to check whether the data have been
-	 * received, but I couldn't get it to work reliably.
-	 */
-	regmap_read(dsi->regs, SUN6I_DSI_CMD_CTL_REG, &val);
-	if (val & SUN6I_DSI_CMD_CTL_RX_OVERFLOW)
+	regmap_read(dsi->regs, SUN6I_DSI_CMD_CTL_REG, &ctl);
+	if (!(ctl & SUN6I_DSI_CMD_CTL_RX_FLAG) ||
+	    (ctl & SUN6I_DSI_CMD_CTL_RX_OVERFLOW))
 		return -EIO;
 
 	regmap_read(dsi->regs, SUN6I_DSI_CMD_RX_REG(0), &val);
 	byte0 = val & 0xff;
-	if (byte0 == MIPI_DSI_RX_ACKNOWLEDGE_AND_ERROR_REPORT)
+	switch (byte0) {
+	case MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_1BYTE:
+	case MIPI_DSI_RX_GENERIC_SHORT_READ_RESPONSE_1BYTE:
+		len = min_t(size_t, msg->rx_len, 1);
+		break;
+	case MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_2BYTE:
+	case MIPI_DSI_RX_GENERIC_SHORT_READ_RESPONSE_2BYTE:
+		len = min_t(size_t, msg->rx_len, 2);
+		break;
+	case MIPI_DSI_RX_DCS_LONG_READ_RESPONSE:
+	case MIPI_DSI_RX_GENERIC_LONG_READ_RESPONSE:
+		/*
+		 * Some panels answer even a one-byte read with a long
+		 * packet: word count in bytes 1-2, payload from RX(1) on.
+		 */
+		len = (val >> 8) & 0xffff;
+		if (!len || len > SUN6I_DSI_RX_LONG_MAX)
+			return -EIO;
+		len = min_t(size_t, msg->rx_len, len);
+		for (i = 0; i < len; i += 4) {
+			regmap_read(dsi->regs, SUN6I_DSI_CMD_RX_REG(1 + i / 4),
+				    &val);
+			for (j = 0; j < 4 && i + j < len; j++)
+				rx[i + j] = val >> (8 * j);
+		}
+		return len;
+	default:
+		/* includes MIPI_DSI_RX_ACKNOWLEDGE_AND_ERROR_REPORT */
 		return -EIO;
+	}
 
-	((u8 *)msg->rx_buf)[0] = (val >> 8);
-
-	return 1;
+	/* Short response: data in bytes 1-2 of the header. */
+	for (j = 0; j < len; j++)
+		rx[j] = val >> (8 * (j + 1));
+	return len;
 }
 
 static int sun6i_dsi_attach(struct mipi_dsi_host *host,
