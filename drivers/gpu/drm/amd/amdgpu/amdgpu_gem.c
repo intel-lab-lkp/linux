@@ -1153,10 +1153,10 @@ int amdgpu_gem_op_ioctl(struct drm_device *dev, void *data,
 				goto out_exec;
 			}
 
-
-		robj->preferred_domains = args->value & (AMDGPU_GEM_DOMAIN_VRAM |
-							AMDGPU_GEM_DOMAIN_GTT |
-							AMDGPU_GEM_DOMAIN_CPU);
+		amdgpu_vm_bo_set_preferred_domains(robj, args->value &
+						   (AMDGPU_GEM_DOMAIN_VRAM |
+						    AMDGPU_GEM_DOMAIN_GTT |
+						    AMDGPU_GEM_DOMAIN_CPU));
 		robj->allowed_domains = robj->preferred_domains;
 		if (robj->allowed_domains == AMDGPU_GEM_DOMAIN_VRAM)
 			robj->allowed_domains |= AMDGPU_GEM_DOMAIN_GTT;

@@ -329,6 +329,69 @@ void amdgpu_vm_bo_update_shared(struct amdgpu_bo *bo)
 		amdgpu_vm_update_shared(base);
 }
 
+/* Total uses one preferred heap. Eviction depends on the entire mask. */
+struct amdgpu_vm_preference {
+	u32 bucket;
+	bool evicted;
+};
+
+static struct amdgpu_vm_preference
+amdgpu_vm_bo_preference(struct amdgpu_bo *bo, struct ttm_resource *res)
+{
+	return (struct amdgpu_vm_preference) {
+		.bucket = amdgpu_bo_mem_stats_placement(bo),
+		.evicted = res && res->mem_type < __AMDGPU_PL_NUM &&
+			!(bo->preferred_domains & amdgpu_mem_type_to_domain(res->mem_type)),
+	};
+}
+
+static void amdgpu_vm_account_preferred(struct amdgpu_vm_bo_base *base,
+					struct amdgpu_vm_preference pref, s64 size)
+{
+	struct amdgpu_mem_stats *stats = &base->vm->stats[pref.bucket];
+
+	if (base->shared)
+		stats->drm.shared += size;
+	else
+		stats->drm.private += size;
+	if (pref.evicted)
+		stats->evicted += size;
+}
+
+/**
+ * amdgpu_vm_bo_set_preferred_domains - update preferred domains and VM stats
+ * @bo: amdgpu buffer object
+ * @domains: new preferred domain mask
+ *
+ * Update @bo's preferred_domains and adjust per-VM memory stats for all
+ * attached VMs. Caller must hold @bo's reservation lock.
+ */
+void amdgpu_vm_bo_set_preferred_domains(struct amdgpu_bo *bo, u32 domains)
+{
+	struct amdgpu_vm_preference old, new;
+	struct amdgpu_vm_bo_base *base;
+	s64 size = amdgpu_bo_size(bo);
+
+	dma_resv_assert_held(bo->tbo.base.resv);
+	if (bo->preferred_domains == domains)
+		return;
+
+	old = amdgpu_vm_bo_preference(bo, bo->tbo.resource);
+	bo->preferred_domains = domains;
+	new = amdgpu_vm_bo_preference(bo, bo->tbo.resource);
+
+	/* A same-bucket change (e.g. VRAM|GTT to VRAM on GTT) can flip evicted. */
+	if (old.bucket == new.bucket && old.evicted == new.evicted)
+		return;
+
+	for (base = bo->vm_bo; base; base = base->next) {
+		spin_lock(&base->vm->stats_lock);
+		amdgpu_vm_account_preferred(base, old, -size);
+		amdgpu_vm_account_preferred(base, new, size);
+		spin_unlock(&base->vm->stats_lock);
+	}
+}
+
 /**
  * amdgpu_vm_update_stats_locked - helper to update normal memory stat
  * @base: base structure for tracking BO usage in a VM
@@ -345,15 +408,8 @@ static void amdgpu_vm_update_stats_locked(struct amdgpu_vm_bo_base *base,
 	struct amdgpu_vm *vm = base->vm;
 	struct amdgpu_bo *bo = base->bo;
 	int64_t size = sign * amdgpu_bo_size(bo);
-	uint32_t bo_memtype = amdgpu_bo_mem_stats_placement(bo);
 
-	/* For drm-total- and drm-shared-, BO are accounted by their preferred
-	 * placement, see also amdgpu_bo_mem_stats_placement.
-	 */
-	if (base->shared)
-		vm->stats[bo_memtype].drm.shared += size;
-	else
-		vm->stats[bo_memtype].drm.private += size;
+	amdgpu_vm_account_preferred(base, amdgpu_vm_bo_preference(bo, res), size);
 
 	if (res && res->mem_type < __AMDGPU_PL_NUM) {
 		uint32_t res_memtype = res->mem_type;
@@ -364,9 +420,6 @@ static void amdgpu_vm_update_stats_locked(struct amdgpu_vm_bo_base *base,
 		 */
 		if (bo->flags & AMDGPU_GEM_CREATE_DISCARDABLE)
 			vm->stats[res_memtype].drm.purgeable += size;
-		if (!(bo->preferred_domains &
-		      amdgpu_mem_type_to_domain(res_memtype)))
-			vm->stats[bo_memtype].evicted += size;
 	}
 }
 
