@@ -884,6 +884,23 @@ int mt7915_global_wcid_init(struct mt7915_dev *dev)
 	return 0;
 }
 
+static void mt7915_stop_hardware(struct mt7915_dev *dev)
+{
+	int i;
+
+	mt76_for_each_q_rx(&dev->mt76, i) {
+		if (!mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
+			napi_disable(&dev->mt76.napi[i]);
+	}
+	mt7915_mcu_exit(dev);
+	mt76_connac2_tx_token_put(&dev->mt76);
+	mt7915_dma_cleanup(dev);
+	tasklet_disable(&dev->mt76.irq_tasklet);
+
+	if (is_mt798x(&dev->mt76))
+		mt7986_wmac_disable(dev);
+}
+
 static int
 mt7915_init_hardware(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 {
@@ -902,19 +919,28 @@ mt7915_init_hardware(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 
 	ret = mt7915_mcu_init(dev);
 	if (ret)
-		return ret;
+		goto error;
 
 	ret = mt7915_eeprom_init(dev);
 	if (ret < 0)
-		return ret;
+		goto error;
 
 	if (dev->cal) {
 		ret = mt7915_mcu_apply_group_cal(dev);
 		if (ret)
-			return ret;
+			goto error;
 	}
 
-	return mt7915_global_wcid_init(dev);
+	ret = mt7915_global_wcid_init(dev);
+	if (ret)
+		goto error;
+
+	return 0;
+
+error:
+	mt7915_stop_hardware(dev);
+
+	return ret;
 }
 
 void mt7915_set_stream_vht_txbf_caps(struct mt7915_phy *phy)
@@ -1254,23 +1280,6 @@ static void mt7915_unregister_ext_phy(struct mt7915_dev *dev)
 	mt7915_unregister_thermal(phy);
 	mt76_unregister_phy(mphy);
 	ieee80211_free_hw(mphy->hw);
-}
-
-static void mt7915_stop_hardware(struct mt7915_dev *dev)
-{
-	int i;
-
-	mt76_for_each_q_rx(&dev->mt76, i) {
-		if (!mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
-			napi_disable(&dev->mt76.napi[i]);
-	}
-	mt7915_mcu_exit(dev);
-	mt76_connac2_tx_token_put(&dev->mt76);
-	mt7915_dma_cleanup(dev);
-	tasklet_disable(&dev->mt76.irq_tasklet);
-
-	if (is_mt798x(&dev->mt76))
-		mt7986_wmac_disable(dev);
 }
 
 static void mt7915_set_hw_init_done(struct mt7915_dev *dev, bool done)
