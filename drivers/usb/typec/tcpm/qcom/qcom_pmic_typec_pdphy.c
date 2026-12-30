@@ -404,25 +404,6 @@ static irqreturn_t qcom_pmic_typec_pdphy_isr(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static int qcom_pmic_typec_pdphy_set_pd_rx(struct tcpc_dev *tcpc, bool on)
-{
-	struct pmic_typec *tcpm = tcpc_to_tcpm(tcpc);
-	struct pmic_typec_pdphy *pmic_typec_pdphy = tcpm->pmic_typec_pdphy;
-	unsigned long flags;
-	int ret;
-
-	spin_lock_irqsave(&pmic_typec_pdphy->lock, flags);
-
-	ret = regmap_write(pmic_typec_pdphy->regmap,
-			   pmic_typec_pdphy->base + USB_PDPHY_RX_ACKNOWLEDGE_REG, !on);
-
-	spin_unlock_irqrestore(&pmic_typec_pdphy->lock, flags);
-
-	dev_dbg(pmic_typec_pdphy->dev, "set_pd_rx: %s\n", str_on_off(on));
-
-	return ret;
-}
-
 static int qcom_pmic_typec_pdphy_set_roles(struct tcpc_dev *tcpc, bool attached,
 					   enum typec_role power_role,
 					   enum typec_data_role data_role)
@@ -462,14 +443,14 @@ static int qcom_pmic_typec_pdphy_enable(struct pmic_typec_pdphy *pmic_typec_pdph
 	if (ret)
 		goto done;
 
-	ret = regmap_write(pmic_typec_pdphy->regmap,
-			   pmic_typec_pdphy->base + USB_PDPHY_EN_CONTROL_REG, 0);
+	ret = regmap_update_bits(pmic_typec_pdphy->regmap,
+				 pmic_typec_pdphy->base + USB_PDPHY_EN_CONTROL_REG,
+				 CONTROL_ENABLE, CONTROL_ENABLE);
 	if (ret)
 		goto done;
 
 	ret = regmap_write(pmic_typec_pdphy->regmap,
-			   pmic_typec_pdphy->base + USB_PDPHY_EN_CONTROL_REG,
-			   CONTROL_ENABLE);
+			   pmic_typec_pdphy->base + USB_PDPHY_RX_ACKNOWLEDGE_REG, 0);
 	if (ret)
 		goto done;
 
@@ -493,17 +474,25 @@ static int qcom_pmic_typec_pdphy_disable(struct pmic_typec_pdphy *pmic_typec_pdp
 	return ret;
 }
 
-static int pmic_typec_pdphy_reset(struct pmic_typec_pdphy *pmic_typec_pdphy)
+static int qcom_pmic_typec_pdphy_set_pd_rx(struct tcpc_dev *tcpc, bool on)
 {
+	struct pmic_typec *tcpm = tcpc_to_tcpm(tcpc);
+	struct pmic_typec_pdphy *pmic_typec_pdphy = tcpm->pmic_typec_pdphy;
+	unsigned long flags;
 	int ret;
 
-	ret = qcom_pmic_typec_pdphy_disable(pmic_typec_pdphy);
-	if (ret)
-		goto done;
+	spin_lock_irqsave(&pmic_typec_pdphy->lock, flags);
 
-	usleep_range(400, 500);
-	ret = qcom_pmic_typec_pdphy_enable(pmic_typec_pdphy);
-done:
+	/* TCPM can repeat "on" after a Soft Reset. That leaves the PHY running. */
+	if (on)
+		ret = qcom_pmic_typec_pdphy_enable(pmic_typec_pdphy);
+	else
+		ret = qcom_pmic_typec_pdphy_disable(pmic_typec_pdphy);
+
+	spin_unlock_irqrestore(&pmic_typec_pdphy->lock, flags);
+
+	dev_dbg(pmic_typec_pdphy->dev, "set_pd_rx: %s\n", str_on_off(on));
+
 	return ret;
 }
 
@@ -520,7 +509,8 @@ static int qcom_pmic_typec_pdphy_start(struct pmic_typec *tcpm,
 
 	pmic_typec_pdphy->tcpm_port = tcpm_port;
 
-	ret = pmic_typec_pdphy_reset(pmic_typec_pdphy);
+	/* set_pd_rx() enables the PHY for each PD session. */
+	ret = qcom_pmic_typec_pdphy_disable(pmic_typec_pdphy);
 	if (ret)
 		goto err_disable_vdd_pdhy;
 
