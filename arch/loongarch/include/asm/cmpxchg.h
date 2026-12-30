@@ -195,8 +195,12 @@ __cmpxchg(volatile void *ptr, unsigned long old, unsigned long new, unsigned int
 		return __cmpxchg_small(ptr, old, new, size);
 
 	case 4:
+		/*
+		 * ll.w sign extends the value and bne compares the whole
+		 * registers, so old needs to be sign extended too.
+		 */
 		return __cmpxchg_asm("ll.w", "sc.w", (volatile u32 *)ptr,
-				     (u32)old, new);
+				     (long)(s32)old, new);
 
 	case 8:
 		return __cmpxchg_asm("ll.d", "sc.d", (volatile u64 *)ptr,
