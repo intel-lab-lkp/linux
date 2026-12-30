@@ -1841,7 +1841,14 @@ static int add_port_attach_ep(struct cxl_memdev *cxlmd,
 		return -EAGAIN;
 	}
 
-	scoped_guard(device, &parent_port->dev) {
+	/*
+	 * Hold grandparent port lock to ensure the parent port
+	 * probing has been done before adding the parent dport
+	 * of the parent port.
+	 */
+	scoped_guard(device, port_to_host(parent_port)) {
+		guard(device)(&parent_port->dev);
+
 		parent_dport = cxl_find_dport_by_dev(parent_port, dparent);
 		if (!parent_dport) {
 			parent_dport = probe_dport(parent_port, dparent);
