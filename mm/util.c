@@ -1130,7 +1130,6 @@ int copy_remote_vm_str(struct task_struct *tsk, unsigned long addr,
 
 	return ret;
 }
-EXPORT_SYMBOL_GPL(copy_remote_vm_str);
 
 int __weak memcmp_pages(struct page *page1, struct page *page2)
 {
