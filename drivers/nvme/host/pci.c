@@ -3652,12 +3652,15 @@ static void nvme_reset_work(struct work_struct *work)
 {
 	struct nvme_dev *dev =
 		container_of(work, struct nvme_dev, ctrl.reset_work);
+	enum nvme_ctrl_state state = nvme_ctrl_state(&dev->ctrl);
 	bool was_suspend = !!(dev->ctrl.ctrl_config & NVME_CC_SHN_NORMAL);
 	int result;
 
-	if (nvme_ctrl_state(&dev->ctrl) != NVME_CTRL_RESETTING) {
+	if (state == NVME_CTRL_DEAD)
+		goto out_dead;
+	if (state != NVME_CTRL_RESETTING) {
 		dev_warn(dev->ctrl.device, "ctrl state %d is not RESETTING\n",
-			 dev->ctrl.state);
+			 state);
 		result = -ENODEV;
 		goto out;
 	}
@@ -3753,6 +3756,7 @@ static void nvme_reset_work(struct work_struct *work)
 	dev_warn(dev->ctrl.device, "Disabling device after reset failure: %d\n",
 		 result);
 	nvme_change_ctrl_state(&dev->ctrl, NVME_CTRL_DELETING);
+ out_dead:
 	nvme_dev_disable(dev, true);
 	nvme_sync_queues(&dev->ctrl);
 	nvme_mark_namespaces_dead(&dev->ctrl);
@@ -4350,8 +4354,13 @@ static pci_ers_result_t nvme_error_detected(struct pci_dev *pdev,
 		nvme_dev_disable(dev, false);
 		return PCI_ERS_RESULT_NEED_RESET;
 	case pci_channel_io_perm_failure:
+		if (!pci_channel_offline(pdev))
+			return PCI_ERS_RESULT_DISCONNECT;
 		dev_warn(dev->ctrl.device,
 			"failure state error detected, request disconnect\n");
+		nvme_change_ctrl_state(&dev->ctrl, NVME_CTRL_DELETING);
+		if (nvme_change_ctrl_state(&dev->ctrl, NVME_CTRL_DEAD))
+			queue_work(nvme_reset_wq, &dev->ctrl.reset_work);
 		return PCI_ERS_RESULT_DISCONNECT;
 	}
 	return PCI_ERS_RESULT_NEED_RESET;
