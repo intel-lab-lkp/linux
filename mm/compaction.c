@@ -1651,7 +1651,8 @@ static void fast_isolate_freepages(struct compact_control *cc)
 		}
 
 		/* Reorder to so a future search skips recent pages */
-		move_freelist_head(freelist, freepage);
+		if (!list_entry_is_head(freepage, freelist, buddy_list))
+			move_freelist_head(freelist, freepage);
 
 		/* Isolate the page if available */
 		if (page) {
