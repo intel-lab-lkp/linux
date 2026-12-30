@@ -15,18 +15,6 @@
 #ifdef CONFIG_KMSAN
 
 /**
- * kmsan_poison_memory() - Mark the memory range as uninitialized.
- * @address: address to start with.
- * @size:    size of buffer to poison.
- * @flags:   GFP flags for allocations done by this function.
- *
- * Until other data is written to this range, KMSAN will treat it as
- * uninitialized. Error reports for this memory will reference the call site of
- * kmsan_poison_memory() as origin.
- */
-void kmsan_poison_memory(const void *address, size_t size, gfp_t flags);
-
-/**
  * kmsan_unpoison_memory() -  Mark the memory range as initialized.
  * @address: address to start with.
  * @size:    size of buffer to unpoison.
@@ -74,10 +62,6 @@ void kmsan_memmove(void *to, const void *from, size_t to_copy);
 
 #else
 
-static inline void kmsan_poison_memory(const void *address, size_t size,
-				       gfp_t flags)
-{
-}
 static inline void kmsan_unpoison_memory(const void *address, size_t size)
 {
 }

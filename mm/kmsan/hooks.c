@@ -380,25 +380,8 @@ void kmsan_handle_dma_sg(struct scatterlist *sg, int nents,
 /* Functions from kmsan-checks.h follow. */
 
 /*
- * To create an origin, kmsan_poison_memory() unwinds the stacks and stores it
- * into the stack depot. This may cause deadlocks if done from within KMSAN
- * runtime, therefore we bail out if kmsan_in_runtime().
- */
-void kmsan_poison_memory(const void *address, size_t size, gfp_t flags)
-{
-	if (!kmsan_enabled || kmsan_in_runtime())
-		return;
-	kmsan_enter_runtime();
-	/* The users may want to poison/unpoison random memory. */
-	kmsan_internal_poison_memory((void *)address, size, flags,
-				     KMSAN_POISON_NOCHECK);
-	kmsan_leave_runtime();
-}
-EXPORT_SYMBOL(kmsan_poison_memory);
-
-/*
- * Unlike kmsan_poison_memory(), this function can be used from within KMSAN
- * runtime, because it does not trigger allocations or call instrumented code.
+ * This function can be used from within KMSAN runtime, because it does not
+ * trigger allocations or call instrumented code.
  */
 void kmsan_unpoison_memory(const void *address, size_t size)
 {
