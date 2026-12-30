@@ -93,6 +93,7 @@ Hardware Monitoring Kernel Drivers
    gpd-fan
    gxp-fan-ctrl
    hac300s
+   hasivo-mcu-hwmon
    hih6130
    honor-fmi
    hp-wmi-sensors

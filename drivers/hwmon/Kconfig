@@ -846,6 +846,17 @@ config SENSORS_GXP_FAN_CTRL
 	  The GXP controls fan function via the CPLD through the use of PWM
 	  registers. This driver enables pwm setting of the fans.
 
+config SENSORS_HASIVO_MCU
+	tristate "Hasivo switch management MCU"
+	depends on MFD_HASIVO_MGMT_MCU || COMPILE_TEST
+	select REGMAP
+	help
+	  If you say yes here you get support for the temperature sensors
+	  and the fan of the management MCU on Hasivo Ethernet switches.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called hasivo-mcu-hwmon.
+
 config SENSORS_HIH6130
 	tristate "Honeywell Humidicon HIH-6130 humidity/temperature sensor"
 	depends on I2C
