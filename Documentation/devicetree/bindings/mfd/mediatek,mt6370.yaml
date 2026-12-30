@@ -104,7 +104,6 @@ required:
   - regulators
   - adc
   - backlight
-  - indicator
   - tcpc
   - charger
   - flashlight
