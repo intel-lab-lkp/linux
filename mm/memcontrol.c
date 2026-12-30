@@ -1243,7 +1243,6 @@ struct mem_cgroup *get_mem_cgroup_from_mm(struct mm_struct *mm)
 	rcu_read_unlock();
 	return memcg;
 }
-EXPORT_SYMBOL(get_mem_cgroup_from_mm);
 
 /**
  * get_mem_cgroup_from_current - Obtain a reference on current task's memcg.
