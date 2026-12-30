@@ -36,6 +36,7 @@
 
 #define TEST_PING_REQ_MAX_MSG_LEN_V01	266
 #define TEST_DATA_REQ_MAX_MSG_LEN_V01	8456
+#define TEST_DATA_RESP_MAX_MSG_LEN_V01	8463
 
 struct test_name_type_v01 {
 	u32 name_len;
@@ -461,7 +462,7 @@ static int qmi_sample_probe(struct platform_device *pdev)
 	if (!sample)
 		return -ENOMEM;
 
-	ret = qmi_handle_init(&sample->qmi, TEST_DATA_REQ_MAX_MSG_LEN_V01,
+	ret = qmi_handle_init(&sample->qmi, TEST_DATA_RESP_MAX_MSG_LEN_V01,
 			      NULL,
 			      qmi_sample_handlers);
 	if (ret < 0)
