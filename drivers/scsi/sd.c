@@ -275,12 +275,14 @@ cache_type_store(struct device *dev, struct device_attribute *attr,
 	int ct, rcd, wce, sp;
 	struct scsi_disk *sdkp = to_scsi_disk(dev);
 	struct scsi_device *sdp = sdkp->device;
+	struct request_queue *q = sdkp->disk->queue;
+	struct queue_limits lim;
 	char buffer[64];
 	char *buffer_data;
 	struct scsi_mode_data data;
 	struct scsi_sense_hdr sshdr;
 	static const char temp[] = "temporary ";
-	int len, ret;
+	int cache_override, len, ret;
 
 	if (sdp->type != TYPE_DISK && sdp->type != TYPE_ZBC)
 		/* no cache control on RBC devices; theoretically they
@@ -290,32 +292,32 @@ cache_type_store(struct device *dev, struct device_attribute *attr,
 
 	if (strncmp(buf, temp, sizeof(temp) - 1) == 0) {
 		buf += sizeof(temp) - 1;
-		sdkp->cache_override = 1;
+		cache_override = 1;
 	} else {
-		sdkp->cache_override = 0;
+		cache_override = 0;
 	}
 
 	ct = sysfs_match_string(sd_cache_types, buf);
 	if (ct < 0)
 		return -EINVAL;
 
+	lim = queue_limits_start_update(q);
+
 	rcd = ct & 0x01 ? 1 : 0;
 	wce = (ct & 0x02) && !sdkp->write_prot ? 1 : 0;
 
+	sdkp->cache_override = cache_override;
 	if (sdkp->cache_override) {
-		struct queue_limits lim;
-
 		sdkp->WCE = wce;
 		sdkp->RCD = rcd;
-
-		lim = queue_limits_start_update(sdkp->disk->queue);
 		sd_set_flush_flag(sdkp, &lim);
-		ret = queue_limits_commit_update_frozen(sdkp->disk->queue,
-				&lim);
+		ret = queue_limits_commit_update_frozen(q, &lim);
 		if (ret)
 			return ret;
 		return count;
 	}
+
+	queue_limits_cancel_update(q);
 
 	if (scsi_mode_sense(sdp, 0x08, 8, 0, buffer, sizeof(buffer), SD_TIMEOUT,
 			    sdkp->max_retries, &data, NULL))
