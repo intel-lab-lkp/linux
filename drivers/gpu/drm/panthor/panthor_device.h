@@ -21,6 +21,8 @@
 
 #include "panthor_device_io.h"
 
+struct reset_control;
+
 struct panthor_csf;
 struct panthor_csf_ctx;
 struct panthor_device;
@@ -48,6 +50,12 @@ struct panthor_soc_data {
 
 	/** @devfreq_disabled: True if devfreq is handled external to Panthor */
 	bool devfreq_disabled;
+
+	/**
+	 * @sysc_never_alloc: True if GPU accesses must not allocate into the
+	 * system-level cache.
+	 */
+	bool sysc_never_alloc;
 };
 
 /**
@@ -168,6 +176,9 @@ struct panthor_device {
 
 	/** @soc_data: Optional SoC data. */
 	const struct panthor_soc_data *soc_data;
+
+	/** @reset_control: Optional external GPU reset. */
+	struct reset_control *reset_control;
 
 	/** @phys_addr: Physical address of the iomem region. */
 	phys_addr_t phys_addr;
