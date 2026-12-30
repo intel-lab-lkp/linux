@@ -55,7 +55,12 @@ static wait_queue_head_t fd_wait_queue;
 static bool has_message;
 static struct eventfd_ctx *flag_eventfds[HV_EVENT_FLAGS_COUNT];
 static DEFINE_MUTEX(flag_lock);
-static bool __read_mostly mshv_has_reg_page;
+
+/*
+ * Register pages of all possible CPUs, or NULL if the register page is not
+ * used. Never freed, as nothing disables the hypervisor overlays on them.
+ */
+static void *mshv_vtl_reg_pages __read_mostly;
 
 /* hvcall code is of type u16, allocate a bitmap of size (1 << 16) to accommodate it */
 #define MAX_BITMAP_SIZE ((U16_MAX + 1) / 8)
@@ -86,7 +91,6 @@ struct mshv_vtl {
 
 struct mshv_vtl_per_cpu {
 	struct mshv_vtl_run *run;
-	struct page *reg_page;
 };
 
 /* SYNIC_OVERLAY_PAGE_MSR - internal, identical to hv_synic_simp */
@@ -164,7 +168,7 @@ mshv_ioctl_check_extension(void __user *user_arg)
 	case MSHV_CAP_CORE_API_STABLE:
 		return 0;
 	case MSHV_CAP_REGISTER_PAGE:
-		return mshv_has_reg_page;
+		return !!mshv_vtl_reg_pages;
 	case MSHV_CAP_VTL_RETURN_ACTION:
 		return mshv_vsm_capabilities.return_action_available;
 	case MSHV_CAP_DR6_SHARED:
@@ -216,35 +220,53 @@ static struct mshv_vtl_run *mshv_vtl_cpu_run(int cpu)
 
 static struct page *mshv_vtl_cpu_reg_page(int cpu)
 {
-	return *per_cpu_ptr(&mshv_vtl_per_cpu.reg_page, cpu);
+	return vmalloc_to_page(mshv_vtl_reg_pages + cpu * PAGE_SIZE);
 }
 
-static void mshv_vtl_configure_reg_page(struct mshv_vtl_per_cpu *per_cpu)
+/* Enable @reg_page as the register page of the current CPU. */
+static int mshv_vtl_configure_reg_page(struct page *reg_page)
 {
 	struct hv_register_assoc reg_assoc = {};
 	union hv_synic_overlay_page_msr overlay = {};
-	struct page *reg_page;
-
-	reg_page = alloc_page(GFP_KERNEL | __GFP_ZERO | __GFP_RETRY_MAYFAIL);
-	if (!reg_page) {
-		WARN(1, "failed to allocate register page\n");
-		return;
-	}
 
 	overlay.enabled = 1;
 	overlay.pfn = page_to_hvpfn(reg_page);
 	reg_assoc.name = HV_X64_REGISTER_REG_PAGE;
 	reg_assoc.value.reg64 = overlay.as_uint64;
 
-	if (hv_call_set_vp_registers(HV_VP_INDEX_SELF, HV_PARTITION_ID_SELF,
-				     1, input_vtl_zero, &reg_assoc)) {
-		WARN(1, "failed to setup register page\n");
-		__free_page(reg_page);
-		return;
+	return hv_call_set_vp_registers(HV_VP_INDEX_SELF, HV_PARTITION_ID_SELF,
+					1, input_vtl_zero, &reg_assoc);
+}
+
+static int mshv_vtl_setup_reg_pages(void)
+{
+	void *reg_pages;
+	int cpu, ret;
+
+	/* Each page is mapped to user space on its own, so use PAGE_SIZE. */
+	reg_pages = vzalloc(array_size(nr_cpu_ids, PAGE_SIZE));
+	if (!reg_pages)
+		return -ENOMEM;
+
+	/*
+	 * Some hypervisors reject the register page even though they provide
+	 * the intercept page, and user space can do without it. Support does
+	 * not depend on the CPU, so try it on this one and use the register
+	 * page on all CPUs or none.
+	 */
+	cpu = get_cpu();
+	ret = mshv_vtl_configure_reg_page(vmalloc_to_page(reg_pages +
+							  cpu * PAGE_SIZE));
+	put_cpu();
+	if (ret) {
+		pr_info("%s: register page not available: %d\n", __func__, ret);
+		vfree(reg_pages);
+		return 0;
 	}
 
-	per_cpu->reg_page = reg_page;
-	mshv_has_reg_page = true;
+	mshv_vtl_reg_pages = reg_pages;
+
+	return 0;
 }
 
 static void mshv_vtl_synic_enable_regs(unsigned int cpu)
@@ -342,13 +364,21 @@ static void mshv_vtl_vmbus_isr(void)
 static int mshv_vtl_alloc_context(unsigned int cpu)
 {
 	struct mshv_vtl_per_cpu *per_cpu = this_cpu_ptr(&mshv_vtl_per_cpu);
+	int ret;
+
+	/* Once the register page is in use, no CPU may come online without it. */
+	if (mshv_vtl_reg_pages) {
+		ret = mshv_vtl_configure_reg_page(mshv_vtl_cpu_reg_page(cpu));
+		if (ret) {
+			pr_err("%s: CPU %u: failed to set up register page: %d\n",
+			       __func__, cpu, ret);
+			return ret;
+		}
+	}
 
 	per_cpu->run = (struct mshv_vtl_run *)__get_free_page(GFP_KERNEL | __GFP_ZERO);
 	if (!per_cpu->run)
 		return -ENOMEM;
-
-	if (mshv_vsm_capabilities.intercept_page_available)
-		mshv_vtl_configure_reg_page(per_cpu);
 
 	mshv_vtl_synic_enable_regs(cpu);
 
@@ -360,6 +390,12 @@ static int mshv_vtl_cpuhp_online;
 static int hv_vtl_setup_synic(void)
 {
 	int ret;
+
+	if (mshv_vsm_capabilities.intercept_page_available) {
+		ret = mshv_vtl_setup_reg_pages();
+		if (ret)
+			return ret;
+	}
 
 	/* Use our isr to first filter out packets destined for userspace */
 	hv_setup_vmbus_handler(mshv_vtl_vmbus_isr);
@@ -926,7 +962,7 @@ static vm_fault_t mshv_vtl_fault(struct vm_fault *vmf)
 	if (real_off == MSHV_RUN_PAGE_OFFSET) {
 		page = virt_to_page(mshv_vtl_cpu_run(cpu));
 	} else if (real_off == MSHV_REG_PAGE_OFFSET) {
-		if (!mshv_has_reg_page)
+		if (!mshv_vtl_reg_pages)
 			return VM_FAULT_SIGBUS;
 		page = mshv_vtl_cpu_reg_page(cpu);
 	} else {
