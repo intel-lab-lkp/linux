@@ -42,12 +42,12 @@ With CONFIG_DEBUG_FS, we could see zsmalloc internal information via
 
  # cat /sys/kernel/debug/zsmalloc/zram0/classes
 
- class  size       10%       20%       30%       40%       50%       60%       70%       80%       90%       99%      100% obj_allocated   obj_used pages_used pages_per_zspage freeable
+ class  size       10%       20%       30%       40%       50%       60%       70%       80%       90%       99%      100% obj_allocated   obj_used  objs_per_zspage pages_used pages_per_zspage freeable
     ...
     ...
-    30   512         0        12         4         1         0         1         0         0         1         0       414          3464       3346        433                1       14
-    31   528         2         7         2         2         1         0         1         0         0         2       117          4154       3793        536                4       44
-    32   544         6         3         4         1         2         1         0         0         0         1       260          4170       3965        556                2       26
+    30   512         0         0         0         0         0         0         0         0         0         0         0             0          0                8          0                1        0
+    31   528         0         0         0         0         0         0         0         0         0         0         0             0          0               31          0                4        0
+    32   544         0         0         0         0         0         0         0         0         0         0         0             0          0               15          0                2        0
     ...
     ...
 
@@ -82,6 +82,8 @@ obj_allocated
 	the number of objects allocated
 obj_used
 	the number of objects allocated to the user
+objs_per_zspage
+	the number of objects to make a zspage
 pages_used
 	the number of pages allocated for the class
 pages_per_zspage
