@@ -2000,7 +2000,6 @@ static struct intel_uncore_type *ptl_msr_uncores[] = {
 void ptl_uncore_cpu_init(void)
 {
 	mtl_uncore_cbox.num_boxes = 6;
-	mtl_uncore_cbox.ops = &lnl_uncore_msr_ops;
 
 	mtl_uncore_cncu.num_counters = 2;
 	mtl_uncore_cncu.num_boxes = 2;
