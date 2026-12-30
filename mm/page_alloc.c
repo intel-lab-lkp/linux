@@ -7829,7 +7829,6 @@ void free_contig_frozen_range(unsigned long pfn, unsigned long nr_pages)
 
 	__free_contig_frozen_range(pfn, nr_pages);
 }
-EXPORT_SYMBOL(free_contig_frozen_range);
 
 /**
  * free_contig_range() -- free the contiguous range of pages
