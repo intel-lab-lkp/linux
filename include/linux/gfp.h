@@ -398,11 +398,6 @@ int alloc_contig_range_noprof(unsigned long start, unsigned long end,
 #define alloc_contig_range(...)	\
 	alloc_hooks(alloc_contig_range_noprof(__VA_ARGS__))
 
-struct page *alloc_contig_frozen_pages_noprof(unsigned long nr_pages,
-		gfp_t gfp_mask, int nid, nodemask_t *nodemask);
-#define alloc_contig_frozen_pages(...) \
-	alloc_hooks(alloc_contig_frozen_pages_noprof(__VA_ARGS__))
-
 struct page *alloc_contig_pages_noprof(unsigned long nr_pages, gfp_t gfp_mask,
 		int nid, nodemask_t *nodemask);
 #define alloc_contig_pages(...)	\
