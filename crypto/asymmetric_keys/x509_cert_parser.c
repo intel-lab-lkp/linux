@@ -36,6 +36,8 @@ struct x509_parse_context {
 	const void	*raw_akid;		/* Raw authorityKeyId in ASN.1 */
 	const void	*akid_raw_issuer;	/* Raw directoryName in authorityKeyId */
 	unsigned	akid_raw_issuer_size;
+	const u8	*raw_old_akid;		/* Raw obsolete authorityKeyId */
+	size_t		raw_old_akid_size;
 };
 
 /*
@@ -54,6 +56,126 @@ void x509_free_certificate(struct x509_certificate *cert)
 	}
 }
 EXPORT_SYMBOL_GPL(x509_free_certificate);
+
+/* The keyIdentifier in AuthorityKeyIdentifier SEQUENCE is tag(CONT,PRIM,0) */
+#define SEQ_TAG_KEYID (ASN1_CONT << 6)
+
+/*
+ * Read the tag and length of a DER element at @v.  Only the length forms that
+ * fit in a certificate extension are accepted.  Return the header size, or 0
+ * if the element is malformed or runs past @vlen.
+ */
+static size_t x509_old_akid_tl(const u8 *v, size_t vlen, size_t *len)
+{
+	size_t hdr;
+
+	if (vlen < 2)
+		return 0;
+	if (v[1] < 0x80) {
+		hdr = 2;
+		*len = v[1];
+	} else if (v[1] == 0x81 && vlen >= 3 && v[2] >= 0x80) {
+		hdr = 3;
+		*len = v[2];
+	} else if (v[1] == 0x82 && vlen >= 4 && v[2] != 0) {
+		hdr = 4;
+		*len = (v[2] << 8) | v[3];
+	} else {
+		return 0;
+	}
+	if (*len > vlen - hdr)
+		return 0;
+	return hdr;
+}
+
+/*
+ * Take the keyIdentifier from the obsolete authorityKeyIdentifier extension
+ * (OID 2.5.29.1) of the X.509 v2 drafts, which some firmware vendors still
+ * use instead of the RFC 5280 one:
+ *
+ *	SEQUENCE {
+ *		keyIdentifier		[0] IMPLICIT OCTET STRING OPTIONAL,
+ *		certIssuer		[1] Name OPTIONAL,
+ *		certSerialNumber	[2] IMPLICIT INTEGER OPTIONAL
+ *	}
+ *
+ * certIssuer is a Name, not GeneralNames, so x509_akid_decoder can't parse
+ * it.
+ *
+ * Return 1 and set auth_ids[1] to the keyIdentifier if the extension names a
+ * key other than the certificate's own.  Return 0 if it names the certificate
+ * itself, by keyIdentifier or by certIssuer and certSerialNumber, if it is
+ * malformed or if it has no keyIdentifier.
+ */
+static int x509_note_old_akid(struct x509_parse_context *ctx)
+{
+	const struct x509_certificate *cert = ctx->cert;
+	const u8 *v = ctx->raw_old_akid, *kid_data;
+	size_t vlen = ctx->raw_old_akid_size;
+	struct asymmetric_key_id *kid;
+	size_t hdr, len, kid_len, name_len;
+	bool own_issuer = false;
+	int seen;
+
+	if (vlen < 1 || v[0] != (ASN1_CONS_BIT | ASN1_SEQ))
+		return 0;
+	hdr = x509_old_akid_tl(v, vlen, &len);
+	if (!hdr || len != vlen - hdr)
+		return 0;
+	v += hdr;
+	vlen -= hdr;
+
+	/* [0] IMPLICIT OCTET STRING keyIdentifier */
+	if (vlen < 1 || v[0] != SEQ_TAG_KEYID)
+		return 0;
+	hdr = x509_old_akid_tl(v, vlen, &len);
+	if (!hdr || len == 0)
+		return 0;
+	kid_data = v + hdr;
+	kid_len = len;
+	if (kid_len == cert->raw_skid_size &&
+	    !memcmp(kid_data, cert->raw_skid, kid_len))
+		return 0;
+	v += hdr + len;
+	vlen -= hdr + len;
+
+	/* Then optionally [1] certIssuer and [2] certSerialNumber, in order */
+	seen = 0;
+	while (vlen) {
+		if (seen == 0 && v[0] == (ASN1_CONT << 6 | ASN1_CONS_BIT | 1))
+			seen = 1;
+		else if (seen < 2 && v[0] == (ASN1_CONT << 6 | 2))
+			seen = 2;
+		else
+			return 0;
+		hdr = x509_old_akid_tl(v, vlen, &len);
+		if (!hdr)
+			return 0;
+		v += hdr;
+		vlen -= hdr;
+		if (seen == 1) {
+			/* A Name, with nothing after it */
+			hdr = x509_old_akid_tl(v, len, &name_len);
+			if (!hdr || v[0] != (ASN1_CONS_BIT | ASN1_SEQ) ||
+			    name_len != len - hdr)
+				return 0;
+			own_issuer = name_len == cert->raw_issuer_size &&
+				!memcmp(v + hdr, cert->raw_issuer, name_len);
+		} else if (own_issuer && len == cert->raw_serial_size &&
+			   !memcmp(v, cert->raw_serial, len)) {
+			return 0;
+		}
+		v += len;
+		vlen -= len;
+	}
+
+	kid = asymmetric_key_generate_id(kid_data, kid_len, "", 0);
+	if (IS_ERR(kid))
+		return PTR_ERR(kid);
+	pr_debug("obsolete authkeyid %*phN\n", kid->len, kid->data);
+	ctx->cert->sig->auth_ids[1] = kid;
+	return 1;
+}
 
 /*
  * Parse an X.509 certificate
@@ -127,6 +249,16 @@ struct x509_certificate *x509_cert_parse(const void *data, size_t datalen)
 
 	/* Detect self-signed certificates */
 	ret = x509_check_for_self_signed(cert);
+	if ((ret == -EINVAL || ret == -EBADMSG || ret == -EKEYREJECTED) &&
+	    !ctx->raw_akid && ctx->raw_old_akid) {
+		/*
+		 * Self-issued, but not signed by its own key.  If the obsolete
+		 * AKID names another one, the certificate isn't self-signed.
+		 * It is only consulted here, so that it can't change how a
+		 * certificate that is accepted without it finds its signer.
+		 */
+		ret = x509_note_old_akid(ctx) ?: ret;
+	}
 	if (ret < 0)
 		return ERR_PTR(ret);
 
@@ -561,9 +693,6 @@ int x509_extract_key_data(void *context, size_t hdrlen,
 	return 0;
 }
 
-/* The keyIdentifier in AuthorityKeyIdentifier SEQUENCE is tag(CONT,PRIM,0) */
-#define SEQ_TAG_KEYID (ASN1_CONT << 6)
-
 /*
  * Process certificate extensions that are used to qualify the certificate.
  */
@@ -628,6 +757,13 @@ int x509_process_extension(void *context, size_t hdrlen,
 		/* Get hold of the CA key fingerprint */
 		ctx->raw_akid = v;
 		ctx->raw_akid_size = vlen;
+		return 0;
+	}
+
+	if (ctx->last_oid == OID_authorityKeyIdentifierObsolete) {
+		/* Only used if the self-signature check fails */
+		ctx->raw_old_akid = v;
+		ctx->raw_old_akid_size = vlen;
 		return 0;
 	}
 
