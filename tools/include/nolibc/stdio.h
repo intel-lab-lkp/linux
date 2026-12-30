@@ -866,6 +866,9 @@ int vsscanf(const char *str, const char *format, va_list args)
 			lpref = 0;
 			format++;
 
+			while (isspace(*str))
+				str++;
+
 			if (*format == 'l') {
 				/* same as in printf() */
 				lpref = 1;
