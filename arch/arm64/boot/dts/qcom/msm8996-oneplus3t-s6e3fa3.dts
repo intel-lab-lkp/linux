@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * OnePlus 3T with the Samsung S6E3FA3 panel.
+ */
+
+#include "msm8996-oneplus3t.dtsi"
+
+/ {
+	model = "OnePlus 3T (S6E3FA3)";
+};
+
+&panel {
+	compatible = "samsung,s6e3fa3";
+};
