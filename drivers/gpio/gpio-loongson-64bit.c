@@ -353,15 +353,6 @@ static int loongson_gpio_probe(struct platform_device *pdev)
 	return loongson_gpio_init(pdev, lgpio, reg_base);
 }
 
-static const struct loongson_gpio_chip_data loongson_gpio_ls2k_data = {
-	.label = "ls2k_gpio",
-	.mode = BIT_CTRL_MODE,
-	.conf_offset = 0x0,
-	.in_offset = 0x20,
-	.out_offset = 0x10,
-	.inten_offset = 0x30,
-};
-
 static const struct loongson_gpio_chip_data loongson_gpio_ls2k0300_data = {
 	.label = "ls2k0300_gpio",
 	.mode = BYTE_CTRL_MODE,
@@ -380,7 +371,7 @@ static const struct loongson_gpio_chip_data loongson_gpio_ls2k0300_data = {
 };
 
 static const struct loongson_gpio_chip_data loongson_gpio_ls2k0500_data0 = {
-	.label = "ls2k0500_gpio",
+	.label = "ls2k0500_gpio0",
 	.mode = BIT_CTRL_MODE,
 	.conf_offset = 0x0,
 	.in_offset = 0x8,
@@ -389,7 +380,7 @@ static const struct loongson_gpio_chip_data loongson_gpio_ls2k0500_data0 = {
 };
 
 static const struct loongson_gpio_chip_data loongson_gpio_ls2k0500_data1 = {
-	.label = "ls2k0500_gpio",
+	.label = "ls2k0500_gpio1",
 	.mode = BIT_CTRL_MODE,
 	.conf_offset = 0x0,
 	.in_offset = 0x8,
@@ -397,8 +388,17 @@ static const struct loongson_gpio_chip_data loongson_gpio_ls2k0500_data1 = {
 	.inten_offset = 0x98,
 };
 
+static const struct loongson_gpio_chip_data loongson_gpio_ls2k1000_data = {
+	.label = "ls2k1000_gpio",
+	.mode = BIT_CTRL_MODE,
+	.conf_offset = 0x0,
+	.in_offset = 0x20,
+	.out_offset = 0x10,
+	.inten_offset = 0x30,
+};
+
 static const struct loongson_gpio_chip_data loongson_gpio_ls2k2000_data0 = {
-	.label = "ls2k2000_gpio",
+	.label = "ls2k2000_gpio0",
 	.mode = BIT_CTRL_MODE,
 	.conf_offset = 0x0,
 	.in_offset = 0xc,
@@ -407,7 +407,7 @@ static const struct loongson_gpio_chip_data loongson_gpio_ls2k2000_data0 = {
 };
 
 static const struct loongson_gpio_chip_data loongson_gpio_ls2k2000_data1 = {
-	.label = "ls2k2000_gpio",
+	.label = "ls2k2000_gpio1",
 	.mode = BYTE_CTRL_MODE,
 	.conf_offset = 0x800,
 	.in_offset = 0xa00,
@@ -416,7 +416,7 @@ static const struct loongson_gpio_chip_data loongson_gpio_ls2k2000_data1 = {
 };
 
 static const struct loongson_gpio_chip_data loongson_gpio_ls2k2000_data2 = {
-	.label = "ls2k2000_gpio",
+	.label = "ls2k2000_gpio2",
 	.mode = BIT_CTRL_MODE,
 	.conf_offset = 0x4,
 	.in_offset = 0x8,
@@ -432,34 +432,6 @@ static const struct loongson_gpio_chip_data loongson_gpio_ls3a5000_data = {
 	.inten_offset = 0x14,
 };
 
-static const struct loongson_gpio_chip_data loongson_gpio_ls7a_data = {
-	.label = "ls7a_gpio",
-	.mode = BYTE_CTRL_MODE,
-	.conf_offset = 0x800,
-	.in_offset = 0xa00,
-	.out_offset = 0x900,
-	.inten_offset = 0xb00,
-};
-
-/* LS7A2000 chipset GPIO */
-static const struct loongson_gpio_chip_data loongson_gpio_ls7a2000_data0 = {
-	.label = "ls7a2000_gpio",
-	.mode = BYTE_CTRL_MODE,
-	.conf_offset = 0x800,
-	.in_offset = 0xa00,
-	.out_offset = 0x900,
-	.inten_offset = 0xb00,
-};
-
-/* LS7A2000 ACPI GPIO */
-static const struct loongson_gpio_chip_data loongson_gpio_ls7a2000_data1 = {
-	.label = "ls7a2000_gpio",
-	.mode = BIT_CTRL_MODE,
-	.conf_offset = 0x4,
-	.in_offset = 0x8,
-	.out_offset = 0x0,
-};
-
 /* Loongson-3A6000 node GPIO */
 static const struct loongson_gpio_chip_data loongson_gpio_ls3a6000_data = {
 	.label = "ls3a6000_gpio",
@@ -470,11 +442,35 @@ static const struct loongson_gpio_chip_data loongson_gpio_ls3a6000_data = {
 	.inten_offset = 0x14,
 };
 
+static const struct loongson_gpio_chip_data loongson_gpio_ls7a1000_data = {
+	.label = "ls7a1000_gpio",
+	.mode = BYTE_CTRL_MODE,
+	.conf_offset = 0x800,
+	.in_offset = 0xa00,
+	.out_offset = 0x900,
+	.inten_offset = 0xb00,
+};
+
+/* LS7A2000 chipset GPIO */
+static const struct loongson_gpio_chip_data loongson_gpio_ls7a2000_data0 = {
+	.label = "ls7a2000_gpio0",
+	.mode = BYTE_CTRL_MODE,
+	.conf_offset = 0x800,
+	.in_offset = 0xa00,
+	.out_offset = 0x900,
+	.inten_offset = 0xb00,
+};
+
+/* LS7A2000 ACPI GPIO */
+static const struct loongson_gpio_chip_data loongson_gpio_ls7a2000_data1 = {
+	.label = "ls7a2000_gpio1",
+	.mode = BIT_CTRL_MODE,
+	.conf_offset = 0x4,
+	.in_offset = 0x8,
+	.out_offset = 0x0,
+};
+
 static const struct of_device_id loongson_gpio_of_match[] = {
-	{
-		.compatible = "loongson,ls2k-gpio",
-		.data = &loongson_gpio_ls2k_data,
-	},
 	{
 		.compatible = "loongson,ls2k0300-gpio",
 		.data = &loongson_gpio_ls2k0300_data,
@@ -486,6 +482,10 @@ static const struct of_device_id loongson_gpio_of_match[] = {
 	{
 		.compatible = "loongson,ls2k0500-gpio1",
 		.data = &loongson_gpio_ls2k0500_data1,
+	},
+	{
+		.compatible = "loongson,ls2k-gpio",
+		.data = &loongson_gpio_ls2k1000_data,
 	},
 	{
 		.compatible = "loongson,ls2k2000-gpio0",
@@ -504,8 +504,12 @@ static const struct of_device_id loongson_gpio_of_match[] = {
 		.data = &loongson_gpio_ls3a5000_data,
 	},
 	{
+		.compatible = "loongson,ls3a6000-gpio",
+		.data = &loongson_gpio_ls3a6000_data,
+	},
+	{
 		.compatible = "loongson,ls7a-gpio",
-		.data = &loongson_gpio_ls7a_data,
+		.data = &loongson_gpio_ls7a1000_data,
 	},
 	{
 		.compatible = "loongson,ls7a2000-gpio1",
@@ -515,10 +519,6 @@ static const struct of_device_id loongson_gpio_of_match[] = {
 		.compatible = "loongson,ls7a2000-gpio2",
 		.data = &loongson_gpio_ls7a2000_data1,
 	},
-	{
-		.compatible = "loongson,ls3a6000-gpio",
-		.data = &loongson_gpio_ls3a6000_data,
-	},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, loongson_gpio_of_match);
@@ -526,7 +526,7 @@ MODULE_DEVICE_TABLE(of, loongson_gpio_of_match);
 static const struct acpi_device_id loongson_gpio_acpi_match[] = {
 	{
 		.id = "LOON0002",
-		.driver_data = (kernel_ulong_t)&loongson_gpio_ls7a_data,
+		.driver_data = (kernel_ulong_t)&loongson_gpio_ls7a1000_data,
 	},
 	{
 		.id = "LOON0007",
