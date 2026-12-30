@@ -235,8 +235,9 @@ andx_again:
 		 * control request with no payload, so it remains usable as a
 		 * keepalive without a signature.
 		 */
-		if (work->sess->sign && !signed_req &&
-		    command != SMB2_ECHO_HE) {
+		/* Pairs with smp_store_release(&sess->sign, true). */
+		if (smp_load_acquire(&work->sess->sign) &&
+		    !signed_req && command != SMB2_ECHO_HE) {
 			if (command == SMB2_CANCEL_HE)
 				work->send_no_response = 1;
 			conn->ops->set_rsp_status(work, STATUS_ACCESS_DENIED);
@@ -283,6 +284,7 @@ static void __handle_ksmbd_work(struct ksmbd_work *work,
 	int rc;
 	bool is_chained = false;
 	bool sign_rsp;
+	bool signing;
 
 	if (conn->ops->is_transform_hdr &&
 	    conn->ops->is_transform_hdr(work->request_buf)) {
@@ -456,8 +458,10 @@ static void __handle_ksmbd_work(struct ksmbd_work *work,
 		 * that command. The response is still signed afterwards, once
 		 * its NextCommand and padding are final.
 		 */
+		/* Pairs with smp_store_release(&sess->sign, true). */
+		signing = work->sess && smp_load_acquire(&work->sess->sign);
 		sign_rsp = work->sess && !work->encrypted &&
-			   (work->sess->sign ||
+			   (signing ||
 			    smb3_11_final_sess_setup_resp(work) ||
 			    conn->ops->is_sign_req(work, command));
 

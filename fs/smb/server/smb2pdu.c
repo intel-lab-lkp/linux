@@ -1572,6 +1572,7 @@ void smb2_send_interim_resp(struct ksmbd_work *work, __le32 status)
 	struct smb2_hdr *rsp_hdr;
 	struct ksmbd_work *in_work = ksmbd_alloc_work_struct();
 	u16 command;
+	bool signing;
 
 	if (!in_work)
 		return;
@@ -1602,9 +1603,11 @@ void smb2_send_interim_resp(struct ksmbd_work *work, __le32 status)
 	 * checks and the response header for SMB3 command selection.
 	 */
 	command = work->conn->ops->get_cmd_val(work);
+	/* Pairs with smp_store_release(&sess->sign, true). */
+	signing = work->sess && smp_load_acquire(&work->sess->sign);
 	if (status != STATUS_PENDING && !work->encrypted && work->sess &&
 	    work->conn->ops->set_sign_rsp &&
-	    (work->sess->sign ||
+	    (signing ||
 	     (work->conn->ops->is_sign_req &&
 	      work->conn->ops->is_sign_req(work, command)))) {
 		in_work->sess = work->sess;
@@ -2545,8 +2548,10 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 	struct ksmbd_user *user;
 	char channel_key[CIFS_KEY_SIZE] = {};
 	char reauth_key[CIFS_KEY_SIZE] = {};
+	char new_key[CIFS_KEY_SIZE] = {};
 	char *auth_key;
 	bool binding = conn->binding;
+	bool key_lock_held = false;
 	bool reauth;
 	bool sign_session;
 	bool guest;
@@ -2555,7 +2560,7 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 	reauth = !binding &&
 		(work->session_setup_reauth ||
 		 sess->state == SMB2_SESSION_VALID);
-	auth_key = binding ? channel_key : (reauth ? reauth_key : sess->sess_key);
+	auth_key = binding ? channel_key : (reauth ? reauth_key : new_key);
 
 	ksmbd_debug(SMB, "authenticate phase\n");
 	if (conn->use_spnego) {
@@ -2675,6 +2680,19 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 		goto out;
 	}
 
+	/*
+	 * Install the newly authenticated key only after the blocking
+	 * authentication backend has returned.  A reauthentication used
+	 * reauth_key and returned above, and a channel binding uses
+	 * channel_key; neither touches sess->sess_key.
+	 */
+	if (!reauth && !guest && !binding) {
+		mutex_lock(&sess->sess_key_lock);
+		key_lock_held = true;
+		memcpy(sess->sess_key, auth_key, SMB2_NTLMV2_SESSKEY_SIZE);
+		sess->sess_key_len = SMB2_NTLMV2_SESSKEY_SIZE;
+	}
+
 	sign_session = (!guest &&
 			(conn->sign || server_conf.enforced_signing)) ||
 		       (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED);
@@ -2737,7 +2755,10 @@ binding_session:
 	}
 	rc = 0;
 out:
+	if (key_lock_held)
+		mutex_unlock(&sess->sess_key_lock);
 	memzero_explicit(reauth_key, sizeof(reauth_key));
+	memzero_explicit(new_key, sizeof(new_key));
 	if (binding)
 		memzero_explicit(channel_key, sizeof(channel_key));
 	return rc;
@@ -2754,18 +2775,21 @@ static int krb5_authenticate(struct ksmbd_work *work,
 	char *in_blob, *out_blob;
 	char channel_key[CIFS_KEY_SIZE] = {};
 	char reauth_key[CIFS_KEY_SIZE] = {};
+	char new_key[CIFS_KEY_SIZE] = {};
 	char *auth_key;
 	bool binding = conn->binding;
+	bool key_lock_held = false;
 	bool reauth;
 	bool sign_session;
 	bool guest;
+	unsigned int key_len = 0;
 	int in_len, out_len;
 	int retval;
 
 	reauth = !binding &&
 		(work->session_setup_reauth ||
 		 sess->state == SMB2_SESSION_VALID);
-	auth_key = binding ? channel_key : (reauth ? reauth_key : sess->sess_key);
+	auth_key = binding ? channel_key : (reauth ? reauth_key : new_key);
 
 	in_blob = (char *)&req->hdr.ProtocolId +
 		le16_to_cpu(req->SecurityBufferOffset);
@@ -2776,7 +2800,8 @@ static int krb5_authenticate(struct ksmbd_work *work,
 		(le16_to_cpu(rsp->SecurityBufferOffset) + 4);
 
 	retval = ksmbd_krb5_authenticate(sess, in_blob, in_len,
-					 out_blob, &out_len, auth_key);
+					 out_blob, &out_len, auth_key,
+					 &key_len);
 	if (retval) {
 		ksmbd_debug(SMB, "krb5 authentication failed\n");
 		if (retval != -EKEYREJECTED)
@@ -2823,6 +2848,18 @@ static int krb5_authenticate(struct ksmbd_work *work,
 	if (reauth) {
 		retval = 0;
 		goto out;
+	}
+
+	/*
+	 * Install the GSS session key only after the blocking SPNEGO
+	 * request has returned.  A valid-session reauthentication used
+	 * reauth_key and returned above; a binding uses channel_key.
+	 */
+	if (!reauth && !guest && !binding) {
+		mutex_lock(&sess->sess_key_lock);
+		key_lock_held = true;
+		memcpy(sess->sess_key, auth_key, key_len);
+		sess->sess_key_len = key_len;
 	}
 
 	sign_session = (!guest &&
@@ -2881,7 +2918,10 @@ binding_session:
 	}
 	retval = 0;
 out:
+	if (key_lock_held)
+		mutex_unlock(&sess->sess_key_lock);
 	memzero_explicit(reauth_key, sizeof(reauth_key));
+	memzero_explicit(new_key, sizeof(new_key));
 	if (binding)
 		memzero_explicit(channel_key, sizeof(channel_key));
 	return retval;
@@ -2930,7 +2970,8 @@ static bool smb2_check_sess_setup_sign_req(struct ksmbd_work *work,
  */
 static bool smb2_sess_needs_protection(struct ksmbd_session *sess)
 {
-	if (sess->sign)
+	/* Pairs with smp_store_release(&sess->sign, true). */
+	if (smp_load_acquire(&sess->sign))
 		return true;
 	if (!sess->enc)
 		return false;
