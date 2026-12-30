@@ -762,7 +762,7 @@ struct dpu_encoder_phys *dpu_encoder_phys_cmd_init(struct drm_device *dev,
 	cmd_enc->stream_sel = 0;
 
 	if (!phys_enc->hw_intf) {
-		DPU_ERROR_CMDENC(cmd_enc, "no INTF provided\n");
+		DPU_ERROR("no INTF provided\n");
 		return ERR_PTR(-EINVAL);
 	}
 
