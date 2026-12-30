@@ -462,6 +462,13 @@ static void get_comm_cmdline(struct msm_gem_submit *submit, char **comm, char **
 	put_task_struct(task);
 }
 
+static void hangcheck_ring_timer_reset(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+{
+	struct msm_drm_private *priv = gpu->dev->dev_private;
+	mod_timer(&ring->hangcheck_timer,
+			  round_jiffies_up(jiffies + msecs_to_jiffies(priv->hangcheck_period)));
+}
+
 static void recover_worker(struct kthread_work *work)
 {
 	struct msm_gpu *gpu = container_of(work, struct msm_gpu, recover_work);
@@ -642,14 +649,15 @@ void msm_gpu_fault_crashstate_capture(struct msm_gpu *gpu, struct msm_gpu_fault_
 	kfree(comm);
 
 resume_smmu:
-	mutex_unlock(&gpu->lock);
-}
+	/*
+	 * The fault handler stopped the timers.  The fault may have left the GPU
+	 * stuck, and no other submit need come to start them again, as every
+	 * submitter can be waiting for this one.
+	 */
+	for (int i = 0; i < gpu->nr_rings; i++)
+		hangcheck_ring_timer_reset(gpu, gpu->rb[i]);
 
-static void hangcheck_ring_timer_reset(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
-{
-	struct msm_drm_private *priv = gpu->dev->dev_private;
-	mod_timer(&ring->hangcheck_timer,
-			  round_jiffies_up(jiffies + msecs_to_jiffies(priv->hangcheck_period)));
+	mutex_unlock(&gpu->lock);
 }
 
 static bool made_progress(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
