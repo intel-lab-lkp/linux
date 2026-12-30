@@ -675,15 +675,23 @@ int alloc_iommu_pmu(struct intel_iommu *iommu)
 
 		/* Override with per-counter event capabilities */
 		for (j = 0; j < iommu_cntrcap_egcnt(cap); j++) {
-			cap = readl(iommu_pmu->cfg_reg + i * IOMMU_PMU_CFG_OFFSET +
-				    IOMMU_PMU_CFG_CNTREVCAP_OFFSET +
-				    (j * IOMMU_PMU_OFF_REGS_STEP));
-			iommu_pmu->cntr_evcap[i][iommu_event_group(cap)] = iommu_event_select(cap);
+			u32 evcap, eg;
+
+			evcap = readl(iommu_pmu->cfg_reg + i * IOMMU_PMU_CFG_OFFSET +
+				      IOMMU_PMU_CFG_CNTREVCAP_OFFSET +
+				      (j * IOMMU_PMU_OFF_REGS_STEP));
+			eg = iommu_event_group(evcap);
+			if (eg >= iommu_pmu->num_eg) {
+				pr_warn_once("IOMMU PMU counter %d event group %u >= num_eg %u, ignoring\n",
+					     i, eg, iommu_pmu->num_eg);
+				continue;
+			}
+			iommu_pmu->cntr_evcap[i][eg] = iommu_event_select(evcap);
 			/*
 			 * Some events may only be supported by a specific counter.
 			 * Track them in the evcap as well.
 			 */
-			iommu_pmu->evcap[iommu_event_group(cap)] |= iommu_event_select(cap);
+			iommu_pmu->evcap[eg] |= iommu_event_select(evcap);
 		}
 	}
 
