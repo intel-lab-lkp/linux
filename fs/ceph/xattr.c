@@ -877,13 +877,16 @@ start:
 	return err;
 bad_lock:
 	spin_lock(&ci->i_ceph_lock);
+	goto out_free;
 bad:
+	err = -EIO;
+	__ceph_destroy_xattrs(ci);
+out_free:
 	if (xattrs) {
 		for (i = 0; i < numattr; i++)
 			kfree(xattrs[i]);
 		kfree(xattrs);
 	}
-	ci->i_xattrs.names_size = 0;
 	return err;
 }
 
@@ -1264,7 +1267,11 @@ retry:
 
 	doutc(cl, "%p %llx.%llx name '%s' issued %s\n", inode,
 	      ceph_vinop(inode), name, ceph_cap_string(issued));
-	__build_xattrs(inode);
+	err = __build_xattrs(inode);
+	if (err < 0) {
+		doutc(cl, "sync (build failed): %d\n", err);
+		goto do_sync;
+	}
 
 	/*
 	 * __build_xattrs() may have released and reacquired i_ceph_lock,
