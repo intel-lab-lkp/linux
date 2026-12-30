@@ -928,7 +928,7 @@ static int get_ips_from_filter(const char *filter, const char *notfilter,
 static void fprobe_fail_cleanup(struct fprobe *fp)
 {
 	kfree(fp->hlist_array);
-	fp->hlist_array = NULL;
+	WRITE_ONCE(fp->hlist_array, NULL);
 }
 
 static int fprobe_node_addr_cmp(const void *a, const void *b)
@@ -992,7 +992,7 @@ static int fprobe_init(struct fprobe *fp, unsigned long *addrs, int num)
 
 	fp->entry_data_size = size;
 	WRITE_ONCE(fp->nmissed, 0);
-	fp->hlist_array = hlist_array;
+	WRITE_ONCE(fp->hlist_array, hlist_array);
 	return 0;
 }
 
@@ -1176,9 +1176,7 @@ EXPORT_SYMBOL_GPL(register_fprobe_syms);
 
 bool fprobe_is_registered(struct fprobe *fp)
 {
-	if (!fp || !fp->hlist_array)
-		return false;
-	return true;
+	return fp && READ_ONCE(fp->hlist_array);
 }
 
 static int unregister_fprobe_nolock(struct fprobe *fp, bool remove_all)
@@ -1219,7 +1217,7 @@ static int unregister_fprobe_nolock(struct fprobe *fp, bool remove_all)
 		fprobe_graph_remove_ips(addrs, count);
 
 	kfree_rcu(hlist_array, rcu);
-	fp->hlist_array = NULL;
+	WRITE_ONCE(fp->hlist_array, NULL);
 	kfree(addrs);
 
 	return 0;
