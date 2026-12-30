@@ -20,6 +20,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/poll.h>
+#include <linux/rcupdate.h>
 #include <linux/init.h>
 #include <linux/device.h>
 #include <linux/cdev.h>
@@ -63,6 +64,7 @@ struct joydev_client {
 	struct fasync_struct *fasync;
 	struct joydev *joydev;
 	struct list_head node;
+	struct rcu_head rcu;
 };
 
 static int joydev_correct(int value, struct js_corr *corr)
@@ -184,7 +186,6 @@ static void joydev_detach_client(struct joydev *joydev,
 	spin_lock(&joydev->client_lock);
 	list_del_rcu(&client->node);
 	spin_unlock(&joydev->client_lock);
-	synchronize_rcu();
 }
 
 static void joydev_refresh_state(struct joydev *joydev)
@@ -252,7 +253,7 @@ static int joydev_release(struct inode *inode, struct file *file)
 	struct joydev *joydev = client->joydev;
 
 	joydev_detach_client(joydev, client);
-	kfree(client);
+	kfree_rcu(client, rcu);
 
 	joydev_close_device(joydev);
 
@@ -285,7 +286,7 @@ static int joydev_open(struct inode *inode, struct file *file)
 
  err_free_client:
 	joydev_detach_client(joydev, client);
-	kfree(client);
+	kfree_rcu(client, rcu);
 	return error;
 }
 
