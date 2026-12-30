@@ -8285,9 +8285,13 @@ static void save_ftrace_mod_rec(struct ftrace_mod_map *mod_map,
 	mod_func->ip = rec->ip - offset;
 	mod_func->size = symsize;
 
-	mod_map->num_funcs++;
-
 	list_add_rcu(&mod_func->list, &mod_map->funcs);
+
+	/*
+	 * Count the entry only after it is on the list. The acquire in
+	 * ftrace_mod_get_kallsym() pairs with this.
+	 */
+	smp_store_release(&mod_map->num_funcs, mod_map->num_funcs + 1);
 }
 
 static struct ftrace_mod_map *
@@ -8373,18 +8377,21 @@ int ftrace_mod_get_kallsym(unsigned int symnum, unsigned long *value,
 {
 	struct ftrace_mod_map *mod_map;
 	struct ftrace_mod_func *mod_func;
+	unsigned int num_funcs;
 	int ret;
 
 	preempt_disable();
 	list_for_each_entry_rcu(mod_map, &ftrace_mod_maps, list) {
 
-		if (symnum >= mod_map->num_funcs) {
-			symnum -= mod_map->num_funcs;
+		/* The list holds at least this many entries. */
+		num_funcs = smp_load_acquire(&mod_map->num_funcs);
+		if (symnum >= num_funcs) {
+			symnum -= num_funcs;
 			continue;
 		}
 
 		list_for_each_entry_rcu(mod_func, &mod_map->funcs, list) {
-			if (symnum > 1) {
+			if (symnum) {
 				symnum--;
 				continue;
 			}
