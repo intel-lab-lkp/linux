@@ -2215,6 +2215,7 @@ static void nfsd4_cb_offload_release(struct nfsd4_callback *cb)
 	struct nfsd4_async_copy *copy =
 		container_of(cbo, struct nfsd4_async_copy, cp_cb_offload);
 
+	nfsd41_cb_destroy_referring_call_list(cb);
 	set_bit(NFSD4_COPY_F_OFFLOAD_DONE, &copy->cp_copy.cp_flags);
 	/* nfs4_put_copy needs clp; cl_cb_inflight defers free_client. */
 	nfsd4_put_client(cb->cb_clp);
@@ -2236,7 +2237,6 @@ static int nfsd4_cb_offload_done(struct nfsd4_callback *cb,
 			return 0;
 		}
 	}
-	nfsd41_cb_destroy_referring_call_list(cb);
 	return 1;
 }
 
