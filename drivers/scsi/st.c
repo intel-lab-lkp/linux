@@ -1825,7 +1825,10 @@ st_write(struct file *filp, const char __user *buf, size_t count, loff_t * ppos)
 			struct st_cmdstatus *cmdstatp = &STp->buffer->cmdstat;
 
 			DEBC_printk(STp, "Error on write:\n");
-			if (cmdstatp->have_sense && (cmdstatp->flags & SENSE_EOM)) {
+			if (cmdstatp->have_sense &&
+			    (cmdstatp->flags & SENSE_EOM) &&
+			    (!cmdstatp->remainder_valid ||
+			     cmdstatp->uremainder64 <= blks)) {
 				scode = cmdstatp->sense_hdr.sense_key;
 				if (cmdstatp->remainder_valid)
 					undone = (int)cmdstatp->uremainder64;
