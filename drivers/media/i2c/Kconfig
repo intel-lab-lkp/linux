@@ -891,6 +891,15 @@ config VIDEO_S5K6A3
 	  This is a V4L2 sensor driver for Samsung S5K6A3 raw
 	  camera sensor.
 
+config VIDEO_Y700_CAMERA
+	tristate "Lenovo Legion Y700 (TB-9707F) S5K4H7 and OV13B10 sensors"
+	depends on I2C && OF
+	help
+	  V4L2 sensor driver for the front S5K4H7 and rear OV13B10 cameras
+	  on the Lenovo Legion Y700 Gen1 (TB-9707F).  The register tables are
+	  generated from the stock vendor sensor modules and the
+	  power/MCLK/reset wiring is described by the board DT.
+
 config VIDEO_S5KJN1
 	tristate "Samsung S5KJN1 sensor support"
 	select V4L2_CCI_I2C
