@@ -76,6 +76,8 @@ static inline void __init __late_clear_fixmap(enum fixed_addresses idx)
 }
 #endif
 
+#define MAX_MAP_CHUNK	(NR_FIX_BTMAPS << PAGE_SHIFT)
+
 static void __iomem *prev_map[FIX_BTMAPS_SLOTS] __initdata;
 static unsigned long prev_size[FIX_BTMAPS_SLOTS] __initdata;
 static unsigned long slot_virt[FIX_BTMAPS_SLOTS] __initdata;
@@ -136,20 +138,15 @@ __early_ioremap(resource_size_t phys_addr, unsigned long size, pgprot_t prot)
 	if (WARN_ON(!size || last_addr < phys_addr))
 		return NULL;
 
-	prev_size[slot] = size;
-	/*
-	 * Mappings have to be page-aligned
-	 */
+	/* Check the slot limit before rounding up or narrowing the page count. */
 	offset = offset_in_page(phys_addr);
-	phys_addr &= PAGE_MASK;
-	size = PAGE_ALIGN(last_addr + 1) - phys_addr;
-
-	/*
-	 * Mappings have to fit in the FIX_BTMAP area.
-	 */
-	nrpages = size >> PAGE_SHIFT;
-	if (WARN_ON(nrpages > NR_FIX_BTMAPS))
+	if (WARN_ON(size > MAX_MAP_CHUNK - offset))
 		return NULL;
+
+	prev_size[slot] = size;
+	phys_addr &= PAGE_MASK;
+	size = PAGE_ALIGN(offset + size);
+	nrpages = size >> PAGE_SHIFT;
 
 	early_ioremap_dbg("%s(%pa, %08lx) [%d] => %08lx + %08lx\n",
 			  __func__, &phys_addr, size, slot, slot_virt[slot], offset);
@@ -254,8 +251,6 @@ early_memremap_prot(resource_size_t phys_addr, unsigned long size,
 					       __pgprot(prot_val));
 }
 #endif
-
-#define MAX_MAP_CHUNK	(NR_FIX_BTMAPS << PAGE_SHIFT)
 
 /*
  * If no empty slot, handle that and return -ENOMEM.
