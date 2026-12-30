@@ -1028,6 +1028,12 @@ static int bd957x_probe(struct platform_device *pdev)
 	config.regmap = regmap;
 	config.driver_data = ic_data;
 
+	/*
+	 * The regulator core takes over the lifecycle management of the
+	 * GPIO descriptor, so take it out of devres.
+	 */
+	devm_gpiod_unhinge(&pdev->dev, config.ena_gpiod);
+
 	for (i = 0; i < num_reg_data; i++) {
 
 		struct bd957x_regulator_data *r = &ic_data->regulator_data[i];
