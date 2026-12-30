@@ -249,6 +249,69 @@ static const struct ucsi_operations ucsi_dell_ops = {
 	.async_control = ucsi_acpi_async_control
 };
 
+/*
+ * ASUS Zenbook S 16 UM5606WA (UCSI 1.1): GET_CAPABILITY reports no optional
+ * features and PD revision 0x0030, but GET_PDOS works. CCI always reports 16
+ * bytes of data. MESSAGE_IN starts with the byte count of the PDOs that follow,
+ * except for partner Source Capabilities, which start at byte 0.
+ */
+static int ucsi_zenbook_s16_sync_control(struct ucsi *ucsi, u64 command,
+					 u32 *cci, void *val, size_t len,
+					 void *msg_out, size_t msg_out_size)
+{
+	struct ucsi_capability *cap = val;
+	u8 buf[16];
+	u8 *pdos = buf;
+	size_t n;
+	int ret;
+
+	if (UCSI_COMMAND(command) != UCSI_GET_PDOS) {
+		ret = ucsi_sync_control_common(ucsi, command, cci, val, len,
+					       msg_out, msg_out_size);
+		if (!ret && val && UCSI_COMMAND(command) == UCSI_GET_CAPABILITY &&
+		    (*cci & UCSI_CCI_COMMAND_COMPLETE)) {
+			cap->features |= UCSI_CAP_PDO_DETAILS;
+			if (cap->pd_version == 0x0030)
+				cap->pd_version = 0x0300;
+		}
+		return ret;
+	}
+
+	ret = ucsi_sync_control_common(ucsi, command, cci, NULL, 0, NULL, 0);
+	if (ret || !val || (*cci & UCSI_CCI_ERROR) ||
+	    !(*cci & UCSI_CCI_COMMAND_COMPLETE))
+		return ret;
+
+	ret = ucsi_acpi_read_message_in(ucsi, buf, sizeof(buf));
+	if (ret)
+		return ret;
+
+	if ((command & UCSI_GET_PDOS_PARTNER_PDO(1)) &&
+	    (command & UCSI_GET_PDOS_SRC_PDOS)) {
+		for (n = 0; n + 4 <= len && get_unaligned_le32(buf + n); n += 4)
+			;
+	} else {
+		pdos = buf + 1;
+		n = round_down(min3((size_t)buf[0], sizeof(buf) - 1, len), 4);
+	}
+
+	memcpy(val, pdos, n);
+	memset((u8 *)val + n, 0, len - n);
+	*cci = (*cci & ~GENMASK(15, 8)) | ((u32)n << 8);
+
+	return 0;
+}
+
+static const struct ucsi_operations ucsi_zenbook_s16_ops = {
+	.read_version = ucsi_acpi_read_version,
+	.read_cci = ucsi_acpi_read_cci,
+	.poll_cci = ucsi_acpi_poll_cci,
+	.read_message_in = ucsi_acpi_read_message_in,
+	.write_message_out = ucsi_acpi_write_message_out,
+	.sync_control = ucsi_zenbook_s16_sync_control,
+	.async_control = ucsi_acpi_async_control
+};
+
 static const struct dmi_system_id ucsi_acpi_quirks[] = {
 	{
 		.matches = {
@@ -263,6 +326,13 @@ static const struct dmi_system_id ucsi_acpi_quirks[] = {
 			DMI_MATCH(DMI_BOARD_NAME, "GX650PI"),
 		},
 		.driver_data = (void *)&ucsi_acer_ops,
+	},
+	{
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC."),
+			DMI_MATCH(DMI_BOARD_NAME, "UM5606WA"),
+		},
+		.driver_data = (void *)&ucsi_zenbook_s16_ops,
 	},
 	{
 		.matches = {
