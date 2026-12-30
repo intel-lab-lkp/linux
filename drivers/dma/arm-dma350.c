@@ -470,13 +470,21 @@ static irqreturn_t d350_irq(int irq, void *data)
 {
 	struct d350_chan *dch = data;
 	struct device *dev = dch->vc.chan.device->dev;
-	struct virt_dma_desc *vd = &dch->desc->vd;
+	struct virt_dma_desc *vd;
 	u32 ch_status;
 
 	ch_status = readl(dch->base + CH_STATUS);
 	if (!ch_status)
 		return IRQ_NONE;
 
+	spin_lock(&dch->vc.lock);
+	if (!dch->desc) {	/* d350_terminate_all() was faster */
+		writel_relaxed(ch_status, dch->base + CH_STATUS);
+		spin_unlock(&dch->vc.lock);
+		return IRQ_HANDLED;
+	}
+
+	vd = &dch->desc->vd;
 	if (ch_status & CH_STAT_INTR_ERR) {
 		u32 errinfo = readl_relaxed(dch->base + CH_ERRINFO);
 
@@ -493,7 +501,6 @@ static irqreturn_t d350_irq(int irq, void *data)
 	}
 	writel_relaxed(ch_status, dch->base + CH_STATUS);
 
-	spin_lock(&dch->vc.lock);
 	vchan_cookie_complete(vd);
 	if (ch_status & CH_STAT_INTR_DONE) {
 		dch->status = DMA_COMPLETE;
