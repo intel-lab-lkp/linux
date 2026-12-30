@@ -8,6 +8,7 @@
 
 #include <linux/cleanup.h>
 #include <linux/fs.h>
+#include <linux/fs_struct.h>
 #include <linux/dcache.h>
 #include <kunit/visibility.h>
 #include <linux/overflow.h>
@@ -1103,6 +1104,60 @@ static void smb_append_inherited_ace(struct ksmbd_sd *sd, u16 *ace_cnt,
 	ace->sid = sid;
 }
 
+static int set_inherited_acl(const struct path *path, const struct ksmbd_sd *sd,
+			     kgid_t parent_gid, int type, umode_t create_mode)
+{
+	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
+	struct inode *inode = d_inode(path->dentry);
+	struct smb_fattr fattr = {
+		.cf_gid = INVALID_GID,
+		.cf_inode_gid = parent_gid,
+		.cf_mode = inode->i_mode,
+	};
+	const struct smb_sid *group;
+	struct smb_sid group_sid;
+	struct posix_acl *acl;
+	int rc;
+
+	group = dacl_group_sid(idmap, sd, &fattr, &group_sid);
+	if (type == ACL_TYPE_DEFAULT) {
+		/* Only ACEs that still propagate can reach the next generation. */
+		rc = dacl_to_default_acl(idmap, sd, NULL, group, &fattr);
+	} else {
+		u8 inherit = S_ISDIR(inode->i_mode) ? CONTAINER_INHERIT_ACE : OBJECT_INHERIT_ACE;
+
+		rc = dacl_to_posix(idmap, sd, NULL, group, &fattr, inherit, false);
+	}
+	if (rc) {
+		posix_acl_release(fattr.cf_dacls);
+		return rc;
+	}
+
+	acl = fattr.cf_dacls;
+	if (type == ACL_TYPE_ACCESS && acl) {
+		rc = __posix_acl_create(&acl, KSMBD_DEFAULT_GFP, &create_mode);
+		if (rc < 0)
+			return rc;
+	} else if (type == ACL_TYPE_ACCESS) {
+		/* No ACE applies to this type. Use normal creation permissions. */
+		acl = posix_acl_from_mode(create_mode & ~current_umask(), KSMBD_DEFAULT_GFP);
+		if (IS_ERR(acl))
+			return PTR_ERR(acl);
+	}
+
+	rc = mnt_want_write(path->mnt);
+	if (!rc) {
+		inode_lock(inode);
+		rc = set_posix_acl(idmap, path->dentry, type, acl);
+		if (!acl && rc == -ENODATA)
+			rc = 0;
+		inode_unlock(inode);
+		mnt_drop_write(path->mnt);
+	}
+	posix_acl_release(acl);
+	return rc;
+}
+
 /* Whether the caller's credentials hold the group of an S-1-22-2-<gid> SID */
 static bool smb_sid_in_group(const struct smb_sid *sid)
 {
@@ -1290,14 +1345,16 @@ int smb_inherit_dacl(struct ksmbd_conn *conn, const struct path *path,
 	u16 num_aces, ace_cnt = 0;
 	struct inode *inode = d_inode(path->dentry);
 	bool is_dir = S_ISDIR(inode->i_mode);
-	bool default_acl = false;
+	bool split_inherit = false, no_propagate = false, default_acl = false;
 	struct posix_acl *acl;
+	kgid_t parent_gid;
 
 	parent = dget_parent(path->dentry);
 	if (!d_inode(parent)) {
 		dput(parent);
 		return -ENOENT;
 	}
+	parent_gid = d_inode(parent)->i_gid;
 	if (IS_ENABLED(CONFIG_FS_POSIX_ACL)) {
 		acl = get_inode_acl(d_inode(parent), ACL_TYPE_DEFAULT);
 		if (!IS_ERR_OR_NULL(acl)) {
@@ -1329,6 +1386,10 @@ int smb_inherit_dacl(struct ksmbd_conn *conn, const struct path *path,
 	for (i = 0; i < num_aces; i++) {
 		parent_aces = &parent_pntsd->aces[i];
 		flags = parent_aces->flags;
+		if (split_inherit_flags(flags))
+			split_inherit = true;
+		if ((flags & FILE_DIR_INHERIT) && (flags & NO_PROPAGATE_INHERIT_ACE))
+			no_propagate = true;
 		if (!smb_inherit_flags(flags, is_dir))
 			continue;
 		if (is_dir) {
@@ -1373,15 +1434,29 @@ int smb_inherit_dacl(struct ksmbd_conn *conn, const struct path *path,
 					 flags | inherited_flags);
 	}
 
+	sd->num_aces = ace_cnt;
+	sd->group = parent_pntsd->group;
+	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && IS_POSIXACL(inode)) {
+		if (split_inherit) {
+			rc = set_inherited_acl(path, parent_pntsd, parent_gid,
+					       ACL_TYPE_ACCESS, create_mode);
+			if (rc)
+				goto free_aces_base;
+		}
+		if (is_dir && no_propagate) {
+			rc = set_inherited_acl(path, sd, parent_gid, ACL_TYPE_DEFAULT, 0);
+			if (rc)
+				goto free_aces_base;
+		}
+	}
+
 	if (ace_cnt) {
 		size_t pntsd_size;
 		u8 *pntsd;
 
-		sd->num_aces = ace_cnt;
 		sd->dacl = KSMBD_ACL_PRESENT;
 		sd->control = parent_pntsd->control & DACL_AUTO_INHERITED;
 		sd->owner = parent_pntsd->owner;
-		sd->group = parent_pntsd->group;
 		rc = ksmbd_sd_encode(sd, &pntsd, &pntsd_size);
 		if (rc)
 			goto free_aces_base;
