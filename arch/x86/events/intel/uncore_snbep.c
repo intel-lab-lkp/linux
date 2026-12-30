@@ -1403,8 +1403,13 @@ static int topology_gidnid_map(int nodeid, u32 gidnid)
 				die_id = i;
 			else
 				die_id = topology_phys_to_logical_pkg(i);
+
+			/*
+			 * -1 represents an offline die, distinct from the
+			 * unassigned sentinel -ENODEV.
+			 */
 			if (die_id < 0)
-				die_id = -ENODEV;
+				die_id = -1;
 			break;
 		}
 	}
@@ -1472,20 +1477,23 @@ static int snbep_pci2phy_map_init(int devid, int nodeid_loc, int idmap_loc, bool
 		/*
 		 * For PCI bus with no UBOX device, find the next bus
 		 * that has UBOX device and use its mapping.
+		 *
+		 * Note that -ENODEV is the unassigned sentinel and -1 refers
+		 * to an offline die.
 		 */
 		raw_spin_lock(&pci2phy_map_lock);
 		list_for_each_entry(map, &pci2phy_map_head, list) {
 			i = -1;
 			if (reverse) {
 				for (bus = 255; bus >= 0; bus--) {
-					if (map->pbus_to_dieid[bus] != -1)
+					if (map->pbus_to_dieid[bus] != -ENODEV)
 						i = map->pbus_to_dieid[bus];
 					else
 						map->pbus_to_dieid[bus] = i;
 				}
 			} else {
 				for (bus = 0; bus <= 255; bus++) {
-					if (map->pbus_to_dieid[bus] != -1)
+					if (map->pbus_to_dieid[bus] != -ENODEV)
 						i = map->pbus_to_dieid[bus];
 					else
 						map->pbus_to_dieid[bus] = i;

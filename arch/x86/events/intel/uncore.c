@@ -140,8 +140,13 @@ lookup:
 	map = alloc;
 	alloc = NULL;
 	map->segment = segment;
+
+	/*
+	 * -ENODEV is the unassigned sentinel; -1 indicates an offline or
+	 * invalid die.
+	 */
 	for (i = 0; i < 256; i++)
-		map->pbus_to_dieid[i] = -1;
+		map->pbus_to_dieid[i] = -ENODEV;
 	list_add_tail(&map->list, &pci2phy_map_head);
 
 end:
