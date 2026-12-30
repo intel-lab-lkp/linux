@@ -3764,8 +3764,7 @@ static int pmu_alloc_topology(struct intel_uncore_type *type, int topology_type)
 		for (idx = 0; idx < type->num_boxes; idx++) {
 			/* 0 is a valid pmu_idx, so mark the entry as unpopulated */
 			topology[die][idx].pmu_idx = -1;
-			topology[die][idx].untyped = kcalloc(type->num_boxes,
-							     topology_size[topology_type],
+			topology[die][idx].untyped = kzalloc(topology_size[topology_type],
 							     GFP_KERNEL);
 			if (!topology[die][idx].untyped)
 				goto clear;
