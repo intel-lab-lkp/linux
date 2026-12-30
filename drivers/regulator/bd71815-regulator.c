@@ -8,6 +8,7 @@
 // Partially rewritten at 2021 by
 // Matti Vaittinen <matti.vaitinen@fi.rohmeurope.com>
 
+#include <linux/cleanup.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/init.h>
@@ -562,7 +563,6 @@ static int bd7181x_probe(struct platform_device *pdev)
 {
 	struct regulator_config config = {};
 	int i, ret;
-	struct gpio_desc *ldo4_en;
 	struct regmap *regmap;
 
 	regmap = dev_get_regmap(pdev->dev.parent, NULL);
@@ -571,12 +571,19 @@ static int bd7181x_probe(struct platform_device *pdev)
 		return -ENODEV;
 	}
 
-	ldo4_en = devm_fwnode_gpiod_get_optional(&pdev->dev,
-						 dev_fwnode(pdev->dev.parent),
-						 "rohm,vsel", GPIOD_ASIS,
-						 "ldo4-en");
-	if (IS_ERR(ldo4_en))
-		return PTR_ERR(ldo4_en);
+	/*
+	 * Not devm: the regulator core takes over the descriptor when LDO4
+	 * is registered. Until then it is put when probe returns.
+	 */
+	struct gpio_desc *ldo4_en __free(gpiod_put) =
+		fwnode_gpiod_get_index(dev_fwnode(pdev->dev.parent),
+				       "rohm,vsel", 0, GPIOD_ASIS, "ldo4-en");
+	if (IS_ERR(ldo4_en)) {
+		if (PTR_ERR(ldo4_en) != -ENOENT)
+			return PTR_ERR(ldo4_en);
+		/* The GPIO is optional. */
+		ldo4_en = NULL;
+	}
 
 	/* Disable to go to ship-mode */
 	ret = regmap_update_bits(regmap, BD71815_REG_PWRCTRL, RESTARTEN, 0);
@@ -592,10 +599,15 @@ static int bd7181x_probe(struct platform_device *pdev)
 
 		desc = &bd71815_regulators[i].desc;
 
-		if (i == BD71815_LDO4)
-			config.ena_gpiod = ldo4_en;
-		else
+		if (i == BD71815_LDO4) {
+			/*
+			 * From here the regulator core puts the GPIO, also
+			 * on failure.
+			 */
+			config.ena_gpiod = no_free_ptr(ldo4_en);
+		} else {
 			config.ena_gpiod = NULL;
+		}
 
 		rdev = devm_regulator_register(&pdev->dev, desc, &config);
 		if (IS_ERR(rdev))
