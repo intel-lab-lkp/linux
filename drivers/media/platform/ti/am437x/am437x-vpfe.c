@@ -2440,7 +2440,7 @@ static int vpfe_probe(struct platform_device *pdev)
 	ret = pm_runtime_resume_and_get(&pdev->dev);
 	if (ret < 0) {
 		vpfe_err(vpfe, "Unable to resume device.\n");
-		goto probe_out_cleanup;
+		goto probe_out_pm_disable;
 	}
 
 	vpfe_ccdc_config_defaults(ccdc);
@@ -2451,7 +2451,7 @@ static int vpfe_probe(struct platform_device *pdev)
 				     ARRAY_SIZE(vpfe->cfg->asd));
 	if (!vpfe->sd) {
 		ret = -ENOMEM;
-		goto probe_out_cleanup;
+		goto probe_out_pm_disable;
 	}
 
 	vpfe->notifier.ops = &vpfe_async_ops;
@@ -2459,11 +2459,13 @@ static int vpfe_probe(struct platform_device *pdev)
 	if (ret) {
 		vpfe_err(vpfe, "Error registering async notifier\n");
 		ret = -EINVAL;
-		goto probe_out_cleanup;
+		goto probe_out_pm_disable;
 	}
 
 	return 0;
 
+probe_out_pm_disable:
+	pm_runtime_disable(&pdev->dev);
 probe_out_cleanup:
 	v4l2_async_nf_cleanup(&vpfe->notifier);
 	v4l2_device_unregister(&vpfe->v4l2_dev);
