@@ -742,4 +742,9 @@
 #define IGC_LTRMAXV_LSNP_REQ		0x00008000 /* LTR Snoop Requirement */
 #define IGC_LTRMAXV_SCALE_SHIFT		10
 
+/* PHY power management defines */
+#define IGC_I225_PHPM_DIS_1000_D3	BIT(3)
+#define IGC_I225_PHPM_DIS_100_D3	BIT(9)
+#define IGC_I225_PHPM_DIS_2500_D3	BIT(12)
+
 #endif /* _IGC_DEFINES_H_ */
