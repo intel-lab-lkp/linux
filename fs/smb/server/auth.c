@@ -802,11 +802,6 @@ static int ksmbd_get_encryption_key(struct ksmbd_work *work, __u64 ses_id,
 		 * buffers.  Anyone can encrypt with those, and a decrypted request
 		 * skips the signing checks, so never decrypt with them.
 		 */
-		/*
-		 * IN_PROGRESS is a reauthentication of an established
-		 * session: its old encryption keys remain valid until the
-		 * second NTLM round completes.
-		 */
 		sess = ksmbd_session_lookup_all_states(work->conn, ses_id);
 		if (sess) {
 			int state;
