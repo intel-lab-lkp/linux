@@ -228,6 +228,7 @@ static int hp_populate_password_elements_from_package(union acpi_object *passwor
 	int value_len;
 	int ret;
 	u32 size;
+	u32 out_values = 0;
 	u32 int_value = 0;
 	int elem;
 	int eloc;
@@ -311,23 +312,39 @@ static int hp_populate_password_elements_from_package(union acpi_object *passwor
 			break;
 		case PSWD_ENCODINGS:
 			size = min_t(u32, password_data->encodings_size, MAX_ENCODINGS_SIZE);
+			out_values = 0;
 			for (pos_values = 0; pos_values < size; pos_values++) {
+				union acpi_object *str_obj;
+
 				if (elem + pos_values >= password_obj_count) {
 					pr_err("Error elem-objects package is too small\n");
+					password_data->encodings_size = out_values;
 					return -EINVAL;
 				}
 
-				ret = hp_convert_hexstr_to_str(password_obj[elem + pos_values].string.pointer,
-							       password_obj[elem + pos_values].string.length,
-							       &str_value, &value_len);
-				if (ret)
-					break;
+				str_obj = &password_obj[elem + pos_values];
+				if (str_obj->type != ACPI_TYPE_STRING)
+					continue;
 
-				strscpy(password_data->encodings[pos_values], str_value);
+				ret = hp_convert_hexstr_to_str(str_obj->string.pointer,
+							       str_obj->string.length,
+							       &str_value, &value_len);
+				if (ret) {
+					kfree(str_value);
+					str_value = NULL;
+					if (ret == -ENOMEM) {
+						password_data->encodings_size = out_values;
+						return ret;
+					}
+					continue;
+				}
+
+				strscpy(password_data->encodings[out_values], str_value);
+				out_values++;
 				kfree(str_value);
 				str_value = NULL;
-
 			}
+			password_data->encodings_size = out_values;
 			if (size)
 				elem += size - 1;
 			break;
