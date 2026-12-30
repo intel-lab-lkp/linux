@@ -123,6 +123,7 @@ int gb_svc_watchdog_create(struct gb_svc *svc)
 	svc->watchdog = watchdog;
 
 	watchdog->pm_notifier.notifier_call = svc_watchdog_pm_notifier;
+	watchdog->pm_notifier.priority = 0;
 	retval = register_pm_notifier(&watchdog->pm_notifier);
 	if (retval) {
 		dev_err(&svc->dev, "error registering pm notifier(%d)\n",
