@@ -2998,7 +2998,6 @@ int kiocb_invalidate_pages(struct kiocb *iocb, size_t count)
 					iocb->ki_pos + count - 1,
 					iocb->ki_flags & IOCB_NOWAIT);
 }
-EXPORT_SYMBOL_GPL(kiocb_invalidate_pages);
 
 /**
  * generic_file_read_iter - generic filesystem read routine
