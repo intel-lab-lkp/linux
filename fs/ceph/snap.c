@@ -674,8 +674,12 @@ int __ceph_finish_cap_snap(struct ceph_inode_info *ci,
 	capsnap->btime = ci->i_btime;
 	capsnap->change_attr = inode_peek_iversion_raw(inode);
 	capsnap->time_warp_seq = ci->i_time_warp_seq;
-	capsnap->truncate_size = ci->i_truncate_size;
-	capsnap->truncate_seq = ci->i_truncate_seq;
+	/*
+	 * While a truncate is pending, the dirty folios this cap_snap takes
+	 * over are from before the truncate.
+	 */
+	capsnap->truncate_size = ci->i_truncate_done_size;
+	capsnap->truncate_seq = ci->i_truncate_done_seq;
 	if (capsnap->dirty_pages) {
 		doutc(cl, "%p %llx.%llx cap_snap %p snapc %p %llu %s "
 		      "s=%llu still has %d dirty pages\n", inode,

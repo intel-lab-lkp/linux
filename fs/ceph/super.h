@@ -500,6 +500,8 @@ struct ceph_inode_info {
 
 	u64 i_truncate_size;       /*  and the size we last truncated down to */
 	u32 i_truncate_seq;        /* last truncate to smaller size */
+	u64 i_truncate_done_size;  /* last truncate_size applied to pagecache */
+	u32 i_truncate_done_seq;   /* last truncate_seq applied to pagecache */
 	bool i_truncate_pending;   /*  still need to call vmtruncate */
 	bool i_truncate_shrank;		/* Truncate shrank the file */
 
