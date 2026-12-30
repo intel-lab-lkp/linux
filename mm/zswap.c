@@ -1403,8 +1403,7 @@ static struct shrinker *zswap_alloc_shrinker(void)
  * Scan up to SWAP_CLUSTER_MAX pages on each per-node zswap LRU of @memcg
  * and write back the reclaimable ones.
  *
- * Return: 0 if at least one entry was written back, -EAGAIN if entries
- * were scanned but none could be written back, or -ENOENT if @memcg has
+ * Return: the number of entries written back, or -ENOENT if @memcg has
  * writeback disabled, is a zombie cgroup, or has empty zswap LRUs.
  */
 static int shrink_memcg(struct mem_cgroup *memcg)
@@ -1439,7 +1438,7 @@ static int shrink_memcg(struct mem_cgroup *memcg)
 	if (!scanned)
 		return -ENOENT;
 
-	return shrunk ? 0 : -EAGAIN;
+	return shrunk;
 }
 
 static void shrink_worker(struct work_struct *w)
@@ -1522,7 +1521,7 @@ static void shrink_worker(struct work_struct *w)
 			goto resched;
 		++attempts;
 
-		if (ret && ++failures == MAX_RECLAIM_RETRIES)
+		if (!ret && ++failures == MAX_RECLAIM_RETRIES)
 			break;
 resched:
 		cond_resched();
@@ -1635,12 +1634,17 @@ bool zswap_store(struct folio *folio)
 
 	objcg = get_obj_cgroup_from_folio(folio);
 	if (objcg && !obj_cgroup_may_zswap(objcg)) {
+		int nr_written;
+
 		memcg = get_mem_cgroup_from_objcg(objcg);
-		if (shrink_memcg(memcg)) {
-			mem_cgroup_put(memcg);
-			goto put_objcg;
-		}
+		nr_written = shrink_memcg(memcg);
 		mem_cgroup_put(memcg);
+		/*
+		 * Each page adds an entry. Store the folio only if at least
+		 * as many were written back, or the number can keep growing.
+		 */
+		if (nr_written < 0 || nr_written < nr_pages)
+			goto put_objcg;
 	}
 
 	if (zswap_check_limits())
