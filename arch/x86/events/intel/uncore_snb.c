@@ -777,32 +777,15 @@ void mtl_uncore_cpu_init(void)
 }
 
 static struct intel_uncore_type *lnl_msr_uncores[] = {
+	&mtl_uncore_cncu,
 	&mtl_uncore_cbox,
 	&mtl_uncore_arb,
 	NULL
 };
 
-#define LNL_UNC_MSR_GLOBAL_CTL			0x240e
-
-static int lnl_uncore_msr_init_box(struct intel_uncore_box *box)
-{
-	if (box->pmu->pmu_idx == 0)
-		wrmsrq(LNL_UNC_MSR_GLOBAL_CTL, SNB_UNC_GLOBAL_CTL_EN);
-
-	return 0;
-}
-
-static struct intel_uncore_ops lnl_uncore_msr_ops = {
-	.init_box	= lnl_uncore_msr_init_box,
-	.disable_event	= snb_uncore_msr_disable_event,
-	.enable_event	= snb_uncore_msr_enable_event,
-	.read_counter	= uncore_msr_read_counter,
-};
-
 void lnl_uncore_cpu_init(void)
 {
 	mtl_uncore_cbox.num_boxes = 4;
-	mtl_uncore_cbox.ops = &lnl_uncore_msr_ops;
 	uncore_msr_uncores = lnl_msr_uncores;
 }
 
