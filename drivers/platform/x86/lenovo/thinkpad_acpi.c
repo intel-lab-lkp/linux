@@ -10384,7 +10384,6 @@ static int lapsensor_get(bool *present, bool *state)
 {
 	int output, err;
 
-	*present = false;
 	err = dytc_command(DYTC_CMD_GET, &output);
 	if (err)
 		return err;
@@ -10399,7 +10398,6 @@ static int palmsensor_get(bool *present, bool *state)
 	acpi_handle psensor_handle;
 	int output;
 
-	*present = false;
 	if (ACPI_FAILURE(acpi_get_handle(hkey_handle, "GPSS", &psensor_handle)))
 		return -ENODEV;
 	if (!acpi_evalf(psensor_handle, &output, NULL, "d"))
