@@ -258,6 +258,25 @@ static inline void ath9k_skb_queue_complete(struct hif_device_usb *hif_dev,
 	}
 }
 
+/* The device still waits for the rest of the frame this transfer ends in */
+static void hif_usb_tx_cut(struct hif_device_usb *hif_dev,
+			   struct tx_buf *tx_buf, u32 sent)
+{
+	struct sk_buff *skb;
+	u32 start = 0, end;
+
+	skb_queue_walk(&tx_buf->skb_queue, skb) {
+		end = min_t(u32, start + round_up(skb->len + 4, 4),
+			    tx_buf->len);
+		if (sent > start && sent < end) {
+			hif_dev->tx.cut_buf = tx_buf->buf + sent;
+			hif_dev->tx.cut_len = end - sent;
+			return;
+		}
+		start += round_up(skb->len + 4, 4);
+	}
+}
+
 static void hif_usb_tx_cb(struct urb *urb)
 {
 	struct tx_buf *tx_buf = urb->context;
@@ -288,6 +307,8 @@ static void hif_usb_tx_cb(struct urb *urb)
 			ath9k_skb_queue_purge(hif_dev, &tx_buf->skb_queue);
 			return;
 		}
+		if (hif_dev->tx.flags & HIF_USB_TX_STOP)
+			hif_usb_tx_cut(hif_dev, tx_buf, urb->actual_length);
 		spin_unlock(&hif_dev->tx.tx_lock);
 
 		break;
@@ -434,6 +455,14 @@ static void hif_usb_start(void *hif_handle)
 
 	hif_dev->flags |= HIF_USB_START;
 
+	if (hif_dev->tx.cut_len) {
+		usb_bulk_msg(hif_dev->udev,
+			     usb_sndbulkpipe(hif_dev->udev, USB_WLAN_TX_PIPE),
+			     hif_dev->tx.cut_buf, hif_dev->tx.cut_len, NULL,
+			     100);
+		hif_dev->tx.cut_len = 0;
+	}
+
 	spin_lock_irqsave(&hif_dev->tx.tx_lock, flags);
 	hif_dev->tx.flags &= ~HIF_USB_TX_STOP;
 	spin_unlock_irqrestore(&hif_dev->tx.tx_lock, flags);
@@ -441,10 +470,12 @@ static void hif_usb_start(void *hif_handle)
 
 static void hif_usb_stop(void *hif_handle)
 {
+	unsigned long end = jiffies + msecs_to_jiffies(HIF_USB_TX_STOP_WAIT);
 	struct hif_device_usb *hif_dev = hif_handle;
 	struct tx_buf *tx_buf;
 	unsigned long flags;
 	struct urb *urb;
+	bool pending;
 
 	spin_lock_irqsave(&hif_dev->tx.tx_lock, flags);
 	ath9k_skb_queue_complete(hif_dev, &hif_dev->tx.tx_skb_queue, false);
@@ -452,11 +483,20 @@ static void hif_usb_stop(void *hif_handle)
 	hif_dev->tx.flags |= HIF_USB_TX_STOP;
 	spin_unlock_irqrestore(&hif_dev->tx.tx_lock, flags);
 
-	/* The pending URBs have to be canceled. */
+	/* A URB that is killed in flight ends in the middle of a frame. */
+	do {
+		spin_lock_irqsave(&hif_dev->tx.tx_lock, flags);
+		pending = !list_empty(&hif_dev->tx.tx_pending);
+		spin_unlock_irqrestore(&hif_dev->tx.tx_lock, flags);
+		if (pending)
+			usleep_range(500, 1000);
+	} while (pending && time_before(jiffies, end));
+
+	/* The pending URBs have to be canceled, the one in flight last. */
 	spin_lock_irqsave(&hif_dev->tx.tx_lock, flags);
 	while (!list_empty(&hif_dev->tx.tx_pending)) {
-		tx_buf = list_first_entry(&hif_dev->tx.tx_pending,
-					  struct tx_buf, list);
+		tx_buf = list_last_entry(&hif_dev->tx.tx_pending,
+					 struct tx_buf, list);
 		urb = usb_get_urb(tx_buf->urb);
 		spin_unlock_irqrestore(&hif_dev->tx.tx_lock, flags);
 		usb_kill_urb(urb);
@@ -822,6 +862,7 @@ static void ath9k_hif_usb_dealloc_tx_urbs(struct hif_device_usb *hif_dev)
 
 	spin_lock_irqsave(&hif_dev->tx.tx_lock, flags);
 	hif_dev->tx.flags |= HIF_USB_TX_FLUSH;
+	hif_dev->tx.cut_len = 0;
 	spin_unlock_irqrestore(&hif_dev->tx.tx_lock, flags);
 
 	spin_lock_irqsave(&hif_dev->tx.tx_lock, flags);

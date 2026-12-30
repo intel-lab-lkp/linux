@@ -55,6 +55,7 @@ extern int htc_use_dev_fw;
 #define MAX_TX_BUF_NUM  256
 #define MAX_TX_BUF_SIZE 32768
 #define MAX_TX_AGGR_NUM 20
+#define HIF_USB_TX_STOP_WAIT 200 /* ms */
 
 #define MAX_RX_URB_NUM  8
 #define MAX_RX_BUF_SIZE 16384
@@ -102,6 +103,8 @@ struct hif_usb_tx {
 	struct list_head tx_buf;
 	struct list_head tx_pending;
 	spinlock_t tx_lock;
+	u8 *cut_buf;
+	u32 cut_len;
 };
 
 struct cmd_buf {
