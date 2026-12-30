@@ -1073,6 +1073,7 @@ out:
 	return res;
 }
 
+#ifdef CONFIG_BPF_SYSCALL
 /**
  * copy_remote_mm_str - copy a string from a remote address space.
  * @mm:         the remote address space
@@ -1132,6 +1133,7 @@ int copy_remote_vm_str(struct task_struct *tsk, unsigned long addr,
 	return ret;
 }
 EXPORT_SYMBOL_GPL(copy_remote_vm_str);
+#endif /* CONFIG_BPF_SYSCALL */
 
 int __weak memcmp_pages(struct page *page1, struct page *page2)
 {

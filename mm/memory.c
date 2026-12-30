@@ -7590,6 +7590,7 @@ int access_process_vm(struct task_struct *tsk, unsigned long addr,
 }
 EXPORT_SYMBOL_GPL(access_process_vm);
 
+#ifdef CONFIG_BPF_SYSCALL
 /*
  * Copy a string from another process's address space as given in mm.
  * If there is any error return -EFAULT.
@@ -7670,6 +7671,7 @@ out:
 		return err;
 	return buf - old_buf;
 }
+#endif /* CONFIG_BPF_SYSCALL */
 
 /*
  * Print the name of a VMA.
