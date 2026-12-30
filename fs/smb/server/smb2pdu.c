@@ -5621,7 +5621,9 @@ resolve_path:
 		 * or creation cannot delete a stream when fp is closed.
 		 */
 		fp->stream = stream;
-		file_info = FILE_CREATED;
+		/* Report a new stream as created, even if the file existed */
+		if (stream_created)
+			file_info = FILE_CREATED;
 	}
 
 	fp->attrib_only = attrib_only;
