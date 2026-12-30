@@ -220,9 +220,14 @@ DEFINE_EVENT(udc_log_ep, usb_ep_fifo_flush,
 	TP_ARGS(ep, ret)
 );
 
+/*
+ * @req is only logged as an address. The fields come from @vals: the request
+ * itself, or a copy if the request may be gone already.
+ */
 DECLARE_EVENT_CLASS(udc_log_req,
-	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret),
-	TP_ARGS(ep, req, ret),
+	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret,
+		 const struct usb_request *vals),
+	TP_ARGS(ep, req, ret, vals),
 	TP_STRUCT__entry(
 		__string(name, ep->name)
 		__field(unsigned, length)
@@ -239,15 +244,15 @@ DECLARE_EVENT_CLASS(udc_log_req,
 	),
 	TP_fast_assign(
 		__assign_str(name);
-		__entry->length = req ? req->length : 0;
-		__entry->actual = req ? req->actual : 0;
-		__entry->num_sgs = req ? req->num_sgs : 0;
-		__entry->num_mapped_sgs = req ? req->num_mapped_sgs : 0;
-		__entry->stream_id = req ? req->stream_id : 0;
-		__entry->no_interrupt = req ? req->no_interrupt : 0;
-		__entry->zero = req ? req->zero : 0;
-		__entry->short_not_ok = req ? req->short_not_ok : 0;
-		__entry->status = req ? req->status : 0;
+		__entry->length = vals ? vals->length : 0;
+		__entry->actual = vals ? vals->actual : 0;
+		__entry->num_sgs = vals ? vals->num_sgs : 0;
+		__entry->num_mapped_sgs = vals ? vals->num_mapped_sgs : 0;
+		__entry->stream_id = vals ? vals->stream_id : 0;
+		__entry->no_interrupt = vals ? vals->no_interrupt : 0;
+		__entry->zero = vals ? vals->zero : 0;
+		__entry->short_not_ok = vals ? vals->short_not_ok : 0;
+		__entry->status = vals ? vals->status : 0;
 		__entry->ret = ret;
 		__entry->req = req;
 	),
@@ -262,28 +267,33 @@ DECLARE_EVENT_CLASS(udc_log_req,
 );
 
 DEFINE_EVENT(udc_log_req, usb_ep_alloc_request,
-	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret),
-	TP_ARGS(ep, req, ret)
+	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret,
+		 const struct usb_request *vals),
+	TP_ARGS(ep, req, ret, vals)
 );
 
 DEFINE_EVENT(udc_log_req, usb_ep_free_request,
-	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret),
-	TP_ARGS(ep, req, ret)
+	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret,
+		 const struct usb_request *vals),
+	TP_ARGS(ep, req, ret, vals)
 );
 
 DEFINE_EVENT(udc_log_req, usb_ep_queue,
-	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret),
-	TP_ARGS(ep, req, ret)
+	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret,
+		 const struct usb_request *vals),
+	TP_ARGS(ep, req, ret, vals)
 );
 
 DEFINE_EVENT(udc_log_req, usb_ep_dequeue,
-	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret),
-	TP_ARGS(ep, req, ret)
+	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret,
+		 const struct usb_request *vals),
+	TP_ARGS(ep, req, ret, vals)
 );
 
 DEFINE_EVENT(udc_log_req, usb_gadget_giveback_request,
-	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret),
-	TP_ARGS(ep, req, ret)
+	TP_PROTO(struct usb_ep *ep, struct usb_request *req, int ret,
+		 const struct usb_request *vals),
+	TP_ARGS(ep, req, ret, vals)
 );
 
 #endif /* __UDC_TRACE_H */

@@ -201,7 +201,7 @@ struct usb_request *usb_ep_alloc_request(struct usb_ep *ep,
 		return NULL;
 
 	req->ep = ep;
-	trace_usb_ep_alloc_request(ep, req, 0);
+	trace_usb_ep_alloc_request(ep, req, 0, req);
 
 	return req;
 }
@@ -219,7 +219,7 @@ EXPORT_SYMBOL_GPL(usb_ep_alloc_request);
 void usb_ep_free_request(struct usb_ep *ep,
 				       struct usb_request *req)
 {
-	trace_usb_ep_free_request(ep, req, 0);
+	trace_usb_ep_free_request(ep, req, 0, req);
 	ep->ops->free_request(ep, req);
 }
 EXPORT_SYMBOL_GPL(usb_ep_free_request);
@@ -307,7 +307,7 @@ int usb_ep_queue(struct usb_ep *ep,
 	ret = ep->ops->queue(ep, req, gfp_flags);
 
 out:
-	trace_usb_ep_queue(ep, req, ret);
+	trace_usb_ep_queue(ep, req, ret, req);
 
 	return ret;
 }
@@ -335,7 +335,7 @@ int usb_ep_dequeue(struct usb_ep *ep, struct usb_request *req)
 	int ret;
 
 	ret = ep->ops->dequeue(ep, req);
-	trace_usb_ep_dequeue(ep, req, ret);
+	trace_usb_ep_dequeue(ep, req, ret, req);
 
 	return ret;
 }
@@ -1006,7 +1006,7 @@ void usb_gadget_giveback_request(struct usb_ep *ep,
 	if (likely(req->status == 0))
 		usb_led_activity(USB_LED_EVENT_GADGET);
 
-	trace_usb_gadget_giveback_request(ep, req, 0);
+	trace_usb_gadget_giveback_request(ep, req, 0, req);
 
 	req->complete(ep, req);
 }
