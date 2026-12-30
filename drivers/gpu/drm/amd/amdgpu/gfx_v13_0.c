@@ -3250,8 +3250,8 @@ static int gfx_v13_0_kiq_init_register(struct amdgpu_ring *ring)
 			if (!(RREG32_SOC15(GC, 0, regCP_HQD_ACTIVE) & 1))
 				break;
 			udelay(1);
-		if (amdgpu_emu_mode == 1)
-			msleep(1);
+			if (amdgpu_emu_mode == 1)
+				msleep(1);
 		}
 		WREG32_SOC15(GC, 0, regCP_HQD_DEQUEUE_REQUEST,
 		       mqd->cp_hqd_dequeue_request);
