@@ -118,15 +118,15 @@ static int cros_usbpd_notify_probe_acpi(struct platform_device *pdev)
 	 * child of GOOG0004. On older devices without that hierarchy the
 	 * parent may be bound to an unrelated driver (e.g. the ACPI EC
 	 * driver for PNP0C09), so don't touch its driver data and continue
-	 * without an EC pointer. If GOOG0003 is a child of GOOG0004 and we
-	 * can't get a pointer to the Chrome EC device yet, defer the probe.
+	 * without an EC pointer. If GOOG0003 is a child of GOOG0004 and the
+	 * Chrome EC device is not registered yet, defer the probe.
 	 */
 	ec_dev = NULL;
 	parent_fwnode = fwnode_get_parent(dev->fwnode);
 	parent_adev = to_acpi_device_node(parent_fwnode);
 	if (parent_adev && acpi_dev_hid_match(parent_adev, CREC_DRV_NAME)) {
 		ec_dev = dev_get_drvdata(dev->parent);
-		if (!ec_dev) {
+		if (!ec_dev || !cros_ec_device_registered(ec_dev)) {
 			fwnode_handle_put(parent_fwnode);
 			return -EPROBE_DEFER;
 		}
