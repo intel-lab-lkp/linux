@@ -994,21 +994,30 @@ out:
 		memset(__evt, 0, 4 * sizeof(u32));
 }
 
-static void iommu_poll_events(struct amd_iommu *iommu)
+/*
+ * Bounded drain of the tail snapshot; @budget == 0 is a side-effect-free
+ * probe of head != tail. Returns whether entries remain.
+ */
+static bool iommu_poll_events(struct amd_iommu *iommu, unsigned int budget)
 {
 	u32 head, tail;
+
+	if (!iommu->evt_buf)
+		return false;
 
 	head = readl(iommu->mmio_base + MMIO_EVT_HEAD_OFFSET);
 	tail = readl(iommu->mmio_base + MMIO_EVT_TAIL_OFFSET);
 
-	while (head != tail) {
+	while (head != tail && budget) {
 		iommu_print_event(iommu, iommu->evt_buf + head);
 
 		/* Update head pointer of hardware ring-buffer */
 		head = (head + EVTLOG_ENTRY_SIZE) % amd_iommu_evtlog_size;
 		writel(head, iommu->mmio_base + MMIO_EVT_HEAD_OFFSET);
+		budget--;
 	}
 
+	return head != tail;
 }
 
 #ifdef CONFIG_IRQ_REMAP
@@ -1030,14 +1039,21 @@ int amd_iommu_register_ga_log_notifier(int (*notifier)(u32))
 }
 EXPORT_SYMBOL(amd_iommu_register_ga_log_notifier);
 
-static void iommu_poll_ga_log(struct amd_iommu *iommu)
+/*
+ * Bounded drain of the tail snapshot; @budget == 0 is a side-effect-free
+ * probe of head != tail. Returns whether entries remain.
+ */
+static bool iommu_poll_ga_log(struct amd_iommu *iommu, unsigned int budget)
 {
 	u32 head, tail;
+
+	if (!iommu->ga_log)
+		return false;
 
 	head = readl(iommu->mmio_base + MMIO_GA_HEAD_OFFSET);
 	tail = readl(iommu->mmio_base + MMIO_GA_TAIL_OFFSET);
 
-	while (head != tail) {
+	while (head != tail && budget) {
 		volatile u64 *raw;
 		u64 log_entry;
 
@@ -1070,7 +1086,10 @@ static void iommu_poll_ga_log(struct amd_iommu *iommu)
 		default:
 			break;
 		}
+		budget--;
 	}
+
+	return head != tail;
 }
 
 static void
@@ -1088,59 +1107,102 @@ static inline void
 amd_iommu_set_pci_msi_domain(struct device *dev, struct amd_iommu *iommu) { }
 #endif /* !CONFIG_IRQ_REMAP */
 
-static void amd_iommu_handle_irq(void *data, const char *evt_type,
+/*
+ * The log INT bit gates MSIs on 0->1 edges. Keep it set while work remains
+ * so entries published mid-drain do not re-open the edge gate and raise a
+ * hard MSI counted unhandled while this thread runs. Each pass drains at
+ * most @budget entries from the tail snapshot fixed at entry; the thread
+ * returns IRQ_HANDLED so threads_handled advances batch by batch. INT is
+ * W1C'd only once the ring is empty and no overflow remains, re-arming the
+ * edge gate.
+ */
+static void amd_iommu_handle_irq(int irq, void *data, const char *evt_type,
 				 u32 int_mask, u32 overflow_mask,
-				 void (*int_handler)(struct amd_iommu *),
+				 unsigned int budget,
+				 bool (*int_handler)(struct amd_iommu *,
+						     unsigned int),
 				 void (*overflow_handler)(struct amd_iommu *))
 {
 	struct amd_iommu *iommu = (struct amd_iommu *) data;
 	u32 status = readl(iommu->mmio_base + MMIO_STATUS_OFFSET);
 	u32 mask = int_mask | overflow_mask;
 
-	while (status & mask) {
-		/*
-		 * Clear only the status bits observed in this round.  The log
-		 * overflow bits are RW1C; clearing one unconditionally here
-		 * would drop an overflow that hardware set between the readl()
-		 * above and this write, without ever running overflow_handler().
-		 * Leaving such a bit asserted lets the existing ERBT1312
-		 * read-back below re-observe it and re-enter the loop so
-		 * overflow_handler() runs.  This matters most for the GA log,
-		 * whose GALOverflow bit generates no interrupt of its own, so a
-		 * dropped overflow can otherwise halt GA logging permanently.
-		 */
-		writel(status & mask, iommu->mmio_base + MMIO_STATUS_OFFSET);
+	/*
+	 * Enter on a sampled status bit, or on a zero-status backlog whose
+	 * notification an earlier quiescent W1C removed (budget-0 probe).
+	 */
+	if (!(status & mask) && (!int_handler || !int_handler(iommu, 0)))
+		return;
 
-		if (int_handler) {
-			pr_devel("Processing IOMMU (ivhd%d) %s Log\n",
-				 iommu->index, evt_type);
-			int_handler(iommu);
-		}
+	/* Closed gate: INT stays set; drain the fixed tail snapshot. */
+	if (int_handler) {
+		pr_devel("Processing IOMMU (ivhd%d) %s Log\n",
+			 iommu->index, evt_type);
+		int_handler(iommu, budget);
+	}
 
-		if ((status & overflow_mask) && overflow_handler)
+	/*
+	 * Service the sampled OVERFLOW as one unit after the drain freed ring
+	 * space: the spec orders head/tail adjustment before the W1C and
+	 * re-enable, and restart assumes the entries are already consumed. W1C
+	 * first releases the write inhibition without re-opening the INT edge
+	 * (GALOverflow raises no MSI); restart then re-enables a halted log. An
+	 * overflow set after the restart is left for the readback below.
+	 */
+	if (status & overflow_mask) {
+		writel(status & overflow_mask,
+		       iommu->mmio_base + MMIO_STATUS_OFFSET);
+		if (overflow_handler)
 			overflow_handler(iommu);
+	}
 
-		/*
-		 * Hardware bug: ERBT1312
-		 * When re-enabling interrupt (by writing 1
-		 * to clear the bit), the hardware might also try to set
-		 * the interrupt bit in the event status register.
-		 * In this scenario, the bit will be set, and disable
-		 * subsequent interrupts.
-		 *
-		 * Workaround: The IOMMU driver should read back the
-		 * status register and check if the interrupt bits are cleared.
-		 * If not, driver will need to go through the interrupt handler
-		 * again and re-clear the bits
-		 */
-		status = readl(iommu->mmio_base + MMIO_STATUS_OFFSET);
+	/*
+	 * Work remains if an overflow is set or the ring is non-empty; a set INT
+	 * alone is the closed gate, not work, so it must not force a re-kick.
+	 * irq_wake_thread() re-kicks the thread bypassing the spurious accounting.
+	 */
+	status = readl(iommu->mmio_base + MMIO_STATUS_OFFSET);
+	if ((status & overflow_mask) || (int_handler && int_handler(iommu, 0))) {
+		cond_resched();
+		irq_wake_thread(irq, iommu);
+		return;
+	}
+
+	/*
+	 * Quiescent: a set INT is now a stale notification. W1C only the INT bits
+	 * to re-arm the 0->1 edge gate; OVERFLOW is serviced above, never here.
+	 */
+	writel(status & int_mask, iommu->mmio_base + MMIO_STATUS_OFFSET);
+
+	/*
+	 * Hardware bug: ERBT1312
+	 * When re-enabling interrupt (by writing 1
+	 * to clear the bit), the hardware might also try to set
+	 * the interrupt bit in the event status register.
+	 * In this scenario, the bit will be set, and disable
+	 * subsequent interrupts.
+	 *
+	 * Workaround: The IOMMU driver should read back the
+	 * status register and check if the interrupt bits are cleared.
+	 * If not, the handler has to run again to re-clear the bits.
+	 */
+	status = readl(iommu->mmio_base + MMIO_STATUS_OFFSET);
+	/*
+	 * Re-probe after the W1C to close the probe->W1C gap: an entry published
+	 * in between raised no edge (INT was set) and its notification was just
+	 * removed, so catch it here; a later entry raises a fresh 0->1 edge.
+	 */
+	if ((status & mask) || (int_handler && int_handler(iommu, 0))) {
+		cond_resched();
+		irq_wake_thread(irq, iommu);
 	}
 }
 
 irqreturn_t amd_iommu_int_thread_evtlog(int irq, void *data)
 {
-	amd_iommu_handle_irq(data, "Evt", MMIO_STATUS_EVT_INT_MASK,
+	amd_iommu_handle_irq(irq, data, "Evt", MMIO_STATUS_EVT_INT_MASK,
 			     MMIO_STATUS_EVT_OVERFLOW_MASK,
+			     amd_iommu_evtlog_size / EVTLOG_ENTRY_SIZE,
 			     iommu_poll_events, amd_iommu_restart_event_logging);
 
 	return IRQ_HANDLED;
@@ -1148,8 +1210,9 @@ irqreturn_t amd_iommu_int_thread_evtlog(int irq, void *data)
 
 irqreturn_t amd_iommu_int_thread_pprlog(int irq, void *data)
 {
-	amd_iommu_handle_irq(data, "PPR", MMIO_STATUS_PPR_INT_MASK,
+	amd_iommu_handle_irq(irq, data, "PPR", MMIO_STATUS_PPR_INT_MASK,
 			     MMIO_STATUS_PPR_OVERFLOW_MASK,
+			     amd_iommu_pprlog_size / PPRLOG_ENTRY_SIZE,
 			     amd_iommu_poll_ppr_log, amd_iommu_restart_ppr_log);
 
 	return IRQ_HANDLED;
@@ -1158,8 +1221,8 @@ irqreturn_t amd_iommu_int_thread_pprlog(int irq, void *data)
 irqreturn_t amd_iommu_int_thread_galog(int irq, void *data)
 {
 #ifdef CONFIG_IRQ_REMAP
-	amd_iommu_handle_irq(data, "GA", MMIO_STATUS_GALOG_INT_MASK,
-			     MMIO_STATUS_GALOG_OVERFLOW_MASK,
+	amd_iommu_handle_irq(irq, data, "GA", MMIO_STATUS_GALOG_INT_MASK,
+			     MMIO_STATUS_GALOG_OVERFLOW_MASK, GA_LOG_ENTRIES,
 			     iommu_poll_ga_log, amd_iommu_restart_ga_log);
 #endif
 

@@ -203,7 +203,12 @@ out:
 	pci_dev_put(pdev);
 }
 
-static void __amd_iommu_poll_ppr_log(struct amd_iommu *iommu)
+/*
+ * Bounded drain of the tail snapshot; @budget == 0 is a side-effect-free
+ * probe of head != tail. Returns whether entries remain.
+ */
+static bool __amd_iommu_poll_ppr_log(struct amd_iommu *iommu,
+				     unsigned int budget)
 {
 	u32 head, tail;
 
@@ -212,7 +217,7 @@ static void __amd_iommu_poll_ppr_log(struct amd_iommu *iommu)
 	head = readl(iommu->mmio_base + MMIO_PPR_HEAD_OFFSET);
 	tail = readl(iommu->mmio_base + MMIO_PPR_TAIL_OFFSET);
 
-	while (head != tail) {
+	while (head != tail && budget) {
 		volatile u64 *raw;
 		u64 entry[2];
 		int i;
@@ -249,14 +254,24 @@ static void __amd_iommu_poll_ppr_log(struct amd_iommu *iommu)
 
 		/* Handle PPR entry */
 		iommu_call_iopf_notifier(iommu, entry);
+		budget--;
 	}
+
+	return head != tail;
 }
 
-void amd_iommu_poll_ppr_log(struct amd_iommu *iommu)
+bool amd_iommu_poll_ppr_log(struct amd_iommu *iommu, unsigned int budget)
 {
+	bool ret;
+
+	if (!iommu->ppr_log)
+		return false;
+
 	mutex_lock(&iommu->ppr_lock);
-	__amd_iommu_poll_ppr_log(iommu);
+	ret = __amd_iommu_poll_ppr_log(iommu, budget);
 	mutex_unlock(&iommu->ppr_lock);
+
+	return ret;
 }
 
 /*
@@ -271,7 +286,9 @@ void amd_iommu_drain_ppr_log(struct iommu_dev_data *dev_data)
 		return;
 
 	mutex_lock(&iommu->ppr_lock);
-	__amd_iommu_poll_ppr_log(iommu);
+	/* The tail snapshot holds at most capacity - 1 entries. */
+	__amd_iommu_poll_ppr_log(iommu,
+				 amd_iommu_pprlog_size / PPRLOG_ENTRY_SIZE);
 	mutex_unlock(&iommu->ppr_lock);
 
 	iopf_queue_flush_dev(dev_data->dev);
