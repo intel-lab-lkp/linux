@@ -38,6 +38,15 @@ properties:
     description: Depends on the layout of configuration space (CAM vs ECAM
       respectively). May also have more specific compatibles.
     oneOf:
+      - description: |
+          Phytium PS PCIe host controller with firmware-initialized
+          ECAM configuration space.
+
+          Multiple PS host bridges may share a PCI domain when their
+          bus, ECAM, I/O and memory ranges are disjoint.
+        items:
+          - const: phytium,ps-pcie-ecam
+          - const: pci-host-ecam-generic
       - description:
           PCIe host controller in Arm Juno based on PLDA XpressRICH3-AXI IP
         items:
@@ -121,6 +130,21 @@ required:
 
 allOf:
   - $ref: /schemas/pci/pci-host-bridge.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: phytium,ps-pcie-ecam
+    then:
+      required:
+        - linux,pci-domain
+        - bus-range
+      properties:
+        linux,pci-domain:
+          description:
+            The fixed PCI domain for this host bridge. Multiple PS host
+            bridges may use the same value if their bus ranges do not overlap.
+
   - if:
       properties:
         compatible:
