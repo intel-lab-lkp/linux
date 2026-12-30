@@ -81,6 +81,11 @@
 	};
 };
 
+&hw_rtc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_rtc>;
+};
+
 &i2c1 {
 	scl-gpios = <&gpio2 6 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	sda-gpios = <&gpio2 7 GPIO_ACTIVE_HIGH>;
@@ -160,8 +165,6 @@
 		fsl,pins = <
 			MX8MN_IOMUXC_SD1_DATA4_GPIO2_IO6		0x56
 			MX8MN_IOMUXC_SD1_DATA5_GPIO2_IO7		0xd6
-			/* RTC_nIRQ */
-			MX8MN_IOMUXC_SPDIF_EXT_CLK_GPIO5_IO5		0x116
 		>;
 	};
 
@@ -203,6 +206,12 @@
 		fsl,pins = <
 			/* PMIC_nIRQ */
 			MX8MN_IOMUXC_I2C2_SDA_GPIO5_IO17		0x1d6
+		>;
+	};
+
+	pinctrl_rtc: rtc-grp {
+		fsl,pins = <
+			MX8MN_IOMUXC_SPDIF_EXT_CLK_GPIO5_IO5		0x116
 		>;
 	};
 
