@@ -1508,17 +1508,22 @@ static int build_insn(const struct bpf_insn *insn, struct jit_ctx *ctx, bool ext
 			}
 			break;
 		case BPF_W:
-			if (is_signed_imm12(off)) {
-				if (sign_extend)
+			if (sign_extend) {
+				if (is_signed_imm12(off)) {
 					emit_insn(ctx, ldw, dst, src, off);
-				else
-					emit_insn(ctx, ldwu, dst, src, off);
-			} else {
-				move_imm(ctx, t1, off);
-				if (sign_extend)
+				} else if (is_aligned_signed_imm16(off)) {
+					emit_insn(ctx, ldptrw, dst, src, off >> 2);
+				} else {
+					move_imm(ctx, t1, off);
 					emit_insn(ctx, ldxw, dst, src, t1);
-				else
+				}
+			} else {
+				if (is_signed_imm12(off)) {
+					emit_insn(ctx, ldwu, dst, src, off);
+				} else {
+					move_imm(ctx, t1, off);
 					emit_insn(ctx, ldxwu, dst, src, t1);
+				}
 			}
 			break;
 		case BPF_DW:
