@@ -1537,6 +1537,11 @@ static int set_input(struct i2c_client *client,
 		cx25840_and_or(client, 0x401, ~0x6, is_composite ? 0 : 0x02);
 
 	if (is_cx2388x(state)) {
+		/* Keep the initial setting for DIF and component inputs. */
+		if (is_cx23888(state))
+			cx25840_write(client, 0x41b,
+				      is_dif || is_component ? 0x1d : 0x01);
+
 		/* Enable or disable the DIF for tuner use */
 		if (is_dif) {
 			cx25840_and_or(client, 0x102, ~0x80, 0x80);
