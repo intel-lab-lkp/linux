@@ -256,6 +256,12 @@ struct pvr_device {
 		 * KCCB has been stalled for.
 		 */
 		u32 kccb_stall_count;
+
+		/**
+		 * @watchdog.reset_count: Number of GPU resets started,
+		 * protected by @reset_sem.
+		 */
+		u32 reset_count;
 	} watchdog;
 
 	/**

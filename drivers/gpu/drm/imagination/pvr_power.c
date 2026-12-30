@@ -95,7 +95,10 @@ pvr_power_fw_disable(struct pvr_device *pvr_dev, bool hard_reset, bool rpm_suspe
 	int err;
 
 	if (!hard_reset) {
-		cancel_delayed_work_sync(&pvr_dev->watchdog.work);
+		if (rpm_suspend)
+			cancel_delayed_work_sync(&pvr_dev->watchdog.work);
+		else
+			cancel_delayed_work(&pvr_dev->watchdog.work);
 
 		err = pvr_power_request_idle(pvr_dev);
 		if (err)
@@ -203,11 +206,16 @@ pvr_watchdog_kccb_stalled(struct pvr_device *pvr_dev)
 	return false;
 }
 
+static int
+pvr_power_do_reset(struct pvr_device *pvr_dev, bool hard_reset,
+		   const u32 *watchdog_reset_count);
+
 static void
 pvr_watchdog_worker(struct work_struct *work)
 {
 	struct pvr_device *pvr_dev = container_of(work, struct pvr_device,
 						  watchdog.work.work);
+	u32 reset_count;
 	bool stalled;
 
 	if (pvr_dev->lost)
@@ -216,17 +224,17 @@ pvr_watchdog_worker(struct work_struct *work)
 	if (pm_runtime_get_if_in_use(from_pvr_device(pvr_dev)->dev) <= 0)
 		goto out_requeue;
 
-	if (!READ_ONCE(pvr_dev->fw_dev.initialised))
+	if (!down_read_trylock(&pvr_dev->reset_sem))
 		goto out_pm_runtime_put;
 
-	stalled = pvr_watchdog_kccb_stalled(pvr_dev);
+	reset_count = pvr_dev->watchdog.reset_count;
+	stalled = !pvr_dev->lost &&
+		  READ_ONCE(pvr_dev->fw_dev.initialised) &&
+		  pvr_watchdog_kccb_stalled(pvr_dev);
+	up_read(&pvr_dev->reset_sem);
 
-	if (stalled) {
-		drm_err(from_pvr_device(pvr_dev), "FW stalled, trying hard reset");
-
-		pvr_power_reset(pvr_dev, true);
-		/* Device may be lost at this point. */
-	}
+	if (stalled)
+		pvr_power_do_reset(pvr_dev, true, &reset_count);
 
 out_pm_runtime_put:
 	pm_runtime_put(from_pvr_device(pvr_dev)->dev);
@@ -511,6 +519,13 @@ pvr_power_get_clear(struct pvr_device *pvr_dev)
 int
 pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
 {
+	return pvr_power_do_reset(pvr_dev, hard_reset, NULL);
+}
+
+static int
+pvr_power_do_reset(struct pvr_device *pvr_dev, bool hard_reset,
+		   const u32 *watchdog_reset_count)
+{
 	bool queues_disabled = false;
 	int err;
 
@@ -526,6 +541,17 @@ pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
 		err = -EIO;
 		goto err_up_write;
 	}
+
+	if (watchdog_reset_count) {
+		if (pvr_dev->watchdog.reset_count != *watchdog_reset_count) {
+			err = 0;
+			goto err_up_write;
+		}
+
+		drm_err(from_pvr_device(pvr_dev), "FW stalled, trying hard reset");
+	}
+
+	pvr_dev->watchdog.reset_count++;
 
 	/* Disable IRQs for the duration of the reset. */
 	if (hard_reset) {
