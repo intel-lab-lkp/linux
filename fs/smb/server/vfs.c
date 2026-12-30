@@ -1005,7 +1005,7 @@ ssize_t ksmbd_vfs_getxattr(const struct mnt_idmap *idmap,
 
 	*xattr_buf = NULL;
 	xattr_len = ksmbd_vfs_xattr_len(idmap, dentry, xattr_name);
-	if (xattr_len < 0)
+	if (xattr_len <= 0)
 		return xattr_len;
 
 	buf = kmalloc(xattr_len + 1, KSMBD_DEFAULT_GFP);
