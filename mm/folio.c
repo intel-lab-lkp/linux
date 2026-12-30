@@ -503,7 +503,6 @@ void folio_add_lru(struct folio *folio)
 
 	folio_batch_add_and_move(folio, lru_add);
 }
-EXPORT_SYMBOL(folio_add_lru);
 
 /**
  * folio_add_lru_vma() - Add a folio to the appropriate LRU list for this VMA.
