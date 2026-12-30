@@ -2184,9 +2184,19 @@ pci_root_bus_distribute_available_resources(struct pci_bus *bus,
 	}
 }
 
+static bool pci_bus_is_within(struct pci_bus *bus, struct pci_bus *root)
+{
+	for (; bus; bus = bus->parent) {
+		if (bus == root)
+			return true;
+	}
+	return false;
+}
+
 static void pci_prepare_next_assign_round(struct list_head *fail_head,
 					  int tried_times,
-					  enum release_type rel_type)
+					  enum release_type rel_type,
+					  struct pci_bus *assign_root)
 {
 	struct pci_dev_resource *fail_res;
 
@@ -2199,6 +2209,16 @@ static void pci_prepare_next_assign_round(struct list_head *fail_head,
 	list_for_each_entry(fail_res, fail_head, list) {
 		struct pci_bus *bus = fail_res->dev->bus;
 		struct resource *b_win;
+
+		/*
+		 * Do not release bridge windows outside the hierarchy that
+		 * the next round will reassign.  For example, if a bridge's
+		 * own window fails to fit in its parent bus, releasing the
+		 * parent bridge's window would also disable unrelated sibling
+		 * subtrees, and the next round would not restore them.
+		 */
+		if (!pci_bus_is_within(bus, assign_root))
+			continue;
 
 		b_win = pbus_select_window_for_type(bus, fail_res->flags);
 		if (!b_win)
@@ -2281,7 +2301,8 @@ void pci_assign_unassigned_root_bus_resources(struct pci_bus *bus)
 		if (tried_times + 1 > 2)
 			rel_type = whole_subtree;
 
-		pci_prepare_next_assign_round(&fail_head, tried_times, rel_type);
+		pci_prepare_next_assign_round(&fail_head, tried_times, rel_type,
+					      bus);
 	}
 
 	pci_bus_dump_resources(bus);
@@ -2334,7 +2355,7 @@ static void pci_bridge_size_and_assign_resources(struct pci_dev *bridge)
 		}
 
 		pci_prepare_next_assign_round(&fail_head, tried_times,
-					      whole_subtree);
+					      whole_subtree, parent);
 	}
 }
 
