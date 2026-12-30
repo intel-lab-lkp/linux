@@ -349,7 +349,7 @@ struct sm_instance *vc_sm_cma_vchi_init(struct vchiq_instance *vchiq_instance,
 	/* Create the thread which takes care of all io to/from videocore. */
 	instance->io_thread = kthread_create(&vc_sm_cma_vchi_videocore_io,
 					     (void *)instance, "vc-sm-cma-io");
-	if (!instance->io_thread) {
+	if (IS_ERR(instance->io_thread)) {
 		dev_err(vchiq_instance->state->dev,
 			"%s: failed to create SMIO thread", __func__);
 
