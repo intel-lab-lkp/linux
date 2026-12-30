@@ -4922,8 +4922,6 @@ void mmap_action_map_discontig_kernel_pages(struct vm_area_desc *desc,
 	action->map_kernel_discontig.ops = ops;
 }
 
-int mmap_action_prepare(struct vm_area_desc *desc);
-
 static inline void
 discontig_kernel_map_abort(struct discontig_kernel_page_state *state)
 {
