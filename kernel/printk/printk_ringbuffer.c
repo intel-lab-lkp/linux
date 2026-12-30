@@ -492,13 +492,13 @@ static enum desc_state desc_read(struct prb_desc_ring *desc_ring,
 	 * cannot be used because of the atomic_t @state_var field.
 	 */
 	if (desc_out) {
-		memcpy(&desc_out->text_blk_lpos, &desc->text_blk_lpos,
-		       sizeof(desc_out->text_blk_lpos)); /* LMM(desc_read:C) */
+		data_race(memcpy(&desc_out->text_blk_lpos, &desc->text_blk_lpos,
+				 sizeof(desc_out->text_blk_lpos))); /* LMM(desc_read:C) */
 	}
 	if (seq_out)
-		*seq_out = info->seq; /* also part of desc_read:C */
+		*seq_out = data_race(info->seq); /* also part of desc_read:C */
 	if (caller_id_out)
-		*caller_id_out = info->caller_id; /* also part of desc_read:C */
+		*caller_id_out = data_race(info->caller_id); /* also part of desc_read:C */
 
 	/*
 	 * 1. Guarantee the descriptor content is loaded before re-checking
