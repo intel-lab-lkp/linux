@@ -583,6 +583,7 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 			ntfs_base_inode(ni) : ni;
 	struct ntfs_volume *vol = ni->vol;
 	loff_t vcn_ofs, rl_length;
+	u32 seq;
 	s64 vcn, start_lcn, lcn_count;
 	bool balloc = false, update_mp;
 	int err;
@@ -598,6 +599,7 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 	err = ntfs_attr_map_cluster(ni, vcn, &start_lcn, &lcn_count,
 			max_clu_count, &balloc, update_mp,
 			ntfs_iomap_flags & NTFS_IOMAP_FLAGS_WRITEBACK);
+	seq = READ_ONCE(ni->runlist.seq);
 	up_write(&ni->runlist.lock);
 	mutex_unlock(&mrec_ni->mrec_lock);
 	if (err) {
@@ -622,6 +624,7 @@ static int ntfs_write_da_iomap_begin_non_resident(struct inode *inode,
 		iomap->flags = IOMAP_F_NEW;
 
 	iomap->addr = ntfs_cluster_to_bytes(vol, start_lcn) + vcn_ofs;
+	iomap->validity_cookie = seq;
 
 	if (balloc == true) {
 		if (flags & IOMAP_DIRECT ||
@@ -858,7 +861,10 @@ DEFINE_IOMAP_ITER_NEXT_END(ntfs_dio_iomap_next, ntfs_dio_iomap_begin,
 static ssize_t ntfs_writeback_range(struct iomap_writepage_ctx *wpc,
 		struct folio *folio, u64 offset, unsigned int len, u64 end_pos)
 {
-	if (offset < wpc->iomap.offset ||
+	/* A changed runlist means the cached mapping is stale. */
+	if (wpc->iomap.validity_cookie !=
+			READ_ONCE(NTFS_I(wpc->inode)->runlist.seq) ||
+	    offset < wpc->iomap.offset ||
 	    offset >= wpc->iomap.offset + wpc->iomap.length) {
 		int error;
 

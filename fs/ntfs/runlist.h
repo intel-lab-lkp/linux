@@ -39,12 +39,16 @@ struct runlist_element {
  * @rl:		pointer to an array of runlist elements
  * @lock:	read/write spinlock for serializing access to @rl
  * @rl_hint:	hint/cache pointing to the last accessed runlist element
+ * @seq:	Changed whenever @rl or the elements it points to change, so
+ *		that a vcn to lcn mapping cached from an older version can be
+ *		detected.  Read and written with READ_ONCE() and WRITE_ONCE().
  */
 struct runlist {
 	struct runlist_element *rl;
 	struct rw_semaphore lock;
 	size_t count;
 	int rl_hint;
+	u32 seq;
 };
 
 static inline void ntfs_init_runlist(struct runlist *rl)
@@ -53,6 +57,13 @@ static inline void ntfs_init_runlist(struct runlist *rl)
 	init_rwsem(&rl->lock);
 	rl->count = 0;
 	rl->rl_hint = -1;
+	rl->seq = 0;
+}
+
+/* The caller must hold the write lock of @runlist. */
+static inline void ntfs_runlist_touch(struct runlist *runlist)
+{
+	WRITE_ONCE(runlist->seq, READ_ONCE(runlist->seq) + 1);
 }
 
 enum {
@@ -67,6 +78,8 @@ enum {
 
 void ntfs_runlist_install(struct runlist *runlist,
 			  struct runlist_element *rl);
+void ntfs_runlist_install_mapped(struct runlist *runlist,
+				 struct runlist_element *rl);
 
 struct runlist_element *ntfs_runlists_merge(struct runlist *d_runlist,
 		struct runlist_element *srl, size_t s_rl_count,
