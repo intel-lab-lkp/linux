@@ -2157,7 +2157,7 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
  * Returns the number of bytes not faulted in (like copy_to_user() and
  * copy_from_user()).
  */
-size_t fault_in_writeable(char __user *uaddr, size_t size)
+static size_t fault_in_writeable(char __user *uaddr, size_t size)
 {
 	const unsigned long start = (unsigned long)uaddr;
 	unsigned long end, cur;
@@ -2181,7 +2181,6 @@ out:
 		return size - (cur - start);
 	return 0;
 }
-EXPORT_SYMBOL(fault_in_writeable);
 
 /**
  * fault_in_subpage_writeable - fault in an address range for writing
