@@ -171,13 +171,20 @@ static const struct v4l2_async_notifier_operations rkcif_notifier_ops = {
 
 static irqreturn_t rkcif_isr(int irq, void *ctx)
 {
+	struct device *dev = ctx;
 	irqreturn_t ret = IRQ_NONE;
+
+	/* The VICAP IOMMU can raise the shared IRQ while CIF is off. */
+	if (pm_runtime_get_if_active(dev) <= 0)
+		return IRQ_NONE;
 
 	if (rkcif_dvp_isr(irq, ctx) == IRQ_HANDLED)
 		ret = IRQ_HANDLED;
 
 	if (rkcif_mipi_isr(irq, ctx) == IRQ_HANDLED)
 		ret = IRQ_HANDLED;
+
+	pm_runtime_put(dev);
 
 	return ret;
 }
