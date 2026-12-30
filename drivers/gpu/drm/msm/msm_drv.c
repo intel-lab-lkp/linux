@@ -10,6 +10,7 @@
 #include <linux/fault-inject.h>
 #include <linux/debugfs.h>
 #include <linux/of_address.h>
+#include <linux/time_namespace.h>
 #include <linux/uaccess.h>
 
 #include <drm/drm_drv.h>
@@ -468,7 +469,9 @@ static int msm_ioctl_gem_new(struct drm_device *dev, void *data,
 
 static inline ktime_t to_ktime(struct drm_msm_timespec timeout)
 {
-	return ktime_set(timeout.tv_sec, timeout.tv_nsec);
+	ktime_t deadline = ktime_set(timeout.tv_sec, timeout.tv_nsec);
+
+	return timens_ktime_to_host(CLOCK_MONOTONIC, deadline);
 }
 
 static int msm_ioctl_gem_cpu_prep(struct drm_device *dev, void *data,
