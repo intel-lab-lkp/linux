@@ -130,13 +130,35 @@ impl<'a> Falcon<'a, Fsp> {
         }
     }
 
+    /// Returns whether the command and message queues on channel 0 are both empty.
+    fn is_idle(&self) -> bool {
+        // Only one command is outstanding at a time. Once the host has
+        // consumed the response, each queue can only transition from
+        // non-empty to empty until the next command is submitted.
+        // Therefore, the queue pointers need not be read atomically.
+        let cmd_head = self.bar.read(regs::NV_PFSP_QUEUE_HEAD::at(0)).address();
+        let cmd_tail = self.bar.read(regs::NV_PFSP_QUEUE_TAIL::at(0)).address();
+        let msg_head = self.bar.read(regs::NV_PFSP_MSGQ_HEAD::at(0)).val();
+        let msg_tail = self.bar.read(regs::NV_PFSP_MSGQ_TAIL::at(0)).val();
+
+        cmd_head == cmd_tail && msg_head == msg_tail
+    }
+
     /// Writes `packet` to FSP EMEM and updates the queue pointers to notify FSP.
+    /// Waits for both queues to become empty before writing `packet`. Returns `ETIMEDOUT` if
+    /// either queue remains busy.
     ///
     /// Returns `EINVAL` if `packet` is empty or its length is not 4-byte aligned.
     pub(crate) fn send_msg(&mut self, packet: &[u8]) -> Result {
         if packet.is_empty() {
             return Err(EINVAL);
         }
+        read_poll_timeout(
+            || Ok(self.is_idle()),
+            |&idle| idle,
+            Delta::from_micros(100),
+            Delta::from_millis(FSP_MSG_TIMEOUT_MS),
+        )?;
 
         self.write_emem(packet)?;
 

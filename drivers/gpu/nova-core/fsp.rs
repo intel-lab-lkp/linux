@@ -450,7 +450,9 @@ impl<'a> Fsp<'a> {
     where
         M: MessageToFsp,
     {
-        self.falcon.send_msg(msg.as_bytes())?;
+        self.falcon.send_msg(msg.as_bytes()).inspect_err(|e| {
+            dev_err!(dev, "FSP send error: {:?}\n", e);
+        })?;
 
         let response_buf = self.falcon.recv_msg().inspect_err(|e| {
             dev_err!(dev, "FSP response error: {:?}\n", e);
