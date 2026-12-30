@@ -49,13 +49,14 @@ if [ x"$DEBUG" != x ]; then
 	set -x
 fi
 
-TRACEFS=`grep -m 1 -w tracefs /proc/mounts | cut -f 2 -d " "`
+TRACEFS=$(awk '$3 == "tracefs" { print $2; exit }' /proc/mounts)
 if [ -z "$TRACEFS" ]; then
-	if ! grep -wq debugfs /proc/mounts; then
+	DEBUGFS=$(awk '$3 == "debugfs" { print $2; exit }' /proc/mounts)
+	if [ -z "$DEBUGFS" ]; then
 		echo "Error: No tracefs/debugfs was mounted." 1>&2
 		exit 1
 	fi
-	TRACEFS=`grep -m 1 -w debugfs /proc/mounts | cut -f 2 -d " "`/tracing
+	TRACEFS=$DEBUGFS/tracing
 	if [ ! -d $TRACEFS ]; then
 		echo "Error: ftrace is not enabled on this kernel." 1>&2
 		exit 1
