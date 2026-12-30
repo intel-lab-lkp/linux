@@ -399,6 +399,37 @@ static int hp_alloc_attributes_data(int attr_type)
 	}
 }
 
+/**
+ * hp_copy_acpi_string() - Copy a plain ACPI string
+ *
+ * @input: ACPI string contents
+ * @input_len: Length of @input
+ * @str: Allocated copy of @input
+ * @len: Length of @str
+ *
+ * Some HP BIOS packages contain plain ACPI strings where other fields use
+ * space-separated "0xNN" tokens produced by ACPI buffer-to-string
+ * conversion. Copy such strings without interpreting their contents.
+ */
+int hp_copy_acpi_string(const char *input, u32 input_len, char **str, int *len)
+{
+	char *new_str;
+
+	if (!input || !str || !len)
+		return -EINVAL;
+
+	*str = NULL;
+	*len = 0;
+
+	new_str = kmemdup_nul(input, input_len, GFP_KERNEL);
+	if (!new_str)
+		return -ENOMEM;
+
+	*str = new_str;
+	*len = input_len;
+	return 0;
+}
+
 int hp_convert_hexstr_to_str(const char *input, u32 input_len, char **str, int *len)
 {
 	int ret = 0;
@@ -531,9 +562,9 @@ int hp_get_common_data_from_package(union acpi_object *obj, int obj_count,
 				return -EINVAL;
 			}
 
-			if (hp_convert_hexstr_to_str(obj[*elem + reqs].string.pointer,
-						     obj[*elem + reqs].string.length,
-						     str_value, &value_len))
+			if (hp_copy_acpi_string(obj[*elem + reqs].string.pointer,
+						obj[*elem + reqs].string.length,
+						str_value, &value_len))
 				continue;
 
 			strscpy(common->prerequisites[reqs], *str_value);
@@ -759,9 +790,14 @@ static int hp_init_bios_package_attribute(enum hp_wmi_data_type attr_type,
 		temp_kset = bioscfg_drv.main_dir_kset;
 
 	/* convert attribute name to string */
-	ret = hp_convert_hexstr_to_str(elements[NAME].string.pointer,
-				       elements[NAME].string.length,
-				       &str_value, &str_len);
+	if (attr_type == HPWMI_STRING_TYPE || attr_type == HPWMI_PASSWORD_TYPE)
+		ret = hp_copy_acpi_string(elements[NAME].string.pointer,
+					  elements[NAME].string.length,
+					  &str_value, &str_len);
+	else
+		ret = hp_convert_hexstr_to_str(elements[NAME].string.pointer,
+					       elements[NAME].string.length,
+					       &str_value, &str_len);
 
 	if (ret) {
 		pr_debug("Failed to populate integer package data. Error [0%0x]\n",
