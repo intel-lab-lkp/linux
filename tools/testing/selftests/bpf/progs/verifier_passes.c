@@ -3699,7 +3699,7 @@ __description("log: one report for a stack argument that is not there")
 __failure __msg("callee expects 6 args")
 __msg("Verification failed") __not_msg("Verification failed")
 __load_if_JITed()
-__arch_x86_64 __arch_arm64
+__arch_x86_64 __arch_arm64 __arch_loongarch
 __naked void log_of_missing_stack_arg(void)
 {
 	asm volatile ("r1 = 1; r2 = 2; r3 = 3; r4 = 4; r5 = 5; call loads_6th; exit;"

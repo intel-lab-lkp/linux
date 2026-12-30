@@ -149,7 +149,8 @@ __naked void tail_call_in_async_callback(void)
 }
 
 #if (defined(__TARGET_ARCH_x86) || defined(__TARGET_ARCH_arm64) || \
-	(defined(__TARGET_ARCH_riscv) && __riscv_xlen == 64)) && \
+	(defined(__TARGET_ARCH_riscv) && __riscv_xlen == 64) || \
+	defined(__TARGET_ARCH_loongarch)) && \
 	defined(__BPF_FEATURE_STACK_ARGUMENT)
 
 __used __noinline

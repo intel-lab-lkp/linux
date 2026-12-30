@@ -165,7 +165,7 @@ static __noinline __u64 take_spilled_pair(int a, int b, int c, int d, struct pai
 }
 
 SEC("tc")
-__arch_x86_64 __arch_arm64
+__arch_x86_64 __arch_arm64 __arch_loongarch
 __load_if_JITed()
 __success __retval(0)
 int aggregate_arg_spilled_struct_c_test(struct __sk_buff *skb)

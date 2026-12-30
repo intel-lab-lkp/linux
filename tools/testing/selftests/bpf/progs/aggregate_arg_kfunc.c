@@ -76,7 +76,7 @@ int aggregate_arg_kfunc_int128_odd(struct __sk_buff *skb)
 #if defined(__clang__) && defined(__BPF_FEATURE_STACK_ARGUMENT)
 
 SEC("tc")
-__arch_x86_64 __arch_arm64
+__arch_x86_64 __arch_arm64 __arch_loongarch
 __load_if_JITed()
 __success __retval(0)
 int aggregate_arg_kfunc_last_regs(struct __sk_buff *skb)

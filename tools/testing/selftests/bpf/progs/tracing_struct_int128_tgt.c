@@ -29,7 +29,8 @@ const volatile bool has_struct_arg = false;
 #endif
 
 #if defined(__clang__) && \
-	(defined(__TARGET_ARCH_x86) || defined(__TARGET_ARCH_arm64)) && \
+	(defined(__TARGET_ARCH_x86) || defined(__TARGET_ARCH_arm64) || \
+	defined(__TARGET_ARCH_loongarch)) && \
 	defined(__BPF_FEATURE_STACK_ARGUMENT)
 
 const volatile bool has_stack_arg = true;
@@ -100,7 +101,8 @@ int run(void *ctx)
 	struct int128_arg v = { .v = ((__int128)(base + 9) << 64) | (base + 8) };
 
 	ret_odd = callee_odd(base + 1, v, base + 2);
-#if (defined(__TARGET_ARCH_x86) || defined(__TARGET_ARCH_arm64)) && \
+#if (defined(__TARGET_ARCH_x86) || defined(__TARGET_ARCH_arm64) || \
+	defined(__TARGET_ARCH_loongarch)) && \
 	defined(__BPF_FEATURE_STACK_ARGUMENT)
 	ret_stack = callee_stack(base + 1, base + 2, base + 3, base + 4,
 				 base + 5, base + 6, base + 7, v, base + 10);

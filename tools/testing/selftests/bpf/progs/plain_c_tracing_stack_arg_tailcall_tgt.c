@@ -43,7 +43,7 @@ static __noinline int subprog_tail(void *ctx)
 }
 
 SEC("syscall")
-__success __retval(0) __arch_x86_64 __arch_arm64
+__success __retval(0) __arch_x86_64 __arch_arm64 __arch_loongarch
 int run(void *ctx)
 {
 #if defined(__clang__) && defined(__BPF_FEATURE_STACK_ARGUMENT)

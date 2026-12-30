@@ -87,7 +87,7 @@ __naked void output_after_by_value_argument(void)
 
 #if defined(__BPF_FEATURE_STACK_ARGUMENT)
 SEC("tc")
-__arch_x86_64 __arch_arm64 __arch_riscv64
+__arch_x86_64 __arch_arm64 __arch_riscv64 __arch_loongarch
 __success __retval(15)
 __caps_unpriv(CAP_BPF | CAP_NET_ADMIN)
 __prepare_priv
