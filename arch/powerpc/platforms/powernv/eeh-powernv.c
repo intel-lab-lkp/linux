@@ -1116,6 +1116,8 @@ static int pnv_eeh_reset(struct eeh_pe *pe, int option, bool rescan_locked)
 			rc = pci_bus_error_reset_locked(bus->self);
 		else
 			rc = pci_bus_error_reset(bus->self);
+		if (rc == -EAGAIN)
+			return rc;
 		if (!rc)
 			return 0;
 	}
