@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config CAN_IPMS_CAN
+	tristate "Fraunhofer IPMS CAN-CTRL IP core"
+	depends on ARCH_STARFIVE || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	select MFD_SYSCON
+	help
+	  Say Y here if you want to use the CAN-CTRL IP core of Fraunhofer
+	  IPMS. The driver supports classical CAN and CAN FD. The IP core
+	  can also do CAN XL, which the driver does not support yet.
+
+	  The IP core is found on the StarFive JHB100 SoC, where the driver
+	  also needs the system controller of the SoC to switch the core
+	  between classical CAN and CAN FD.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called ipms_can.
