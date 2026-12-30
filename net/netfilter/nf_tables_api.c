@@ -11815,7 +11815,6 @@ static int nft_validate_register_store(const struct nft_ctx *ctx,
 		break;
 	}
 
-	nft_saw_register_store(ctx, reg, len);
 	return 0;
 }
 
@@ -11835,6 +11834,7 @@ int nft_parse_register_store(const struct nft_ctx *ctx,
 	if (err < 0)
 		return err;
 
+	nft_saw_register_store(ctx, reg, len);
 	*dreg = reg;
 	return 0;
 }
