@@ -3,6 +3,8 @@
 #ifndef __LINUX_INITRD_H
 #define __LINUX_INITRD_H
 
+#include <linux/range.h>
+
 /* starting block # of image */
 extern int rd_image_start;
 
@@ -21,9 +23,14 @@ extern void free_initrd_mem(unsigned long, unsigned long);
 extern unsigned long initrd_mem_end;
 extern void __init reserve_initrd_mem(void);
 extern void wait_for_initramfs(void);
+extern bool initrd_phys_range(struct range *range);
 #else
 static inline void __init reserve_initrd_mem(void) {}
 static inline void wait_for_initramfs(void) {}
+static inline bool initrd_phys_range(struct range *range)
+{
+	return false;
+}
 #endif
 
 extern phys_addr_t phys_initrd_start;

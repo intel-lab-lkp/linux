@@ -778,6 +778,18 @@ static void __init do_populate_rootfs(void *unused, async_cookie_t cookie)
 	init_flush_fput();
 }
 
+/* Report the initrd physical range; false once it is freed. */
+bool initrd_phys_range(struct range *range)
+{
+	if (!initrd_start || initrd_end <= initrd_start)
+		return false;
+
+	range->start = __pa(initrd_start);
+	range->end = __pa(initrd_end) - 1;
+	return true;
+}
+EXPORT_SYMBOL_GPL(initrd_phys_range);
+
 static ASYNC_DOMAIN_EXCLUSIVE(initramfs_domain);
 static async_cookie_t initramfs_cookie;
 
