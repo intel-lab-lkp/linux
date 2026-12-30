@@ -4558,6 +4558,8 @@ static struct intel_uncore_ops snr_uncore_chabox_ops = {
 	.enable_event		= snr_cha_enable_event,
 	.read_counter		= uncore_msr_read_counter,
 	.hw_config		= snr_cha_hw_config,
+	.get_constraint		= uncore_get_constraint,
+	.put_constraint		= uncore_put_constraint,
 };
 
 static struct intel_uncore_type snr_uncore_chabox = {
@@ -4571,6 +4573,7 @@ static struct intel_uncore_type snr_uncore_chabox = {
 	.msr_offset		= HSWEP_CBO_MSR_OFFSET,
 	.event_mask		= HSWEP_S_MSR_PMON_RAW_EVENT_MASK,
 	.event_mask_ext		= SNR_CHA_RAW_EVENT_MASK_EXT,
+	.num_shared_regs	= 1,
 	.ops			= &snr_uncore_chabox_ops,
 	.format_group		= &snr_uncore_chabox_format_group,
 };
@@ -5149,6 +5152,7 @@ static struct intel_uncore_type icx_uncore_chabox = {
 	.msr_offsets		= icx_cha_msr_offsets,
 	.event_mask		= HSWEP_S_MSR_PMON_RAW_EVENT_MASK,
 	.event_mask_ext		= SNR_CHA_RAW_EVENT_MASK_EXT,
+	.num_shared_regs	= 1,
 	.constraints		= skx_uncore_chabox_constraints,
 	.ops			= &snr_uncore_chabox_ops,
 	.format_group		= &snr_uncore_chabox_format_group,
