@@ -446,9 +446,9 @@ uintmax_t __strtox(const char *nptr, char **endptr, int base, intmax_t lower_lim
 	uintmax_t val = 0, limit, old_val;
 	char c;
 
-	if (base < 0 || base > 36) {
+	if (base < 0 || base == 1 || base > 36) {
 		SET_ERRNO(EINVAL);
-		goto out;
+		return 0;
 	}
 
 	while (isspace(*nptr))
