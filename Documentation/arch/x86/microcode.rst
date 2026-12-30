@@ -238,3 +238,27 @@ the final kernel image. The early loader finds them and applies them.
 Needless to say, this method is not the most flexible one because it
 requires rebuilding the kernel each time updated microcode from the CPU
 vendor is available.
+
+Misc
+====
+
+The fix for CVE-2024-36347 made a BIOS update mandatory before any further
+microcode can be loaded on AMD systems, see:
+
+https://www.amd.com/en/resources/product-security/bulletin/amd-sb-7033.html
+
+for more details.
+
+This means that machines which nave not received said BIOS update can load
+microcode up to a certain revision number, called the "cutoff" revision. The
+current list is contained in arch/x86/kernel/cpu/microcode/amd.c, search for
+"cutoff". Any newer microcode needs that BIOS update to be made first in order
+to continue loading future microcode updates.
+
+The README file in the firmware-linux/amd-ucode repo [#fwlnx]_ which contains the
+officially distributed AMD microcode lists also the minimum base revision
+required before update to the latest microcode revision can be done.
+
+.. rubric:: Footnotes
+
+.. [#fwlnx] https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
