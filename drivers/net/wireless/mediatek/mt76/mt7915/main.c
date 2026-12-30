@@ -233,6 +233,12 @@ static int mt7915_add_interface(struct ieee80211_hw *hw,
 		goto out;
 	}
 	mvif->mt76.omac_idx = idx;
+
+	/* a hardware restart adds the interface again without a remove, and
+	 * mac80211 does not set the bitrate mask again
+	 */
+	if (!mvif->phy)
+		mt7915_init_bitrate_mask(vif);
 	mvif->phy = phy;
 	mvif->mt76.band_idx = phy->mt76->band_idx;
 	mvif->mt76.wcid = &mvif->sta.wcid;
@@ -274,7 +280,6 @@ static int mt7915_add_interface(struct ieee80211_hw *hw,
 		vif->offload_flags = 0;
 	vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
 
-	mt7915_init_bitrate_mask(vif);
 	memset(&mvif->cap, -1, sizeof(mvif->cap));
 
 	rcu_assign_pointer(dev->mt76.wcid[idx], &mvif->sta.wcid);
