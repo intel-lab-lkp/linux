@@ -73,6 +73,10 @@ bool is_hfs_cnid_counts_valid(struct super_block *sb)
 		pr_warn("next CNID exceeds limit\n");
 		corrupted = true;
 	}
+	if (unlikely(atomic64_read(&sbi->next_id) < HFS_FIRSTUSER_CNID)) {
+		pr_warn("next CNID is below the first user CNID\n");
+		corrupted = true;
+	}
 	if (unlikely(atomic64_read(&sbi->file_count) > U32_MAX)) {
 		pr_warn("file count exceeds limit\n");
 		corrupted = true;
