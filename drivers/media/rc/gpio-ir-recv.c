@@ -120,9 +120,13 @@ static int gpio_ir_recv_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, gpio_dev);
 
-	return devm_request_irq(dev, gpio_dev->irq, gpio_ir_recv_irq,
-				IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING,
-				"gpio-ir-recv-irq", gpio_dev);
+	rc = devm_request_irq(dev, gpio_dev->irq, gpio_ir_recv_irq,
+			      IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING,
+			      "gpio-ir-recv-irq", gpio_dev);
+	if (rc && period)
+		pm_runtime_disable(dev);
+
+	return rc;
 }
 
 static void gpio_ir_recv_remove(struct platform_device *pdev)
