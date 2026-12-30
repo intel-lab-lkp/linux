@@ -1904,6 +1904,18 @@ int __sta_info_flush(struct ieee80211_sub_if_data *sdata, bool vlans,
 
 	sta_info_destroy_flush(local);
 
+	/*
+	 * Destroying an NMI station destroys its NDI stations too. They are on
+	 * the same list and could be the next entry of the loop below, so
+	 * remove them first.
+	 */
+	if (sdata->vif.type == NL80211_IFTYPE_NAN) {
+		list_for_each_entry_safe(sta, tmp, &local->sta_list, list) {
+			if (sta->sdata->vif.type == NL80211_IFTYPE_NAN_DATA)
+				WARN_ON(__sta_info_destroy(sta));
+		}
+	}
+
 	list_for_each_entry_safe(sta, tmp, &local->sta_list, list) {
 		if (sdata != sta->sdata &&
 		    (!vlans || sdata->bss != sta->sdata->bss))
