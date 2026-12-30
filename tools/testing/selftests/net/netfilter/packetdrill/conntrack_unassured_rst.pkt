@@ -1,0 +1,45 @@
+// Check that bare reply RSTs (th->ack == 0, ack_seq == 0 == last_end) in
+// SYN_SENT cannot bypass tcp_in_window() to CLOSE after an ignored reply ACK
+// (wire seq 0) or after a subsequent accepted SYN retransmission with stale
+// last_end == 0, allowing a later valid SYN+ACK to establish the connection.
+
+`packetdrill/common.sh`
+
++0 `$xtables -A INPUT -p tcp -m conntrack --ctstate INVALID -j DROP`
++0 `$xtables -A OUTPUT -p tcp -m conntrack --ctstate INVALID -j DROP`
+
++0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 fcntl(3, F_SETFL, O_RDWR|O_NONBLOCK) = 0
+
+0.1 connect(3, ..., ...) = -1 EINPROGRESS (Operation now in progress)
+0.1 > S 0:0(0) win 65535 <mss 1460,sackOK,TS val 1 ecr 0,nop,wscale 8>
+
+// Reply ACK with wire seq 0 (ignored by SYN_SENT, sets last_index=TCP_ACK_SET,
+// last_dir=REPLY, last_end=0, IPS_SEEN_REPLY_BIT).  Client drops it silently
+// because ack == snd_nxt without SYN.
++0.01 < . 0:0(0) ack 1 win 65535
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep -q SYN_SENT`
+
+// Same-direction bare reply RST (th->ack == 0, th->ack_seq == 0 == last_end):
+// must NOT bypass tcp_in_window() to CLOSE.
++0.01 < R 500000:500000(0) win 0
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep -q SYN_SENT`
+
+// Client retransmits SYN: accepted in SYN_SENT (sets last_index=TCP_SYN_SET,
+// last_dir=ORIGINAL) while leaving last_end stale at 0.
+1.1 > S 0:0(0) win 65535 <mss 1460,sackOK,TS val 1015 ecr 0,nop,wscale 8>
+
+// Opposite-direction bare reply RST matching stale last_end == 0:
+// must NOT bypass tcp_in_window() via the ignored-SYN arm either.
++0.01 < R 500000:500000(0) win 0
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep -q SYN_SENT`
+
+// Legitimate SYN+ACK still completes the handshake to ESTABLISHED [ASSURED].
++0.05 < S. 100:100(0) ack 1 win 65535 <mss 1460>
++0 > . 1:1(0) ack 1 win 65535
+
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep ESTABLISHED | grep -q ASSURED`
+
+// Expect exactly two INVALID reply RSTs dropped in INPUT, zero in OUTPUT.
++0 `$xtables -v -S INPUT  | grep INVALID | grep -q -- "-c 2 "`
++0 `$xtables -v -S OUTPUT | grep INVALID | grep -q -- "-c 0 0"`

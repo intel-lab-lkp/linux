@@ -1,0 +1,25 @@
+// Check that a legitimate closed-port reply RST+ACK in SYN_SENT (with
+// acceptable ack == syn_end) is not marked INVALID and still closes the
+// connection and removes the unreplied conntrack entry.
+
+`packetdrill/common.sh`
+
++0 `$xtables -A INPUT -p tcp -m conntrack --ctstate INVALID -j DROP`
++0 `$xtables -A OUTPUT -p tcp -m conntrack --ctstate INVALID -j DROP`
+
++0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 fcntl(3, F_SETFL, O_RDWR|O_NONBLOCK) = 0
+
+0.1 connect(3, ..., ...) = -1 EINPROGRESS (Operation now in progress)
+0.1 > S 0:0(0) win 65535 <mss 1460,sackOK,TS val 1 ecr 0,nop,wscale 8>
+
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep UNREPLIED | grep -q SYN_SENT`
+
+// Valid closed-port RST+ACK acknowledging the SYN.
++0.01 < R. 0:0(0) ack 1 win 0
++0.01 getsockopt(3, SOL_SOCKET, SO_ERROR, [ECONNREFUSED], [4]) = 0
+
+// Unreplied SYN_SENT entry must be deleted (empty listing) and no INVALID drops.
++0 `out=$(conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null) && test -z "$out"`
++0 `$xtables -v -S INPUT  | grep INVALID | grep -q -- "-c 0 0"`
++0 `$xtables -v -S OUTPUT | grep INVALID | grep -q -- "-c 0 0"`

@@ -1,0 +1,39 @@
+// Check that reply RST segments in SYN_SENT with missing or unacceptable ACK
+// numbers are marked INVALID without deleting the entry or poisoning
+// seen[REPLY] tracking, so a subsequent valid SYN+ACK completes the handshake.
+
+`packetdrill/common.sh`
+
++0 `$xtables -A INPUT -p tcp -m conntrack --ctstate INVALID -j DROP`
++0 `$xtables -A OUTPUT -p tcp -m conntrack --ctstate INVALID -j DROP`
+
++0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 fcntl(3, F_SETFL, O_RDWR|O_NONBLOCK) = 0
+
+0.1 connect(3, ..., ...) = -1 EINPROGRESS (Operation now in progress)
+0.1 > S 0:0(0) win 65535 <mss 1460,sackOK,TS val 1 ecr 0,nop,wscale 8>
+
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep UNREPLIED | grep -q SYN_SENT`
+
+// Bare reply RST (no ACK flag): must be INVALID, keep SYN_SENT UNREPLIED.
++0.01 < R 500000:500000(0) win 0
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep UNREPLIED | grep -q SYN_SENT`
+
+// Reply RST+ACK with ack == syn_seq (does not acknowledge SYN).
++0.01 < R. 500000:500000(0) ack 0 win 0
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep UNREPLIED | grep -q SYN_SENT`
+
+// Reply RST+ACK with ack == syn_end + 1 (above acceptable range).
++0.01 < R. 500000:500000(0) ack 2 win 0
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep UNREPLIED | grep -q SYN_SENT`
+
+// Legitimate SYN+ACK with wire seq lower than the rejected RSTs above:
+// succeeds only if seen[REPLY] was not seeded by the invalid RSTs.
++0.05 < S. 100:100(0) ack 1 win 65535 <mss 1460>
++0 > . 1:1(0) ack 1 win 65535
+
++0 `conntrack -f $NFCT_IP_VERSION -L -p tcp --dport 8080 2>/dev/null | grep ESTABLISHED | grep -q ASSURED`
+
+// Expect exactly three INVALID reply RSTs dropped in INPUT, zero in OUTPUT.
++0 `$xtables -v -S INPUT  | grep INVALID | grep -q -- "-c 3 "`
++0 `$xtables -v -S OUTPUT | grep INVALID | grep -q -- "-c 0 0"`
