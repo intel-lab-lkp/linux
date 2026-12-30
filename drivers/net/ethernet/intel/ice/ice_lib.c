@@ -1774,6 +1774,33 @@ static const struct ice_rss_hash_cfg default_rss_cfgs[] = {
 	/* configure RSS for IPSEC ESP SPI with input set MAC_IPV4_SPI */
 	{ICE_FLOW_SEG_HDR_ESP,
 		ICE_FLOW_HASH_ESP_SPI, ICE_RSS_OUTER_HEADERS, false},
+	/* configure RSS for PPPoE with input set PPPoE Session ID */
+	{ICE_FLOW_SEG_HDR_PPPOE,
+		ICE_FLOW_HASH_PPPOE_SESS_ID, ICE_RSS_OUTER_HEADERS, false},
+	/* configure RSS for PPPoE IPv4 with input set IPv4 src/dst */
+	{ICE_FLOW_SEG_HDR_PPPOE | ICE_FLOW_SEG_HDR_IPV4 |
+		ICE_FLOW_SEG_HDR_IPV_OTHER,
+		ICE_FLOW_HASH_IPV4, ICE_RSS_OUTER_HEADERS, false},
+	/* configure RSS for PPPoE IPv4/UDP with input set IPv4, UDP src/dst */
+	{ICE_FLOW_SEG_HDR_PPPOE | ICE_FLOW_SEG_HDR_UDP |
+		ICE_FLOW_SEG_HDR_IPV4 | ICE_FLOW_SEG_HDR_IPV_OTHER,
+		ICE_HASH_UDP_IPV4, ICE_RSS_OUTER_HEADERS, false},
+	/* configure RSS for PPPoE IPv4/TCP with input set IPv4, TCP src/dst */
+	{ICE_FLOW_SEG_HDR_PPPOE | ICE_FLOW_SEG_HDR_TCP |
+		ICE_FLOW_SEG_HDR_IPV4 | ICE_FLOW_SEG_HDR_IPV_OTHER,
+		ICE_HASH_TCP_IPV4, ICE_RSS_OUTER_HEADERS, false},
+	/* configure RSS for PPPoE IPv6 with input set IPv6 src/dst */
+	{ICE_FLOW_SEG_HDR_PPPOE | ICE_FLOW_SEG_HDR_IPV6 |
+		ICE_FLOW_SEG_HDR_IPV_OTHER,
+		ICE_FLOW_HASH_IPV6, ICE_RSS_OUTER_HEADERS, false},
+	/* configure RSS for PPPoE IPv6/UDP with input set IPv6, UDP src/dst */
+	{ICE_FLOW_SEG_HDR_PPPOE | ICE_FLOW_SEG_HDR_UDP |
+		ICE_FLOW_SEG_HDR_IPV6 | ICE_FLOW_SEG_HDR_IPV_OTHER,
+		ICE_HASH_UDP_IPV6, ICE_RSS_OUTER_HEADERS, false},
+	/* configure RSS for PPPoE IPv6/TCP with input set IPv6, TCP src/dst */
+	{ICE_FLOW_SEG_HDR_PPPOE | ICE_FLOW_SEG_HDR_TCP |
+		ICE_FLOW_SEG_HDR_IPV6 | ICE_FLOW_SEG_HDR_IPV_OTHER,
+		ICE_HASH_TCP_IPV6, ICE_RSS_OUTER_HEADERS, false},
 	/* configure RSS for gtpc6 with input set IPv6 src/dst */
 	{ICE_FLOW_SEG_HDR_GTPC | ICE_FLOW_SEG_HDR_IPV6,
 		ICE_FLOW_HASH_IPV6, ICE_RSS_OUTER_HEADERS, false},
