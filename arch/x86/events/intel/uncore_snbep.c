@@ -6828,7 +6828,7 @@ static int dmr_uncore_freerunning_init_box(struct intel_uncore_box *box)
 	struct intel_uncore_type *type = box->pmu->type;
 	u64 mmio_base;
 
-	if (box->pmu->pmu_idx >= type->num_boxes)
+	if (box->pmu->pmu_idx >= ARRAY_SIZE(dmr_iio_freerunning_box_offsets))
 		return -ENODEV;
 
 	mmio_base = DMR_IMH1_HIOP_MMIO_BASE;
@@ -6946,6 +6946,8 @@ void dmr_uncore_mmio_init(void)
 	uncore_types_set_ctl_offs8(uncore_mmio_uncores);
 
 	dmr_uncore_iio_free_running.num_boxes =
-		uncore_type_max_boxes(uncore_mmio_uncores, UNCORE_DMR_ITC);
+		min_t(unsigned int,
+		      uncore_type_max_boxes(uncore_mmio_uncores, UNCORE_DMR_ITC),
+		      ARRAY_SIZE(dmr_iio_freerunning_box_offsets));
 }
 /* end of DMR uncore support */
