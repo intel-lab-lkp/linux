@@ -409,9 +409,9 @@ static unsigned long ewma(unsigned long prev, unsigned long curr)
 static void scan_time_advisor(void)
 {
 	unsigned int cpu_percent;
-	unsigned long cpu_time;
-	unsigned long cpu_time_diff;
-	unsigned long cpu_time_diff_ms;
+	u64 cpu_time;
+	u64 cpu_time_diff;
+	u64 cpu_time_diff_ms;
 	unsigned long pages;
 	unsigned long per_page_cost;
 	unsigned long factor;
