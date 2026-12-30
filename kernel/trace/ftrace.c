@@ -5319,8 +5319,9 @@ static void function_trace_probe_call(unsigned long ip, unsigned long parent_ip,
 }
 
 struct ftrace_func_map {
-	struct ftrace_func_entry	entry;
+	struct ftrace_func_entry	entry;	/* Must be first! */
 	void				*data;
+	struct rcu_head			rcu;
 };
 
 /*
@@ -5429,7 +5430,7 @@ void *ftrace_func_mapper_remove_ip(struct ftrace_func_mapper *mapper,
 	data = map->data;
 
 	remove_hash_entry(&mapper->hash, entry);
-	kfree(entry);
+	kfree_rcu(map, rcu);
 
 	return data;
 }
