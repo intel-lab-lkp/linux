@@ -48,6 +48,9 @@ MODULE_PARM_DESC(ignore_ppc, "If the frequency of your machine gets wrongly" \
 
 static bool acpi_processor_ppc_in_use;
 
+/* Protects pr->performance */
+static DEFINE_MUTEX(performance_mutex);
+
 static int acpi_processor_get_platform_limit(struct acpi_processor *pr)
 {
 	acpi_status status = 0;
@@ -124,7 +127,9 @@ void acpi_processor_ppc_has_changed(struct acpi_processor *pr, int event_flag)
 {
 	int ret;
 
+	mutex_lock(&performance_mutex);
 	if (ignore_ppc || !pr->performance) {
+		mutex_unlock(&performance_mutex);
 		/*
 		 * Only when it is notification event, the _OST object
 		 * will be evaluated. Otherwise it is skipped.
@@ -135,6 +140,7 @@ void acpi_processor_ppc_has_changed(struct acpi_processor *pr, int event_flag)
 	}
 
 	ret = acpi_processor_get_platform_limit(pr);
+	mutex_unlock(&performance_mutex);
 	/*
 	 * Only when it is notification event, the _OST object
 	 * will be evaluated. Otherwise it is skipped.
@@ -220,8 +226,6 @@ void acpi_processor_ppc_exit(struct cpufreq_policy *policy)
 }
 
 #ifdef CONFIG_X86
-
-static DEFINE_MUTEX(performance_mutex);
 
 static int acpi_processor_get_performance_control(struct acpi_processor *pr)
 {
