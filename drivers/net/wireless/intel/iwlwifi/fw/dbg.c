@@ -1213,7 +1213,8 @@ static u32 iwl_dump_ini_rxf_get_size(struct iwl_fw_runtime *fwrt,
 		return size;
 
 	iwl_ini_get_rxf_data(fwrt, reg_data, &rx_data);
-	size += rx_data.size;
+	if (check_add_overflow(size, rx_data.size, &size))
+		return 0;
 
 	return size;
 }
