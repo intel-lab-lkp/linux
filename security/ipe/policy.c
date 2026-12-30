@@ -193,7 +193,7 @@ struct ipe_policy *ipe_new_policy(const char *text, size_t textlen,
 			goto err;
 	} else {
 		new->textlen = textlen;
-		new->text = kstrdup(text, GFP_KERNEL);
+		new->text = kmemdup_nul(text, textlen, GFP_KERNEL);
 		if (!new->text) {
 			rc = -ENOMEM;
 			goto err;
