@@ -2,6 +2,7 @@
 // Copyright (C) 2020 ROHM Semiconductors
 // ROHM BD9576MUF/BD9573MUF regulator driver
 
+#include <linux/cleanup.h>
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
@@ -902,6 +903,7 @@ static int bd957x_probe(struct platform_device *pdev)
 	struct regmap *regmap;
 	struct bd957x_data *ic_data;
 	struct regulator_config config = { 0 };
+	struct gpio_desc *en __free(gpiod_put) = NULL;
 	/* All regulators are related to UVD and thermal IRQs... */
 	struct regulator_dev *rdevs[BD9576_NUM_REGULATORS];
 	/* ...But VoutS1 is not flagged by OVD IRQ */
@@ -943,16 +945,17 @@ static int bd957x_probe(struct platform_device *pdev)
 	vout_mode = device_property_read_bool(pdev->dev.parent,
 					      "rohm,vout1-en-low");
 	if (vout_mode) {
-		struct gpio_desc *en;
-
 		dev_dbg(&pdev->dev, "GPIO controlled mode\n");
 
 		/* VOUT1 enable state judged by VOUT1_EN pin */
-		/* See if we have GPIO defined */
-		en = devm_fwnode_gpiod_get(&pdev->dev,
-					   dev_fwnode(pdev->dev.parent),
-					   "rohm,vout1-en", GPIOD_OUT_LOW,
-					   "vout1-en");
+		/*
+		 * See if we have GPIO defined. Not devm: the regulator core
+		 * takes over the descriptor when VOUT1 is registered. Until
+		 * then it is put when probe returns.
+		 */
+		en = fwnode_gpiod_get_index(dev_fwnode(pdev->dev.parent),
+					    "rohm,vout1-en", 0, GPIOD_OUT_LOW,
+					    "vout1-en");
 
 		/* VOUT1_OPS gpio ctrl */
 		/*
@@ -970,9 +973,7 @@ static int bd957x_probe(struct platform_device *pdev)
 		 * vout1-en-gpios is not is likely to be a misconfiguration.
 		 * So let's just err out for now.
 		 */
-		if (!IS_ERR(en))
-			config.ena_gpiod = en;
-		else
+		if (IS_ERR(en))
 			return dev_err_probe(&pdev->dev, PTR_ERR(en),
 					"Failed to get VOUT1 control GPIO\n");
 	}
@@ -1027,6 +1028,9 @@ static int bd957x_probe(struct platform_device *pdev)
 	config.dev = pdev->dev.parent;
 	config.regmap = regmap;
 	config.driver_data = ic_data;
+
+	/* From here the regulator core puts the GPIO, also on failure. */
+	config.ena_gpiod = no_free_ptr(en);
 
 	for (i = 0; i < num_reg_data; i++) {
 
