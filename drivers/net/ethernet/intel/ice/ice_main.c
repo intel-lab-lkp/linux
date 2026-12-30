@@ -5178,6 +5178,9 @@ ice_probe(struct pci_dev *pdev, const struct pci_device_id __always_unused *ent)
 		return err;
 	}
 
+	dma_set_max_seg_size(dev, UINT_MAX);
+	dma_set_seg_boundary(dev, ULONG_MAX);
+
 	pci_set_master(pdev);
 	pf->pdev = pdev;
 	pci_set_drvdata(pdev, pf);
