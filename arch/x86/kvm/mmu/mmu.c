@@ -1787,13 +1787,12 @@ static bool kvm_rmap_age_gfn_range(struct kvm *kvm,
 				   struct kvm_gfn_range *range,
 				   bool test_only)
 {
-	struct kvm_rmap_head *rmap_head;
+	struct kvm_rmap_head *rmap_head, *end_rmap;
 	struct rmap_iterator iter;
 	unsigned long rmap_val;
 	u64 old_spte, new_spte;
 	bool young = false;
 	u64 *sptep;
-	gfn_t gfn;
 	int level;
 
 	BUILD_BUG_ON(!IS_ENABLED(CONFIG_KVM_MMU_LOCKLESS_AGING));
@@ -1810,9 +1809,15 @@ static bool kvm_rmap_age_gfn_range(struct kvm *kvm,
 #endif
 
 	for (level = PG_LEVEL_4K; level <= KVM_MAX_HUGEPAGE_LEVEL; level++) {
-		for (gfn = range->start; gfn < range->end;
-		     gfn += KVM_PAGES_PER_HPAGE(level)) {
-			rmap_head = gfn_to_rmap(gfn, level, range->slot);
+		/*
+		 * Walk the rmaps, not the gfns.  range->start may not be
+		 * hugepage aligned, and stepping an unaligned gfn can jump
+		 * over the last rmap.
+		 */
+		end_rmap = gfn_to_rmap(range->end - 1, level, range->slot);
+
+		for (rmap_head = gfn_to_rmap(range->start, level, range->slot);
+		     rmap_head <= end_rmap; rmap_head++) {
 			rmap_val = kvm_rmap_lock_readonly(kvm, rmap_head);
 
 			for_each_rmap_spte_lockless(rmap_val, &iter, sptep, old_spte) {
