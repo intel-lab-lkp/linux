@@ -2110,6 +2110,9 @@ int run_stdlib(int min, int max)
 		CASE_TEST(strtol_base36);           EXPECT_STRTOX(1, strtol, "12yZ", 36, 50507, -1, 0); break;
 		CASE_TEST(strtol_cutoff);           EXPECT_STRTOX(1, strtol, "1234567890", 8, 342391, 7, 0); break;
 		CASE_TEST(strtol_octal_auto);       EXPECT_STRTOX(1, strtol, "011", 0, 9, -1, 0); break;
+		CASE_TEST(strtol_octal);            EXPECT_STRTOX(1, strtol, "011", 8, 9, -1, 0); break;
+		CASE_TEST(strtol_octal_zero);       EXPECT_STRTOX(1, strtol, "0", 0, 0, -1, 0); break;
+		CASE_TEST(strtol_octal_cutoff);     EXPECT_STRTOX(1, strtol, "018", 0, 1, 2, 0); break;
 		CASE_TEST(strtol_hex_00);           EXPECT_STRTOX(1, strtol, "0x00", 16, 0, -1, 0); break;
 		CASE_TEST(strtol_hex_FF);           EXPECT_STRTOX(1, strtol, "FF", 16, 255, -1, 0); break;
 		CASE_TEST(strtol_hex_ff);           EXPECT_STRTOX(1, strtol, "ff", 16, 255, -1, 0); break;
