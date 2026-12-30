@@ -167,7 +167,8 @@ static ssize_t text_show(struct device *dev,
 	struct usb_interface *intf = to_usb_interface(dev);
 	struct usb_sevsegdev *mydev = usb_get_intfdata(intf);
 
-	return sysfs_emit(buf, "%s\n", mydev->text);
+	return sysfs_emit(buf, "%.*s\n", (int)sizeof(mydev->text),
+			  mydev->text);
 }
 
 static ssize_t text_store(struct device *dev,
