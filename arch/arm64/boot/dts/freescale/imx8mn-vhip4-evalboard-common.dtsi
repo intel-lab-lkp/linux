@@ -185,15 +185,13 @@
 				regulator-ramp-delay = <1250>;
 			};
 
-			buck3_reg: BUCK3 {
-				// BUCK5 in datasheet
+			buck3_reg: BUCK3 {	/* BUCK5 in datasheet */
 				regulator-name = "buck3";
 				regulator-min-microvolt = <700000>;
 				regulator-max-microvolt = <1350000>;
 			};
 
-			buck4_reg: BUCK4 {
-				// BUCK6 in datasheet
+			buck4_reg: BUCK4 {	/* BUCK6 in datasheet */
 				regulator-name = "buck4";
 				regulator-min-microvolt = <3300000>;
 				regulator-max-microvolt = <3300000>;
@@ -201,8 +199,7 @@
 				regulator-always-on;
 			};
 
-			buck5_reg: BUCK5 {
-				// BUCK7 in datasheet
+			buck5_reg: BUCK5 {	/* BUCK7 in datasheet */
 				regulator-name = "buck5";
 				regulator-min-microvolt = <1800000>;
 				regulator-max-microvolt = <1800000>;
@@ -210,8 +207,7 @@
 				regulator-always-on;
 			};
 
-			buck6_reg: BUCK6 {
-				// BUCK8 in datasheet
+			buck6_reg: BUCK6 {	/* BUCK8 in datasheet */
 				regulator-name = "buck6";
 				regulator-min-microvolt = <1100000>;
 				regulator-max-microvolt = <1100000>;
