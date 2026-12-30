@@ -2464,22 +2464,6 @@ out:
 	return rc;
 }
 
-int ksmbd_vfs_inherit_posix_acl(const struct mnt_idmap *idmap,
-				const struct path *path, struct inode *parent_inode)
-{
-	struct posix_acl *acls;
-
-	if (!IS_ENABLED(CONFIG_FS_POSIX_ACL))
-		return -EOPNOTSUPP;
-
-	acls = get_inode_acl(parent_inode, ACL_TYPE_DEFAULT);
-	if (IS_ERR_OR_NULL(acls))
-		return -ENOENT;
-
-	posix_acl_release(acls);
-	return 0;
-}
-
 void ksmbd_vfs_update_compressed_fattr(struct dentry *dentry, __le32 *fattr)
 {
 	int rc;

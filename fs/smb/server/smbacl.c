@@ -443,44 +443,231 @@ static void allow_dir_search(struct posix_ace_state *perms)
 		perms->allow |= ACL_EXECUTE;
 }
 
+#define FILE_DIR_INHERIT (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)
+
+static bool split_inherit_flags(u8 flags)
+{
+	flags &= FILE_DIR_INHERIT;
+	return flags == OBJECT_INHERIT_ACE || flags == CONTAINER_INHERIT_ACE;
+}
+
+static int dacl_to_posix(const struct mnt_idmap *idmap, const struct ksmbd_sd *sd,
+			 const struct smb_sid *pownersid, const struct smb_sid *pgrpsid,
+			 struct smb_fattr *fattr, u8 inherit, bool shared)
+{
+	bool owner_found = false, group_found = false, others_found = false;
+	bool creator_found = false;
+	struct posix_ace_state child_owner = {}, child_group = {}, child_auth = {};
+	kgid_t gid = gid_valid(fattr->cf_gid) ? fattr->cf_gid : fattr->cf_inode_gid;
+	struct posix_acl_state state;
+	struct posix_acl *acl;
+	int i, count, ret;
+
+	ret = init_acl_state(&state, sd->num_aces);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < sd->num_aces; i++) {
+		const struct ksmbd_ace *ace = &sd->aces[i];
+		const struct smb_sid *sid = ace->sid;
+		u32 bits = access_flags_to_mode(ace->mask);
+		bool deny;
+
+		if (!posix_ace_type(ace->type, &deny) || ace->obj_len || !sid->num_subauth)
+			continue;
+		if (!inherit && (ace->flags & INHERIT_ONLY_ACE))
+			continue;
+		if (inherit && !(ace->flags & inherit)) {
+			if (!shared || !(ace->flags & FILE_DIR_INHERIT))
+				continue;
+			/* Keep the same named entries in both default ACLs. */
+			bits = 0;
+		}
+
+		if (pownersid && ksmbd_acl_sid_equal(sid, pownersid, &server_conf.domain_sid)) {
+			apply_ace(&state.owner, bits, deny);
+			owner_found = true;
+		} else if ((pgrpsid && smb_sid_equal(sid, pgrpsid)) ||
+			   sid->sub_auth[sid->num_subauth - 1] == DOMAIN_USER_RID_LE) {
+			apply_ace(&state.group, bits, deny);
+			/* Any matching group entry can grant access. */
+			if (inherit && deny)
+				apply_ace(&child_group, bits, true);
+			group_found = true;
+		} else if (smb_sid_equal(sid, &sid_everyone)) {
+			int j;
+
+			apply_ace(&state.other, bits, deny);
+			apply_ace(&state.owner, bits, deny);
+			apply_ace(&state.group, bits, deny);
+			if (inherit) {
+				apply_ace(&child_owner, bits, deny);
+				apply_ace(&child_auth, bits, deny);
+				apply_ace(&child_group, bits, deny);
+			}
+			for (j = 0; j < state.users->n; j++)
+				apply_ace(&state.users->aces[j].perms, bits, deny);
+			others_found = true;
+		} else if (smb_sid_equal(sid, &creator_owner)) {
+			if (inherit) {
+				apply_ace(&child_owner, bits, deny);
+				apply_ace(&child_auth, bits, deny);
+				creator_found = true;
+			}
+		} else if (smb_sid_equal(sid, &creator_group)) {
+			if (inherit) {
+				apply_ace(&child_group, bits, deny);
+				if (deny)
+					apply_ace(&state.group, bits, true);
+				creator_found = true;
+			}
+		} else if (smb_sid_equal(sid, &sid_authusers)) {
+			if (inherit) {
+				apply_ace(&child_auth, bits, deny);
+				apply_ace(&state.owner, bits, deny);
+				apply_ace(&state.group, bits, deny);
+			}
+		} else {
+			kuid_t uid = named_user_uid(idmap, sid);
+
+			if (uid_valid(uid))
+				apply_ace(user_perms(&state, uid), bits, deny);
+		}
+	}
+
+	/* Keep explicit SIDs separate from the child's owner and group. */
+	if (owner_found) {
+		kuid_t uid = uid_valid(fattr->cf_uid) ? fattr->cf_uid : fattr->cf_inode_uid;
+
+		*user_perms(&state, uid) = state.owner;
+	}
+	if (group_found && gid_valid(gid)) {
+		state.groups->aces[0].gid = gid;
+		state.groups->aces[0].perms = state.group;
+		state.groups->n = 1;
+	}
+
+	if (inherit) {
+		/*
+		 * Let the new owner use Authenticated Users ACEs, unless the
+		 * parent owner or group has other permissions. Then
+		 * default_owner_entry() must still find their entries.
+		 */
+		if ((owner_found && state.owner.allow != child_auth.allow) ||
+		    (group_found && state.group.allow != child_auth.allow))
+			state.owner = child_owner;
+		else
+			state.owner = child_auth;
+		state.group = child_group;
+	}
+
+	if (S_ISDIR(fattr->cf_mode)) {
+		allow_dir_search(&state.owner);
+		allow_dir_search(&state.group);
+		allow_dir_search(&state.other);
+		for (i = 0; i < state.users->n; i++)
+			allow_dir_search(&state.users->aces[i].perms);
+		if (state.groups->n)
+			allow_dir_search(&state.groups->aces[0].perms);
+	}
+
+	if (!inherit) {
+		/* Restore permissions cleared by earlier DACL updates. */
+		fattr->cf_mode &= ~(state.owner.deny << 6);
+		fattr->cf_mode &= ~(state.group.deny << 3);
+		fattr->cf_mode |= (state.owner.allow << 6) | (state.group.allow << 3);
+		if (others_found)
+			fattr->cf_mode = (fattr->cf_mode & ~0007) | state.other.allow;
+	}
+
+	if (!IS_ENABLED(CONFIG_FS_POSIX_ACL))
+		goto out;
+
+	count = state.users->n + state.groups->n;
+	if (count)
+		count += 4;
+	else if (inherit && (others_found || creator_found))
+		count = 3;
+	else
+		goto out;
+
+	state.mask.allow = ACL_READ | ACL_WRITE | ACL_EXECUTE;
+	acl = posix_acl_alloc(count, KSMBD_DEFAULT_GFP);
+	if (!acl) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	posix_state_to_acl(&state, acl->a_entries);
+	if (inherit)
+		fattr->cf_dacls = acl;
+	else
+		fattr->cf_acls = acl;
+out:
+	free_acl_state(&state);
+	return ret;
+}
+
+static int dacl_to_default_acl(const struct mnt_idmap *idmap, const struct ksmbd_sd *sd,
+			       const struct smb_sid *pownersid, const struct smb_sid *pgrpsid,
+			       struct smb_fattr *fattr)
+{
+	struct smb_fattr dir;
+	bool split = false;
+	u8 scopes = 0;
+	int i, ret;
+
+	for (i = 0; i < sd->num_aces; i++) {
+		const struct ksmbd_ace *ace = &sd->aces[i];
+		bool deny;
+
+		if (!posix_ace_type(ace->type, &deny) || ace->obj_len || !ace->sid->num_subauth)
+			continue;
+		scopes |= ace->flags & FILE_DIR_INHERIT;
+		if (split_inherit_flags(ace->flags))
+			split = true;
+	}
+	if (!scopes)
+		return 0;
+
+	/* Without an NTACL, use the sole scope as the POSIX default. */
+	if (!split || (fattr->cf_posix_only && scopes != FILE_DIR_INHERIT))
+		return dacl_to_posix(idmap, sd, pownersid, pgrpsid, fattr, scopes, false);
+
+	ret = dacl_to_posix(idmap, sd, pownersid, pgrpsid, fattr, OBJECT_INHERIT_ACE, true);
+	if (ret || !fattr->cf_dacls)
+		return ret;
+
+	/* One POSIX default ACL can grant only rights common to both types. */
+	dir = *fattr;
+	dir.cf_dacls = NULL;
+	ret = dacl_to_posix(idmap, sd, pownersid, pgrpsid, &dir, CONTAINER_INHERIT_ACE, true);
+	if (ret)
+		return ret;
+	if (!dir.cf_dacls || dir.cf_dacls->a_count != fattr->cf_dacls->a_count) {
+		posix_acl_release(dir.cf_dacls);
+		return -EINVAL;
+	}
+	for (i = 0; i < dir.cf_dacls->a_count; i++)
+		fattr->cf_dacls->a_entries[i].e_perm &= dir.cf_dacls->a_entries[i].e_perm;
+	posix_acl_release(dir.cf_dacls);
+	return 0;
+}
+
 static int parse_dacl(const struct mnt_idmap *idmap,
 		      struct ksmbd_sd *sd,
 		      const struct smb_sid *pownersid,
 		      const struct smb_sid *pgrpsid, struct smb_fattr *fattr,
 		      bool strip_nfs_mode)
 {
-	int i, j, count, ret;
-	u16 num_aces = 0;
-	struct ksmbd_ace *ace;
-	struct posix_acl_state acl_state;
-	struct posix_ace_state *perms, *named_user = NULL;
-	kgid_t gid = gid_valid(fattr->cf_gid) ? fattr->cf_gid : fattr->cf_inode_gid;
-	bool owner_found = false, group_found = false, others_found = false;
 	bool nfs_mode_found = false;
+	int i, ret;
 
-	num_aces = sd->num_aces;
-	if (num_aces <= 0)
-		return 0;
+	for (i = 0; i < sd->num_aces; i++) {
+		struct ksmbd_ace *ace = &sd->aces[i];
 
-	ret = init_acl_state(&acl_state, num_aces);
-	if (ret)
-		return ret;
-
-	/*
-	 * reset rwx permissions for user/group/other.
-	 * Also, if num_aces is 0 i.e. DACL has no ACEs,
-	 * user/group/other have no permissions
-	 */
-	for (i = 0; i < num_aces; ++i) {
-		bool deny;
-		u32 bits;
-
-		ace = &sd->aces[i];
 		/* ksmbd maps no object ACE, so an SD that has one is refused */
-		if (ace->obj_len || ace->sid->num_subauth == 0) {
-			ret = -EINVAL;
-			goto out;
-		}
+		if (ace->obj_len || ace->sid->num_subauth == 0)
+			return -EINVAL;
 
 		ace->mask = le32_to_cpu(smb_map_generic_desired_access(cpu_to_le32(ace->mask)));
 
@@ -488,7 +675,6 @@ static int parse_dacl(const struct mnt_idmap *idmap,
 		if (nfs_mode_found)
 			continue;
 
-		bits = access_flags_to_mode(ace->mask);
 		if (ace->type == ACCESS_ALLOWED &&
 		    ace->sid->num_subauth == 3 &&
 		    !(compare_sids(ace->sid, &sid_unix_NFS_mode))) {
@@ -498,39 +684,6 @@ static int parse_dacl(const struct mnt_idmap *idmap,
 				nfs_mode_found = true;
 			}
 			fattr->cf_posix_mode = true;
-		} else if (!posix_ace_type(ace->type, &deny)) {
-			continue;
-		} else if (pownersid && ksmbd_acl_sid_equal(ace->sid, pownersid,
-							    &server_conf.domain_sid)) {
-			apply_ace(&acl_state.owner, bits, deny);
-			owner_found = true;
-		} else if ((pgrpsid && smb_sid_equal(ace->sid, pgrpsid)) ||
-			   ace->sid->sub_auth[ace->sid->num_subauth - 1] ==
-			    DOMAIN_USER_RID_LE) {
-			apply_ace(&acl_state.group, bits, deny);
-			group_found = true;
-		} else if (smb_sid_equal(ace->sid, &sid_everyone)) {
-			apply_ace(&acl_state.other, bits, deny);
-			apply_ace(&acl_state.owner, bits, deny);
-			apply_ace(&acl_state.group, bits, deny);
-			for (j = 0; j < acl_state.users->n; j++)
-				apply_ace(&acl_state.users->aces[j].perms, bits, deny);
-			others_found = true;
-		} else if (smb_sid_equal(ace->sid, &creator_owner)) {
-			continue;
-		} else if (smb_sid_equal(ace->sid, &creator_group)) {
-			continue;
-		} else if (smb_sid_equal(ace->sid, &sid_authusers)) {
-			continue;
-		} else {
-			kuid_t uid = named_user_uid(idmap, ace->sid);
-
-			if (!uid_valid(uid))
-				continue;
-			perms = user_perms(&acl_state, uid);
-			apply_ace(perms, bits, deny);
-			if (!deny)
-				named_user = perms;
 		}
 	}
 	/*
@@ -564,60 +717,14 @@ static int parse_dacl(const struct mnt_idmap *idmap,
 				sd->dacl = KSMBD_ACL_ABSENT;
 		}
 	}
-	if (nfs_mode_found) {
-		ret = 0;
-		goto out;
-	}
+	if (nfs_mode_found || !sd->num_aces)
+		return 0;
 
-	/* The client may omit the owner and group SIDs. */
-	if (owner_found) {
-		kuid_t uid = uid_valid(fattr->cf_uid) ? fattr->cf_uid : fattr->cf_inode_uid;
+	ret = dacl_to_posix(idmap, sd, pownersid, pgrpsid, fattr, 0, false);
+	if (ret || !S_ISDIR(fattr->cf_mode) || !IS_ENABLED(CONFIG_FS_POSIX_ACL))
+		return ret;
 
-		*user_perms(&acl_state, uid) = acl_state.owner;
-	}
-
-	if (group_found && gid_valid(gid)) {
-		acl_state.groups->aces[0].gid = gid;
-		acl_state.groups->aces[0].perms = acl_state.group;
-		acl_state.groups->n = 1;
-	}
-
-	if (S_ISDIR(fattr->cf_mode)) {
-		allow_dir_search(&acl_state.owner);
-		allow_dir_search(&acl_state.group);
-		allow_dir_search(&acl_state.other);
-		for (i = 0; i < acl_state.users->n; i++)
-			allow_dir_search(&acl_state.users->aces[i].perms);
-		if (acl_state.groups->n)
-			allow_dir_search(&acl_state.groups->aces[0].perms);
-	}
-
-	/* Restore permissions cleared by earlier DACL updates. */
-	fattr->cf_mode &= ~(acl_state.owner.deny << 6);
-	fattr->cf_mode &= ~(acl_state.group.deny << 3);
-	fattr->cf_mode |= (acl_state.owner.allow << 6) | (acl_state.group.allow << 3);
-	if (others_found)
-		fattr->cf_mode = (fattr->cf_mode & ~0007) | acl_state.other.allow;
-
-	count = acl_state.users->n + acl_state.groups->n;
-	if (count && IS_ENABLED(CONFIG_FS_POSIX_ACL)) {
-		acl_state.mask.allow = 0x07;
-		fattr->cf_acls = posix_acl_alloc(count + 4, KSMBD_DEFAULT_GFP);
-		fattr->cf_dacls = posix_acl_alloc(count + 4, KSMBD_DEFAULT_GFP);
-		if (!fattr->cf_acls || !fattr->cf_dacls) {
-			ret = -ENOMEM;
-			goto out;
-		}
-		posix_state_to_acl(&acl_state, fattr->cf_acls->a_entries);
-		/* A named user must be able to use the files it creates. */
-		if (!owner_found && named_user)
-			acl_state.owner = *named_user;
-		posix_state_to_acl(&acl_state, fattr->cf_dacls->a_entries);
-	}
-	ret = 0;
-out:
-	free_acl_state(&acl_state);
-	return ret;
+	return dacl_to_default_acl(idmap, sd, pownersid, pgrpsid, fattr);
 }
 
 static void set_posix_acl_entries_dacl(const struct mnt_idmap *idmap,
@@ -1038,6 +1145,89 @@ static int set_owner_mode(const struct path *path, kuid_t uid, umode_t perms,
 		rc = notify_change(idmap, path->dentry, &attrs, NULL);
 	inode_unlock(inode);
 	mnt_drop_write(path->mnt);
+	return rc;
+}
+
+/*
+ * Without CREATOR ACEs, ksmbd maps Everyone to all three base entries,
+ * less the permissions denied to the parent group in ACL_GROUP_OBJ, and
+ * sets the full mask. Leave independent POSIX owner and group
+ * permissions and restricted masks to the filesystem.
+ *
+ * A named user entry decides before the group entries. Without one, use
+ * the entry for the parent group if the new owner is a member.
+ */
+static const struct posix_acl_entry *default_owner_entry(const struct posix_acl *acl,
+							 const struct mnt_idmap *idmap,
+							 const struct inode *dir,
+							 const struct inode *inode)
+{
+	const struct posix_acl_entry *pa, *end, *user = NULL, *group = NULL;
+	umode_t other = acl->a_entries[acl->a_count - 1].e_perm;
+	umode_t group_obj = 0;
+
+	FOREACH_ACL_ENTRY(pa, acl, end) {
+		switch (pa->e_tag) {
+		case ACL_USER_OBJ:
+			if (pa->e_perm != other)
+				return NULL;
+			break;
+		case ACL_GROUP_OBJ:
+			group_obj = pa->e_perm;
+			break;
+		case ACL_USER:
+			if (uid_eq(pa->e_uid, inode->i_uid))
+				user = pa;
+			break;
+		case ACL_GROUP:
+			if (gid_eq(pa->e_gid, dir->i_gid))
+				group = pa;
+			break;
+		case ACL_MASK:
+			if (pa->e_perm != (ACL_READ | ACL_WRITE | ACL_EXECUTE))
+				return NULL;
+			if (group_obj != (group ? other & group->e_perm : other))
+				return NULL;
+			if (user)
+				return uid_eq(dir->i_uid, inode->i_uid) ? user : NULL;
+			if (group && caller_is_owner(idmap, inode) &&
+			    vfsgid_in_group_p(i_gid_into_vfsgid(idmap, dir)))
+				return group;
+			return NULL;
+		}
+	}
+	return NULL;
+}
+
+int smb_inherit_posix_acl(const struct path *path, umode_t create_mode, bool acl_xattr)
+{
+	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
+	struct inode *inode = d_inode(path->dentry);
+	const struct posix_acl_entry *pa;
+	struct posix_acl *acl;
+	struct dentry *parent;
+	struct inode *dir;
+	int rc = 0;
+
+	if (!IS_ENABLED(CONFIG_FS_POSIX_ACL) || !IS_POSIXACL(inode))
+		return -ENOENT;
+
+	parent = dget_parent(path->dentry);
+	dir = d_inode(parent);
+	acl = dir ? get_inode_acl(dir, ACL_TYPE_DEFAULT) : NULL;
+	if (IS_ERR_OR_NULL(acl)) {
+		rc = -ENOENT;
+		goto out;
+	}
+
+	if (!acl_xattr) {
+		pa = default_owner_entry(acl, idmap, dir, inode);
+		if (pa)
+			rc = set_owner_mode(path, inode->i_uid, pa->e_perm, create_mode);
+	}
+	posix_acl_release(acl);
+out:
+	dput(parent);
 	return rc;
 }
 
@@ -1677,6 +1867,7 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 	fattr.cf_inode_uid = inode->i_uid;
 	fattr.cf_inode_gid = inode->i_gid;
 	fattr.cf_mode = mode;
+	fattr.cf_posix_only = !test_share_config_flag(tcon->share_conf, KSMBD_SHARE_FLAG_ACL_XATTR);
 
 	rc = parse_sec_desc(idmap, pntsd, ntsd_len, &fattr, &sd,
 			    type_check && !posix_open);
@@ -1698,8 +1889,7 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 	 * Encode the SD to store before anything is changed. The SD of a
 	 * CREATE context (type_check) is stored only if it has a DACL.
 	 */
-	store_sd = test_share_config_flag(tcon->share_conf,
-					  KSMBD_SHARE_FLAG_ACL_XATTR) &&
+	store_sd = !fattr.cf_posix_only &&
 		   !(type_check && sd->dacl == KSMBD_ACL_ABSENT);
 	if (store_sd) {
 		rc = ksmbd_sd_encode(sd, &store, &store_len);

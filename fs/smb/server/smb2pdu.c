@@ -3474,6 +3474,16 @@ static int smb2_create_open_flags(bool file_present, __le32 access,
 {
 	int oflags = O_NONBLOCK | O_LARGEFILE;
 
+	/*
+	 * DELETE alone needs no read access to the target.
+	 * Keep directories open for the emptiness check in SET_INFO.
+	 */
+	if (file_present && access == FILE_DELETE_LE &&
+	    (disposition == FILE_OPEN_LE || disposition == FILE_OPEN_IF_LE)) {
+		*may_flags = MAY_OPEN;
+		return S_ISDIR(mode) ? oflags | O_RDONLY : O_PATH;
+	}
+
 	if (coptions & FILE_DIRECTORY_FILE_LE || S_ISDIR(mode)) {
 		access &= ~FILE_WRITE_DESIRE_ACCESS_LE;
 		ksmbd_debug(SMB, "Discard write access to a directory\n");
@@ -5540,21 +5550,7 @@ resolve_path:
 
 	/* Set default windows and posix acls if creating new file */
 	if (created) {
-		int posix_acl_rc;
 		struct inode *inode = d_inode(path.dentry);
-		struct inode *parent_inode;
-		struct dentry *parent;
-
-		parent = dget_parent(path.dentry);
-		parent_inode = d_inode(parent);
-		if (parent_inode)
-			posix_acl_rc = ksmbd_vfs_inherit_posix_acl(idmap, &path,
-								   parent_inode);
-		else
-			posix_acl_rc = -ENOENT;
-		dput(parent);
-		if (posix_acl_rc)
-			ksmbd_debug(SMB, "inherit posix acl failed : %d\n", posix_acl_rc);
 
 		rc = smb2_create_sd_buffer(work, req, &path, posix_ctxt);
 		if (rc && rc != -ENOENT)
@@ -5567,9 +5563,11 @@ resolve_path:
 				rc = smb_inherit_dacl(conn, &path, create_mode,
 						      ksmbd_user_authenticated(sess->user));
 			if (rc) {
-				if (posix_acl_rc)
-					ksmbd_vfs_set_init_posix_acl(idmap,
-								     &path);
+				rc = smb_inherit_posix_acl(&path, create_mode, acl_xattr);
+				if (rc == -ENOENT)
+					ksmbd_vfs_set_init_posix_acl(idmap, &path);
+				else if (rc)
+					goto err_out;
 
 				if (acl_xattr) {
 					struct smb_fattr fattr;

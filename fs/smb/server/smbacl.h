@@ -47,6 +47,7 @@ struct smb_fattr {
 	kgid_t	cf_inode_gid;
 	umode_t	cf_mode;
 	bool	cf_posix_mode;
+	bool	cf_posix_only;
 	__le32 daccess;
 	struct posix_acl *cf_acls;
 	struct posix_acl *cf_dacls;
@@ -97,6 +98,7 @@ void posix_state_to_acl(struct posix_acl_state *state,
 			struct posix_acl_entry *pace);
 int compare_sids(const struct smb_sid *ctsid, const struct smb_sid *cwsid);
 bool smb_inherit_flags(int flags, bool is_dir);
+int smb_inherit_posix_acl(const struct path *path, umode_t create_mode, bool acl_xattr);
 int smb_inherit_dacl(struct ksmbd_conn *conn, const struct path *path,
 		     umode_t create_mode, bool authenticated);
 /* Missing, unsupported, unreadable, or stale SDs retain the POSIX fallback */
