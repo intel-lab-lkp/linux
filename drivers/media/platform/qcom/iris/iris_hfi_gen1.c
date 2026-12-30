@@ -15,6 +15,16 @@
 
 static const struct platform_inst_fw_cap inst_fw_cap_sm8250_dec[] = {
 	{
+		.cap_id = DISPLAY_DELAY_ENABLE,
+		.min = 0, .max = 1, .step_or_mask = 1, .value = 0,
+		.flags = CAP_FLAG_INPUT_PORT,
+	},
+	{
+		.cap_id = DISPLAY_DELAY,
+		.min = 0, .max = 0, .step_or_mask = 1, .value = 0,
+		.flags = CAP_FLAG_INPUT_PORT,
+	},
+	{
 		.cap_id = PIPE,
 		/* .max, .min and .value are set via platform data */
 		.step_or_mask = 1,

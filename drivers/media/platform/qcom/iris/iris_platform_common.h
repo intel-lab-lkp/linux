@@ -211,6 +211,8 @@ enum platform_inst_fw_cap_type {
 	SLICE_MODE,
 	SLICE_MAX_BYTES,
 	SLICE_MAX_MB,
+	DISPLAY_DELAY,
+	DISPLAY_DELAY_ENABLE,
 	INST_FW_CAP_MAX,
 };
 

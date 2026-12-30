@@ -108,9 +108,21 @@ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
 	pixmp_ip->width = event.width;
 	pixmp_ip->height = event.height;
 
+	/* Gen1 reports 10-bit as 2 per component, unlike Gen2's 10. */
+	if (event.bit_depth == 0x20002) {
+		inst->fw_caps[BIT_DEPTH].value = BIT_DEPTH_10;
+		pixmp_op->pixelformat = V4L2_PIX_FMT_P010;
+	} else if (!event.bit_depth) {
+		inst->fw_caps[BIT_DEPTH].value = BIT_DEPTH_8;
+		if (pixmp_op->pixelformat == V4L2_PIX_FMT_P010)
+			pixmp_op->pixelformat = V4L2_PIX_FMT_NV12;
+	}
+
 	pixmp_op->width = ALIGN(event.width, 128);
 	pixmp_op->height = ALIGN(event.height, 32);
-	pixmp_op->plane_fmt[0].bytesperline = ALIGN(event.width, 128);
+	pixmp_op->plane_fmt[0].bytesperline =
+		pixmp_op->pixelformat == V4L2_PIX_FMT_P010 ?
+		ALIGN(event.width * 2, 256) : ALIGN(event.width, 128);
 	pixmp_op->plane_fmt[0].sizeimage = iris_get_buffer_size(inst, BUF_OUTPUT);
 
 	matrix_coeff =  FIELD_GET(GENMASK(7, 0), event.colour_space);
@@ -167,7 +179,9 @@ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
 	dst_q = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
 	dst_q->min_reqbufs_allocation = inst->buffers[BUF_OUTPUT].min_count;
 
-	if (event.bit_depth || !event.pic_struct) {
+	if ((event.bit_depth &&
+	     !(event.bit_depth == 0x20002 && pixmp_op->pixelformat == V4L2_PIX_FMT_P010)) ||
+	    !event.pic_struct) {
 		dev_err(core->dev, "unsupported content, bit depth: %x, pic_struct = %x\n",
 			event.bit_depth, event.pic_struct);
 		iris_inst_change_state(inst, IRIS_INST_ERROR);
