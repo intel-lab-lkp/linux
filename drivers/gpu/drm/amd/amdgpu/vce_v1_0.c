@@ -201,7 +201,10 @@ static int vce_v1_0_load_fw(struct amdgpu_device *adev)
 
 	hdr = (const struct common_firmware_header *)adev->vce.fw->data;
 	ucode_offset = le32_to_cpu(hdr->ucode_array_offset_bytes);
-	ucode_size = hdr->ucode_size_bytes - sizeof(struct vce_v1_0_fw_signature *);
+	ucode_size = le32_to_cpu(hdr->ucode_size_bytes);
+	if (ucode_size < sizeof(*sign))
+		return -EINVAL;
+	ucode_size -= sizeof(*sign);
 	cpu_addr = adev->vce.cpu_addr;
 
 	sign = (void *)adev->vce.fw->data + ucode_offset;
