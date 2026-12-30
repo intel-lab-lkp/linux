@@ -44,7 +44,8 @@ static int __init key_proc_init(void)
 {
 	struct proc_dir_entry *p;
 
-	p = proc_create_seq("keys", 0, NULL, &proc_keys_ops);
+	p = proc_create_seq_private("keys", 0, NULL, &proc_keys_ops,
+				    sizeof(unsigned int), NULL);
 	if (!p)
 		panic("Cannot create /proc/keys\n");
 
@@ -113,8 +114,10 @@ static void *proc_keys_start(struct seq_file *p, loff_t *_pos)
 	__acquires(key_serial_lock)
 {
 	key_serial_t pos = *_pos;
+	unsigned int *nr_visited = p->private;
 	struct key *key;
 
+	*nr_visited = 0;
 	spin_lock(&key_serial_lock);
 
 	if (*_pos > INT_MAX)
@@ -154,6 +157,7 @@ static int proc_keys_show(struct seq_file *m, void *v)
 {
 	struct rb_node *_p = v;
 	struct key *key = rb_entry(_p, struct key, serial_node);
+	unsigned int *nr_visited = m->private;
 	unsigned long flags;
 	key_ref_t key_ref, skey_ref;
 	time64_t now, expiry;
@@ -176,11 +180,14 @@ static int proc_keys_show(struct seq_file *m, void *v)
 
 	/* determine if the key is possessed by this process (a test we can
 	 * skip if the key does not indicate the possessor can view it
+	 * - key_serial_lock is held over many keys, so they share one limit
 	 */
 	if (key->perm & KEY_POS_VIEW) {
+		ctx.nr_visited = *nr_visited;
 		rcu_read_lock();
 		skey_ref = search_cred_keyrings_rcu(&ctx);
 		rcu_read_unlock();
+		*nr_visited = ctx.nr_visited;
 		if (!IS_ERR(skey_ref)) {
 			key_ref_put(skey_ref);
 			key_ref = make_key_ref(key, 1);
