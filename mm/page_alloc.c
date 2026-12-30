@@ -7592,7 +7592,6 @@ done:
 	undo_isolate_page_range(start, end);
 	return ret;
 }
-EXPORT_SYMBOL(alloc_contig_frozen_range_noprof);
 
 /**
  * alloc_contig_range() -- tries to allocate given range of pages
