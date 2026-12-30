@@ -5,6 +5,7 @@
 #include <net/busy_poll.h>
 #include <trace/events/net.h>
 #include <linux/skbuff_ref.h>
+#include <kunit/visibility.h>
 
 #define MAX_GRO_SKBS 8
 
@@ -230,6 +231,7 @@ done:
 	NAPI_GRO_CB(skb)->same_flow = 1;
 	return 0;
 }
+EXPORT_SYMBOL_IF_KUNIT(skb_gro_receive);
 
 int skb_gro_receive_list(struct sk_buff *p, struct sk_buff *skb)
 {

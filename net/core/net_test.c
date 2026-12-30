@@ -5,6 +5,8 @@
 /* GSO */
 
 #include <linux/skbuff.h>
+#include <linux/netdevice.h>
+#include <net/gro.h>
 #include <net/gso.h>
 
 static const char hdr[] = "abcdefgh";
@@ -23,6 +25,56 @@ static void __init_skb(struct sk_buff *skb)
 	/* proto is arbitrary, as long as not ETH_P_TEB or vlan */
 	skb->protocol = htons(ETH_P_ATALK);
 	skb_shinfo(skb)->gso_size = GSO_TEST_SIZE;
+}
+
+static void gro_shared_frag_frag_list_test(struct kunit *test)
+{
+	struct net_device *dev;
+	struct sk_buff *p, *skb;
+	struct page *page;
+	int err;
+
+	dev = alloc_netdev_dummy(0);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+
+	p = alloc_skb(64, GFP_KERNEL);
+	skb = alloc_skb(64, GFP_KERNEL);
+	page = alloc_page(GFP_KERNEL);
+	if (!p || !skb || !page) {
+		if (page)
+			__free_page(page);
+		kfree_skb(p);
+		kfree_skb(skb);
+		free_netdev(dev);
+		KUNIT_FAIL(test, "failed to allocate skbs");
+		return;
+	}
+
+	p->dev = dev;
+	skb->dev = dev;
+	skb_put(skb, 1);
+	skb_fill_page_desc(skb, 0, page, 0, 8);
+	skb->data_len = 8;
+	skb->len += 8;
+	skb->truesize += 8;
+	skb_shinfo(p)->gso_size = 1;
+	skb_shinfo(skb)->flags |= SKBFL_SHARED_FRAG;
+	NAPI_GRO_CB(p)->last = p;
+	NAPI_GRO_CB(p)->count = 1;
+	NAPI_GRO_CB(skb)->count = 1;
+
+	err = skb_gro_receive(p, skb);
+	KUNIT_EXPECT_EQ(test, err, 0);
+	if (!err) {
+		KUNIT_EXPECT_TRUE(test, skb_has_shared_frag(p));
+		KUNIT_EXPECT_TRUE(test, skb_has_shared_frag(skb));
+		consume_skb(p);
+	} else {
+		kfree_skb(p);
+		kfree_skb(skb);
+	}
+
+	free_netdev(dev);
 }
 
 enum gso_test_nr {
@@ -1929,6 +1981,7 @@ static void alloc_skb_with_frags_test_tail(struct kunit *test)
 }
 
 static struct kunit_case net_test_cases[] = {
+	KUNIT_CASE(gro_shared_frag_frag_list_test),
 	KUNIT_CASE(alloc_skb_with_frags_test_tail),
 	KUNIT_CASE_PARAM(gso_test_func, gso_test_gen_params),
 	KUNIT_CASE_PARAM(ip_tunnel_flags_test_run,
