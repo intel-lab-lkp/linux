@@ -668,3 +668,185 @@ $defs:
       - event-shift
       - constraint-mask
       - constraint-shift
+
+examples:
+  - |
+    pmus {
+        pmu {
+            compatible = "ibm,power-pmu";
+            pmu-name = "power10";
+            pmu-version = "ISA-3.1";
+            platform = "ibm,power10";
+            status = "okay";
+            ibm,nr-pmc = <6>;
+
+            counters {
+                pmc1 {
+                    width = <32>;
+                    base-addr = <787>;
+                };
+                pmc2 {
+                    width = <32>;
+                    base-addr = <788>;
+                };
+                pmc3 {
+                    width = <32>;
+                    base-addr = <789>;
+                };
+                pmc4 {
+                    width = <32>;
+                    base-addr = <790>;
+                };
+                pmc5 {
+                    width = <32>;
+                    base-addr = <791>;
+                };
+                pmc6 {
+                    width = <32>;
+                    base-addr = <792>;
+                };
+            };
+
+            ctrl-regs {
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                ctrl-reg@1 {
+                    reg = <1>;
+                    base-reg = <798>;
+                    width = <64>;
+                    reg-name = "MMCR1";
+                };
+
+                ctrl-reg@4 {
+                    reg = <4>;
+                    base-reg = <786>;
+                    width = <64>;
+                    reg-name = "MMCRA";
+                };
+            };
+
+            event-code-format {
+                PMCx {
+                    bits = <16 19>;
+                    ibm,length = <4>;
+                    ibm,mmcr = <1>;
+                };
+                PMCxUNIT {
+                    bits = <12 15>;
+                    ibm,length = <4>;
+                    ibm,mmcr = <1>;
+                    ibm,target-field-base = <64>;
+                    ibm,target-field-shift = <4>;
+                };
+                PMCxCOMB {
+                    bits = <10 11>;
+                    ibm,length = <2>;
+                    ibm,mmcr = <1>;
+                    ibm,target-field-base = <40>;
+                    ibm,target-field-shift = <2>;
+                };
+                MARK {
+                    bits = <8 8>;
+                    ibm,length = <1>;
+                    ibm,mmcr = <4>;
+                    ibm,target-fields = <0 0>;
+                };
+                PMCxSEL {
+                    bits = <0 7>;
+                    ibm,length = <8>;
+                    ibm,mmcr = <1>;
+                    ibm,target-field-base = <32>;
+                    ibm,target-field-shift = <8>;
+                };
+            };
+
+            constraints {
+                pmc-constraints {
+                    max-counter = <6>;
+
+                    restricted-counter-5 {
+                        pmc = <5>;
+                        valid-events = <0x00000000 0x000500fa>;
+                    };
+                    restricted-counter-6 {
+                        pmc = <6>;
+                        valid-events = <0x00000000 0x000600f4>;
+                    };
+                };
+                sample {
+                    ibm,constraint-type = <1>;
+                    event-mask = <0x1f>;
+                    event-shift = <24>;
+                    constraint-mask = <0x00000000 0x001f0000>;
+                    constraint-shift = <16>;
+                };
+                threshold {
+                    supported;
+
+                    thresh-sel {
+                        ibm,constraint-type = <2>;
+                        event-mask = <0x7>;
+                        event-shift = <29>;
+                        constraint-mask = <0x00000007 0x00000000>;
+                        constraint-shift = <32>;
+                    };
+                    thresh-cmp {
+                        ibm,constraint-type = <2>;
+                        event-mask = <0x3ff>;
+                        event-shift = <40>;
+                        constraint-mask = <0x003ff800 0x00000000>;
+                        constraint-shift = <43>;
+                    };
+                    thresh-ctl {
+                        ibm,constraint-type = <2>;
+                        event-mask = <0xff>;
+                        event-shift = <32>;
+                        constraint-mask = <0x000007f8 0x00000000>;
+                        constraint-shift = <35>;
+                    };
+                };
+                nc {
+                    constraint-mask = <0x00000000 0x00008000>;
+                    shift = <12>;
+                    increment = <1>;
+                };
+                privilege {
+                    user {
+                        mode = "user";
+                    };
+                    kernel {
+                        mode = "kernel";
+                    };
+                    hv {
+                        mode = "hv";
+                    };
+                };
+            };
+
+            events {
+                cpu-cycles {
+                    event-code = <0x600f4>;
+                    event-category = "core";
+                    event-class = "primary";
+                    event-description = "Processor cycles";
+                    status = "okay";
+                };
+                instructions {
+                    event-code = <0x500fa>;
+                    event-category = "core";
+                    event-class = "primary";
+                    event-description = "Instructions completed";
+                    status = "okay";
+                };
+                mem-loads {
+                    event-code = <0x00000035 0x340401e0>;
+                    event-category = "memory";
+                    event-class = "primary";
+                    event-description = "Memory load operations";
+                    status = "okay";
+                };
+            };
+        };
+    };
+...
