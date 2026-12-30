@@ -2698,6 +2698,41 @@ static void acpi_scan_postponed(void)
 	mutex_unlock(&acpi_dep_list_lock);
 }
 
+/*
+ * Some BIOSes have motherboard devices with resources that overlap a part of a
+ * PCI BAR.  Reserving them may prevent the PCI driver from requesting the BAR
+ * later.  A resource that encloses the entire PCI resource is fine: This
+ * happens when it describes a bridge with PCI behind it, for example.
+ */
+static bool acpi_scan_overlaps_pci_bar(struct acpi_device *adev,
+				       struct resource *res)
+{
+	struct pci_dev *pdev = NULL;
+	struct resource *r;
+	unsigned int i;
+
+	for_each_pci_dev(pdev) {
+		pci_dev_for_each_resource(pdev, r, i) {
+			if (resource_type(r) != resource_type(res) ||
+			    resource_size(r) == 0 ||
+			    (r->flags & IORESOURCE_UNSET))
+				continue;
+
+			if (!resource_overlaps(res, r) ||
+			    resource_contains(res, r))
+				continue;
+
+			dev_info(&adev->dev,
+				 "Skipped %pR because it overlaps %s BAR %u %pR\n",
+				 res, pci_name(pdev), i, r);
+			pci_dev_put(pdev);
+			return true;
+		}
+	}
+
+	return false;
+}
+
 static void acpi_scan_claim_resources(struct acpi_device *adev)
 {
 	struct resource_entry *rentry;
@@ -2718,6 +2753,9 @@ static void acpi_scan_claim_resources(struct acpi_device *adev)
 
 		/* Skip disabled and invalid resources. */
 		if ((res->flags & IORESOURCE_DISABLED) || res->end < res->start)
+			continue;
+
+		if (acpi_scan_overlaps_pci_bar(adev, res))
 			continue;
 
 		if (resource_type(res) == IORESOURCE_IO) {
