@@ -408,7 +408,8 @@ int nfs_wait_client_init_complete(const struct nfs_client *clp)
 EXPORT_SYMBOL_GPL(nfs_wait_client_init_complete);
 
 /*
- * Found an existing client.  Make sure it's ready before returning.
+ * Found an existing client.  nfs_match_client() has already waited for it to
+ * finish initialising, but it may have been marked as failed since.
  */
 static struct nfs_client *
 nfs_found_client(const struct nfs_client_initdata *cl_init,
@@ -416,14 +417,8 @@ nfs_found_client(const struct nfs_client_initdata *cl_init,
 {
 	int error;
 
-	error = nfs_wait_client_init_complete(clp);
+	error = nfs_client_init_status(clp);
 	if (error < 0) {
-		nfs_put_client(clp);
-		return ERR_PTR(-ERESTARTSYS);
-	}
-
-	if (clp->cl_cons_state < NFS_CS_READY) {
-		error = clp->cl_cons_state;
 		nfs_put_client(clp);
 		return ERR_PTR(error);
 	}
