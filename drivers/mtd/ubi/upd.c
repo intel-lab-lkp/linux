@@ -121,32 +121,29 @@ int ubi_start_update(struct ubi_device *ubi, struct ubi_volume *vol,
 	vol->updating = 1;
 
 	vol->upd_buf = vmalloc(ubi->leb_size);
-	if (!vol->upd_buf)
-		return -ENOMEM;
+	if (!vol->upd_buf) {
+		err = -ENOMEM;
+		goto out_free;
+	}
 
 	err = set_update_marker(ubi, vol);
 	if (err)
-		return err;
+		goto out_free;
 
 	/* Before updating - wipe out the volume */
 	for (i = 0; i < vol->reserved_pebs; i++) {
 		err = ubi_eba_unmap_leb(ubi, vol, i);
 		if (err)
-			return err;
+			goto out_free;
 	}
 
 	err = ubi_wl_flush(ubi, UBI_ALL, UBI_ALL);
 	if (err)
-		return err;
+		goto out_free;
 
 	if (bytes == 0) {
 		err = clear_update_marker(ubi, vol, 0);
-		if (err)
-			return err;
-
-		vfree(vol->upd_buf);
-		vol->updating = 0;
-		return 0;
+		goto out_free;
 	}
 
 	vol->upd_ebs = div_u64(bytes + vol->usable_leb_size - 1,
@@ -154,6 +151,12 @@ int ubi_start_update(struct ubi_device *ubi, struct ubi_volume *vol,
 	vol->upd_bytes = bytes;
 	vol->upd_received = 0;
 	return 0;
+
+out_free:
+	vfree(vol->upd_buf);
+	vol->upd_buf = NULL;
+	vol->updating = 0;
+	return err;
 }
 
 /**
@@ -175,14 +178,14 @@ int ubi_start_leb_change(struct ubi_device *ubi, struct ubi_volume *vol,
 	if (req->bytes == 0)
 		return ubi_eba_atomic_leb_change(ubi, vol, req->lnum, NULL, 0);
 
-	vol->upd_bytes = req->bytes;
-	vol->upd_received = 0;
-	vol->changing_leb = 1;
-	vol->ch_lnum = req->lnum;
-
 	vol->upd_buf = vmalloc(ALIGN((int)req->bytes, ubi->min_io_size));
 	if (!vol->upd_buf)
 		return -ENOMEM;
+
+	vol->upd_bytes = req->bytes;
+	vol->upd_received = 0;
+	vol->ch_lnum = req->lnum;
+	vol->changing_leb = 1;
 
 	return 0;
 }
@@ -358,6 +361,7 @@ int ubi_more_update_data(struct ubi_device *ubi, struct ubi_volume *vol,
 		vol->updating = 0;
 		err = to_write;
 		vfree(vol->upd_buf);
+		vol->upd_buf = NULL;
 	}
 
 	return err;
@@ -414,6 +418,7 @@ int ubi_more_leb_change_data(struct ubi_device *ubi, struct ubi_volume *vol,
 		vol->changing_leb = 0;
 		err = count;
 		vfree(vol->upd_buf);
+		vol->upd_buf = NULL;
 	}
 
 	return err;

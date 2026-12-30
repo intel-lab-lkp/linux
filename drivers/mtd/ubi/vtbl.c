@@ -534,6 +534,7 @@ static int init_volumes(struct ubi_device *ubi,
 		vol = kzalloc_obj(struct ubi_volume);
 		if (!vol)
 			return -ENOMEM;
+		mutex_init(&vol->upd_mutex);
 
 		vol->reserved_pebs = be32_to_cpu(vtbl[i].reserved_pebs);
 		vol->alignment = be32_to_cpu(vtbl[i].alignment);
@@ -626,6 +627,7 @@ static int init_volumes(struct ubi_device *ubi,
 	vol = kzalloc_obj(struct ubi_volume);
 	if (!vol)
 		return -ENOMEM;
+	mutex_init(&vol->upd_mutex);
 
 	vol->reserved_pebs = UBI_LAYOUT_VOLUME_EBS;
 	vol->alignment = UBI_LAYOUT_VOLUME_ALIGN;

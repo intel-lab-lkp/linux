@@ -175,6 +175,7 @@ int ubi_create_volume(struct ubi_device *ubi, struct ubi_mkvol_req *req)
 	vol = kzalloc_obj(struct ubi_volume);
 	if (!vol)
 		return -ENOMEM;
+	mutex_init(&vol->upd_mutex);
 
 	device_initialize(&vol->dev);
 	vol->dev.release = vol_release;

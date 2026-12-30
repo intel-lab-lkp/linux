@@ -304,6 +304,7 @@ struct ubi_eba_leb_desc {
  *                atomic LEB change
  * @upd_buf: update buffer which is used to collect update data or data for
  *           atomic LEB change
+ * @upd_mutex: serializes volume update and atomic LEB change operations
  *
  * @eba_tbl: EBA table of this volume (LEB->PEB mapping)
  * @skip_check: %1 if CRC check of this static volume should be skipped.
@@ -355,15 +356,17 @@ struct ubi_volume {
 	long long upd_bytes;
 	long long upd_received;
 	void *upd_buf;
+	/* Serializes volume update and atomic LEB change state */
+	struct mutex upd_mutex;
 
 	struct ubi_eba_table *eba_tbl;
 	unsigned int skip_check:1;
 	unsigned int checked:1;
 	unsigned int corrupted:1;
 	unsigned int upd_marker:1;
-	unsigned int updating:1;
-	unsigned int changing_leb:1;
-	unsigned int direct_writes:1;
+	bool updating;
+	bool changing_leb;
+	bool direct_writes;
 
 #ifdef CONFIG_MTD_UBI_FASTMAP
 	unsigned long *checkmap;

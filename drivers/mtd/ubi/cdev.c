@@ -122,19 +122,23 @@ static int vol_cdev_release(struct inode *inode, struct file *file)
 	dbg_gen("release device %d, volume %d, mode %d",
 		vol->ubi->ubi_num, vol->vol_id, desc->mode);
 
+	mutex_lock(&vol->upd_mutex);
 	if (vol->updating) {
 		ubi_warn(vol->ubi, "update of volume %d not finished, volume is damaged",
 			 vol->vol_id);
 		ubi_assert(!vol->changing_leb);
 		vol->updating = 0;
 		vfree(vol->upd_buf);
+		vol->upd_buf = NULL;
 	} else if (vol->changing_leb) {
 		dbg_gen("only %lld of %lld bytes received for atomic LEB change for volume %d:%d, cancel",
 			vol->upd_received, vol->upd_bytes, vol->ubi->ubi_num,
 			vol->vol_id);
 		vol->changing_leb = 0;
 		vfree(vol->upd_buf);
+		vol->upd_buf = NULL;
 	}
+	mutex_unlock(&vol->upd_mutex);
 
 	ubi_close_volume(desc);
 	return 0;
@@ -324,12 +328,16 @@ static ssize_t vol_cdev_write(struct file *file, const char __user *buf,
 			      size_t count, loff_t *offp)
 {
 	int err = 0;
+	ssize_t ret;
 	struct ubi_volume_desc *desc = file->private_data;
 	struct ubi_volume *vol = desc->vol;
 	struct ubi_device *ubi = vol->ubi;
 
-	if (!vol->updating && !vol->changing_leb)
+	mutex_lock(&vol->upd_mutex);
+	if (!vol->updating && !vol->changing_leb) {
+		mutex_unlock(&vol->upd_mutex);
 		return vol_cdev_direct_write(file, buf, count, offp);
+	}
 
 	if (vol->updating)
 		err = ubi_more_update_data(ubi, vol, buf, count);
@@ -339,19 +347,21 @@ static ssize_t vol_cdev_write(struct file *file, const char __user *buf,
 	if (err < 0) {
 		ubi_err(ubi, "cannot accept more %zd bytes of data, error %d",
 			count, err);
-		return err;
+		ret = err;
+		goto out_unlock;
 	}
 
+	ret = count;
 	if (err) {
 		/*
 		 * The operation is finished, @err contains number of actually
 		 * written bytes.
 		 */
-		count = err;
+		ret = err;
 
 		if (vol->changing_leb) {
 			revoke_exclusive(desc, UBI_READWRITE);
-			return count;
+			goto out_unlock;
 		}
 
 		/*
@@ -359,8 +369,10 @@ static ssize_t vol_cdev_write(struct file *file, const char __user *buf,
 		 * as we want to make sure what we wrote was correctly written.
 		 */
 		err = ubi_check_volume(ubi, vol->vol_id);
-		if (err < 0)
-			return err;
+		if (err < 0) {
+			ret = err;
+			goto out_unlock;
+		}
 
 		if (err) {
 			ubi_warn(ubi, "volume %d on UBI device %d is corrupted",
@@ -372,7 +384,9 @@ static ssize_t vol_cdev_write(struct file *file, const char __user *buf,
 		revoke_exclusive(desc, UBI_READWRITE);
 	}
 
-	return count;
+out_unlock:
+	mutex_unlock(&vol->upd_mutex);
+	return ret;
 }
 
 static long vol_cdev_ioctl(struct file *file, unsigned int cmd,
@@ -413,15 +427,22 @@ static long vol_cdev_ioctl(struct file *file, unsigned int cmd,
 			break;
 		}
 
+		mutex_lock(&vol->upd_mutex);
+		if (vol->updating || vol->changing_leb) {
+			err = -EBUSY;
+			goto out_unlock;
+		}
+
 		err = get_exclusive(desc);
 		if (err < 0)
-			break;
+			goto out_unlock;
 
 		err = ubi_start_update(ubi, vol, bytes);
-		if (bytes == 0) {
+		if (!err && bytes == 0)
 			ubi_volume_notify(ubi, vol, UBI_VOLUME_UPDATED);
+		if (err || bytes == 0)
 			revoke_exclusive(desc, UBI_READWRITE);
-		}
+		mutex_unlock(&vol->upd_mutex);
 		break;
 	}
 
@@ -449,13 +470,20 @@ static long vol_cdev_ioctl(struct file *file, unsigned int cmd,
 		    req.bytes < 0 || req.bytes > vol->usable_leb_size)
 			break;
 
+		mutex_lock(&vol->upd_mutex);
+		if (vol->updating || vol->changing_leb) {
+			err = -EBUSY;
+			goto out_unlock;
+		}
+
 		err = get_exclusive(desc);
 		if (err < 0)
-			break;
+			goto out_unlock;
 
 		err = ubi_start_leb_change(ubi, vol, &req);
-		if (req.bytes == 0)
+		if (err || req.bytes == 0)
 			revoke_exclusive(desc, UBI_READWRITE);
+		mutex_unlock(&vol->upd_mutex);
 		break;
 	}
 
@@ -580,6 +608,10 @@ static long vol_cdev_ioctl(struct file *file, unsigned int cmd,
 		err = -ENOTTY;
 		break;
 	}
+	return err;
+
+out_unlock:
+	mutex_unlock(&vol->upd_mutex);
 	return err;
 }
 
