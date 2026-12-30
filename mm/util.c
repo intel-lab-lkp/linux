@@ -1557,7 +1557,6 @@ int mmap_action_prepare(struct vm_area_desc *desc)
 	WARN_ON_ONCE(1);
 	return -EINVAL;
 }
-EXPORT_SYMBOL(mmap_action_prepare);
 
 /**
  * mmap_action_complete - Execute VMA descriptor action.
@@ -1614,7 +1613,6 @@ int mmap_action_prepare(struct vm_area_desc *desc)
 
 	return 0;
 }
-EXPORT_SYMBOL(mmap_action_prepare);
 
 int mmap_action_complete(struct vm_area_struct *vma,
 			 struct mmap_action *action,
