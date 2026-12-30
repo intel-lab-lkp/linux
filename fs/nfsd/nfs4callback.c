@@ -1857,6 +1857,9 @@ static struct nfsd4_conn * __nfsd4_find_backchannel(struct nfs4_client *clp)
 
 	list_for_each_entry(s, &clp->cl_sessions, se_perclnt) {
 		list_for_each_entry(c, &s->se_conns, cn_persession) {
+			/* A dead conn stays listed until nfsd4_conn_lost() */
+			if (test_bit(XPT_DEAD, &c->cn_xprt->xpt_flags))
+				continue;
 			if (c->cn_flags & NFS4_CDFC4_BACK)
 				return c;
 		}
@@ -1943,6 +1946,7 @@ static void nfsd4_process_cb_update(struct nfsd4_callback *cb)
 	WARN_ON(!(clp->cl_flags & NFSD4_CLIENT_CB_FLAG_MASK));
 	clear_bit(NFSD4_CLIENT_CB_UPDATE, &clp->cl_flags);
 
+retry:
 	memcpy(&conn, &cb->cb_clp->cl_cb_conn, sizeof(struct nfs4_cb_conn));
 	c = __nfsd4_find_backchannel(clp);
 	if (c) {
@@ -1955,6 +1959,14 @@ static void nfsd4_process_cb_update(struct nfsd4_callback *cb)
 
 	err = setup_callback_client(clp, &conn, ses);
 	if (err) {
+		/* Another connection might still carry the backchannel */
+		if (cb_xprt && test_bit(XPT_DEAD, &cb_xprt->xpt_flags)) {
+			svc_xprt_put(cb_xprt);
+			cb_xprt = NULL;
+			ses = NULL;
+			spin_lock(&clp->cl_lock);
+			goto retry;
+		}
 		nfsd4_mark_cb_down(clp);
 		if (cb_xprt)
 			svc_xprt_put(cb_xprt);

@@ -224,7 +224,7 @@ EXPORT_SYMBOL_GPL(svc_xprt_init);
  * Callers that pass the same bc_xprt share one rpc_xprt and rpc_xprt_switch.
  *
  * Context: Process context. Takes and releases xpt_bc_mutex. May sleep.
- * Return: a new rpc_clnt, or an ERR_PTR.
+ * Return: a new rpc_clnt, or an ERR_PTR (-ENOTCONN if the svc_xprt is dead).
  */
 struct rpc_clnt *svc_xprt_create_bc_clnt(struct rpc_create_args *args)
 {
@@ -232,7 +232,11 @@ struct rpc_clnt *svc_xprt_create_bc_clnt(struct rpc_create_args *args)
 	struct rpc_clnt *clnt;
 
 	mutex_lock(&xprt->xpt_bc_mutex);
-	clnt = rpc_create(args);
+	/* svc_delete_xprt() might have closed xpt_bc_xprt already */
+	if (test_bit(XPT_DEAD, &xprt->xpt_flags))
+		clnt = ERR_PTR(-ENOTCONN);
+	else
+		clnt = rpc_create(args);
 	mutex_unlock(&xprt->xpt_bc_mutex);
 	return clnt;
 }
@@ -1280,8 +1284,10 @@ static void svc_delete_xprt(struct svc_xprt *xprt)
 
 	trace_svc_xprt_detach(xprt);
 	xprt->xpt_ops->xpo_detach(xprt);
+	mutex_lock(&xprt->xpt_bc_mutex);
 	if (xprt->xpt_bc_xprt)
 		xprt->xpt_bc_xprt->ops->close(xprt->xpt_bc_xprt);
+	mutex_unlock(&xprt->xpt_bc_mutex);
 
 	spin_lock_bh(&serv->sv_lock);
 	list_del_init(&xprt->xpt_list);

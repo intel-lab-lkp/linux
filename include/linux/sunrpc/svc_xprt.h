@@ -85,7 +85,10 @@ struct svc_xprt {
 	struct rpc_xprt		*xpt_bc_xprt;	/* NFSv4.1 backchannel */
 	struct rpc_xprt_switch	*xpt_bc_xps;	/* NFSv4.1 backchannel */
 
-	/* Serializes the test and set of xpt_bc_xprt and xpt_bc_xps */
+	/*
+	 * Serializes the test and set of xpt_bc_xprt and xpt_bc_xps, and the
+	 * close of xpt_bc_xprt.
+	 */
 	struct mutex		xpt_bc_mutex;
 };
 
