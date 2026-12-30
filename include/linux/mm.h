@@ -4923,8 +4923,6 @@ void mmap_action_map_discontig_kernel_pages(struct vm_area_desc *desc,
 }
 
 int mmap_action_prepare(struct vm_area_desc *desc);
-int mmap_action_complete(struct vm_area_struct *vma,
-			 struct mmap_action *action, bool is_compat);
 
 static inline void
 discontig_kernel_map_abort(struct discontig_kernel_page_state *state)
