@@ -1959,6 +1959,7 @@ static ssize_t uvcg_frame_dw_frame_interval_store(struct config_item *item,
 	struct f_uvc_opts *opts;
 	struct config_item *opts_item;
 	struct uvcg_format *fmt;
+	unsigned int size;
 	int ret = 0, n = 0;
 	u32 *frm_intrv, *tmp;
 
@@ -1975,6 +1976,19 @@ static ssize_t uvcg_frame_dw_frame_interval_store(struct config_item *item,
 	ret = __uvcg_iter_item_entries(page, len, __uvcg_count_item_entries, &n, sizeof(u32));
 	if (ret)
 		goto end;
+
+	if (fmt->type == UVCG_UNCOMPRESSED)
+		size = UVC_DT_FRAME_UNCOMPRESSED_SIZE(n);
+	else if (fmt->type == UVCG_MJPEG)
+		size = UVC_DT_FRAME_MJPEG_SIZE(n);
+	else
+		size = UVC_DT_FRAME_FRAMEBASED_SIZE(n);
+
+	if (size > 255) {
+		pr_warn("uvc: %d frame intervals do not fit into bLength\n", n);
+		ret = -EINVAL;
+		goto end;
+	}
 
 	tmp = frm_intrv = kzalloc_objs(u32, n);
 	if (!frm_intrv) {
