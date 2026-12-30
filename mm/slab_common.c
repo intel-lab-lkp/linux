@@ -733,7 +733,6 @@ bool kmem_dump_obj(void *object)
 
 	return true;
 }
-EXPORT_SYMBOL_GPL(kmem_dump_obj);
 #endif
 
 /* Create a cache during boot when no slab services are available yet */
