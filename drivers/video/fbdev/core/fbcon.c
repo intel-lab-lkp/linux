@@ -748,13 +748,12 @@ static void set_blitting_type(struct vc_data *vc, struct fb_info *info)
 	struct fbcon_par *par = info->fbcon_par;
 
 	par->p = &fb_display[vc->vc_num];
+	fbcon_set_rotation(info);
 
 	if ((info->flags & FBINFO_MISC_TILEBLITTING))
 		fbcon_set_tileops(vc, info);
-	else {
-		fbcon_set_rotation(info);
+	else
 		fbcon_set_bitops(par);
-	}
 }
 
 static int fbcon_invalid_charcount(struct fb_info *info, unsigned charcount)
@@ -2106,14 +2105,37 @@ static void updatescrollmode(struct fbcon_display *p,
 	updatescrollmode_accel(p, info, vc);
 }
 
+/*
+ * Get the resolution and the rotation that a console is displayed with. A
+ * hidden console remembers its own, which are set by fbcon_switch().
+ */
+static int fbcon_get_geometry(struct vc_data *vc, struct fb_info *info,
+			      u32 *xres, u32 *yres)
+{
+	struct fbcon_par *par = info->fbcon_par;
+	struct fbcon_display *p = &fb_display[vc->vc_num];
+
+	*xres = info->var.xres;
+	*yres = info->var.yres;
+	if (con_is_visible(vc))
+		return par->rotate;
+
+	if (p->mode) {
+		*xres = p->mode->xres;
+		*yres = p->mode->yres;
+	}
+	return fbcon_display_rotation(info, p);
+}
+
 static int fbcon_resize(struct vc_data *vc, unsigned int width,
 			unsigned int height, bool from_user)
 {
 	struct fb_info *info = fbcon_info_from_console(vc->vc_num);
 	struct fbcon_par *par = info->fbcon_par;
 	struct fbcon_display *p = &fb_display[vc->vc_num];
-	struct fb_var_screeninfo var = info->var;
-	int x_diff, y_diff, virt_w, virt_h, virt_fw, virt_fh;
+	struct fb_var_screeninfo var = info->var, test;
+	int x_diff, y_diff, virt_w, virt_h, virt_fw, virt_fh, rotate;
+	u32 xres, yres;
 
 	if (font_data_size(p->fontdata)) {
 		unsigned int size = vc_font_size(&vc->vc_font);
@@ -2129,14 +2151,15 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
 			return -EINVAL;
 	}
 
-	virt_w = FBCON_SWAP(par->rotate, width, height);
-	virt_h = FBCON_SWAP(par->rotate, height, width);
-	virt_fw = FBCON_SWAP(par->rotate, vc->vc_font.width, vc->vc_font.height);
-	virt_fh = FBCON_SWAP(par->rotate, vc->vc_font.height, vc->vc_font.width);
+	rotate = fbcon_get_geometry(vc, info, &xres, &yres);
+	virt_w = FBCON_SWAP(rotate, width, height);
+	virt_h = FBCON_SWAP(rotate, height, width);
+	virt_fw = FBCON_SWAP(rotate, vc->vc_font.width, vc->vc_font.height);
+	virt_fh = FBCON_SWAP(rotate, vc->vc_font.height, vc->vc_font.width);
 	var.xres = virt_w * virt_fw;
 	var.yres = virt_h * virt_fh;
-	x_diff = info->var.xres - var.xres;
-	y_diff = info->var.yres - var.yres;
+	x_diff = xres - var.xres;
+	y_diff = yres - var.yres;
 	if (x_diff < 0 || x_diff > virt_fw ||
 	    y_diff < 0 || y_diff > virt_fh) {
 		const struct fb_videomode *mode;
@@ -2152,13 +2175,34 @@ static int fbcon_resize(struct vc_data *vc, unsigned int width,
 			return -EINVAL;
 
 		pr_debug("resize now %ix%i\n", var.xres, var.yres);
-		if (con_is_visible(vc) && vc->vc_mode == KD_TEXT) {
+		if (!con_is_visible(vc)) {
+			/* A program in KD_GRAPHICS keeps its mode. */
+			if (vc->vc_mode == KD_TEXT) {
+				p->mode = mode;
+				p->xres_virtual = mode->xres;
+				p->yres_virtual = mode->yres;
+			}
+			return 0;
+		}
+
+		/*
+		 * The driver can refuse the mode or make it smaller. Keep the
+		 * current mode then, the grid may still fit in it. Do not use
+		 * fb_set_var() to test the mode: some drivers overwrite
+		 * var->activate, and it would set the mode.
+		 */
+		test = var;
+		test.activate = FB_ACTIVATE_TEST;
+		if (vc->vc_mode == KD_TEXT && info->fbops->fb_check_var &&
+		    !info->fbops->fb_check_var(&test, info) &&
+		    virt_w <= test.xres / virt_fw &&
+		    virt_h <= test.yres / virt_fh) {
 			var.activate = FB_ACTIVATE_NOW |
 				FB_ACTIVATE_FORCE;
 			fb_set_var(info, &var);
 		}
 		/*
-		 * The mode is only changed for a visible text console, and
+		 * The mode is only changed for a text console, and
 		 * fb_set_var() may fail. Never let the text grid outgrow the
 		 * mode that is actually set: the putcs/clear/bmove helpers
 		 * (in particular the rotated ones) do not clip to it.
@@ -2179,6 +2223,7 @@ static bool fbcon_switch(struct vc_data *vc)
 	struct fbcon_par *par;
 	struct fbcon_display *p = &fb_display[vc->vc_num];
 	struct fb_var_screeninfo var;
+	unsigned int cols, rows;
 	int i, ret, prev_console;
 
 	info = fbcon_info_from_console(vc->vc_num);
@@ -2221,7 +2266,10 @@ static bool fbcon_switch(struct vc_data *vc)
 	 */
 	info->var.activate = var.activate;
 	var.vmode |= info->var.vmode & ~FB_VMODE_MASK;
-	fb_set_var(info, &var);
+	/* Remember what the driver made of the mode. */
+	if (!fb_set_var(info, &var) &&
+	    fb_match_mode(&info->var, &info->modelist))
+		var_to_display(p, &info->var, info);
 	par->var = info->var;
 
 	if (old_info != NULL && (old_info != info ||
@@ -2250,6 +2298,20 @@ static bool fbcon_switch(struct vc_data *vc)
 	if (par->bitops->rotate_font && par->bitops->rotate_font(info, vc)) {
 		par->rotate = FB_ROTATE_UR;
 		set_blitting_type(vc, info);
+	}
+
+	/*
+	 * The mode that the text grid was made for may not be set, for example
+	 * because the driver refused it. The drawing helpers do not clip, so
+	 * shrink the grid then.
+	 */
+	cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
+	rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
+	cols /= vc->vc_font.width;
+	rows /= vc->vc_font.height;
+	if (vc->vc_cols > cols || vc->vc_rows > rows) {
+		p->yscroll = 0;
+		vc_resize(vc, min(vc->vc_cols, cols), min(vc->vc_rows, rows));
 	}
 
 	vc->vc_can_do_color = (fb_get_color_depth(&info->var, &info->fix)!=1);
@@ -2511,10 +2573,12 @@ static int fbcon_do_set_font(struct vc_data *vc, int w, int h, int charcount,
 	}
 
 	if (resize) {
-		int cols, rows;
+		int cols, rows, rotate;
+		u32 xres, yres;
 
-		cols = FBCON_SWAP(par->rotate, info->var.xres, info->var.yres);
-		rows = FBCON_SWAP(par->rotate, info->var.yres, info->var.xres);
+		rotate = fbcon_get_geometry(vc, info, &xres, &yres);
+		cols = FBCON_SWAP(rotate, xres, yres);
+		rows = FBCON_SWAP(rotate, yres, xres);
 		cols /= w;
 		rows /= h;
 		ret = vc_resize(vc, cols, rows);
