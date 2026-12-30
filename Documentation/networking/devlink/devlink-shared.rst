@@ -46,6 +46,7 @@ The following functions are provided for managing shared devlink instances:
 * ``devlink_shd_put()``: Release a reference on a shared devlink instance
 * ``devlink_shd_get_priv()``: Get private data from shared devlink instance
 * ``shd_priv_to_devlink()``: Get shared devlink instance from its private data
+* ``devlink_shd()``: Get the shared devlink instance a devlink instance belongs to
 
 ``devlink_shd_get()`` returns ``ERR_PTR()`` on failure.
 
