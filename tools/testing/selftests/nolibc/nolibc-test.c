@@ -675,7 +675,10 @@ int expect_strtox(int llen, enum strtox_func func, const char *input, int base, 
 	actual_errno = errno;
 	actual_chars = endptr - input;
 
-	llen += printf(" %lld = %lld", (long long)expected, (long long)r);
+	if (func == strtox_func_strtoul)
+		llen += printf(" %ju = %ju", (uintmax_t)expected, (uintmax_t)r);
+	else
+		llen += printf(" %jd = %jd", expected, r);
 	if (r != expected) {
 		result(llen, FAIL);
 		return 1;
