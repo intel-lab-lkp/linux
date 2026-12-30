@@ -742,6 +742,8 @@ patternProperties:
     description: Haoyu Microelectronic Co. Ltd.
   "^hardkernel,.*":
     description: Hardkernel Co., Ltd
+  "^hasivo,.*":
+    description: Hasivo
   "^hce,.*":
     description: HCE Engineering SRL
   "^headacoustics,.*":
