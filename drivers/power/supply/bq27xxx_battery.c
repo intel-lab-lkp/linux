@@ -132,6 +132,7 @@ enum bq27xxx_reg_index {
 	BQ27XXX_DM_CKSUM,	/* Block Data Checksum */
 	BQ27XXX_REG_SEDVF,	/* End-of-discharge Voltage */
 	BQ27XXX_REG_PKCFG,	/* Pack Configuration */
+	BQ27XXX_REG_CHGVOLT,	/* Charge Voltage */
 	BQ27XXX_REG_MAX,	/* sentinel */
 };
 
@@ -170,6 +171,7 @@ static u8
 		[BQ27XXX_DM_CKSUM] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_SEDVF] = 0x77,
 		[BQ27XXX_REG_PKCFG] = 0x7C,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 	},
 	bq27010_regs[BQ27XXX_REG_MAX] = {
 		[BQ27XXX_REG_CTRL] = 0x00,
@@ -197,6 +199,7 @@ static u8
 		[BQ27XXX_DM_CKSUM] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_SEDVF] = 0x77,
 		[BQ27XXX_REG_PKCFG] = 0x7C,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 	},
 	bq2750x_regs[BQ27XXX_REG_MAX] = {
 		[BQ27XXX_REG_CTRL] = 0x00,
@@ -217,6 +220,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = INVALID_REG_ADDR,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 #define bq2751x_regs bq27510g3_regs
@@ -240,6 +244,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x24,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 #define bq27510g1_regs bq27500_regs
@@ -263,6 +268,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x20,
 		[BQ27XXX_REG_DCAP] = 0x2e,
 		[BQ27XXX_REG_AP] = INVALID_REG_ADDR,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 	bq27520g1_regs[BQ27XXX_REG_MAX] = {
@@ -284,6 +290,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x24,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 	bq27520g2_regs[BQ27XXX_REG_MAX] = {
@@ -305,6 +312,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x24,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 	bq27520g3_regs[BQ27XXX_REG_MAX] = {
@@ -326,6 +334,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x24,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 	bq27520g4_regs[BQ27XXX_REG_MAX] = {
@@ -347,6 +356,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x20,
 		[BQ27XXX_REG_DCAP] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_AP] = INVALID_REG_ADDR,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 	bq27521_regs[BQ27XXX_REG_MAX] = {
@@ -373,6 +383,7 @@ static u8
 		[BQ27XXX_DM_BLOCK] = INVALID_REG_ADDR,
 		[BQ27XXX_DM_DATA] = INVALID_REG_ADDR,
 		[BQ27XXX_DM_CKSUM] = INVALID_REG_ADDR,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 	},
 	bq27530_regs[BQ27XXX_REG_MAX] = {
 		[BQ27XXX_REG_CTRL] = 0x00,
@@ -393,6 +404,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_AP] = 0x24,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 #define bq27531_regs bq27530_regs
@@ -415,6 +427,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x24,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 #define bq27542_regs bq27541_regs
@@ -439,6 +452,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_AP] = 0x24,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 	bq27421_regs[BQ27XXX_REG_MAX] = {
@@ -460,6 +474,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x1c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x18,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 	bq27426_regs[BQ27XXX_REG_MAX] = {
@@ -481,6 +496,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x1c,
 		[BQ27XXX_REG_DCAP] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_AP] = 0x18,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 #define bq27411_regs bq27421_regs
@@ -506,6 +522,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x22,
+		[BQ27XXX_REG_CHGVOLT] = 0x30,
 		BQ27XXX_DM_REG_ROWS,
 	},
 #define bq27z746_regs bq27z561_regs
@@ -528,6 +545,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x22,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 #define bq28z620_regs bq28z610_regs
@@ -550,6 +568,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x02,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x22,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	},
 	bq78z100_regs[BQ27XXX_REG_MAX] = {
@@ -571,6 +590,7 @@ static u8
 		[BQ27XXX_REG_SOC] = 0x2c,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x22,
+		[BQ27XXX_REG_CHGVOLT] = INVALID_REG_ADDR,
 		BQ27XXX_DM_REG_ROWS,
 	};
 
@@ -843,6 +863,7 @@ static enum power_supply_property bq27z561_props[] = {
 	POWER_SUPPLY_PROP_POWER_AVG,
 	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_MANUFACTURER,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 };
 
 #define bq27z746_props bq27z561_props
@@ -2106,6 +2127,22 @@ static int bq27xxx_battery_voltage(struct bq27xxx_device_info *di,
 	return 0;
 }
 
+static int bq27xxx_battery_read_chgvolt(struct bq27xxx_device_info *di,
+					union power_supply_propval *val)
+{
+	int chgvolt;
+
+	chgvolt = bq27xxx_read(di, BQ27XXX_REG_CHGVOLT, false);
+	if (chgvolt < 0) {
+		dev_err(di->dev, "error reading charge voltage\n");
+		return chgvolt;
+	}
+
+	val->intval = chgvolt * 1000;
+
+	return 0;
+}
+
 /*
  * Return the design maximum battery Voltage in microvolts, or < 0 if something
  * fails. The programmed value of the maximum battery voltage is determined by
@@ -2266,6 +2303,9 @@ static int bq27xxx_battery_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_MANUFACTURER:
 		val->strval = BQ27XXX_MANUFACTURER;
+		break;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
+		ret = bq27xxx_battery_read_chgvolt(di, val);
 		break;
 	default:
 		return -EINVAL;
