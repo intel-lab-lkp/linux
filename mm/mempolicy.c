@@ -389,7 +389,6 @@ int nearest_node_nodemask(int node, nodemask_t *mask)
 
 	return min_node;
 }
-EXPORT_SYMBOL_GPL(nearest_node_nodemask);
 
 struct mempolicy *get_task_policy(struct task_struct *p)
 {
