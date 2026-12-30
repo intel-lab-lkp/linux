@@ -756,13 +756,17 @@ static struct intel_uncore_type mtl_uncore_sncu = {
 	.event_descs	= icl_uncore_events,
 };
 
+/*
+ * When a cNCU or sNCU PMU owns the global enable bit, list it first so
+ * that the uncore is enabled before the other PMUs are registered.
+ */
 static struct intel_uncore_type *mtl_msr_uncores[] = {
+	&mtl_uncore_cncu,
+	&mtl_uncore_sncu,
 	&mtl_uncore_cbox,
 	&mtl_uncore_hac_arb,
 	&mtl_uncore_arb,
 	&mtl_uncore_hac_cbox,
-	&mtl_uncore_cncu,
-	&mtl_uncore_sncu,
 	NULL
 };
 
@@ -1879,9 +1883,9 @@ static struct intel_uncore_type lnl_uncore_sncu = {
 };
 
 static struct intel_uncore_type *lnl_mmio_uncores[] = {
+	&lnl_uncore_sncu,
 	&adl_uncore_imc,
 	&lnl_uncore_hbo,
-	&lnl_uncore_sncu,
 	&adl_uncore_imc_free_running,
 	NULL
 };
@@ -1986,10 +1990,10 @@ static struct intel_uncore_type ptl_uncore_santa = {
 };
 
 static struct intel_uncore_type *ptl_msr_uncores[] = {
+	&mtl_uncore_cncu,
 	&mtl_uncore_cbox,
 	&ptl_uncore_ia_core_bridge,
 	&ptl_uncore_santa,
-	&mtl_uncore_cncu,
 	NULL
 };
 
@@ -2011,9 +2015,9 @@ void ptl_uncore_cpu_init(void)
 /* Nova Lake uncore support */
 
 static struct intel_uncore_type *nvl_msr_uncores[] = {
+	&mtl_uncore_cncu,
 	&mtl_uncore_cbox,
 	&ptl_uncore_santa,
-	&mtl_uncore_cncu,
 	NULL
 };
 
