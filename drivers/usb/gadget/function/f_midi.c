@@ -210,21 +210,6 @@ static struct usb_ms_endpoint_descriptor_16 ms_in_desc = {
 
 #define STRING_FUNC_IDX			0
 
-static struct usb_string midi_string_defs[] = {
-	[STRING_FUNC_IDX].s = "MIDI function",
-	{  } /* end of list */
-};
-
-static struct usb_gadget_strings midi_stringtab = {
-	.language	= 0x0409,	/* en-us */
-	.strings	= midi_string_defs,
-};
-
-static struct usb_gadget_strings *midi_strings[] = {
-	&midi_stringtab,
-	NULL,
-};
-
 static inline struct usb_request *midi_alloc_ep_req(struct usb_ep *ep,
 						    unsigned length)
 {
@@ -875,8 +860,21 @@ static int f_midi_bind(struct usb_configuration *c, struct usb_function *f)
 	struct usb_midi_out_jack_descriptor_1 jack_out_emb_desc[MAX_PORTS];
 	struct usb_composite_dev *cdev = c->cdev;
 	struct f_midi *midi = func_to_midi(f);
+	struct f_midi_opts *opts = container_of(f->fi, struct f_midi_opts,
+						func_inst);
+	struct usb_string string_defs[] = {
+		[STRING_FUNC_IDX].s = opts->interface_string ?: "MIDI function",
+		{  } /* end of list */
+	};
+	struct usb_gadget_strings stringtab = {
+		.language	= 0x0409,	/* en-us */
+		.strings	= string_defs,
+	};
+	struct usb_gadget_strings *strings[] = {
+		&stringtab,
+		NULL,
+	};
 	struct usb_string *us;
-	struct f_midi_opts *opts;
 	int status, n, jack = 1, i = 0, endpoint_descriptor_index = 0;
 
 	midi->gadget = cdev->gadget;
@@ -884,13 +882,8 @@ static int f_midi_bind(struct usb_configuration *c, struct usb_function *f)
 	if (status < 0)
 		goto fail_register;
 
-	opts = container_of(f->fi, struct f_midi_opts, func_inst);
-	if (opts->interface_string)
-		midi_string_defs[STRING_FUNC_IDX].s = opts->interface_string;
-
 	/* maybe allocate device-global string ID */
-	us = usb_gstrings_attach(c->cdev, midi_strings,
-				 ARRAY_SIZE(midi_string_defs));
+	us = usb_gstrings_attach(c->cdev, strings, ARRAY_SIZE(string_defs));
 	if (IS_ERR(us)) {
 		status = PTR_ERR(us);
 		goto fail;
