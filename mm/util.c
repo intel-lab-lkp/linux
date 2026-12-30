@@ -1597,7 +1597,6 @@ int mmap_action_complete(struct vm_area_struct *vma,
 
 	return mmap_action_finish(vma, action, err, is_compat);
 }
-EXPORT_SYMBOL(mmap_action_complete);
 #else
 int mmap_action_prepare(struct vm_area_desc *desc)
 {
@@ -1639,7 +1638,6 @@ int mmap_action_complete(struct vm_area_struct *vma,
 
 	return mmap_action_finish(vma, action, err, is_compat);
 }
-EXPORT_SYMBOL(mmap_action_complete);
 #endif
 
 #ifdef CONFIG_MMU
