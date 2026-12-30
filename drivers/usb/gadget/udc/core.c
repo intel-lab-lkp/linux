@@ -224,6 +224,36 @@ void usb_ep_free_request(struct usb_ep *ep,
 }
 EXPORT_SYMBOL_GPL(usb_ep_free_request);
 
+static int __usb_ep_queue(struct usb_ep *ep, struct usb_request *req,
+			  gfp_t gfp_flags)
+{
+	if (!ep->enabled && ep->address) {
+		pr_debug("USB gadget: queue request to disabled ep 0x%x (%s)\n",
+			 ep->address, ep->name);
+		return -ESHUTDOWN;
+	}
+
+	return ep->ops->queue(ep, req, gfp_flags);
+}
+
+/*
+ * The completion handler can free the request before the trace event reads it,
+ * so log a copy. This is a separate function to keep the copy off the stack
+ * when the event is disabled.
+ */
+static noinline int usb_ep_queue_traced(struct usb_ep *ep,
+					struct usb_request *req,
+					gfp_t gfp_flags)
+{
+	struct usb_request copy = *req;
+	int ret;
+
+	ret = __usb_ep_queue(ep, req, gfp_flags);
+	trace_usb_ep_queue(ep, req, ret, &copy);
+
+	return ret;
+}
+
 /**
  * usb_ep_queue - queues (submits) an I/O request to an endpoint.
  * @ep:the endpoint associated with the request
@@ -295,21 +325,10 @@ EXPORT_SYMBOL_GPL(usb_ep_free_request);
 int usb_ep_queue(struct usb_ep *ep,
 			       struct usb_request *req, gfp_t gfp_flags)
 {
-	int ret = 0;
+	if (trace_usb_ep_queue_enabled() && req)
+		return usb_ep_queue_traced(ep, req, gfp_flags);
 
-	if (!ep->enabled && ep->address) {
-		pr_debug("USB gadget: queue request to disabled ep 0x%x (%s)\n",
-				 ep->address, ep->name);
-		ret = -ESHUTDOWN;
-		goto out;
-	}
-
-	ret = ep->ops->queue(ep, req, gfp_flags);
-
-out:
-	trace_usb_ep_queue(ep, req, ret, req);
-
-	return ret;
+	return __usb_ep_queue(ep, req, gfp_flags);
 }
 EXPORT_SYMBOL_GPL(usb_ep_queue);
 
