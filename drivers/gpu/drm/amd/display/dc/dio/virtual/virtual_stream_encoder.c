@@ -190,12 +190,12 @@ bool virtual_stream_encoder_construct(
 	struct dc_context *ctx,
 	struct dc_bios *bp)
 {
-	enc->inst = 0;
 	if (!enc)
 		return false;
 	if (!bp)
 		return false;
 
+	enc->inst = 0;
 	enc->funcs = &virtual_str_enc_funcs;
 	enc->ctx = ctx;
 	enc->id = ENGINE_ID_VIRTUAL;
