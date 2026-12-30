@@ -98,24 +98,25 @@ static int qcom_pmic_typec_probe(struct platform_device *pdev)
 		goto fwnode_remove;
 	}
 
-	ret = tcpm->port_start(tcpm, tcpm->tcpm_port);
+	/* TCPM can enable RX as soon as the port reports a CC change. */
+	ret = tcpm->pdphy_start(tcpm, tcpm->tcpm_port);
 	if (ret)
 		goto port_unregister;
 
-	ret = tcpm->pdphy_start(tcpm, tcpm->tcpm_port);
-	if (ret)
-		goto port_stop;
-
-	ret = devm_drm_dp_hpd_bridge_add(tcpm->dev, bridge_dev);
+	ret = tcpm->port_start(tcpm, tcpm->tcpm_port);
 	if (ret)
 		goto pdphy_stop;
 
+	ret = devm_drm_dp_hpd_bridge_add(tcpm->dev, bridge_dev);
+	if (ret)
+		goto port_stop;
+
 	return 0;
 
-pdphy_stop:
-	tcpm->pdphy_stop(tcpm);
 port_stop:
 	tcpm->port_stop(tcpm);
+pdphy_stop:
+	tcpm->pdphy_stop(tcpm);
 port_unregister:
 	tcpm_unregister_port(tcpm->tcpm_port);
 fwnode_remove:
@@ -128,8 +129,8 @@ static void qcom_pmic_typec_remove(struct platform_device *pdev)
 {
 	struct pmic_typec *tcpm = platform_get_drvdata(pdev);
 
-	tcpm->pdphy_stop(tcpm);
 	tcpm->port_stop(tcpm);
+	tcpm->pdphy_stop(tcpm);
 	tcpm_unregister_port(tcpm->tcpm_port);
 	fwnode_handle_put(tcpm->tcpc.fwnode);
 }
