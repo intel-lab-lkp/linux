@@ -113,6 +113,25 @@ static int cs35l45_global_en_ev(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
+static int cs35l45_dsp_pre_run(struct wm_adsp *dsp)
+{
+	struct cs35l45_private *cs35l45 =
+		container_of(dsp, struct cs35l45_private, dsp);
+	int ret;
+
+	ret = regmap_set_bits(cs35l45->regmap, CS35L45_PWRMGT_CTL,
+			      CS35L45_MEM_RDY_MASK);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(cs35l45->regmap, CS35L45_DSP1_CORE_SOFT_RESET, 1);
+	if (ret)
+		return ret;
+
+	return regmap_write(cs35l45->regmap, CS35L45_DSP1_CCM_CORE_CONTROL,
+			    CS35L45_CCM_PM_REMAP_MASK);
+}
+
 static int cs35l45_dsp_preload_ev(struct snd_soc_dapm_widget *w,
 				  struct snd_kcontrol *kcontrol, int event)
 {
@@ -129,9 +148,6 @@ static int cs35l45_dsp_preload_ev(struct snd_soc_dapm_widget *w,
 	case SND_SOC_DAPM_POST_PMU:
 		if (cs35l45->dsp.cs_dsp.running)
 			return 0;
-
-		regmap_set_bits(cs35l45->regmap, CS35L45_PWRMGT_CTL,
-				   CS35L45_MEM_RDY_MASK);
 
 		return wm_adsp_event(w, kcontrol, event);
 	case SND_SOC_DAPM_PRE_PMD:
@@ -2237,6 +2253,7 @@ static int cs35l45_dsp_init(struct cs35l45_private *cs35l45)
 	dsp->cs_dsp.mem = cs35l45_dsp1_regions;
 	dsp->cs_dsp.num_mems = ARRAY_SIZE(cs35l45_dsp1_regions);
 	dsp->cs_dsp.lock_regions = 0xFFFFFFFF;
+	dsp->pre_run = cs35l45_dsp_pre_run;
 
 	ret = wm_halo_init(dsp);
 
