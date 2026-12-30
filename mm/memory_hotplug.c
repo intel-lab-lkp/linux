@@ -2256,7 +2256,6 @@ void try_offline_node(int nid)
 	node_set_offline(nid);
 	unregister_node(nid);
 }
-EXPORT_SYMBOL(try_offline_node);
 
 static int memory_blocks_have_altmaps(u64 start, u64 size)
 {
