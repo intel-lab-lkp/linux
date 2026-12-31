@@ -605,8 +605,15 @@ int xfrm_output_resume(struct sock *sk, struct sk_buff *skb, int err)
 		if (unlikely(err != 1))
 			goto out;
 
-		if (!skb_dst(skb)->xfrm)
-			return dst_output(net, sk, skb);
+		if (!skb_dst(skb)->xfrm) {
+			/* This is one more IP output on the same stack */
+			local_bh_disable();
+			dev_xmit_nest_inc();
+			err = dst_output(net, sk, skb);
+			dev_xmit_nest_dec();
+			local_bh_enable();
+			return err;
+		}
 
 		err = nf_hook(skb_dst(skb)->ops->family,
 			      NF_INET_POST_ROUTING, net, sk, skb,

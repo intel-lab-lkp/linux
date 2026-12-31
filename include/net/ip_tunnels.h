@@ -28,7 +28,7 @@
 #endif
 
 /* Recursion limit for tunnel xmit to detect routing loops.
- * Unlike XMIT_RECURSION_LIMIT (8) used in the no-qdisc path, tunnel
+ * Unlike XMIT_RECURSION_LIMIT (8), which counts devices, tunnel
  * recursion involves route lookups and full IP output, consuming much
  * more stack per level, so a lower limit is needed.
  */

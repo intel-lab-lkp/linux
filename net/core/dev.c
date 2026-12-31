@@ -5069,6 +5069,9 @@ int __dev_queue_xmit(struct sk_buff *skb, struct net_device *sb_dev)
 
 	trace_net_dev_queue(skb);
 	if (q->enqueue) {
+		if (dev->lltx && dev_xmit_recursion())
+			goto recursion_alert;
+
 		rc = __dev_xmit_skb(skb, q, dev, txq);
 		goto out;
 	}

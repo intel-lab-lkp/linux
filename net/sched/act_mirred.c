@@ -238,6 +238,7 @@ tcf_mirred_forward(bool at_ingress, bool want_ingress, struct sk_buff *skb)
 {
 	int err;
 
+	dev_xmit_nest_inc();
 	if (!want_ingress) {
 		err = tcf_dev_queue_xmit(skb, dev_queue_xmit);
 	} else {
@@ -247,6 +248,7 @@ tcf_mirred_forward(bool at_ingress, bool want_ingress, struct sk_buff *skb)
 		else
 			err = netif_receive_skb(skb);
 	}
+	dev_xmit_nest_dec();
 
 	return err;
 }
@@ -442,7 +444,8 @@ TC_INDIRECT_SCOPE int tcf_mirred_act(struct sk_buff *skb,
 	xmit = this_cpu_ptr(&softnet_data.xmit);
 #endif
 	if (unlikely(xmit->sched_mirred_nest >= MIRRED_NEST_LIMIT ||
-		     skb->tc_depth >= MIRRED_DEFER_LIMIT)) {
+		     skb->tc_depth >= MIRRED_DEFER_LIMIT ||
+		     dev_xmit_recursion())) {
 		net_warn_ratelimited("Packet exceeded mirred recursion limit on dev %s\n",
 				     netdev_name(skb->dev));
 		return TC_ACT_SHOT;

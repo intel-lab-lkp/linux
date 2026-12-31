@@ -404,6 +404,7 @@ void ovpn_tcp_send_skb(struct ovpn_peer *peer, struct ovpn_socket *sock,
 		return;
 	}
 
+	dev_xmit_nest_inc();
 	if (sock_owned_by_user(sk)) {
 		/* flushed by ovpn_tcp_release() */
 		ovpn_tcp_enqueue(peer, skb);
@@ -416,6 +417,7 @@ void ovpn_tcp_send_skb(struct ovpn_peer *peer, struct ovpn_socket *sock,
 	} else {
 		ovpn_tcp_send_sock_skb(peer, sk, skb);
 	}
+	dev_xmit_nest_dec();
 	spin_unlock(&sk->sk_lock.slock);
 }
 

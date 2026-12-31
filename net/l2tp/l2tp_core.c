@@ -1328,7 +1328,9 @@ static int l2tp_xmit_core(struct l2tp_session *session, struct sk_buff *skb, uns
 		break;
 	}
 
+	dev_xmit_nest_inc();
 	ret = l2tp_xmit_queue(tunnel, skb, &inet->cork.fl);
+	dev_xmit_nest_dec();
 
 out_unlock:
 	spin_unlock(&sk->sk_lock.slock);

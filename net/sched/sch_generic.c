@@ -406,6 +406,9 @@ bool sch_direct_xmit(struct sk_buff *skb, struct Qdisc *q,
 #endif
 
 	if (likely(skb)) {
+		/* The driver may send the packet on, on this stack */
+		if (dev->lltx)
+			dev_xmit_nest_inc();
 		HARD_TX_LOCK(dev, txq, smp_processor_id());
 		if (!netif_xmit_frozen_or_stopped(txq))
 			skb = dev_hard_start_xmit(skb, dev, txq, &ret);
@@ -413,6 +416,8 @@ bool sch_direct_xmit(struct sk_buff *skb, struct Qdisc *q,
 			qdisc_maybe_clear_missed(q, txq);
 
 		HARD_TX_UNLOCK(dev, txq);
+		if (dev->lltx)
+			dev_xmit_nest_dec();
 	} else {
 		if (root_lock)
 			spin_lock(root_lock);

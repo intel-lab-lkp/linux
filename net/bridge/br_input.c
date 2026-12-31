@@ -26,8 +26,22 @@
 static int
 br_netif_receive_skb(struct net *net, struct sock *sk, struct sk_buff *skb)
 {
+	int err;
+
 	br_drop_fake_rtable(skb);
-	return netif_receive_skb(skb);
+	/* A nested bridge takes about half as much stack as a device with a
+	 * qdisc.
+	 */
+	dev_xmit_nest_add(1);
+	if (dev_xmit_recursion()) {
+		kfree_skb_reason(skb, SKB_DROP_REASON_RECURSION_LIMIT);
+		err = NET_RX_DROP;
+	} else {
+		err = netif_receive_skb(skb);
+	}
+	dev_xmit_nest_add(-1);
+
+	return err;
 }
 
 static int br_pass_frame_up(struct sk_buff *skb, bool promisc)

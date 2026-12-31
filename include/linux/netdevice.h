@@ -3710,10 +3710,15 @@ struct page_pool_bh {
 };
 DECLARE_PER_CPU(struct page_pool_bh, system_page_pool);
 
+/* XMIT_NEST_LIMIT is for the sum of recursion and nest in softnet_data.xmit. It
+ * is in half levels, because of bridges in the receive path.
+ */
 #ifdef CONFIG_KASAN
 #define XMIT_RECURSION_LIMIT	4
+#define XMIT_NEST_LIMIT		(2 * 6)
 #else
 #define XMIT_RECURSION_LIMIT	8
+#define XMIT_NEST_LIMIT		(2 * 8)
 #endif
 
 #ifndef CONFIG_PREEMPT_RT
@@ -3724,8 +3729,16 @@ static inline int dev_recursion_level(void)
 
 static inline bool dev_xmit_recursion(void)
 {
-	return unlikely(__this_cpu_read(softnet_data.xmit.recursion) >
-			XMIT_RECURSION_LIMIT);
+	unsigned int level = __this_cpu_read(softnet_data.xmit.recursion);
+
+	return unlikely(level > XMIT_RECURSION_LIMIT ||
+			2 * level + __this_cpu_read(softnet_data.xmit.nest) >
+			XMIT_NEST_LIMIT);
+}
+
+static inline void dev_xmit_nest_add(int half_levels)
+{
+	__this_cpu_add(softnet_data.xmit.nest, half_levels);
 }
 
 static inline void dev_xmit_recursion_inc(void)
@@ -3745,7 +3758,15 @@ static inline int dev_recursion_level(void)
 
 static inline bool dev_xmit_recursion(void)
 {
-	return unlikely(current->net_xmit.recursion > XMIT_RECURSION_LIMIT);
+	unsigned int level = current->net_xmit.recursion;
+
+	return unlikely(level > XMIT_RECURSION_LIMIT ||
+			2 * level + current->net_xmit.nest > XMIT_NEST_LIMIT);
+}
+
+static inline void dev_xmit_nest_add(int half_levels)
+{
+	current->net_xmit.nest += half_levels;
 }
 
 static inline void dev_xmit_recursion_inc(void)
@@ -3758,6 +3779,19 @@ static inline void dev_xmit_recursion_dec(void)
 	current->net_xmit.recursion--;
 }
 #endif
+
+/* For what else can nest on the stack, but is not in dev_recursion_level():
+ * drivers called from a qdisc, redirects, IPsec, and tunnels over a socket.
+ */
+static inline void dev_xmit_nest_inc(void)
+{
+	dev_xmit_nest_add(2);
+}
+
+static inline void dev_xmit_nest_dec(void)
+{
+	dev_xmit_nest_add(-2);
+}
 
 void __netif_schedule(struct Qdisc *q);
 void netif_schedule_queue(struct netdev_queue *txq);
