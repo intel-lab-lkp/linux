@@ -45,6 +45,8 @@
 #define PSB_SGX_SIZE		 0x8000
 #define PSB_SGX_OFFSET		 0x00040000
 #define MRST_SGX_OFFSET		 0x00080000
+#define PSB_MSVDX_OFFSET	 0x00050000
+#define PSB_MSVDX_SIZE		 0x00008000
 
 /* PCI resource identifiers */
 #define PSB_MMIO_RESOURCE	 0
