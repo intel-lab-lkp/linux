@@ -3335,8 +3335,14 @@ retry:
 		/* this can happen only for tmpfile being
 		 * linked the first time
 		 */
-		if (inode->i_nlink == 1)
+		if (inode->i_nlink == 1) {
 			ext4_orphan_del(handle, inode);
+			/*
+			 * Until this transaction commits, a crash deletes the
+			 * inode and its data, so fdatasync() must wait for it.
+			 */
+			ext4_update_inode_fsync_trans(handle, inode, 1);
+		}
 		if (dentry)
 			ext4_fc_track_link(handle, inode, dentry);
 	} else {
