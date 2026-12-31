@@ -18,7 +18,7 @@ struct ipa;
  * struct ipa_qmi - QMI state associated with an IPA
  * @client_handle:	Used to send an QMI requests to the modem
  * @server_handle:	Used to handle QMI requests from the modem
- * @mutex:		Protects @modem_sq and the readiness flags
+ * @mutex:		Protects @modem_sq, the readiness flags and @stopped
  * @modem_sq:		QMAP socket address for the modem QMI server
  * @init_driver_work:	Work structure used for INIT_DRIVER message handling
  * @initial_boot:	True if first boot has not yet completed
@@ -27,6 +27,7 @@ struct ipa;
  * @indication_requested: True when INDICATION_REGISTER request received
  * @indication_sent:	True when INIT_COMPLETE indication sent
  * @indication_sending:	True while the INIT_COMPLETE indication is being sent
+ * @stopped:		True once ipa_qmi_stop() has run; the modem isn't started
  */
 struct ipa_qmi {
 	struct qmi_handle client_handle;
@@ -46,6 +47,7 @@ struct ipa_qmi {
 	bool indication_requested;
 	bool indication_sent;
 	bool indication_sending;
+	bool stopped;
 };
 
 /**
@@ -63,6 +65,15 @@ struct ipa_qmi {
  * modem's QMI server is started again.
  */
 int ipa_qmi_setup(struct ipa *ipa);
+
+/**
+ * ipa_qmi_stop() - Keep the QMI handshake from starting the modem
+ * @ipa:	IPA pointer
+ *
+ * Called before the modem is stopped for good, so that a QMI message
+ * handled afterwards can't start it again.
+ */
+void ipa_qmi_stop(struct ipa *ipa);
 
 /**
  * ipa_qmi_teardown() - Tear down IPA QMI handles

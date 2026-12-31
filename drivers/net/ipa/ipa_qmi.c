@@ -154,6 +154,10 @@ static void ipa_qmi_ready(struct ipa_qmi *ipa_qmi)
 
 	lockdep_assert_held(&ipa_qmi->mutex);
 
+	/* ipa_remove() is stopping the modem; don't start it again */
+	if (ipa_qmi->stopped)
+		return;
+
 	/* We aren't ready until the modem and microcontroller are */
 	if (!ipa_qmi->modem_ready || !ipa_qmi->uc_ready)
 		return;
@@ -166,7 +170,7 @@ static void ipa_qmi_ready(struct ipa_qmi *ipa_qmi)
 	 * mutex, so check again whether we are still ready.
 	 */
 	if (ipa_qmi_indication(ipa_qmi) &&
-	    (!ipa_qmi->modem_ready || !ipa_qmi->uc_ready))
+	    (ipa_qmi->stopped || !ipa_qmi->modem_ready || !ipa_qmi->uc_ready))
 		return;
 
 	/* The initial boot requires us to send the indication. */
@@ -537,6 +541,7 @@ int ipa_qmi_setup(struct ipa *ipa)
 
 	mutex_init(&ipa_qmi->mutex);
 	ipa_qmi->initial_boot = true;
+	ipa_qmi->stopped = false;
 
 	/* The server handle is used to handle the DRIVER_INIT_COMPLETE
 	 * request on the first modem boot.  It also receives the
@@ -584,6 +589,20 @@ err_server_handle_release:
 	memset(&ipa_qmi->server_handle, 0, sizeof(ipa_qmi->server_handle));
 
 	return ret;
+}
+
+void ipa_qmi_stop(struct ipa *ipa)
+{
+	struct ipa_qmi *ipa_qmi = &ipa->qmi;
+
+	/* ipa_modem_start() runs with the mutex held, so taking it waits for
+	 * a modem start that is under way.  A caller of ipa_qmi_ready() that
+	 * dropped the mutex to send an indication checks stopped again
+	 * before it starts the modem.
+	 */
+	mutex_lock(&ipa_qmi->mutex);
+	ipa_qmi->stopped = true;
+	mutex_unlock(&ipa_qmi->mutex);
 }
 
 /* Tear down IPA QMI handles */

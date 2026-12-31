@@ -968,6 +968,9 @@ static void ipa_remove(struct platform_device *pdev)
 		goto out_power_put;
 
 	if (ipa->setup_complete) {
+		/* QMI can start the modem until it is torn down below */
+		ipa_qmi_stop(ipa);
+
 		ret = ipa_modem_stop(ipa);
 		/* If starting or stopping is in progress, try once more */
 		if (ret == -EBUSY) {
