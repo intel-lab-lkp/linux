@@ -564,7 +564,7 @@ static int axp717_battery_get_prop(struct power_supply *psy,
 			return ret;
 
 		val->intval = AXP717_BAT_VMIN_MIN_UV + AXP717_BAT_VMIN_STEP *
-			(reg & AXP717_V_OFF_MASK);
+			FIELD_GET(AXP717_V_OFF_MASK, reg);
 		return 0;
 
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
@@ -756,14 +756,17 @@ static int axp20x_set_voltage_min_design(struct axp20x_batt_ps *axp_batt,
 static int axp717_set_voltage_min_design(struct axp20x_batt_ps *axp_batt,
 					 int min_voltage)
 {
-	int val1 = (min_voltage - AXP717_BAT_VMIN_MIN_UV) / AXP717_BAT_VMIN_STEP;
+	unsigned int selector;
 
-	if (val1 < 0 || val1 > AXP717_V_OFF_MASK)
+	if (min_voltage < AXP717_BAT_VMIN_MIN_UV ||
+	    min_voltage > AXP717_BAT_VMIN_MAX_UV)
 		return -EINVAL;
+
+	selector = (min_voltage - AXP717_BAT_VMIN_MIN_UV) / AXP717_BAT_VMIN_STEP;
 
 	return regmap_update_bits(axp_batt->regmap,
 				  AXP717_VSYS_V_POWEROFF,
-				  AXP717_V_OFF_MASK, val1);
+				  AXP717_V_OFF_MASK, FIELD_PREP(AXP717_V_OFF_MASK, selector));
 }
 
 static int axp20x_battery_set_prop(struct power_supply *psy,
