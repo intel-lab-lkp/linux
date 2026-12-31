@@ -579,10 +579,17 @@ trace_boot_init_one_event(struct trace_array *tr, struct xbc_node *gnode,
 
 	p = xbc_node_find_value(enode, "filter", NULL);
 	if (p && *p != '\0') {
-		if (strscpy(buf, p, ARRAY_SIZE(buf)) < 0)
+		size_t len = strlen(p);
+
+		if (len >= PAGE_SIZE) {
 			pr_err("filter string is too long: %s\n", p);
-		else if (apply_event_filter(file, buf) < 0)
-			pr_err("Failed to apply filter: %s\n", buf);
+		} else {
+			char *filter = kmemdup_nul(p, len, GFP_KERNEL);
+
+			if (!filter || apply_event_filter(file, filter) < 0)
+				pr_err("Failed to apply filter: %s\n", p);
+			kfree(filter);
+		}
 	}
 
 	if (IS_ENABLED(CONFIG_HIST_TRIGGERS)) {
