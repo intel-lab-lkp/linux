@@ -7374,6 +7374,7 @@ int btrfs_map_block(struct btrfs_fs_info *fs_info, enum btrfs_map_op op,
 	bool remapped = false;
 	u16 num_alloc_stripes;
 	u64 max_len;
+	u64 remap_len = U64_MAX;
 
 	ASSERT(bioc_ret);
 
@@ -7392,6 +7393,9 @@ int btrfs_map_block(struct btrfs_fs_info *fs_info, enum btrfs_map_op op,
 		ret = btrfs_translate_remap(fs_info, &new_logical, length);
 		if (ret)
 			goto out;
+
+		/* What follows the remap item may be anywhere. */
+		remap_len = *length;
 
 		if (new_logical != logical) {
 			btrfs_free_chunk_map(map);
@@ -7414,7 +7418,7 @@ int btrfs_map_block(struct btrfs_fs_info *fs_info, enum btrfs_map_op op,
 	map_offset = logical - map->start;
 	io_geom.raid56_full_stripe_start = (u64)-1;
 	max_len = btrfs_max_io_len(map, map_offset, &io_geom);
-	*length = min_t(u64, map->chunk_len - map_offset, max_len);
+	*length = min3(map->chunk_len - map_offset, max_len, remap_len);
 	io_geom.use_rst = btrfs_need_stripe_tree_update(fs_info, map->type);
 
 	/*
@@ -9267,27 +9271,26 @@ static void map_raid56_repair_block(struct btrfs_io_context *bioc,
  * Callers should ensure:
  *
  * - Call btrfs_bio_counter_inc_blocked() first
- * - The range does not cross stripe boundary
  * - Has a valid @mirror_num passed in.
+ * - The range does not cross stripe boundary on RAID56, the returned @length does
+ *   not take that into account
+ * - Only write up to the returned @length, and map the rest separately. It can be
+ *   shorter than what was passed in if the range has been moved by the remap tree.
  */
 int btrfs_map_repair_block(struct btrfs_fs_info *fs_info,
 			   struct btrfs_io_stripe *smap, u64 logical,
-			   u32 length, int mirror_num)
+			   u64 *length, int mirror_num)
 {
 	struct btrfs_io_context *bioc = NULL;
-	u64 map_length = length;
 	int mirror_ret = mirror_num;
 	int ret;
 
 	ASSERT(mirror_num > 0, "mirror_num=%d", mirror_num);
 
-	ret = btrfs_map_block(fs_info, BTRFS_MAP_WRITE, logical, &map_length,
+	ret = btrfs_map_block(fs_info, BTRFS_MAP_WRITE, logical, length,
 			      &bioc, smap, &mirror_ret);
 	if (ret < 0)
 		return ret;
-
-	/* The map range should not cross stripe boundary. */
-	ASSERT(map_length >= length, "map_length=%llu length=%u", map_length, length);
 
 	/* Already mapped to single stripe. */
 	if (!bioc)

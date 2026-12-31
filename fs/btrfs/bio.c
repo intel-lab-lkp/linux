@@ -101,7 +101,9 @@ static struct btrfs_bio *btrfs_split_bio(struct btrfs_fs_info *fs_info,
 
 	bbio = btrfs_bio(bio);
 	btrfs_bio_init(bbio, orig_bbio->inode, orig_bbio->file_offset, NULL, orig_bbio);
-	orig_bbio->file_offset += map_length;
+	/* The end_io handlers of scrub need the start of the whole bio. */
+	if (!orig_bbio->is_scrub)
+		orig_bbio->file_offset += map_length;
 	if (bbio_has_ordered_extent(bbio)) {
 		refcount_inc(&orig_bbio->ordered->refs);
 		bbio->ordered = orig_bbio->ordered;
@@ -828,6 +830,7 @@ int btrfs_repair_bbio_failure(struct btrfs_bio *bbio, const struct bvec_iter *or
 	const u64 logical = iter.bi_sector << SECTOR_SHIFT;
 	const u64 fileoff = bbio->file_offset +
 			    ((iter.bi_sector - bbio->saved_iter.bi_sector) << SECTOR_SHIFT);
+	u64 map_length = length;
 	u32 cur = 0;
 	int ret = 0;
 
@@ -859,9 +862,12 @@ int btrfs_repair_bbio_failure(struct btrfs_bio *bbio, const struct bvec_iter *or
 	 * read repair operation.
 	 */
 	btrfs_bio_counter_inc_blocked(fs_info);
-	ret = btrfs_map_repair_block(fs_info, &smap, logical, length, mirror_num);
+	ret = btrfs_map_repair_block(fs_info, &smap, logical, &map_length, mirror_num);
 	if (ret < 0)
 		goto out_counter_dec;
+
+	/* A single block never crosses a stripe or remap item boundary. */
+	ASSERT(map_length >= length, "map_length=%llu length=%u", map_length, length);
 
 	if (unlikely(!smap.dev->bdev ||
 		     !test_bit(BTRFS_DEV_STATE_WRITEABLE, &smap.dev->dev_state))) {
@@ -912,9 +918,7 @@ out_counter_dec:
 void btrfs_submit_repair_write(struct btrfs_bio *bbio, int mirror_num, bool dev_replace)
 {
 	struct btrfs_fs_info *fs_info = bbio->inode->root->fs_info;
-	u64 logical = bbio->bio.bi_iter.bi_sector << SECTOR_SHIFT;
-	u64 length = bbio->bio.bi_iter.bi_size;
-	struct btrfs_io_stripe smap = { 0 };
+	bool done;
 	int ret;
 
 	ASSERT(mirror_num > 0);
@@ -922,16 +926,39 @@ void btrfs_submit_repair_write(struct btrfs_bio *bbio, int mirror_num, bool dev_
 	ASSERT(!is_data_inode(bbio->inode));
 	ASSERT(bbio->is_scrub);
 
-	btrfs_bio_counter_inc_blocked(fs_info);
-	ret = btrfs_map_repair_block(fs_info, &smap, logical, length, mirror_num);
-	if (ret < 0)
-		goto fail;
+	/*
+	 * The range is contiguous on disk when scrub starts, but a relocation
+	 * with the remap tree can move parts of it to different places before
+	 * we get here. Submit one bio per place.
+	 */
+	do {
+		const u64 logical = bbio->bio.bi_iter.bi_sector << SECTOR_SHIFT;
+		const u64 length = bbio->bio.bi_iter.bi_size;
+		struct btrfs_io_stripe smap = { 0 };
+		struct btrfs_bio *cur = bbio;
+		u64 map_length = length;
 
-	if (dev_replace) {
-		ASSERT(smap.dev == fs_info->dev_replace.srcdev);
-		smap.dev = fs_info->dev_replace.tgtdev;
-	}
-	btrfs_submit_bio(&bbio->bio, NULL, &smap, mirror_num);
+		btrfs_bio_counter_inc_blocked(fs_info);
+		ret = btrfs_map_repair_block(fs_info, &smap, logical, &map_length,
+					     mirror_num);
+		if (ret < 0)
+			goto fail;
+
+		done = (map_length >= length);
+		if (!done) {
+			cur = btrfs_split_bio(fs_info, bbio, map_length);
+			if (IS_ERR(cur)) {
+				ret = PTR_ERR(cur);
+				goto fail;
+			}
+		}
+
+		if (dev_replace) {
+			ASSERT(smap.dev == fs_info->dev_replace.srcdev);
+			smap.dev = fs_info->dev_replace.tgtdev;
+		}
+		btrfs_submit_bio(&cur->bio, NULL, &smap, mirror_num);
+	} while (!done);
 	return;
 
 fail:

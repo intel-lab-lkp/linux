@@ -1068,8 +1068,11 @@ static void scrub_stripe_report_errors(struct scrub_ctx *sctx,
 		 */
 		if (ret < 0)
 			goto skip;
-		physical = bioc->stripes[stripe_index].physical;
-		dev = bioc->stripes[stripe_index].dev;
+		/* The range may have been moved to a profile with fewer copies. */
+		if (stripe_index < bioc->num_stripes) {
+			physical = bioc->stripes[stripe_index].physical;
+			dev = bioc->stripes[stripe_index].dev;
+		}
 		btrfs_put_bioc(bioc);
 	}
 
