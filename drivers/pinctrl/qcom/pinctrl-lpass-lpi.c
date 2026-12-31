@@ -110,6 +110,26 @@ static const char *lpi_gpio_get_function_name(struct pinctrl_dev *pctldev,
 	return pctrl->data->functions[function].name;
 }
 
+/*
+ * The group of a pin, or NULL if it has none. Pin numbers and group indices
+ * differ on variants that have no group for some pins, e.g. SM4250.
+ */
+static const struct lpi_pingroup *lpi_pin_group(struct lpi_pinctrl *pctrl,
+						unsigned int pin)
+{
+	const struct lpi_pinctrl_variant_data *data = pctrl->data;
+	unsigned int i;
+
+	if (pin < data->ngroups && data->groups[pin].pin == pin)
+		return &data->groups[pin];
+
+	for (i = 0; i < data->ngroups; i++)
+		if (data->groups[i].pin == pin)
+			return &data->groups[i];
+
+	return NULL;
+}
+
 static int lpi_gpio_get_function_groups(struct pinctrl_dev *pctldev,
 					unsigned int function,
 					const char *const **groups,
@@ -178,16 +198,16 @@ static int lpi_gpio_set_mux(struct pinctrl_dev *pctldev, unsigned int function,
 	 */
 	if (i == GPIO_FUNC && (val & LPI_GPIO_OE_MASK) &&
 	    !test_and_set_bit(group, pctrl->ever_gpio)) {
-		lpi_gpio_read_reg(pctrl, group, LPI_GPIO_VALUE_REG, &io_val);
+		lpi_gpio_read_reg(pctrl, pin, LPI_GPIO_VALUE_REG, &io_val);
 
 		if (io_val & LPI_GPIO_VALUE_IN_MASK) {
 			if (!(io_val & LPI_GPIO_VALUE_OUT_MASK))
-				lpi_gpio_write_reg(pctrl, group,
+				lpi_gpio_write_reg(pctrl, pin,
 						   LPI_GPIO_VALUE_REG,
 						   io_val | LPI_GPIO_VALUE_OUT_MASK);
 		} else {
 			if (io_val & LPI_GPIO_VALUE_OUT_MASK)
-				lpi_gpio_write_reg(pctrl, group,
+				lpi_gpio_write_reg(pctrl, pin,
 						   LPI_GPIO_VALUE_REG,
 						   io_val & ~LPI_GPIO_VALUE_OUT_MASK);
 		}
@@ -284,9 +304,10 @@ static int lpi_config_set_slew_rate(struct lpi_pinctrl *pctrl,
 		return -EINVAL;
 	}
 
-	slew_offset = g->slew_offset;
-	if (slew_offset == LPI_NO_SLEW)
+	/* A pin without a group has no slew rate control either */
+	if (!g || g->slew_offset == LPI_NO_SLEW)
 		return 0;
+	slew_offset = g->slew_offset;
 
 	if (pctrl->data->flags & LPI_FLAG_SLEW_RATE_SAME_REG)
 		reg = pctrl->tlmm_base + LPI_TLMM_REG_OFFSET * group + LPI_GPIO_CFG_REG;
@@ -323,7 +344,8 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int group,
 	u32 val;
 	int i, ret;
 
-	g = &pctrl->data->groups[group];
+	/* The pin configuration groups are the pins */
+	g = lpi_pin_group(pctrl, group);
 	for (i = 0; i < nconfs; i++) {
 		param = pinconf_to_config_param(configs[i]);
 		arg = pinconf_to_config_argument(configs[i]);
