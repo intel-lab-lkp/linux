@@ -2486,17 +2486,21 @@ TRACE_EVENT(rdev_nan_set_local_sched,
 		WIPHY_ENTRY
 		WDEV_ENTRY
 		__array(u8, schedule, CFG80211_NAN_SCHED_NUM_TIME_SLOTS)
+		__field(u32, high_prio_slots)
 	),
 	TP_fast_assign(
 		WIPHY_ASSIGN;
 		WDEV_ASSIGN;
 		memcpy(__entry->schedule, sched->schedule,
 		       CFG80211_NAN_SCHED_NUM_TIME_SLOTS);
+		__entry->high_prio_slots = sched->high_prio_slots;
 	),
-	TP_printk(WIPHY_PR_FMT ", " WDEV_PR_FMT ", schedule: %s",
+	TP_printk(WIPHY_PR_FMT ", " WDEV_PR_FMT
+		  ", schedule: %s, high prio: 0x%08x",
 		  WIPHY_PR_ARG, WDEV_PR_ARG,
 		  __print_array(__entry->schedule,
-				CFG80211_NAN_SCHED_NUM_TIME_SLOTS, 1))
+				CFG80211_NAN_SCHED_NUM_TIME_SLOTS, 1),
+		  __entry->high_prio_slots)
 );
 
 TRACE_EVENT(rdev_nan_set_peer_sched,

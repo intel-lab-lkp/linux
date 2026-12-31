@@ -1441,6 +1441,8 @@
  *	from the device to perform an announced schedule update. See
  *	%NL80211_ATTR_NAN_SCHED_DEFERRED for more details.
  *	If not set, the schedule should be applied immediately.
+ *	%NL80211_ATTR_NAN_HIGH_PRIO_SLOT is optional and marks some of the
+ *	scheduled time slots as high priority.
  *	Setting a new schedule is always allowed and is never treated as an
  *	evacuation, even if it removes channels that were previously marked as
  *	non-evacuable with %NL80211_CMD_NAN_SET_NON_EVAC_CHANNELS. The
@@ -3351,6 +3353,29 @@ enum nl80211_commands {
  * @NL80211_ATTR_ASSOC_PROTECTED_TWT: Enable protected TWT for the association,
  *	requires protected TWT support (flag attribute)
  *
+ * @NL80211_ATTR_NAN_HIGH_PRIO_SLOT: (u16) Index of a local NAN schedule
+ *	time slot that the device should not take for one-time activities such
+ *	as scans, remain-on-channel, or other non-periodic activities.
+ *	There can be multiple attributes of this type, one per high priority
+ *	slot. Each slot may be given only once.
+ *	The purpose is to allow a minimum contiguous service for NAN. Since
+ *	setting this attribute adds a constraint on the device, it has
+ *	limitations: it cannot include less than 4 slots, and not more than 8
+ *	and the slots must be contiguous.
+ *	The device will use this information to schedule scans,
+ *	remain-on-channel and other activities on slots that are not marked
+ *	as high priority.
+ *	Periodic activities such as the TBTT of the BSS/GO cannot be
+ *	synchronized with the NAN slots and the device may still have to be
+ *	away from the NAN schedule for those activities even if they fall on
+ *	high priority slots. This is implementation dependent.
+ *	The index refers to a time slot of %NL80211_ATTR_NAN_TIME_SLOTS and
+ *	must point at a scheduled time slot. Optional with
+ *	%NL80211_CMD_NAN_SET_LOCAL_SCHED; if not present, no slot is high
+ *	priority.
+ *	If the device does not support high priority slots, this attribute will
+ *	be ignored.
+ *
  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
  * @NL80211_ATTR_MAX: highest attribute number currently defined
  * @__NL80211_ATTR_AFTER_LAST: internal use
@@ -3957,6 +3982,8 @@ enum nl80211_attrs {
 	NL80211_ATTR_CIP_CAPABILITIES,
 
 	NL80211_ATTR_ASSOC_PROTECTED_TWT,
+
+	NL80211_ATTR_NAN_HIGH_PRIO_SLOT,
 
 	/* add attributes here, update the policy in nl80211.c */
 

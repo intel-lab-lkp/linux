@@ -4312,6 +4312,9 @@ struct cfg80211_nan_channel {
  *	after the slot in which the updated NAN Availability was sent).
  *	See %NL80211_ATTR_NAN_SCHED_DEFERRED for more details.
  *	If false, the schedule is applied immediately.
+ * @high_prio_slots: bitmap of the scheduled time slots that the device should
+ *	not take for one-time activities, bit N corresponds to @schedule[N].
+ *	See %NL80211_ATTR_NAN_HIGH_PRIO_SLOT for more details.
  * @nan_channels: array of NAN channel definitions that can be scheduled.
  */
 struct cfg80211_nan_local_sched {
@@ -4320,6 +4323,7 @@ struct cfg80211_nan_local_sched {
 	const u8 *nan_avail_blob;
 	u16 nan_avail_blob_len;
 	bool deferred;
+	u32 high_prio_slots;
 	struct cfg80211_nan_channel nan_channels[] __counted_by(n_channels);
 };
 

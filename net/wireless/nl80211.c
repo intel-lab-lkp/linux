@@ -1223,6 +1223,8 @@ static const struct nla_policy nl80211_policy[NUM_NL80211_ATTR] = {
 	[NL80211_ATTR_ASSOC_CIP] = { .type = NLA_FLAG },
 	[NL80211_ATTR_CIP_CAPABILITIES] = { .type = NLA_U8 },
 	[NL80211_ATTR_ASSOC_PROTECTED_TWT] = { .type = NLA_FLAG },
+	[NL80211_ATTR_NAN_HIGH_PRIO_SLOT] =
+		NLA_POLICY_MAX(NLA_U16, CFG80211_NAN_SCHED_NUM_TIME_SLOTS - 1),
 };
 
 /* policy for the key attributes */
@@ -18268,6 +18270,55 @@ static bool nl80211_nan_is_sched_empty(struct cfg80211_nan_local_sched *sched)
 	return true;
 }
 
+static int
+nl80211_parse_nan_high_prio_slots(struct genl_info *info,
+				  struct cfg80211_nan_local_sched *sched)
+{
+	struct nlattr *attr;
+	u32 slots = 0;
+	int rem;
+
+	BUILD_BUG_ON(CFG80211_NAN_SCHED_NUM_TIME_SLOTS != BITS_PER_TYPE(slots));
+
+	nlmsg_for_each_attr_type(attr, NL80211_ATTR_NAN_HIGH_PRIO_SLOT,
+				 info->nlhdr, GENL_HDRLEN, rem) {
+		u16 slot = nla_get_u16(attr);
+
+		if (sched->schedule[slot] == NL80211_NAN_SCHED_NOT_AVAIL_SLOT) {
+			NL_SET_ERR_MSG_FMT(info->extack,
+					   "High priority slot %u is not scheduled",
+					   slot);
+			return -EINVAL;
+		}
+
+		if (slots & BIT(slot)) {
+			NL_SET_ERR_MSG_FMT(info->extack,
+					   "High priority slot %u is duplicated",
+					   slot);
+			return -EINVAL;
+		}
+
+		slots |= BIT(slot);
+	}
+
+	if (!slots)
+		return 0;
+
+	if (hweight32(slots) < 4 || hweight32(slots) > 8) {
+		NL_SET_ERR_MSG(info->extack, "High priority slots must number between 4 and 8");
+		return -EINVAL;
+	}
+
+	if (hweight32(slots & ~ror32(slots, 1)) != 1) {
+		NL_SET_ERR_MSG(info->extack, "High priority slots must be contiguous");
+		return -EINVAL;
+	}
+
+	sched->high_prio_slots = slots;
+
+	return 0;
+}
+
 static int nl80211_nan_set_local_sched(struct sk_buff *skb,
 				       struct genl_info *info)
 {
@@ -18312,6 +18363,10 @@ static int nl80211_nan_set_local_sched(struct sk_buff *skb,
 	ret = nl80211_parse_nan_schedule(info,
 					 info->attrs[NL80211_ATTR_NAN_TIME_SLOTS],
 					 sched->schedule, sched->n_channels);
+	if (ret)
+		return ret;
+
+	ret = nl80211_parse_nan_high_prio_slots(info, sched);
 	if (ret)
 		return ret;
 
