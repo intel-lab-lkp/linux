@@ -1296,7 +1296,7 @@ static u64 rvpmu_get_running_ctr_mask(struct cpu_hw_events *cpu_hw_evt)
 	return ctr_mask;
 }
 
-static inline void rvpmu_sbi_stop_hw_ctrs(struct riscv_pmu *pmu)
+static inline u64 rvpmu_sbi_stop_hw_ctrs(struct riscv_pmu *pmu)
 {
 	struct cpu_hw_events *cpu_hw_evt = this_cpu_ptr(pmu->hw_events);
 	struct riscv_pmu_snapshot_data *sdata = cpu_hw_evt->snapshot_addr;
@@ -1305,6 +1305,7 @@ static inline void rvpmu_sbi_stop_hw_ctrs(struct riscv_pmu *pmu)
 	int i, idx;
 	struct sbiret ret;
 	u64 temp_ctr_overflow_mask = 0;
+	u64 fallback_ctrs = 0;
 
 	if (sbi_pmu_snapshot_available())
 		flag = SBI_PMU_STOP_FLAG_TAKE_SNAPSHOT;
@@ -1326,7 +1327,17 @@ static inline void rvpmu_sbi_stop_hw_ctrs(struct riscv_pmu *pmu)
 				cpu_hw_evt->snapshot_cval_shcopy[i * BITS_PER_LONG + idx] =
 							sdata->ctr_values[idx];
 			/* Save the overflow mask to avoid clobbering */
-			temp_ctr_overflow_mask |= sdata->ctr_overflow_mask << (i * BITS_PER_LONG);
+			temp_ctr_overflow_mask |= (sdata->ctr_overflow_mask & ctr_stop_mask)
+						  << (i * BITS_PER_LONG);
+		} else if (flag && ret.error == SBI_ERR_FAILURE) {
+			/* KVM stops the counters before writing the snapshot. */
+			for_each_set_bit(idx, &ctr_stop_mask, BITS_PER_LONG) {
+				int lidx = i * BITS_PER_LONG + idx;
+
+				cpu_hw_evt->snapshot_cval_shcopy[lidx] =
+					rvpmu_ctr_read(cpu_hw_evt->events[lidx]);
+				fallback_ctrs |= BIT_ULL(lidx);
+			}
 		}
 	}
 
@@ -1334,9 +1345,10 @@ static inline void rvpmu_sbi_stop_hw_ctrs(struct riscv_pmu *pmu)
 	if (sbi_pmu_snapshot_available()) {
 		for_each_set_bit(idx, cpu_hw_evt->used_hw_ctrs, RISCV_MAX_COUNTERS)
 			sdata->ctr_values[idx] = cpu_hw_evt->snapshot_cval_shcopy[idx];
-		if (temp_ctr_overflow_mask)
-			sdata->ctr_overflow_mask = temp_ctr_overflow_mask;
+		sdata->ctr_overflow_mask = temp_ctr_overflow_mask;
 	}
+
+	return fallback_ctrs;
 }
 
 static void rvpmu_deleg_ctr_start_mask(unsigned long mask)
@@ -1448,7 +1460,7 @@ static inline void rvpmu_sbi_start_ovf_ctrs_snapshot(struct cpu_hw_events *cpu_h
 }
 
 static void rvpmu_start_overflow_mask(struct riscv_pmu *pmu, u64 ctr_ovf_mask,
-				      u64 restarted_ctrs)
+				      u64 restarted_ctrs, bool snapshot_failed)
 {
 	int idx = 0, i;
 	struct perf_event *event;
@@ -1461,8 +1473,9 @@ static void rvpmu_start_overflow_mask(struct riscv_pmu *pmu, u64 ctr_ovf_mask,
 	ctrs_to_restart = rvpmu_get_running_ctr_mask(cpu_hw_evt) & ~restarted_ctrs;
 	ctr_ovf_mask &= ctrs_to_restart;
 
-	/* Delegated counters must not be re-armed from stale snapshot memory */
-	if (sbi_pmu_snapshot_available() && !riscv_pmu_cdeleg_available())
+	/* A failed snapshot must not be used to reload counters. */
+	if (ctr_ovf_mask && !snapshot_failed && sbi_pmu_snapshot_available() &&
+	    !riscv_pmu_cdeleg_available())
 		return rvpmu_sbi_start_ovf_ctrs_snapshot(cpu_hw_evt, ctr_ovf_mask, ctrs_to_restart);
 
 	/* Counters that did not overflow can resume without a reload. */
@@ -1510,6 +1523,7 @@ static irqreturn_t rvpmu_ovf_handler(int irq, void *dev)
 	struct riscv_pmu *pmu;
 	struct perf_event *event;
 	u64 overflow;
+	u64 fallback_ctrs = 0;
 	u64 overflowed_ctrs = 0;
 	u64 restarted_ctrs = 0;
 	struct cpu_hw_events *cpu_hw_evt = dev;
@@ -1538,7 +1552,7 @@ static irqreturn_t rvpmu_ovf_handler(int irq, void *dev)
 	if (riscv_pmu_cdeleg_available())
 		rvpmu_deleg_ctr_stop_mask(cpu_hw_evt->used_hw_ctrs[0]);
 	else
-		rvpmu_sbi_stop_hw_ctrs(pmu);
+		fallback_ctrs = rvpmu_sbi_stop_hw_ctrs(pmu);
 
 	/*
 	 * Overflow status register should only be read after counter are stopped.
@@ -1547,7 +1561,7 @@ static irqreturn_t rvpmu_ovf_handler(int irq, void *dev)
 	 * snapshot is also available.
 	 */
 	if (sbi_pmu_snapshot_available() && !riscv_pmu_cdeleg_available())
-		overflow = sdata->ctr_overflow_mask;
+		overflow = sdata->ctr_overflow_mask | fallback_ctrs;
 	else
 		ALT_SBI_PMU_OVERFLOW(overflow);
 
@@ -1557,9 +1571,11 @@ static irqreturn_t rvpmu_ovf_handler(int irq, void *dev)
 	 */
 	ALT_SBI_PMU_OVF_CLEAR_PENDING(riscv_pmu_irq_mask);
 
-	/* No overflow bit is set */
-	if (!overflow)
+	/* The event that triggered the IRQ may have been scheduled out. */
+	if (!overflow) {
+		rvpmu_start_overflow_mask(pmu, 0, 0, false);
 		return IRQ_NONE;
+	}
 
 	regs = get_irq_regs();
 
@@ -1619,7 +1635,7 @@ static irqreturn_t rvpmu_ovf_handler(int irq, void *dev)
 			hw_evt->state &= ~(PERF_HES_STOPPED | PERF_HES_ARCH);
 	}
 
-	rvpmu_start_overflow_mask(pmu, overflowed_ctrs, restarted_ctrs);
+	rvpmu_start_overflow_mask(pmu, overflowed_ctrs, restarted_ctrs, fallback_ctrs != 0);
 	perf_sample_event_took(sched_clock() - start_clock);
 
 	return IRQ_HANDLED;
