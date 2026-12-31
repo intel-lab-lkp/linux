@@ -112,6 +112,9 @@
 #define AW88166_REG_MAX		(0x7E)
 #define AW88166_MUTE_VOL		(1023)
 
+#define AW88166_VOL_6DB_START		(6)
+
+
 #define AW88166_DSP_CFG_ADDR		(0x9B00)
 #define AW88166_DSP_REG_CFG_ADPZ_RA	(0x9B68)
 #define AW88166_DSP_FW_ADDR		(0x8980)
@@ -590,7 +593,8 @@
 #define AW88166_CALI_RE_MAX			(15000)
 #define AW88166_CALI_RE_MIN			(4000)
 #define AW88166_VOLUME_STEP_DB			(64)
-#define AW88166_VOL_DEFAULT_VALUE		(0)
+#define AW88166_CTL_MAX_VOL			(AW88166_MUTE_VOL / 2)
+#define AW88166_CTL_DEFAULT_VOL			(AW88166_CTL_MAX_VOL / 2)
 #define AW88166_DSP_RE_TO_SHOW_RE(re, shift)	(((re) * (1000)) >> (shift))
 #define AW88166_SHOW_RE_TO_DSP_RE(re, shift)	(((re) << shift) / (1000))
 
@@ -618,6 +622,15 @@
 #define AW88166_FORMATS (SNDRV_PCM_FMTBIT_S16_LE | \
 			SNDRV_PCM_FMTBIT_S24_LE | \
 			SNDRV_PCM_FMTBIT_S32_LE)
+
+#define AW88166_REG_TO_DB		(0x3f)
+
+#define REG_VAL_TO_DB(value)		((((value) >> AW88166_VOL_6DB_START) * \
+					AW88166_VOLUME_STEP_DB) + \
+					((value) & AW88166_REG_TO_DB))
+#define DB_TO_REG_VAL(value)		((((value) / AW88166_VOLUME_STEP_DB) << \
+					AW88166_VOL_6DB_START) + \
+					((value) % AW88166_VOLUME_STEP_DB))
 
 #define AW88166_PROFILE_EXT(xname, profile_info, profile_get, profile_set) \
 { \
