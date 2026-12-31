@@ -195,6 +195,10 @@ static void rockchip_fractional_approximation(struct clk_hw *hw,
 
 	fd->flags |= CLK_FRAC_DIVIDER_POWER_OF_TWO_PS;
 
+	/* The divider can't multiply, its input rate is the most it can give */
+	if (*parent_rate && rate > *parent_rate)
+		rate = *parent_rate;
+
 	clk_fractional_divider_general_approximation(hw, rate, parent_rate, m, n);
 }
 
