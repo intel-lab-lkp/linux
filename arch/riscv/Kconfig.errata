@@ -121,6 +121,26 @@ config ERRATA_SIFIVE_MAL_9092
 
 	  If you don't know what to do here, say "Y".
 
+config ERRATA_SPACEMIT
+	bool "SpacemiT errata"
+	depends on 64BIT
+	help
+	  All SpacemiT errata Kconfig depend on this Kconfig. Disabling
+	  this Kconfig will disable all SpacemiT errata. Please say "Y"
+	  here if your platform uses SpacemiT CPU cores.
+
+	  Otherwise, please say "N" here to avoid unnecessary overhead.
+
+config ERRATA_SPACEMIT_WRS_NTO
+	bool "Use WRS.STO instead of WRS.NTO on SpacemiT K3"
+	depends on ERRATA_SPACEMIT && RISCV_ISA_ZAWRS
+	default y
+	help
+	  The A100 cores of the SpacemiT K3 SoC sometimes fail to wake up
+	  from WRS.NTO. Use WRS.STO on all K3 cores instead.
+
+	  If you don't know what to do here, say "Y".
+
 config ERRATA_THEAD
 	bool "T-HEAD errata"
 	help
