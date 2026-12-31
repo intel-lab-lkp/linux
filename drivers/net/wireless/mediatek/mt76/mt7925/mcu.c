@@ -1896,7 +1896,7 @@ mt7925_mcu_sta_key_tlv(struct mt76_wcid *wcid,
 	sec = (struct sta_rec_sec_uni *)tlv;
 	sec->bss_idx = mconf->mt76.idx;
 	sec->is_authenticator = 0;
-	sec->mgmt_prot = 1; /* only used in MLO mode */
+	sec->mgmt_prot = sta ? sta->mfp : 1;
 	sec->wlan_idx = (u8)wcid->idx;
 
 	if (sta) {
