@@ -15,6 +15,7 @@
  */
 
 #define RO_EXCEPTION_TABLE_ALIGN	16
+#define RUNTIME_DISCARD_EXIT
 
 #include <asm-generic/vmlinux.lds.h>
 #include <asm/page.h>
@@ -140,6 +141,16 @@ SECTIONS
 
 #ifdef CONFIG_XIP_KERNEL
   INIT_TEXT_SECTION(PAGE_SIZE)
+
+  .exit.text :
+  {
+    EXIT_TEXT
+  }
+
+  .exit.data :
+  {
+    EXIT_DATA
+  }
 #else
   _sdata = .;
   RW_DATA(XCHAL_ICACHE_LINESIZE, PAGE_SIZE, THREAD_SIZE)
@@ -150,6 +161,16 @@ SECTIONS
   . = ALIGN(PAGE_SIZE);
   __init_begin = .;
   INIT_TEXT_SECTION(PAGE_SIZE)
+
+  .exit.text :
+  {
+    EXIT_TEXT
+  }
+
+  .exit.data :
+  {
+    EXIT_DATA
+  }
 
   .init.data :
   {
