@@ -2065,6 +2065,12 @@ static void iwl_mei_remove(struct mei_cl_device *cldev)
 	struct iwl_mei *mei = mei_cldev_get_drvdata(cldev);
 	int i;
 
+	/* Remove debugfs files without holding iwl_mei_mutex: an active
+	 * debugfs writer may take iwl_mei_mutex inside its callback, so
+	 * removing the files under the mutex can deadlock with that writer.
+	 */
+	iwl_mei_dbgfs_unregister(mei);
+
 	/*
 	 * We are being removed while the bus is active, it means we are
 	 * going to suspend/ shutdown, so the NIC will disappear.
@@ -2186,8 +2192,6 @@ static void iwl_mei_remove(struct mei_cl_device *cldev)
 	wake_up_all(&mei->get_nvm_wq);
 
 	iwl_mei_free_shared_mem(cldev);
-
-	iwl_mei_dbgfs_unregister(mei);
 
 	mei_cldev_set_drvdata(cldev, NULL);
 
