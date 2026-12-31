@@ -1004,6 +1004,7 @@ static void g2d_wait_finish(struct g2d_data *g2d, struct drm_file *file)
 
 	dev_err(dev, "wait timed out, resetting engine...\n");
 	g2d_hw_reset(g2d);
+	g2d->runqueue_node = NULL;
 
 	/*
 	 * After the hardware reset of the engine we are going to loose
