@@ -668,14 +668,13 @@ static bool disk_insert_zone_wplug(struct gendisk *disk,
 	}
 
 	/*
-	 * Set the zone condition: if we do not yet have a zones_state array
-	 * attached to the disk, then this is a zone write plug insert from the
-	 * first call to blk_revalidate_disk_zones(), in which case the zone is
-	 * necessarilly in the active condition.
+	 * During the first revalidation, or when a revalidation adds zones,
+	 * the zone may not have an entry in the current zones_state array. In
+	 * either case, a plug is being inserted for an active zone.
 	 */
 	zones_state = rcu_dereference_check(disk->zones_state,
 				lockdep_is_held(&disk->zone_wplugs_hash_lock));
-	if (zones_state)
+	if (zones_state && zwplug->zone_no < disk->nr_zones)
 		zwplug->cond =
 			blk_zstate_to_zone_cond(zones_state[zwplug->zone_no]);
 	else
