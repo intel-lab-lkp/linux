@@ -597,8 +597,16 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
 
 	if (ksmbd_stream_fd(fp)) {
 		err = ksmbd_vfs_stream_write(fp, buf, pos, count);
-		if (!err)
-			*written = count;
+		if (err)
+			goto out;
+		*written = count;
+		/* A stream is an xattr, so only sync the metadata of the file */
+		if (sync && count) {
+			err = vfs_fsync_range(filp, 0, 0, 0);
+			if (err < 0)
+				pr_err("fsync failed for filename = %pD, err = %d\n",
+				       filp, err);
+		}
 		goto out;
 	}
 
