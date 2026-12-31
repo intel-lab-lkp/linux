@@ -31,6 +31,7 @@
 #include <linux/slab.h>
 #include <linux/interrupt.h>
 #include <linux/netdevice.h>
+#include <linux/mutex.h>
 #include <linux/etherdevice.h>
 #include <linux/ethtool.h>
 #include <linux/mii.h>
@@ -69,6 +70,8 @@ static int au1000_debug = 3;
 MODULE_AUTHOR(DRV_AUTHOR);
 MODULE_DESCRIPTION(DRV_DESC);
 MODULE_LICENSE("GPL");
+
+#define AU1000_WORK_TX_TIMEOUT	BIT(0)
 
 /* AU1000 MAC registers and bits */
 #define MAC_CONTROL		0x0
@@ -241,25 +244,29 @@ MODULE_LICENSE("GPL");
  * ps: make sure the used irqs are configured properly in the board
  * specific irq-map
  */
-static void au1000_enable_mac(struct net_device *dev, int force_reset)
+static void __au1000_enable_mac(struct au1000_private *aup)
 {
-	unsigned long flags;
+	lockdep_assert_held(&aup->lock);
+
+	writel(MAC_EN_CLOCK_ENABLE, aup->enable);
+	wmb(); /* drain writebuffer */
+	mdelay(2);
+	writel(MAC_EN_RESET0 | MAC_EN_RESET1 | MAC_EN_RESET2 |
+	       MAC_EN_CLOCK_ENABLE, aup->enable);
+	wmb(); /* drain writebuffer */
+	mdelay(2);
+
+	aup->mac_enabled = 1;
+}
+
+static void au1000_enable_mac(struct net_device *dev)
+{
 	struct au1000_private *aup = netdev_priv(dev);
+	unsigned long flags;
 
 	spin_lock_irqsave(&aup->lock, flags);
-
-	if (force_reset || (!aup->mac_enabled)) {
-		writel(MAC_EN_CLOCK_ENABLE, aup->enable);
-		wmb(); /* drain writebuffer */
-		mdelay(2);
-		writel((MAC_EN_RESET0 | MAC_EN_RESET1 | MAC_EN_RESET2
-				| MAC_EN_CLOCK_ENABLE), aup->enable);
-		wmb(); /* drain writebuffer */
-		mdelay(2);
-
-		aup->mac_enabled = 1;
-	}
-
+	if (!aup->mac_enabled)
+		__au1000_enable_mac(aup);
 	spin_unlock_irqrestore(&aup->lock, flags);
 }
 
@@ -329,7 +336,7 @@ static int au1000_mdiobus_read(struct mii_bus *bus, int phy_addr, int regnum)
 	/* make sure the MAC associated with this
 	 * mii_bus is enabled
 	 */
-	au1000_enable_mac(dev, 0);
+	au1000_enable_mac(dev);
 
 	return au1000_mdio_read(dev, phy_addr, regnum);
 }
@@ -342,7 +349,7 @@ static int au1000_mdiobus_write(struct mii_bus *bus, int phy_addr, int regnum,
 	/* make sure the MAC associated with this
 	 * mii_bus is enabled
 	 */
-	au1000_enable_mac(dev, 0);
+	au1000_enable_mac(dev);
 
 	au1000_mdio_write(dev, phy_addr, regnum, value);
 	return 0;
@@ -355,7 +362,7 @@ static int au1000_mdiobus_reset(struct mii_bus *bus)
 	/* make sure the MAC associated with this
 	 * mii_bus is enabled
 	 */
-	au1000_enable_mac(dev, 0);
+	au1000_enable_mac(dev);
 
 	return 0;
 }
@@ -616,10 +623,10 @@ static void au1000_reset_mac(struct net_device *dev)
 	netif_dbg(aup, hw, dev, "reset mac, aup %x\n",
 					(unsigned)aup);
 
+	/* MDIO callbacks need the MAC clock for the entire transaction. */
+	guard(mutex)(&aup->mii_bus->mdio_lock);
 	spin_lock_irqsave(&aup->lock, flags);
-
 	au1000_reset_mac_unlocked(dev);
-
 	spin_unlock_irqrestore(&aup->lock, flags);
 }
 
@@ -677,16 +684,8 @@ static const struct ethtool_ops au1000_ethtool_ops = {
 	.set_link_ksettings = phy_ethtool_set_link_ksettings,
 };
 
-/*
- * Initialize the interface.
- *
- * When the device powers up, the clocks are disabled and the
- * mac is in reset state.  When the interface is closed, we
- * do the same -- reset the device and disable the clocks to
- * conserve power. Thus, whenever au1000_init() is called,
- * the device should already be in reset state.
- */
-static int au1000_init(struct net_device *dev)
+/* MDIO may already have enabled the MAC. Force a reset on every start. */
+static void au1000_init(struct net_device *dev, bool restart)
 {
 	struct au1000_private *aup = netdev_priv(dev);
 	unsigned long flags;
@@ -695,10 +694,15 @@ static int au1000_init(struct net_device *dev)
 
 	netif_dbg(aup, hw, dev, "au1000_init\n");
 
-	/* bring the device out of reset */
-	au1000_enable_mac(dev, 1);
+	lockdep_assert_held(&aup->mii_bus->mdio_lock);
 
+	netif_addr_lock_bh(dev);
 	spin_lock_irqsave(&aup->lock, flags);
+
+	/* Keep link and filter updates out of the clock-gated interval. */
+	if (restart)
+		au1000_reset_mac_unlocked(dev);
+	__au1000_enable_mac(aup);
 
 	writel(0, &aup->mac->control);
 	aup->tx_head = (aup->tx_dma_ring[0]->buff_stat & 0xC) >> 2;
@@ -735,7 +739,7 @@ static int au1000_init(struct net_device *dev)
 	wmb(); /* drain writebuffer */
 
 	spin_unlock_irqrestore(&aup->lock, flags);
-	return 0;
+	netif_addr_unlock_bh(dev);
 }
 
 static inline void au1000_update_rx_stats(struct net_device *dev, u32 status)
@@ -911,12 +915,8 @@ static int au1000_open(struct net_device *dev)
 		return retval;
 	}
 
-	retval = au1000_init(dev);
-	if (retval) {
-		netdev_err(dev, "error in au1000_init\n");
-		free_irq(dev->irq, dev);
-		return retval;
-	}
+	scoped_guard(mutex, &aup->mii_bus->mdio_lock)
+		au1000_init(dev, false);
 
 	if (dev->phydev)
 		phy_start(dev->phydev);
@@ -930,25 +930,16 @@ static int au1000_open(struct net_device *dev)
 
 static int au1000_close(struct net_device *dev)
 {
-	unsigned long flags;
-	struct au1000_private *const aup = netdev_priv(dev);
+	struct au1000_private *aup = netdev_priv(dev);
 
 	netif_dbg(aup, drv, dev, "close: dev=%p\n", dev);
 
+	netdev_work_cancel(dev, AU1000_WORK_TX_TIMEOUT);
+	free_irq(dev->irq, dev);
+	netif_stop_queue(dev);
 	if (dev->phydev)
 		phy_stop(dev->phydev);
-
-	spin_lock_irqsave(&aup->lock, flags);
-
-	au1000_reset_mac_unlocked(dev);
-
-	/* stop the device */
-	netif_stop_queue(dev);
-
-	spin_unlock_irqrestore(&aup->lock, flags);
-
-	/* disable the interrupt */
-	free_irq(dev->irq, dev);
+	au1000_reset_mac(dev);
 
 	return 0;
 }
@@ -1006,17 +997,34 @@ static netdev_tx_t au1000_tx(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
-/*
- * The Tx ring has been full longer than the watchdog timeout
- * value. The transmitter must be hung?
- */
 static void au1000_tx_timeout(struct net_device *dev, unsigned int txqueue)
 {
-	netdev_err(dev, "au1000_tx_timeout: dev=%p\n", dev);
-	au1000_reset_mac(dev);
-	au1000_init(dev);
-	netif_trans_update(dev); /* prevent tx timeout */
-	netif_wake_queue(dev);
+	/* The watchdog runs in softirq context and cannot take mdio_lock. */
+	netdev_work_sched(dev, AU1000_WORK_TX_TIMEOUT);
+}
+
+static void au1000_work(struct net_device *dev, unsigned long events)
+{
+	struct netdev_queue *txq = netdev_get_tx_queue(dev, 0);
+	struct au1000_private *aup = netdev_priv(dev);
+
+	if (!(events & AU1000_WORK_TX_TIMEOUT) || !netif_running(dev))
+		return;
+
+	/* ndo_work runs under RTNL. Wait for MDIO before stopping RX. */
+	guard(mutex)(&aup->mii_bus->mdio_lock);
+	disable_irq(dev->irq);
+
+	/* A completion may have woken the queue since the timeout. */
+	if (netif_queue_stopped(dev) &&
+	    time_after(jiffies, READ_ONCE(txq->trans_start) + dev->watchdog_timeo)) {
+		netif_tx_disable(dev);
+		au1000_init(dev, true);
+		netif_trans_update(dev);
+		netif_wake_queue(dev);
+	}
+
+	enable_irq(dev->irq);
 }
 
 static void au1000_multicast_list(struct net_device *dev)
@@ -1056,6 +1064,7 @@ static const struct net_device_ops au1000_netdev_ops = {
 	.ndo_set_rx_mode	= au1000_multicast_list,
 	.ndo_eth_ioctl		= phy_do_ioctl_running,
 	.ndo_tx_timeout		= au1000_tx_timeout,
+	.ndo_work		= au1000_work,
 	.ndo_set_mac_address	= eth_mac_addr,
 	.ndo_validate_addr	= eth_validate_addr,
 };
@@ -1271,8 +1280,8 @@ static int au1000_probe(struct platform_device *pdev)
 	dev->watchdog_timeo = ETH_TX_TIMEOUT;
 
 	/*
-	 * The boot code uses the ethernet controller, so reset it to start
-	 * fresh.  au1000_init() expects that the device is in reset state.
+	 * The boot code uses the ethernet controller, so stop it and gate
+	 * its clock until the driver needs it.
 	 */
 	au1000_reset_mac(dev);
 
@@ -1340,10 +1349,10 @@ static void au1000_remove(struct platform_device *pdev)
 	if (dev->phydev)
 		phy_disconnect(dev->phydev);
 	mdiobus_unregister(aup->mii_bus);
-	mdiobus_free(aup->mii_bus);
 
 	/* PHY teardown may have re-enabled the MAC for MDIO accesses. */
 	au1000_reset_mac(dev);
+	mdiobus_free(aup->mii_bus);
 
 	for (i = 0; i < NUM_RX_DMA; i++)
 		if (aup->rx_db_inuse[i])
