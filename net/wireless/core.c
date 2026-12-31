@@ -2333,6 +2333,7 @@ fs_initcall(cfg80211_init);
 
 static void __exit cfg80211_exit(void)
 {
+	cancel_work_sync(&cfg80211_disconnect_work);
 	debugfs_remove(ieee80211_debugfs_dir);
 	nl80211_exit();
 	unregister_netdevice_notifier(&cfg80211_netdev_notifier);

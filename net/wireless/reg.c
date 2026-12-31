@@ -4454,6 +4454,7 @@ void regulatory_exit(void)
 	struct reg_beacon *reg_beacon, *btmp;
 	const struct fwdb_header *db;
 
+	cancel_work_sync(&reg_regdb_work);
 	cancel_work_sync(&reg_work);
 	cancel_crda_timeout_sync();
 	cancel_delayed_work_sync(&reg_check_chans);
