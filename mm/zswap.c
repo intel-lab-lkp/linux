@@ -1053,10 +1053,12 @@ struct zswap_shrink_ctl {
 	 */
 	struct swap_io_ctx io_ctx;
 	/*
-	 * If not NULL, stop the walk when writeback finds a folio already in
-	 * the swap cache, and set it to true.
+	 * Stop the walk when writeback finds a folio already in the swap cache.
 	 */
-	bool *encountered_page_in_swapcache;
+	bool stop_on_swapcache;
+
+	/* The writeback error code leading to LRU walk stop (or 0 otherwise). */
+	int stop_writeback_err;
 };
 
 /*
@@ -1269,11 +1271,10 @@ static enum lru_status shrink_memcg_cb(struct list_head *item, struct list_lru_o
 		 * Also stop hammering if the allocation is failing (e.g. hit
 		 * memcg limit).
 		 */
-		if (writeback_result == -EEXIST && ctl->encountered_page_in_swapcache) {
+		if (writeback_result == -ENOMEM ||
+		    (writeback_result == -EEXIST && ctl->stop_on_swapcache)) {
 			ret = LRU_STOP;
-			*ctl->encountered_page_in_swapcache = true;
-		} else if (writeback_result == -ENOMEM) {
-			ret = LRU_STOP;
+			ctl->stop_writeback_err = writeback_result;
 		}
 	} else {
 		zswap_written_back_pages++;
@@ -1285,9 +1286,8 @@ static enum lru_status shrink_memcg_cb(struct list_head *item, struct list_lru_o
 static unsigned long zswap_shrinker_scan(struct shrinker *shrinker,
 		struct shrink_control *sc)
 {
-	bool encountered_page_in_swapcache = false;
 	struct zswap_shrink_ctl ctl = {
-		.encountered_page_in_swapcache = &encountered_page_in_swapcache,
+		.stop_on_swapcache = true,
 	};
 	unsigned long shrink_ret;
 	struct blk_plug plug;
@@ -1305,7 +1305,7 @@ static unsigned long zswap_shrinker_scan(struct shrinker *shrinker,
 	swap_write_submit(&ctl.io_ctx);
 	blk_finish_plug(&plug);
 
-	if (encountered_page_in_swapcache)
+	if (ctl.stop_writeback_err)
 		return SHRINK_STOP;
 
 	return shrink_ret ? shrink_ret : SHRINK_STOP;
