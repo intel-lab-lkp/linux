@@ -214,10 +214,6 @@ static int pps_gen_tio_probe(struct platform_device *pdev)
 	tio->gen_info.get_time = pps_tio_get_time;
 	tio->gen_info.owner = THIS_MODULE;
 
-	tio->pps_gen = pps_gen_register_source(&tio->gen_info);
-	if (IS_ERR(tio->pps_gen))
-		return PTR_ERR(tio->pps_gen);
-
 	tio->dev = dev;
 	tio->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(tio->base))
@@ -229,7 +225,8 @@ static int pps_gen_tio_probe(struct platform_device *pdev)
 	spin_lock_init(&tio->lock);
 	platform_set_drvdata(pdev, tio);
 
-	return 0;
+	tio->pps_gen = pps_gen_register_source(&tio->gen_info);
+	return PTR_ERR_OR_ZERO(tio->pps_gen);
 }
 
 static void pps_gen_tio_remove(struct platform_device *pdev)
