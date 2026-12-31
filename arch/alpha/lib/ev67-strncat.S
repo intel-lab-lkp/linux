@@ -81,8 +81,8 @@ $found:	cttz	$2, $3		# U0 :
 	ret			# L0 :
 
 1:	/* Here we must clear the first byte of the next DST word */
+	andnot	$16, 7, $16	# E : __stxncpy can leave $16 unaligned
 	stb	$31, 8($16)	# L :
-	nop			# E :
 	nop			# E :
 	ret			# L0 :
 
