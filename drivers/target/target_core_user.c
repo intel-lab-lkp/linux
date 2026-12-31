@@ -1554,8 +1554,10 @@ static void tcmu_check_expired_queue_cmd(struct tcmu_cmd *cmd)
 static void tcmu_device_timedout(struct tcmu_dev *udev)
 {
 	spin_lock(&timed_out_udevs_lock);
-	if (list_empty(&udev->timedout_entry))
+	if (list_empty(&udev->timedout_entry)) {
+		kref_get(&udev->kref);
 		list_add_tail(&udev->timedout_entry, &timed_out_udevs);
+	}
 	spin_unlock(&timed_out_udevs_lock);
 
 	schedule_delayed_work(&tcmu_unmap_work, 0);
@@ -3311,6 +3313,8 @@ static void check_timedout_devices(void)
 		tcmu_set_next_deadline(&udev->qfull_queue, &udev->qfull_timer);
 
 		mutex_unlock(&udev->cmdr_lock);
+
+		kref_put(&udev->kref, tcmu_dev_kref_release);
 
 		spin_lock_bh(&timed_out_udevs_lock);
 	}
