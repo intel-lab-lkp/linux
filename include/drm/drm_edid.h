@@ -32,6 +32,7 @@ struct drm_display_mode;
 struct drm_edid;
 struct drm_printer;
 struct hdmi_avi_infoframe;
+struct hdmi_forum_vendor_infoframe;
 struct hdmi_vendor_infoframe;
 struct i2c_adapter;
 
@@ -369,6 +370,10 @@ int
 drm_hdmi_vendor_infoframe_from_display_mode(struct hdmi_vendor_infoframe *frame,
 					    const struct drm_connector *connector,
 					    const struct drm_display_mode *mode);
+int
+drm_hdmi_forum_vendor_infoframe_from_display_mode(struct hdmi_forum_vendor_infoframe *frame,
+						  const struct drm_connector *connector,
+						  const struct drm_display_mode *mode);
 
 void
 drm_hdmi_avi_infoframe_quant_range(struct hdmi_avi_infoframe *frame,

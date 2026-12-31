@@ -7823,6 +7823,48 @@ drm_hdmi_vendor_infoframe_from_display_mode(struct hdmi_vendor_infoframe *frame,
 }
 EXPORT_SYMBOL(drm_hdmi_vendor_infoframe_from_display_mode);
 
+/**
+ * drm_hdmi_forum_vendor_infoframe_from_display_mode() - fill an HDMI Forum
+ * vendor infoframe with data from a DRM display mode
+ * @frame: HDMI Forum Vendor InfoFrame
+ * @connector: the connector
+ * @mode: DRM display mode
+ *
+ * Initializes @frame and populates the mode-derived fields, namely the
+ * extended 3D structure / 3D_Valid fields, from @mode.
+ *
+ * The HF-VSIF is used to signal HDMI 2.x features such as Auto Low-Latency
+ * Mode (ALLM) and the colour content bit depth (CCBPC). Only the 3D-related
+ * fields are derived from the display mode here; the remaining feature-specific
+ * fields are expected to be filled in by the caller based on connector state.
+ *
+ * The caller is responsible for making sure the sink supports the HF-VSIF, i.e.
+ * it advertises an HDMI Forum Sink Capability Data Structure (HF-SCDS).
+ *
+ * Return: 0 on success or a negative error code on failure.
+ */
+int
+drm_hdmi_forum_vendor_infoframe_from_display_mode(struct hdmi_forum_vendor_infoframe *frame,
+						  const struct drm_connector *connector,
+						  const struct drm_display_mode *mode)
+{
+	int err;
+
+	if (!frame || !connector || !mode ||
+	    !connector->display_info.has_hdmi_infoframe)
+		return -EINVAL;
+
+	err = hdmi_forum_vendor_infoframe_init(frame);
+	if (err < 0)
+		return err;
+
+	frame->s3d_f_struct = s3d_structure_from_display_mode(mode);
+	frame->s3d_valid = (frame->s3d_f_struct != HDMI_3D_STRUCTURE_INVALID);
+
+	return 0;
+}
+EXPORT_SYMBOL(drm_hdmi_forum_vendor_infoframe_from_display_mode);
+
 static void drm_parse_tiled_block(struct drm_connector *connector,
 				  const struct displayid_block *block)
 {
