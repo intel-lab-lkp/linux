@@ -454,6 +454,19 @@ static int gdsc_init(struct gdsc *sc)
 	if (ret)
 		return ret;
 
+	/*
+	 * Collapse-voting GDSCs are controlled through the APCS vote
+	 * register; the per-GDSC SW_COLLAPSE must be deasserted, as the
+	 * hardware collapses the domain if either source requests it, and
+	 * some platforms come out of reset with SW_COLLAPSE asserted.
+	 */
+	if (sc->collapse_mask) {
+		ret = regmap_update_bits(sc->regmap, sc->gdscr,
+					 SW_COLLAPSE_MASK, 0);
+		if (ret)
+			return ret;
+	}
+
 	/* Force gdsc ON if only ON state is supported */
 	if (sc->pwrsts == PWRSTS_ON) {
 		ret = gdsc_toggle_logic(sc, GDSC_ON, false);
