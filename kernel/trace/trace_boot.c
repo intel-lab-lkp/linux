@@ -415,6 +415,7 @@ trace_boot_hist_add_handlers(struct xbc_node *hnode, char **bufp,
  * ftrace.[instance.INSTANCE.]event.GROUP.EVENT.hist[.N] {
  *	keys = <KEY>[,...]
  *	values = <VAL>[,...]
+ *	nohitcount
  *	sort = <SORT-KEY>[,...]
  *	size = <ENTRIES>
  *	var { <VAR> = <EXPR> ... }
@@ -450,6 +451,10 @@ trace_boot_compose_hist_cmd(struct xbc_node *hnode, char *buf, size_t size)
 	ret = trace_boot_hist_add_array(hnode, &buf, end, "values");
 	if (ret == -EINVAL)
 		return ret;
+
+	if (xbc_node_find_value(hnode, "nohitcount", NULL))
+		append_printf(&buf, end, ":nohitcount");
+
 	ret = trace_boot_hist_add_array(hnode, &buf, end, "sort");
 	if (ret == -EINVAL)
 		return ret;

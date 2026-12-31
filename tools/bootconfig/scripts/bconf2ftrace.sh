@@ -141,6 +141,9 @@ print_one_histogram() { # prefix
 	echo -n "hist"
 	print_hist_array $1 "keys"
 	print_hist_array $1 "values"
+	if xbc_has_key "${1}.nohitcount"; then
+		echo -n ":nohitcount"
+	fi
 	print_hist_array $1 "sort"
 	if xbc_has_key "${1}.size"; then
 		echo -n ":size="`xbc_get_val ${1}.size`

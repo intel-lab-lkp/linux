@@ -153,6 +153,10 @@ ftrace.[instance.INSTANCE.]event.GROUP.EVENT.hist.[N.]keys = KEY1[, KEY2[...]]
 ftrace.[instance.INSTANCE.]event.GROUP.EVENT.hist.[N.]values = VAL1[, VAL2[...]]
   Set histogram value parameters.
 
+ftrace.[instance.INSTANCE.]event.GROUP.EVENT.hist.[N.]nohitcount
+  Hide the raw hitcount column. Specify at least one value other than
+  the raw hitcount, for example ``values = hitcount.percent``.
+
 ftrace.[instance.INSTANCE.]event.GROUP.EVENT.hist.[N.]sort = SORT1[, SORT2[...]]
   Set histogram sort parameter options.
 
