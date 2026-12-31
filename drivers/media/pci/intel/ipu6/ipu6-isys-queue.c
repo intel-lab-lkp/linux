@@ -262,8 +262,10 @@ static int ipu6_isys_stream_start(struct ipu6_isys_video *av)
 			return 0;
 
 		msg = ipu6_get_fw_msg_buf(stream);
-		if (WARN_ON(!msg))
+		if (WARN_ON(!msg)) {
+			ret = -ENOMEM;
 			goto out_requeue;
+		}
 
 		fw_ops->prepare_buf_set(msg, stream, &bl);
 		fw_ops->dump_frame_buf_set(dev, msg, stream->nr_output_pins);
