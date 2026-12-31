@@ -357,18 +357,25 @@ int __meminit vmemmap_populate_hugepages(unsigned long start, unsigned long end,
 			unsigned long nr_pages = 1UL << section_compound_order(ms);
 
 			/*
-			 * A naturally aligned HVO compound page covering a full
-			 * PMD-sized vmemmap range cannot share that range with
-			 * a neighboring section. An existing PMD mapping is
-			 * therefore unexpected.
+			 * An optimizable section is populated as a whole
+			 * section, and an HVO compound page is naturally
+			 * aligned. If the section's vmemmap or the compound
+			 * page's vmemmap spans one or more complete PMD
+			 * entries, those PMD entries cannot be shared with a
+			 * neighboring section, so an existing PMD mapping is
+			 * unexpected.
 			 */
-			if (WARN_ON_ONCE(nr_pages >= PMD_SIZE / sizeof(struct page)))
+			if (WARN_ON_ONCE(section_vmemmap_optimizable(ms) &&
+					 max(nr_pages, PAGES_PER_SECTION) >=
+					 PMD_SIZE / sizeof(struct page)))
 				return -EOPNOTSUPP;
 
 			/*
-			 * A PMD mapping from a neighboring section may also cover
-			 * this section. Reuse its ordinary vmemmap backing and
-			 * disable HVO.
+			 * Otherwise, the section is not optimizable or a PMD
+			 * can span multiple sections, so an existing PMD
+			 * mapping may be ordinary vmemmap backing from an
+			 * earlier population or a neighboring section. Reuse
+			 * it.
 			 */
 			section_set_compound_order(ms, 0);
 			continue;
