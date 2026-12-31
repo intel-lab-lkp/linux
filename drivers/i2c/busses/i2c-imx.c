@@ -910,6 +910,9 @@ static enum hrtimer_restart i2c_imx_slave_timeout(struct hrtimer *t)
 
 	guard(spinlock_irqsave)(&i2c_imx->slave_lock);
 
+	if (!i2c_imx->slave)
+		return HRTIMER_NORESTART;
+
 	status = imx_i2c_read_reg(i2c_imx, IMX_I2C_I2SR);
 	ctl = imx_i2c_read_reg(i2c_imx, IMX_I2C_I2CR);
 	i2c_imx_slave_handle(i2c_imx, status, ctl);
@@ -975,8 +978,10 @@ static int i2c_imx_unreg_slave(struct i2c_client *client)
 
 	i2c_imx_reset_regs(i2c_imx);
 
+	/* Without a slave, the interrupt handler does not start the timer */
+	scoped_guard(spinlock_irqsave, &i2c_imx->slave_lock)
+		i2c_imx->slave = NULL;
 	hrtimer_cancel(&i2c_imx->slave_timer);
-	i2c_imx->slave = NULL;
 
 	/* Suspend */
 	ret = pm_runtime_put_sync(i2c_imx->adapter.dev.parent);
