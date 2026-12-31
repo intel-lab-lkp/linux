@@ -59,7 +59,29 @@ properties:
       of the SoC. The second cell may specify flags as described in the file
       <dt-bindings/soc/renesas,r8a78000-mfis.h>.
 
+  renesas,write-protect-lock:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 63
+    description:
+      Index of the MFIS hardware lock reserved by the platform for all
+      writes authorized through the same MFISWACNTR register. All writers
+      must use this lock, including when acknowledging a doorbell.
+      Releasing any lock in the bank also uses MFISWACNTR, so the bank
+      cannot provide independent locks to other clients in this mode.
+
 allOf:
+  - if:
+      required:
+        - renesas,write-protect-lock
+    then:
+      properties:
+        compatible:
+          const: renesas,r8a779g0-mfis
+        "#hwlock-cells": false
+    else:
+      required:
+        - "#hwlock-cells"
+
   - if:
       properties:
         compatible:
@@ -124,7 +146,6 @@ required:
   - reg-names
   - interrupts
   - interrupt-names
-  - "#hwlock-cells"
   - "#mbox-cells"
 
 additionalProperties: false
