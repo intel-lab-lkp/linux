@@ -4472,6 +4472,7 @@ static int move_existing_remap(struct btrfs_fs_info *fs_info,
 	struct btrfs_space_info *sinfo = bg->space_info;
 	bool mutex_taken = false;
 	bool copy_failed = false;
+	bool remap_gone = false;
 	bool bg_needs_free_space;
 
 	spin_lock(&sinfo->lock);
@@ -4541,6 +4542,7 @@ static int move_existing_remap(struct btrfs_fs_info *fs_info,
 		 * remaps, so we can just return 0 in this case.
 		 */
 		btrfs_release_path(path);
+		remap_gone = true;
 		ret = 0;
 		goto end;
 	} else if (unlikely(ret)) {
@@ -4634,6 +4636,15 @@ static int move_existing_remap(struct btrfs_fs_info *fs_info,
 	if (unlikely(ret))
 		goto end;
 
+	/*
+	 * If the relocation fails later, @bg becomes writable again. Pin the old
+	 * location, so that it is added to the free space of @bg after the
+	 * commit.
+	 */
+	ret = btrfs_pin_remap_range(trans, bg, new_addr, dest_length, true);
+	if (unlikely(ret))
+		goto end;
+
 	adjust_block_group_remap_bytes(trans, bg, -dest_length);
 
 	ret = btrfs_add_to_free_space_tree(trans, new_addr, dest_length);
@@ -4669,11 +4680,11 @@ end:
 	if (is_data)
 		btrfs_dec_block_group_reservations(fs_info, dest_addr);
 
-	if (unlikely(ret)) {
+	if (unlikely(ret) || remap_gone) {
 		btrfs_free_reserved_extent(fs_info, dest_addr, dest_length, 0);
 
 		if (trans) {
-			if (!copy_failed)
+			if (ret && !copy_failed)
 				btrfs_abort_transaction(trans, ret);
 			btrfs_end_transaction(trans);
 		}
