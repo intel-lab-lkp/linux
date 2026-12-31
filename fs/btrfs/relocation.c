@@ -4298,6 +4298,7 @@ static int move_existing_remap(struct btrfs_fs_info *fs_info,
 	const bool is_data = (bg->flags & BTRFS_BLOCK_GROUP_DATA);
 	struct btrfs_space_info *sinfo = bg->space_info;
 	bool mutex_taken = false;
+	bool copy_failed = false;
 	bool bg_needs_free_space;
 
 	spin_lock(&sinfo->lock);
@@ -4371,6 +4372,8 @@ static int move_existing_remap(struct btrfs_fs_info *fs_info,
 	ret = copy_remapped_data(fs_info, new_addr, dest_addr, dest_length);
 	if (unlikely(ret)) {
 		btrfs_release_path(path);
+		/* The remap tree has not been changed yet, no need to abort. */
+		copy_failed = true;
 		goto end;
 	}
 
@@ -4466,13 +4469,16 @@ end:
 	if (mutex_taken)
 		mutex_unlock(&fs_info->remap_mutex);
 
-	btrfs_dec_block_group_reservations(fs_info, dest_addr);
+	/* For metadata btrfs_reserve_extent() has already done this. */
+	if (is_data)
+		btrfs_dec_block_group_reservations(fs_info, dest_addr);
 
 	if (unlikely(ret)) {
 		btrfs_free_reserved_extent(fs_info, dest_addr, dest_length, 0);
 
 		if (trans) {
-			btrfs_abort_transaction(trans, ret);
+			if (!copy_failed)
+				btrfs_abort_transaction(trans, ret);
 			btrfs_end_transaction(trans);
 		}
 	} else {
@@ -5189,11 +5195,13 @@ static int do_remap_reloc_trans(struct btrfs_fs_info *fs_info,
 		}
 	}
 
+	/*
+	 * The remap tree has not been changed for this range yet, so there is no
+	 * need to abort the transaction if the copy fails.
+	 */
 	ret = copy_remapped_data(fs_info, start, new_addr, length);
-	if (unlikely(ret)) {
-		btrfs_abort_transaction(trans, ret);
+	if (unlikely(ret))
 		goto fail;
-	}
 
 	ret = btrfs_remove_from_free_space_tree(trans, new_addr, length);
 	if (unlikely(ret)) {
@@ -5218,7 +5226,8 @@ next:
 	if (dest_bg)
 		btrfs_put_block_group(dest_bg);
 
-	if (made_reservation)
+	/* For metadata btrfs_reserve_extent() has already done this. */
+	if (made_reservation && is_data)
 		btrfs_dec_block_group_reservations(fs_info, new_addr);
 
 	mutex_unlock(&fs_info->remap_mutex);
@@ -5251,6 +5260,9 @@ next:
 fail:
 	if (dest_bg)
 		btrfs_put_block_group(dest_bg);
+
+	if (is_data)
+		btrfs_dec_block_group_reservations(fs_info, new_addr);
 
 	btrfs_free_reserved_extent(fs_info, new_addr, length, 0);
 
