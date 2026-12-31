@@ -222,6 +222,8 @@ static void lcdif_unload(struct drm_device *drm)
 
 	drm_kms_helper_poll_fini(drm);
 
+	devm_free_irq(drm->dev, lcdif->irq, drm);
+
 	pm_runtime_put_sync(drm->dev);
 	pm_runtime_disable(drm->dev);
 
