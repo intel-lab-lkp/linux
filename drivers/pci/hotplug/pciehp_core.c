@@ -315,7 +315,7 @@ static int pciehp_resume_noirq(struct pcie_device *dev)
 }
 #endif
 
-static int pciehp_resume(struct pcie_device *dev)
+static void pciehp_enable_and_check(struct pcie_device *dev)
 {
 	struct controller *ctrl = get_service_data(dev);
 
@@ -323,9 +323,85 @@ static int pciehp_resume(struct pcie_device *dev)
 		pcie_enable_interrupt(ctrl);
 
 	pciehp_check_presence(ctrl);
+}
+
+#ifdef CONFIG_PM_SLEEP
+static int pciehp_resume(struct pcie_device *dev)
+{
+	struct controller *ctrl = get_service_data(dev);
+
+	/* Not in pciehp_runtime_resume(), which can run after ->prepare() */
+	mutex_lock(&ctrl->state_lock);
+	ctrl->no_hotadd = false;
+	ctrl->missed_hotadd = false;
+	mutex_unlock(&ctrl->state_lock);
+
+	pciehp_enable_and_check(dev);
 
 	return 0;
 }
+
+/*
+ * pciehp_resume() doesn't run if the transition was aborted before the port
+ * suspended, so check for an ignored card here
+ */
+static int pciehp_complete(struct pcie_device *dev)
+{
+	struct controller *ctrl = get_service_data(dev);
+	bool missed;
+
+	mutex_lock(&ctrl->state_lock);
+	missed = ctrl->missed_hotadd;
+	ctrl->no_hotadd = false;
+	ctrl->missed_hotadd = false;
+	mutex_unlock(&ctrl->state_lock);
+
+	if (missed)
+		pciehp_check_presence(ctrl);
+
+	return 0;
+}
+
+/*
+ * Nothing may be added below the port after ->prepare(). Wait for a card that
+ * is already being added, so that the PM core suspends it too
+ */
+static int pciehp_prepare(struct pcie_device *dev)
+{
+	struct controller *ctrl = get_service_data(dev);
+
+	mutex_lock(&ctrl->state_lock);
+	ctrl->no_hotadd = true;
+	mutex_unlock(&ctrl->state_lock);
+
+	if (wait_event_timeout(ctrl->requester,
+			       READ_ONCE(ctrl->state) != POWERON_STATE,
+			       5 * HZ)) {
+		ctrl->prepare_tries = 0;
+		return 0;
+	}
+
+	/*
+	 * Undo the above, the PM core only calls ->complete() if ->prepare()
+	 * succeeds
+	 */
+	pciehp_complete(dev);
+
+	/*
+	 * Error recovery can block adding the card with pci_bus_sem while it waits
+	 * for the port's device_lock, which the PM core holds here. On -EAGAIN,
+	 * the PM core drops the lock and tries again. Give up after 20 seconds,
+	 * because the card's driver may be waiting for frozen user space
+	 */
+	if (++ctrl->prepare_tries < 4)
+		return -EAGAIN;
+
+	ctrl->prepare_tries = 0;
+	ctrl_warn(ctrl, "Slot(%s): Card is still being added, aborting suspend\n",
+		  slot_name(ctrl));
+	return -EBUSY;
+}
+#endif
 
 static int pciehp_runtime_suspend(struct pcie_device *dev)
 {
@@ -346,7 +422,9 @@ static int pciehp_runtime_resume(struct pcie_device *dev)
 	     pme_is_native(dev))
 		pcie_clear_hotplug_events(ctrl);
 
-	return pciehp_resume(dev);
+	pciehp_enable_and_check(dev);
+
+	return 0;
 }
 #endif /* PM */
 
@@ -360,9 +438,11 @@ static struct pcie_port_service_driver hpdriver_portdrv = {
 
 #ifdef	CONFIG_PM
 #ifdef	CONFIG_PM_SLEEP
+	.prepare	= pciehp_prepare,
 	.suspend	= pciehp_suspend,
 	.resume_noirq	= pciehp_resume_noirq,
 	.resume		= pciehp_resume,
+	.complete	= pciehp_complete,
 #endif
 	.runtime_suspend = pciehp_runtime_suspend,
 	.runtime_resume	= pciehp_runtime_resume,

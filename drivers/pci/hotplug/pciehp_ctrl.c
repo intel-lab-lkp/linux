@@ -200,6 +200,7 @@ void pciehp_handle_button_press(struct controller *ctrl)
 				  slot_name(ctrl));
 		} else {
 			ctrl->state = OFF_STATE;
+			ctrl->missed_hotadd = false;
 			pciehp_set_indicators(ctrl, PCI_EXP_SLTCTL_PWR_IND_OFF,
 					      PCI_EXP_SLTCTL_ATTN_IND_OFF);
 			ctrl_info(ctrl, "Slot(%s): Button press: canceling request to power on\n",
@@ -282,6 +283,25 @@ void pciehp_handle_presence_or_link_change(struct controller *ctrl, u32 events)
 					   slot_name(ctrl),
 					   PCI_HOTPLUG_CARD_NOT_PRESENT);
 		}
+		mutex_unlock(&ctrl->state_lock);
+		return;
+	}
+
+	/*
+	 * The port may already be suspending. A card added now wouldn't suspend
+	 * with it and would lose its config space in D3cold. pciehp_resume() or
+	 * pciehp_complete() checks the slot again
+	 */
+	if (ctrl->no_hotadd) {
+		ctrl_dbg(ctrl, "Slot(%s): Ignoring card until resume\n",
+			 slot_name(ctrl));
+		if (ctrl->state == BLINKINGON_STATE) {
+			ctrl->state = OFF_STATE;
+			cancel_delayed_work(&ctrl->button_work);
+			pciehp_set_indicators(ctrl, PCI_EXP_SLTCTL_PWR_IND_OFF,
+					      INDICATOR_NOOP);
+		}
+		ctrl->missed_hotadd = true;
 		mutex_unlock(&ctrl->state_lock);
 		return;
 	}

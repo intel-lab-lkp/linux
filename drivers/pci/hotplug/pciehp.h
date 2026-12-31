@@ -72,6 +72,11 @@ extern int pciehp_poll_time;
  * @state: current state machine position
  * @state_lock: protects reads and writes of @state;
  *	protects scheduling, execution and cancellation of @button_work
+ * @no_hotadd: whether to ignore new cards until the system has resumed;
+ *	protected by @state_lock
+ * @missed_hotadd: whether a card was ignored because of @no_hotadd;
+ *	protected by @state_lock
+ * @prepare_tries: how many times in a row pciehp_prepare() timed out
  * @button_work: work item to turn the slot on or off after 5 seconds
  *	in response to an Attention Button press
  * @hotplug_slot: structure registered with the PCI hotplug core
@@ -108,6 +113,9 @@ struct controller {
 
 	u8 state;				/* state machine */
 	struct mutex state_lock;
+	bool no_hotadd;
+	bool missed_hotadd;
+	unsigned int prepare_tries;
 	struct delayed_work button_work;
 
 	struct hotplug_slot hotplug_slot;	/* hotplug core interface */
