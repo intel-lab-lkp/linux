@@ -171,6 +171,40 @@ static void usercopy_test_copy_struct_from_user(struct kunit *test)
 		    "copy_struct_from_user(usize > ksize) gives unexpected copy");
 }
 
+/* Test that clear_user() zeroes the requested bytes and nothing else. */
+static void usercopy_test_clear_user(struct kunit *test)
+{
+	struct usercopy_test_priv *priv = test->priv;
+	char __user *umem = priv->umem;
+	char *kmem = priv->kmem;
+	const size_t size = 512;
+	size_t start, len;
+
+	KUNIT_ASSERT_GE_MSG(test, priv->size, size, "buffer too small");
+
+	/* Cover every offset in a cache line and every number of tail bytes. */
+	for (start = 0; start < 64; start++) {
+		for (len = 0; len <= 320; len++) {
+			memset(kmem, 0x5a, size);
+			KUNIT_ASSERT_EQ_MSG(test, copy_to_user(umem, kmem, size), 0,
+					    "legitimate copy_to_user failed");
+			KUNIT_ASSERT_EQ_MSG(test, clear_user(umem + start, len), 0,
+					    "clear_user(start=%zu, len=%zu) failed",
+					    start, len);
+			KUNIT_ASSERT_EQ_MSG(test, copy_from_user(kmem, umem, size), 0,
+					    "legitimate copy_from_user failed");
+
+			KUNIT_ASSERT_TRUE_MSG(test, is_zeroed(kmem + start, len),
+					      "clear_user(start=%zu, len=%zu) left data",
+					      start, len);
+			memset(kmem + start, 0x5a, len);
+			KUNIT_ASSERT_NULL_MSG(test, memchr_inv(kmem, 0x5a, size),
+					      "clear_user(start=%zu, len=%zu) cleared too much",
+					      start, len);
+		}
+	}
+}
+
 /*
  * Legitimate usage: none of these copies should fail.
  */
@@ -321,6 +355,7 @@ static struct kunit_case usercopy_test_cases[] = {
 	KUNIT_CASE(usercopy_test_invalid),
 	KUNIT_CASE(usercopy_test_check_nonzero_user),
 	KUNIT_CASE(usercopy_test_copy_struct_from_user),
+	KUNIT_CASE(usercopy_test_clear_user),
 	{}
 };
 
