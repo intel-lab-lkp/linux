@@ -65,6 +65,16 @@ struct usb_serial_port *usb_serial_port_get_by_minor(unsigned minor)
 	if (!port)
 		goto exit;
 
+	/*
+	 * Refuse ports whose port device probe has not completed (or
+	 * failed); pairs with the smp_store_release() in
+	 * usb_serial_device_probe().
+	 */
+	if (!smp_load_acquire(&port->tty_registered)) {
+		port = NULL;
+		goto exit;
+	}
+
 	serial = port->serial;
 	mutex_lock(&serial->disc_mutex);
 	if (serial->disconnected) {
@@ -226,7 +236,7 @@ static int serial_install(struct tty_driver *driver, struct tty_struct *tty)
 
 	init_termios = (driver->termios[idx] == NULL);
 
-	retval = tty_standard_install(driver, tty);
+	retval = tty_port_install(&port->port, driver, tty);
 	if (retval)
 		goto err_put_module;
 

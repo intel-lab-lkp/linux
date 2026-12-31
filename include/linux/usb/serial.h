@@ -70,6 +70,7 @@ struct usb_serial_port {
 	spinlock_t		lock;
 	u32			minor;
 	u8			port_number;
+	bool			tty_registered;
 
 	unsigned char		*interrupt_in_buffer;
 	struct urb		*interrupt_in_urb;

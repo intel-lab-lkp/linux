@@ -57,6 +57,9 @@ static int usb_serial_device_probe(struct device *dev)
 		goto err_port_remove;
 	}
 
+	/* Pairs with the smp_load_acquire() in usb_serial_port_get_by_minor(). */
+	smp_store_release(&port->tty_registered, true);
+
 	usb_autopm_put_interface(port->serial->interface);
 
 	dev_info(&port->serial->dev->dev,
@@ -88,6 +91,9 @@ static void usb_serial_device_remove(struct device *dev)
 	 * autopm_get fails.
 	 */
 	autopm_err = usb_autopm_get_interface(port->serial->interface);
+
+	/* Hide the port before port_remove() frees its private data. */
+	smp_store_release(&port->tty_registered, false);
 
 	minor = port->minor;
 	tty_unregister_device(usb_serial_tty_driver, minor);
