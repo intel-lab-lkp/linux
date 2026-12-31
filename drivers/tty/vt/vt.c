@@ -1223,7 +1223,6 @@ int vc_allocate(unsigned int currcons)	/* return 0 on success */
 	vc_cons[currcons].d = vc;
 	tty_port_init(&vc->port);
 	vc->port.ops = &vc_port_ops;
-	INIT_WORK(&vc_cons[currcons].SAK_work, vc_SAK);
 
 	visual_init(vc, currcons, true);
 
@@ -4114,10 +4113,12 @@ static int __init con_init(void)
 		mod_timer(&console_timer, jiffies + (blankinterval * HZ));
 	}
 
+	for (currcons = 0; currcons < MAX_NR_CONSOLES; currcons++)
+		INIT_WORK(&vc_cons[currcons].SAK_work, vc_SAK);
+
 	for (currcons = 0; currcons < MIN_NR_CONSOLES; currcons++) {
 		vc_cons[currcons].d = vc = kzalloc_obj(struct vc_data,
 						       GFP_NOWAIT);
-		INIT_WORK(&vc_cons[currcons].SAK_work, vc_SAK);
 		tty_port_init(&vc->port);
 		visual_init(vc, currcons, true);
 		/* Assuming vc->vc_{cols,rows,screenbuf_size} are sane here. */
