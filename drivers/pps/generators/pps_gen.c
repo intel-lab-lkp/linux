@@ -44,6 +44,8 @@ static __poll_t pps_gen_cdev_poll(struct file *file, poll_table *wait)
 	poll_wait(file, &pps_gen->queue, wait);
 	if (!READ_ONCE(pps_gen->info))
 		return EPOLLHUP | EPOLLERR;
+	if (pps_gen->last_fetched_ev == pps_gen->last_ev)
+		return 0;
 	return EPOLLIN | EPOLLRDNORM;
 }
 
@@ -100,7 +102,7 @@ static long pps_gen_cdev_ioctl(struct file *file,
 
 	case PPS_GEN_FETCHEVENT: {
 		struct pps_gen_event info;
-		unsigned int ev = pps_gen->last_ev;
+		unsigned int ev = pps_gen->last_fetched_ev;
 
 		dev_dbg(&pps_gen->dev, "PPS_GEN_FETCHEVENT\n");
 
@@ -117,6 +119,7 @@ static long pps_gen_cdev_ioctl(struct file *file,
 		spin_lock_irq(&pps_gen->lock);
 		info.sequence = pps_gen->sequence;
 		info.event = pps_gen->event;
+		pps_gen->last_fetched_ev = pps_gen->last_ev;
 		spin_unlock_irq(&pps_gen->lock);
 
 		ret = copy_to_user(uarg, &info, sizeof(struct pps_gen_event));
