@@ -166,8 +166,25 @@ xe_vma_userptr_do_inval(struct xe_vm *vm, struct xe_userptr_vma *uvma, bool is_d
 			XE_WARN_ON(err);
 			return &userptr->finish;
 		}
-		err = xe_vm_invalidate_vma(vma);
-		XE_WARN_ON(err);
+		if (userptr->tlb_inval_submitted) {
+			/*
+			 * The owner of userptr->finish has zapped the PTEs
+			 * and submitted the TLB invalidation, but has not
+			 * waited for it. xe_vm_invalidate_vma() would find
+			 * nothing to zap and return at once. Wait for the
+			 * owner's TLB invalidation instead, or the pages
+			 * would be unmapped while the GPU may still reach
+			 * them through stale TLB entries.
+			 */
+			xe_tlb_inval_batch_wait(&userptr->inval_batch);
+		} else {
+			/*
+			 * The finish was taken in pass1 because a bind fence
+			 * was still pending. Nothing has been zapped yet.
+			 */
+			err = xe_vm_invalidate_vma(vma);
+			XE_WARN_ON(err);
+		}
 	}
 
 	if (is_deferred)
