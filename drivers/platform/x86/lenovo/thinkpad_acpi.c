@@ -10380,16 +10380,14 @@ static int dytc_command(int command, int *output)
 	return 0;
 }
 
-static int lapsensor_get(bool *present, bool *state)
+static int lapsensor_get(bool *state)
 {
 	int output, err;
 
-	*present = false;
 	err = dytc_command(DYTC_CMD_GET, &output);
 	if (err)
 		return err;
 
-	*present = true; /*If we get his far, we have lapmode support*/
 	*state = output & BIT(DYTC_GET_LAPMODE_BIT) ? true : false;
 	return 0;
 }
@@ -10399,7 +10397,6 @@ static int palmsensor_get(bool *present, bool *state)
 	acpi_handle psensor_handle;
 	int output;
 
-	*present = false;
 	if (ACPI_FAILURE(acpi_get_handle(hkey_handle, "GPSS", &psensor_handle)))
 		return -ENODEV;
 	if (!acpi_evalf(psensor_handle, &output, NULL, "d"))
@@ -10416,7 +10413,7 @@ static void lapsensor_refresh(void)
 	int err;
 
 	if (has_lapsensor) {
-		err = lapsensor_get(&has_lapsensor, &state);
+		err = lapsensor_get(&state);
 		if (err)
 			return;
 		if (lap_state != state) {
@@ -10428,13 +10425,14 @@ static void lapsensor_refresh(void)
 
 static void palmsensor_refresh(void)
 {
-	bool state;
+	bool palm_present, state;
 	int err;
 
 	if (has_palmsensor) {
-		err = palmsensor_get(&has_palmsensor, &state);
+		err = palmsensor_get(&palm_present, &state);
 		if (err)
 			return;
+		has_palmsensor = palm_present;
 		if (palm_state != state) {
 			palm_state = state;
 			sysfs_notify(&tpacpi_pdev->dev.kobj, NULL, "palmsensor");
@@ -10493,10 +10491,11 @@ static const struct attribute_group proxsensor_attr_group = {
 
 static int tpacpi_proxsensor_init(struct ibm_init_struct *iibm)
 {
+	bool palm_present = false;
 	int palm_err, lap_err;
 
-	palm_err = palmsensor_get(&has_palmsensor, &palm_state);
-	lap_err = lapsensor_get(&has_lapsensor, &lap_state);
+	palm_err = palmsensor_get(&palm_present, &palm_state);
+	lap_err = lapsensor_get(&lap_state);
 	/* If support isn't available for both devices return -ENODEV */
 	if ((palm_err == -ENODEV) && (lap_err == -ENODEV))
 		return -ENODEV;
@@ -10505,6 +10504,11 @@ static int tpacpi_proxsensor_init(struct ibm_init_struct *iibm)
 		return palm_err;
 	if (lap_err && (lap_err != -ENODEV))
 		return lap_err;
+
+	if (!palm_err)
+		has_palmsensor = palm_present;
+	if (!lap_err)
+		has_lapsensor = true;
 
 	return 0;
 }
