@@ -2249,14 +2249,14 @@ static int pl330_config_write(struct dma_chan *chan,
 	if (direction == DMA_MEM_TO_DEV) {
 		if (slave_config->dst_addr)
 			pch->fifo_addr = slave_config->dst_addr;
-		if (slave_config->dst_addr_width)
+		if (slave_config->dst_addr_width != DMA_SLAVE_BUSWIDTH_UNDEFINED)
 			pch->burst_sz = __ffs(slave_config->dst_addr_width);
 		pch->burst_len = fixup_burst_len(slave_config->dst_maxburst,
 			pch->dmac->quirks);
 	} else if (direction == DMA_DEV_TO_MEM) {
 		if (slave_config->src_addr)
 			pch->fifo_addr = slave_config->src_addr;
-		if (slave_config->src_addr_width)
+		if (slave_config->src_addr_width != DMA_SLAVE_BUSWIDTH_UNDEFINED)
 			pch->burst_sz = __ffs(slave_config->src_addr_width);
 		pch->burst_len = fixup_burst_len(slave_config->src_maxburst,
 			pch->dmac->quirks);
