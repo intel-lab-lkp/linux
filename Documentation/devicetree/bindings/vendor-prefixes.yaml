@@ -1909,6 +1909,8 @@ patternProperties:
     description: VoCore Studio
   "^voipac,.*":
     description: Voipac Technologies s.r.o.
+  "^volla,.*":
+    description: Volla Systeme GmbH
   "^voltafield,.*":
     description: Voltafield Technology Corp.
   "^vot,.*":
