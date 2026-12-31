@@ -461,6 +461,8 @@ void ath_start_ani(struct ath_softc *sc)
 	common->ani.longcal_timer = timestamp;
 	common->ani.shortcal_timer = timestamp;
 	common->ani.checkani_timer = timestamp;
+	/* poll the calibrations a reset started at the short interval */
+	common->ani.caldone = false;
 
 	ath_dbg(common, ANI, "Starting ANI\n");
 	mod_timer(&common->ani.timer,
