@@ -125,7 +125,7 @@ static inline int route4_hash_wild(void)
 		}						\
 		return r;					\
 	} else if (!dont_cache)					\
-		route4_set_fastmap(head, id, iif, f);		\
+		route4_set_fastmap(head, realm, iif, f);	\
 	return 0;						\
 }
 
@@ -137,14 +137,18 @@ TC_INDIRECT_SCOPE int route4_classify(struct sk_buff *skb,
 	struct dst_entry *dst;
 	struct route4_bucket *b;
 	struct route4_filter *f;
-	u32 id, h;
+	u32 id, h, realm;
 	int iif, dont_cache = 0;
 
 	dst = skb_dst(skb);
 	if (!dst)
 		goto failure;
 
-	id = dst->tclassid;
+	/* The wildcard pass clears the lower half of id, but the fastmap is
+	 * looked up by the full realm.
+	 */
+	realm = READ_ONCE(dst->tclassid);
+	id = realm;
 
 	iif = inet_iif(skb);
 
@@ -194,7 +198,7 @@ restart:
 	}
 
 	if (!dont_cache)
-		route4_set_fastmap(head, id, iif, ROUTE4_FAILURE);
+		route4_set_fastmap(head, realm, iif, ROUTE4_FAILURE);
 failure:
 	return -1;
 }
