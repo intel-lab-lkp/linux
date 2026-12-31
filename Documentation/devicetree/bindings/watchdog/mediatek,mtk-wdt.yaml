@@ -53,6 +53,9 @@ properties:
               - mediatek,mt8516-wdt
           - const: mediatek,mt6589-wdt
       - items:
+          - const: mediatek,mt6763-wdt
+          - const: mediatek,mt6768-wdt
+      - items:
           - const: mediatek,mt6797-wdt
           - const: mediatek,mt6589-wdt
         deprecated: true
