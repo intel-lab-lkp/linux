@@ -69,8 +69,8 @@ struct recent_entry {
 	union nf_inet_addr	addr;
 	u_int16_t		family;
 	u_int8_t		ttl;
-	u_int16_t		index;
-	u_int16_t		nstamps;
+	u32		index;
+	u32		nstamps;
 	unsigned long		stamps[];
 };
 
