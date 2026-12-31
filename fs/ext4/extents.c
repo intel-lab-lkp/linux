@@ -43,7 +43,8 @@
 					due to ENOSPC */
 static struct ext4_ext_path *ext4_split_convert_extents(
 	handle_t *handle, struct inode *inode, struct ext4_map_blocks *map,
-	struct ext4_ext_path *path, int flags, unsigned int *allocated);
+	struct ext4_ext_path *path, int flags, unsigned int *allocated,
+	bool allow_zeroout);
 
 static __le32 ext4_extent_block_csum(struct inode *inode,
 				     struct ext4_extent_header *eh)
@@ -3808,7 +3809,8 @@ ext4_ext_convert_to_initialized(handle_t *handle, struct inode *inode,
 
 fallback:
 	path = ext4_split_convert_extents(handle, inode, &split_map, path,
-					  flags | EXT4_GET_BLOCKS_CONVERT, NULL);
+					  flags | EXT4_GET_BLOCKS_CONVERT, NULL,
+					  true);
 	if (IS_ERR(path))
 		return path;
 out:
@@ -3852,7 +3854,8 @@ static struct ext4_ext_path *ext4_split_convert_extents(handle_t *handle,
 					struct inode *inode,
 					struct ext4_map_blocks *map,
 					struct ext4_ext_path *path,
-					int flags, unsigned int *allocated)
+					int flags, unsigned int *allocated,
+					bool allow_zeroout)
 {
 	ext4_lblk_t eof_block;
 	ext4_lblk_t ee_block;
@@ -3880,9 +3883,11 @@ static struct ext4_ext_path *ext4_split_convert_extents(handle_t *handle,
 
 	/*
 	 * It is only safe to convert extent to initialized via explicit
-	 * zeroout only if extent is fully inside i_size or new_size.
+	 * zeroout if the caller allows it and the extent is fully inside
+	 * i_size or new_size.
 	 */
-	split_flag |= ee_block + ee_len <= eof_block ? EXT4_EXT_MAY_ZEROOUT : 0;
+	if (allow_zeroout && ee_block + ee_len <= eof_block)
+		split_flag |= EXT4_EXT_MAY_ZEROOUT;
 
 	/*
 	 * pass SPLIT_NOMERGE explicitly so we don't end up merging extents we
@@ -3968,8 +3973,12 @@ ext4_convert_unwritten_extents_endio(handle_t *handle, struct inode *inode,
 	ext_debug(inode, "logical block %llu, max_blocks %u\n",
 		  (unsigned long long)ee_block, ee_len);
 
+	/*
+	 * Never zeroout during end-IO: blocks outside @map may hold live data
+	 * from another io_end or parallel direct I/O write.
+	 */
 	return ext4_split_convert_extents(handle, inode, map, path, flags,
-					  NULL);
+					  NULL, false);
 }
 
 static struct ext4_ext_path *
@@ -4000,7 +4009,7 @@ convert_initialized_extent(handle_t *handle, struct inode *inode,
 		  (unsigned long long)ee_block, ee_len);
 
 	path = ext4_split_convert_extents(handle, inode, map, path, flags,
-					  NULL);
+					  NULL, true);
 	if (IS_ERR(path))
 		return path;
 
@@ -6533,7 +6542,7 @@ struct ext4_ext_path *ext4_split_convert_extents_test(handle_t *handle,
 			unsigned int *allocated)
 {
 	return ext4_split_convert_extents(handle, inode, map, path,
-					  flags, allocated);
+					  flags, allocated, true);
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_split_convert_extents_test);
 
