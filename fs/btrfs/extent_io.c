@@ -2611,10 +2611,11 @@ static void flush_active_meta_bg(struct address_space *mapping,
 
 			/*
 			 * If the eb is behind the write pointer (-EBUSY, e.g.
-			 * already being written by someone else) skip it and
-			 * carry on. Only a hole at the write pointer (-EAGAIN)
-			 * stops the flush. The main walk in btree_writepages()
-			 * then deals with it.
+			 * already being written by someone else, or -EIO, it can
+			 * never be written) skip it and carry on. Only a hole at
+			 * the write pointer (-EAGAIN) stops the flush. The main
+			 * walk in btree_writepages() finds the eb again and
+			 * returns the error.
 			 */
 			if (write_meta_extent_buffer(ctx, wbc) == -EAGAIN) {
 				eb_batch_release(&batch);
