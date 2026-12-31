@@ -3340,8 +3340,10 @@ int ntfs_attr_open(struct ntfs_inode *ni, const __le32 type,
 		if (a->name_length) {
 			name = ntfs_ucsndup((__le16 *)((u8 *)a + le16_to_cpu(a->name_offset)),
 					    a->name_length);
-			if (!name)
+			if (!name) {
+				err = -ENOMEM;
 				goto put_err_out;
+			}
 			newname = name;
 			name_len = a->name_length;
 		} else {
