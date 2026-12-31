@@ -2127,6 +2127,46 @@ static void ath_tx_send_normal(struct ath_softc *sc, struct ath_txq *txq,
 	TX_STAT_INC(sc, txq->axq_qnum, queued);
 }
 
+/*
+ * mac80211 does not set rts_cts_rate_idx for rate table drivers. If the
+ * rate is not a basic rate, use the slowest basic rate of the BSS.
+ */
+static const struct ieee80211_rate *
+ath_tx_rtscts_rate(struct ieee80211_hw *hw, struct ieee80211_tx_info *tx_info)
+{
+	const struct ieee80211_rate *slowest = NULL, *rate;
+	struct ieee80211_vif *vif = tx_info->control.vif;
+	struct ieee80211_supported_band *sband;
+	struct ieee80211_channel *chan;
+	unsigned long basic;
+	int i;
+
+	rate = ieee80211_get_rts_cts_rate(hw, tx_info);
+	if (!rate || !vif)
+		return rate;
+
+	/* non-ERP stations have to decode the protection frame */
+	if (vif->bss_conf.use_cts_prot)
+		return rate;
+
+	/* basic_rates indexes the rates of the band the BSS operates on */
+	chan = vif->bss_conf.chanreq.oper.chan;
+	sband = hw->wiphy->bands[tx_info->band];
+	basic = vif->bss_conf.basic_rates;
+	if (!basic || !chan || chan->band != tx_info->band)
+		return rate;
+
+	if (basic & BIT(rate - sband->bitrates))
+		return rate;
+
+	for_each_set_bit(i, &basic, sband->n_bitrates) {
+		if (!slowest || sband->bitrates[i].bitrate < slowest->bitrate)
+			slowest = &sband->bitrates[i];
+	}
+
+	return slowest ?: rate;
+}
+
 static void setup_frame_info(struct ieee80211_hw *hw,
 			     struct ieee80211_sta *sta,
 			     struct sk_buff *skb,
@@ -2151,7 +2191,7 @@ static void setup_frame_info(struct ieee80211_hw *hw,
 	    tx_info->control.vif->bss_conf.use_short_preamble)
 		short_preamble = true;
 
-	rate = ieee80211_get_rts_cts_rate(hw, tx_info);
+	rate = ath_tx_rtscts_rate(hw, tx_info);
 	keytype = ath9k_cmn_get_hw_crypto_keytype(skb);
 
 	if (sta)
