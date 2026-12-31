@@ -2191,7 +2191,7 @@ static int dbFreeDmap(struct bmap * bmp, struct dmap * dp, s64 blkno,
 		 * the freed blocks to become part of a larger binary buddy
 		 * system.
 		 */
-		if (dp->tree.stree[word] == NOFREE)
+		if (dp->tree.stree[LEAFIND + word] == NOFREE)
 			dbBackSplit((dmtree_t *)&dp->tree, word, false);
 
 		dbAllocBits(bmp, dp, blkno, nblocks);
@@ -2784,7 +2784,10 @@ static int dbBackSplit(dmtree_t *tp, int leafno, bool is_ctl)
 	/* leaf should be part (not first part) of a binary
 	 * buddy system.
 	 */
-	assert(leaf[leafno] == NOFREE);
+	if (leaf[leafno] != NOFREE) {
+		jfs_err("JFS: block map error in dbBackSplit");
+		return -EIO;
+	}
 
 	/* the back split is accomplished by iteratively finding the leaf
 	 * that starts the buddy system that contains the specified leaf and
