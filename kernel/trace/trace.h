@@ -15,6 +15,7 @@
 #include <linux/hw_breakpoint.h>
 #include <linux/trace_seq.h>
 #include <linux/trace_events.h>
+#include <linux/trace_printk.h>
 #include <linux/compiler.h>
 #include <linux/glob.h>
 #include <linux/irq_work.h>
