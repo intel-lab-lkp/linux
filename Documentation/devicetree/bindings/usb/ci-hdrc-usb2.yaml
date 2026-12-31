@@ -55,6 +55,9 @@ properties:
     description: A phandle to the OPP table containing the performance states.
     $ref: /schemas/types.yaml#/definitions/phandle
 
+  required-opps:
+    maxItems: 1
+
   phy-select:
     description:
       Phandler of TCSR node with two argument that indicate register
@@ -115,6 +118,7 @@ allOf:
           maxItems: 2
         clock-names:
           maxItems: 2
+        required-opps: false
         ulpi: false
 
 unevaluatedProperties: false
