@@ -22,6 +22,14 @@
 	chosen {
 		stdout-path = "serial0:115200n8";
 	};
+
+	regulator_fixed_5p0: regulator-s0500 {
+		compatible = "regulator-fixed";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-name = "fixed_5p0";
+		gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+	};
 };
 
 &blsp1_uart1 {
@@ -126,6 +134,12 @@
 };
 
 &usbphy0 {
+	status = "okay";
+};
+
+&usbphy1 {
+	vdd-supply = <&regulator_fixed_5p0>;
+
 	status = "okay";
 };
 
