@@ -124,10 +124,10 @@ $bigalign:
  * staggered fashion, we can still do this loop in 5 fetches
  * The worse case will be doing two extra quads in some future execution,
  * in the event of an interrupted clear.
- * Assumes the wh64 needs to be for 2 trips through the loop in the future
- * The wh64 is issued on for the starting destination address for trip +2
- * through the loop, and if there are less than two trips left, the target
- * address will be for the current trip.
+ *
+ * The next iteration issues the hint computed here.  Hint two lines
+ * ahead if both remain to be cleared, otherwise hint the next line.
+ * Never hint a line we have already cleared.
  */
 	nop			# E :
 	nop			# E :
@@ -146,7 +146,7 @@ $do_wh64:
 	EX( stq_u $31, 16($16) )	# L :
 	subq	$0, 16, $0	# E : U L L U
 
-	nop			# E :
+	addq	$16, 64, $6	# E : Fallback address for next wh64
 	EX( stq_u $31, 24($16) )	# L :
 	EX( stq_u $31, 32($16) )	# L :
 	subq	$0, 168, $5	# E : U L L U : two trips through the loop left?
@@ -155,7 +155,7 @@ $do_wh64:
 	subq	$0, 16, $0	# E :
 	EX( stq_u $31, 40($16) )	# L :
 	EX( stq_u $31, 48($16) )	# L :
-	cmovlt	$5, $16, $3	# E : U L L U : Latency 2, extra mapping cycle
+	cmovlt	$5, $6, $3	# E : U L L U : Latency 2, extra mapping cycle
 
 	subq	$1, 8, $1	# E :
 	subq	$0, 16, $0	# E :
