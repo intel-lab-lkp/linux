@@ -234,6 +234,15 @@ static int ethosu_reset(struct ethosu_device *ethosudev)
 	}
 
 	/*
+	 * AXI setup needs the ID on the first reset. Avoid rewriting
+	 * npu_info on resume as DEV_QUERY reads it without locking.
+	 */
+	if (!ethosudev->npu_info.id) {
+		ethosudev->npu_info.id = readl_relaxed(ethosudev->regs + NPU_REG_ID);
+		ethosudev->npu_info.config = readl_relaxed(ethosudev->regs + NPU_REG_CONFIG);
+	}
+
+	/*
 	 * Assign region 2 (SRAM) to AXI M0 (AXILIMIT0),
 	 * everything else to AXI M1 (AXILIMIT2)
 	 */
@@ -315,8 +324,8 @@ static int ethosu_init(struct ethosu_device *ethosudev)
 		return ret;
 	pm_runtime_get_noresume(ethosudev->base.dev);
 
-	ethosudev->npu_info.id = id = readl_relaxed(ethosudev->regs + NPU_REG_ID);
-	ethosudev->npu_info.config = config = readl_relaxed(ethosudev->regs + NPU_REG_CONFIG);
+	id = ethosudev->npu_info.id;
+	config = ethosudev->npu_info.config;
 
 	ethosu_sram_init(ethosudev);
 
