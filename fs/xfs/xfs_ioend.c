@@ -120,6 +120,30 @@ xfs_end_io_read(
 	iomap_finish_ioends(ioend, error);
 }
 
+/*
+ * Direct reads only use ioends if the device requires stable pages.  Lazy mode
+ * depends on XFS verifying the checksum itself, so that it can retry the read.
+ * If the driver or device verifies it instead, e.g. iSCSI with data digests, a
+ * modified buffer results in an I/O error, so bounce those reads up front.
+ */
+static bool
+xfs_need_read_bounce(
+	struct xfs_mount	*mp,
+	struct iomap_ioend	*ioend)
+{
+	if (!(ioend->io_flags & IOMAP_IOEND_DIRECT))
+		return false;
+
+	switch (READ_ONCE(mp->m_read_bounce)) {
+	case XFS_READ_BOUNCE_ALWAYS:
+		return true;
+	case XFS_READ_BOUNCE_LAZY:
+		return !(ioend->io_flags & IOMAP_IOEND_INTEGRITY);
+	default:
+		return false;
+	}
+}
+
 void
 xfs_ioend_submit_read(
 	struct inode		*inode,
@@ -128,8 +152,7 @@ xfs_ioend_submit_read(
 	struct xfs_inode	*ip = XFS_I(inode);
 	struct iomap_ioend	*ioend = iomap_ioend_from_bio(bio);
 
-	if ((ioend->io_flags & IOMAP_IOEND_DIRECT) &&
-	    READ_ONCE(ip->i_mount->m_read_bounce) == XFS_READ_BOUNCE_ALWAYS) {
+	if (xfs_need_read_bounce(ip->i_mount, ioend)) {
 		iomap_bounce_read(ioend, bdev_logical_block_size(bio->bi_bdev),
 				xfs_bounce_submit_ioend);
 		return;
