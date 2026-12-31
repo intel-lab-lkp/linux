@@ -493,7 +493,8 @@
 	/* Qcom FSA4480 USB-C audio switch @ 43 */
 
 	nfc@28 {
-		compatible = "nxp,nxp-nci-i2c";
+		compatible = "nxp,pn557",
+			     "nxp,nxp-nci-i2c";
 		reg = <0x28>;
 
 		interrupt-parent = <&tlmm>;
