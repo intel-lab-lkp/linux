@@ -35,6 +35,8 @@
 #include <linux/err.h>		/* For IS_ERR macros */
 #include <linux/of.h>		/* For of_alias_get_id */
 #include <linux/property.h>	/* For device_property_read_u32 */
+#include <kunit/visibility.h>
+#include <linux/panic_notifier.h>
 #include <linux/suspend.h>
 
 #include "watchdog_core.h"	/* For watchdog_dev_register/... */
@@ -47,6 +49,11 @@ static DEFINE_IDA(watchdog_ida);
 static int stop_on_reboot = -1;
 module_param(stop_on_reboot, int, 0444);
 MODULE_PARM_DESC(stop_on_reboot, "Stop watchdogs on reboot (0=keep watching, 1=stop)");
+
+static int stop_on_panic = -1;
+module_param(stop_on_panic, int, 0444);
+MODULE_PARM_DESC(stop_on_panic,
+		 "Stop watchdogs on panic (-1=driver default, 0=keep watching, 1=stop atomic-safe watchdogs)");
 
 /*
  * Deferred Registration infrastructure.
@@ -176,6 +183,87 @@ static int watchdog_reboot_notifier(struct notifier_block *nb,
 	return NOTIFY_DONE;
 }
 
+VISIBLE_IF_KUNIT void
+watchdog_apply_stop_on_panic_policy(struct watchdog_device *wdd,
+				    int param_override)
+{
+	if (param_override == 0) {
+		clear_bit(WDOG_STOP_ON_PANIC, &wdd->status);
+	} else if (param_override == 1) {
+		if (test_bit(WDOG_ATOMIC_PANIC_STOP, &wdd->status))
+			set_bit(WDOG_STOP_ON_PANIC, &wdd->status);
+	} else if (param_override != -1) {
+		pr_warn_once("ignoring invalid stop_on_panic=%d\n",
+			     param_override);
+	}
+}
+EXPORT_SYMBOL_IF_KUNIT(watchdog_apply_stop_on_panic_policy);
+
+VISIBLE_IF_KUNIT int watchdog_handle_panic_device(struct watchdog_device *wdd)
+{
+	if ((watchdog_hw_running(wdd) || watchdog_active(wdd)) &&
+	    wdd->ops && wdd->ops->stop) {
+		bool was_running;
+		int ret;
+
+		was_running = test_and_clear_bit(WDOG_HW_RUNNING, &wdd->status);
+		ret = wdd->ops->stop(wdd);
+		if (ret < 0) {
+			if (was_running)
+				set_bit(WDOG_HW_RUNNING, &wdd->status);
+		} else {
+			clear_bit(WDOG_ACTIVE, &wdd->status);
+		}
+		return ret;
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_IF_KUNIT(watchdog_handle_panic_device);
+
+static int watchdog_panic_notifier(struct notifier_block *nb,
+				   unsigned long code, void *data)
+{
+	struct watchdog_device *wdd;
+
+	wdd = container_of(nb, struct watchdog_device, panic_nb);
+	watchdog_handle_panic_device(wdd);
+	return NOTIFY_DONE;
+}
+
+static void watchdog_register_panic_notifier(struct watchdog_device *wdd)
+{
+	int ret;
+
+	watchdog_apply_stop_on_panic_policy(wdd, stop_on_panic);
+	if (!test_bit(WDOG_STOP_ON_PANIC, &wdd->status))
+		return;
+
+	if (!wdd->ops->stop) {
+		clear_bit(WDOG_STOP_ON_PANIC, &wdd->status);
+		pr_warn("watchdog%d: stop_on_panic not supported\n", wdd->id);
+		return;
+	}
+
+	wdd->panic_nb.notifier_call = watchdog_panic_notifier;
+	wdd->panic_nb.priority = INT_MAX;
+
+	ret = atomic_notifier_chain_register(&panic_notifier_list,
+					     &wdd->panic_nb);
+	if (ret) {
+		clear_bit(WDOG_STOP_ON_PANIC, &wdd->status);
+		pr_warn("watchdog%d: Cannot register panic notifier (%d)\n",
+			wdd->id, ret);
+	}
+}
+
+static void watchdog_unregister_panic_notifier(struct watchdog_device *wdd)
+{
+	if (test_bit(WDOG_STOP_ON_PANIC, &wdd->status) && wdd->ops->stop)
+		atomic_notifier_chain_unregister(&panic_notifier_list,
+						 &wdd->panic_nb);
+}
+
 static int watchdog_restart_notifier(struct notifier_block *nb,
 				     unsigned long action, void *data)
 {
@@ -292,21 +380,33 @@ static int ___watchdog_register_device(struct watchdog_device *wdd)
 		return id;
 	wdd->id = id;
 
+	/*
+	 * Apply stop_on_panic policy and register panic_nb before exposing
+	 * /dev/watchdog* so cold-start open() observes final WDOG_STOP_ON_PANIC
+	 * and has an active panic notifier throughout cdev lifetime.
+	 */
+	watchdog_register_panic_notifier(wdd);
+
 	ret = watchdog_dev_register(wdd);
 	if (ret) {
 		ida_free(&watchdog_ida, id);
-		if (!(id == 0 && ret == -EBUSY))
+		if (!(id == 0 && ret == -EBUSY)) {
+			watchdog_unregister_panic_notifier(wdd);
 			return ret;
+		}
 
 		/* Retry in case a legacy watchdog module exists */
 		id = ida_alloc_range(&watchdog_ida, 1, MAX_DOGS - 1,
 				     GFP_KERNEL);
-		if (id < 0)
+		if (id < 0) {
+			watchdog_unregister_panic_notifier(wdd);
 			return id;
+		}
 		wdd->id = id;
 
 		ret = watchdog_dev_register(wdd);
 		if (ret) {
+			watchdog_unregister_panic_notifier(wdd);
 			ida_free(&watchdog_ida, id);
 			return ret;
 		}
@@ -328,6 +428,7 @@ static int ___watchdog_register_device(struct watchdog_device *wdd)
 				pr_err("watchdog%d: Cannot register reboot notifier (%d)\n",
 					wdd->id, ret);
 				watchdog_dev_unregister(wdd);
+				watchdog_unregister_panic_notifier(wdd);
 				ida_free(&watchdog_ida, id);
 				return ret;
 			}
@@ -412,6 +513,7 @@ static void __watchdog_unregister_device(struct watchdog_device *wdd)
 		unregister_pm_notifier(&wdd->pm_nb);
 
 	watchdog_dev_unregister(wdd);
+	watchdog_unregister_panic_notifier(wdd);
 	ida_free(&watchdog_ida, wdd->id);
 }
 

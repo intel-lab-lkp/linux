@@ -274,15 +274,27 @@ static int watchdog_start(struct watchdog_device *wdd)
 			watchdog_update_worker(wdd);
 		}
 	} else {
+		bool pre_set = test_bit(WDOG_STOP_ON_PANIC, &wdd->status);
+		bool hw_running = pre_set &&
+				  test_and_set_bit(WDOG_HW_RUNNING, &wdd->status);
+
+		/*
+		 * Only pre-publish WDOG_HW_RUNNING for devices opted into
+		 * atomic panic stop so non-atomic drivers cannot race with
+		 * lockless watchdog_reboot_notifier() before ops->start().
+		 */
 		err = wdd->ops->start(wdd);
 		trace_watchdog_start(wdd, err);
 		if (err == 0) {
 			set_bit(WDOG_ACTIVE, &wdd->status);
-			set_bit(WDOG_HW_RUNNING, &wdd->status);
+			if (!pre_set)
+				set_bit(WDOG_HW_RUNNING, &wdd->status);
 			wd_data->last_keepalive = started_at;
 			wd_data->last_hw_keepalive = started_at;
 			watchdog_update_worker(wdd);
 			watchdog_hrtimer_pretimeout_start(wdd);
+		} else if (pre_set && !hw_running) {
+			clear_bit(WDOG_HW_RUNNING, &wdd->status);
 		}
 	}
 
