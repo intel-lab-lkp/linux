@@ -1146,15 +1146,15 @@ static int cdns_i2c_master_xfer_atomic(struct i2c_adapter *adap, struct i2c_msg 
 	int ret;
 	struct cdns_i2c *id = adap->algo_data;
 
-	ret = cdns_i2c_runtime_resume(id->dev);
-	if (ret)
-		return ret;
-
 	if (id->quirks & CDNS_I2C_BROKEN_HOLD_BIT) {
 		dev_warn(id->adap.dev.parent,
 			 "Atomic xfer not supported for version 1.0\n");
 		return 0;
 	}
+
+	ret = cdns_i2c_runtime_resume(id->dev);
+	if (ret)
+		return ret;
 
 	id->atomic = true;
 	ret = cdns_i2c_master_common_xfer(adap, msgs, num);
