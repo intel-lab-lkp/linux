@@ -178,3 +178,20 @@ Description:	Ratelimit burst for non-fatal uncorrectable error logs.
 
 		Writing 0, or any negative value, suppresses all logs
 		unless the interval attribute is also 0.
+
+PCIe AER register configuration
+-------------------------------
+
+These attributes show up under PCIe devices that have an AER Capability.
+
+What:		/sys/bus/pci/devices/<dev>/aer/uncorrectable_mask
+What:		/sys/bus/pci/devices/<dev>/aer/uncorrectable_severity
+What:		/sys/bus/pci/devices/<dev>/aer/correctable_mask
+Date:		December 2026
+KernelVersion:	7.5.0
+Contact:	linux-pci@vger.kernel.org
+Description:	Read the AER Uncorrectable Error Mask, Uncorrectable Error
+		Severity, and Correctable Error Mask registers (PCIe r7.0,
+		sec 7.8.4.3, 7.8.4.4, 7.8.4.6) as hexadecimal values.
+		Visible on devices with an AER Capability; reading requires
+		CAP_SYS_ADMIN.

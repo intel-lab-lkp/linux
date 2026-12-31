@@ -16,6 +16,7 @@
 #define dev_fmt pr_fmt
 
 #include <linux/bitops.h>
+#include <linux/capability.h>
 #include <linux/cper.h>
 #include <linux/dev_printk.h>
 #include <linux/pci.h>
@@ -781,11 +782,63 @@ const struct attribute_group aer_stats_attr_group = {
 aer_ratelimit_attrs(correctable)
 aer_ratelimit_attrs(nonfatal)
 
+static int aer_config_read(struct pci_dev *pdev, int reg, u32 *val)
+{
+	int ret;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	if (!pdev->aer_cap || pci_dev_is_disconnected(pdev))
+		return -ENODEV;
+
+	pci_config_pm_runtime_get(pdev);
+	if (pci_dev_is_disconnected(pdev))
+		ret = -ENODEV;
+	else if (pdev->current_state == PCI_D3cold)
+		ret = -EACCES;
+	else
+		ret = pci_user_read_config_dword(pdev, pdev->aer_cap + reg,
+						 val);
+	pci_config_pm_runtime_put(pdev);
+	if (!ret && PCI_POSSIBLE_ERROR(*val))
+		return -ENODEV;
+
+	return ret;
+}
+
+static ssize_t aer_reg_show(struct device *dev, int reg, char *buf)
+{
+	u32 val;
+	int ret;
+
+	ret = aer_config_read(to_pci_dev(dev), reg, &val);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "0x%08x\n", val);
+}
+
+#define AER_REG_ATTR(name, reg)						\
+static ssize_t name##_show(struct device *dev,				\
+			   struct device_attribute *attr, char *buf)	\
+{									\
+	return aer_reg_show(dev, PCI_ERR_##reg, buf);			\
+}									\
+static DEVICE_ATTR_ADMIN_RO(name)
+
+AER_REG_ATTR(uncorrectable_mask, UNCOR_MASK);
+AER_REG_ATTR(uncorrectable_severity, UNCOR_SEVER);
+AER_REG_ATTR(correctable_mask, COR_MASK);
+
 static struct attribute *aer_attrs[] = {
 	&dev_attr_correctable_ratelimit_interval_ms.attr,
 	&dev_attr_correctable_ratelimit_burst.attr,
 	&dev_attr_nonfatal_ratelimit_interval_ms.attr,
 	&dev_attr_nonfatal_ratelimit_burst.attr,
+	&dev_attr_uncorrectable_mask.attr,
+	&dev_attr_uncorrectable_severity.attr,
+	&dev_attr_correctable_mask.attr,
 	NULL
 };
 
@@ -796,7 +849,24 @@ static bool aer_group_visible(struct kobject *kobj)
 	return !!pdev->aer_info;
 }
 
-DEFINE_SIMPLE_SYSFS_GROUP_VISIBLE(aer);
+static umode_t aer_attr_visible(struct kobject *kobj,
+				struct attribute *a, int n)
+{
+	struct pci_dev *pdev = to_pci_dev(kobj_to_dev(kobj));
+
+	if (a == &dev_attr_correctable_ratelimit_interval_ms.attr ||
+	    a == &dev_attr_correctable_ratelimit_burst.attr ||
+	    a == &dev_attr_nonfatal_ratelimit_interval_ms.attr ||
+	    a == &dev_attr_nonfatal_ratelimit_burst.attr)
+		return a->mode;
+
+	if (!pdev->aer_cap)
+		return 0;
+
+	return a->mode;
+}
+
+DEFINE_SYSFS_GROUP_VISIBLE(aer);
 
 const struct attribute_group aer_attr_group = {
 	.name = "aer",
