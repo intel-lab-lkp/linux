@@ -45,6 +45,14 @@ properties:
     description:
       Maximum SPI clocking speed of the device in Hz.
 
+  spi-max-post-config-frequency-hz:
+    maxItems: 1
+    description:
+      Maximum SPI clock frequency in Hz achievable after controller-side
+      configuration, such as PHY calibration. Must be greater than
+      spi-max-frequency, which remains the rate used before that
+      configuration.
+
   spi-cs-setup-delay-ns:
     description:
       Delay in nanoseconds to be introduced by the controller after CS is
@@ -172,6 +180,9 @@ properties:
     description: |
       Only for STM32H7, (Master Inter-Data Idleness) minimum time
       delay in nanoseconds inserted between two consecutive data frames.
+
+dependencies:
+  spi-max-post-config-frequency-hz: [ spi-max-frequency ]
 
 # The controller specific properties go here.
 allOf:
