@@ -81,7 +81,7 @@ static int yoga_c630_psy_update_bat_info(struct yoga_c630_psy *ecbat)
 		return val;
 	ecbat->bat_present = !!(val & LENOVO_EC_BAT_PRESENT_IS_PRESENT);
 	if (!ecbat->bat_present)
-		return val;
+		return 0;
 
 	val = yoga_c630_ec_read8(ec, LENOVO_EC_BAT_ATTRIBUTES);
 	if (val < 0)
