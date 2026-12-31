@@ -5,7 +5,9 @@
 #include <linux/console.h>
 #include <linux/log2.h>
 #include <linux/kernel.h>
-#include <linux/ftrace.h>
+#include <linux/slab.h>
+#include <linux/mm.h>
+#include <linux/trace_printk.h>
 #include <linux/nmi.h>
 #include <linux/sched/debug.h>
 #include <linux/string.h>
