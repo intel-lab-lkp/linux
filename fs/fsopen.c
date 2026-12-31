@@ -457,6 +457,19 @@ SYSCALL_DEFINE5(fsconfig,
 		param.file = fget_raw(aux);
 		if (!param.file)
 			goto out_key;
+		/*
+		 * Filesystems store this file in their fs_context private
+		 * data, pinning it until the context is freed.  Referring to
+		 * the fscontext file itself would create an unkillable cycle:
+		 * the context is only released from the file's release
+		 * callback, so neither could ever be freed.
+		 */
+		if (param.file->f_op == &fscontext_fops) {
+			fput(param.file);
+			param.file = NULL;
+			ret = -EINVAL;
+			goto out_key;
+		}
 		param.dirfd = aux;
 		break;
 	default:
