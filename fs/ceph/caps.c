@@ -962,14 +962,15 @@ int __ceph_caps_issued_other(struct ceph_inode_info *ci, struct ceph_cap *ocap)
  * Move a cap to the end of the LRU (oldest caps at list head, newest
  * at list tail).
  */
+static DEFINE_PER_CPU(u8, ceph_touch_skip);
+
 static void __touch_cap(struct ceph_inode_info *ci, struct ceph_cap *cap)
 {
 	struct inode *inode = &ci->netfs.inode;
 	struct ceph_mds_session *s = cap->session;
 	struct ceph_client *cl = s->s_mdsc->fsc->client;
-	static u8 skip_counter;
 
-	if (data_race(++skip_counter))
+	if (this_cpu_inc_return(ceph_touch_skip))
 		/* skip this call most of the time to reduce lock
 		 * contention; the LRU list is still accurate enough
 		 * for ceph_trim_caps()
