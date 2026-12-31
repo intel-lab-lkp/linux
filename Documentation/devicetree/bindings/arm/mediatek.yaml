@@ -55,6 +55,14 @@ properties:
               - mediatek,mt6755-evb
           - const: mediatek,mt6755
       - items:
+          - const: volla,yggdrasil
+          - const: gigaset,gs290
+          - const: mediatek,mt6763
+      - items:
+          - const: volla,yggdrasilx
+          - const: gigaset,gx290
+          - const: mediatek,mt6763
+      - items:
           - enum:
               - mediatek,mt6765-evb
           - const: mediatek,mt6765
