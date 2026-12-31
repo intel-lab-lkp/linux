@@ -818,6 +818,11 @@ int mtk_foe_entry_idle_time(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
 {
 	mtk_flow_entry_update(ppe, entry);
 
+	/* The timestamp is only valid while the hardware has the flow bound. */
+	if (entry->type == MTK_FLOW_TYPE_L2 ? hlist_empty(&entry->l2_flows) :
+					      entry->hash == 0xffff)
+		return -ENOENT;
+
 	return __mtk_foe_entry_idle_time(ppe, entry->data.ib1);
 }
 
