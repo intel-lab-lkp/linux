@@ -1501,9 +1501,9 @@ mtype_test_cidrs(struct ip_set *set, struct mtype_elem *d,
 #ifndef IP_SET_HASH_WITH_MULTI
 	struct mtype_rht_elem *e;
 #endif
+	struct mtype_elem orig = *d;
 #if IPSET_NET_COUNT == 2
 	struct net_prefixes *nets1;
-	struct mtype_elem orig = *d;
 	unsigned int seq1;
 	int ret, j, k;
 #else
@@ -1558,12 +1558,15 @@ retry:
 	ret = 0;
 check_retry:
 	if (read_seqcount_retry(&nets0->seq, seq0))
-		goto retry;
+		goto restore;
 #if IPSET_NET_COUNT == 2
 	if (read_seqcount_retry(&nets1->seq, seq1))
-		goto retry;
+		goto restore;
 #endif
 	return ret;
+restore:
+	*d = orig;
+	goto retry;
 }
 #endif
 
