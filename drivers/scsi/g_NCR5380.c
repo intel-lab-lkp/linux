@@ -455,7 +455,10 @@ out_free_irq:
 out_unregister:
 	scsi_host_put(instance);
 out_unmap:
-	iounmap(iomem);
+	if (is_pmio)
+		ioport_unmap(iomem);
+	else
+		iounmap(iomem);
 out_release:
 	if (is_pmio)
 		release_region(base, region_size);
@@ -477,11 +480,13 @@ static void generic_NCR5380_release_resources(struct Scsi_Host *instance)
 		free_irq(instance->irq, instance);
 	NCR5380_exit(instance);
 	scsi_host_put(instance);
-	iounmap(iomem);
-	if (io_port)
+	if (io_port) {
+		ioport_unmap(iomem);
 		release_region(io_port, region_size);
-	else
+	} else {
+		iounmap(iomem);
 		release_mem_region(base, region_size);
+	}
 }
 
 /* wait_for_53c80_access - wait for 53C80 registers to become accessible
