@@ -17,6 +17,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
+#include <linux/units.h>
 #include <linux/gpio/consumer.h>
 
 #include <linux/iio/iio.h>
@@ -93,7 +94,7 @@
 
 #define AD5758_WR_FLAG_MSK(x)		(0x80 | ((x) & 0x1F))
 
-#define AD5758_FULL_SCALE_MICRO	65535000000ULL
+#define AD5758_FULL_SCALE_MICRO	(65535ULL * MICRO)
 
 /**
  * struct ad5758_chip_info - chip specific information
