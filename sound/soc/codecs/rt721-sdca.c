@@ -114,8 +114,15 @@ static void rt721_sdca_jack_detect_handler(struct work_struct *work)
 	if (!rt721->hs_jack)
 		return;
 
-	if (!rt721->component->card || !rt721->component->card->instantiated)
+	if (!rt721->component->card)
 		return;
+
+	/* the interrupt is already cleared, do not lose it while the card binds */
+	if (!rt721->component->card->instantiated) {
+		mod_delayed_work(system_power_efficient_wq,
+				 &rt721->jack_detect_work, msecs_to_jiffies(100));
+		return;
+	}
 
 	if (rt721->wf_id == RT721_S) {
 		if (rt721->imp_sensing_ongoing) {
@@ -1744,16 +1751,15 @@ static int rt721_sdca_probe(struct snd_soc_component *component)
 	if (ret < 0 && ret != -EACCES)
 		return ret;
 
+	/* wf_id is known: the component is only registered after io_init */
 	if (rt721->wf_id == RT721_S)
-		snd_soc_add_component_controls(component,
-			rt721s_sdca_controls,
-			ARRAY_SIZE(rt721s_sdca_controls));
-	else
-		snd_soc_add_component_controls(component,
+		return snd_soc_add_component_controls(component,
+				rt721s_sdca_controls,
+				ARRAY_SIZE(rt721s_sdca_controls));
+
+	return snd_soc_add_component_controls(component,
 			rt721u_sdca_controls,
 			ARRAY_SIZE(rt721u_sdca_controls));
-
-	return 0;
 }
 
 static const struct snd_soc_component_driver soc_sdca_dev_rt721 = {
@@ -1976,6 +1982,65 @@ static struct snd_soc_dai_driver rt721_sdca_dai[] = {
 	}
 };
 
+/* Keeps components from being registered once a reboot has started */
+static DEFINE_MUTEX(rt721_sdca_component_register_lock);
+static bool rt721_sdca_shutting_down;
+
+static void rt721_sdca_component_register_work(struct work_struct *work)
+{
+	struct rt721_sdca_priv *rt721 =
+		container_of(work, struct rt721_sdca_priv, component_register_work);
+	struct device *dev = &rt721->slave->dev;
+	int ret;
+
+	guard(mutex)(&rt721_sdca_component_register_lock);
+
+	if (rt721_sdca_shutting_down || rt721->component_registered)
+		return;
+
+	/*
+	 * The card may bind from within snd_soc_register_component(), and any
+	 * error other than -EPROBE_DEFER is final for it. Only register while
+	 * the codec can be accessed, otherwise leave it to the next attach.
+	 */
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0) {
+		dev_err(dev, "%s: failed to resume: %d\n", __func__, ret);
+		return;
+	}
+
+	if (rt721->hw_init) {
+		ret = snd_soc_register_component(dev, &soc_sdca_dev_rt721,
+						 rt721_sdca_dai, ARRAY_SIZE(rt721_sdca_dai));
+		if (ret < 0)
+			dev_err(dev, "%s: failed to register component: %d\n", __func__, ret);
+		else
+			rt721->component_registered = true;
+	} else {
+		dev_dbg(dev, "%s: codec lost, wait for the next attach\n", __func__);
+	}
+
+	pm_runtime_put_autosuspend(dev);
+}
+
+/*
+ * Registering the component can add devices, which must not happen while
+ * device_shutdown() walks the device list. The driver's shutdown callback is
+ * called from that walk, so it would be too late to stop the work there.
+ */
+static int rt721_sdca_reboot_notify(struct notifier_block *nb,
+				    unsigned long action, void *data)
+{
+	guard(mutex)(&rt721_sdca_component_register_lock);
+	rt721_sdca_shutting_down = true;
+
+	return NOTIFY_DONE;
+}
+
+struct notifier_block rt721_sdca_reboot_notifier = {
+	.notifier_call = rt721_sdca_reboot_notify,
+};
+
 int rt721_sdca_init(struct device *dev, struct regmap *regmap,
 			struct regmap *mbq_regmap, struct sdw_slave *slave)
 {
@@ -1998,6 +2063,7 @@ int rt721_sdca_init(struct device *dev, struct regmap *regmap,
 
 	INIT_DELAYED_WORK(&rt721->jack_detect_work, rt721_sdca_jack_detect_handler);
 	INIT_DELAYED_WORK(&rt721->jack_btn_check_work, rt721_sdca_btn_check_handler);
+	INIT_WORK(&rt721->component_register_work, rt721_sdca_component_register_work);
 
 	/*
 	 * Mark hw_init to false
@@ -2012,8 +2078,12 @@ int rt721_sdca_init(struct device *dev, struct regmap *regmap,
 		rt721->fu1e_mixer_mute[2] = rt721->fu1e_mixer_mute[3] = true;
 	rt721->wf_id = -1;
 
-	return devm_snd_soc_register_component(dev,
-			&soc_sdca_dev_rt721, rt721_sdca_dai, ARRAY_SIZE(rt721_sdca_dai));
+	/*
+	 * The FU05/FU06 volume range depends on wf_id, which can only be read
+	 * once the codec has attached. rt721_sdca_io_init() queues
+	 * component_register_work, so that the card cannot bind before that.
+	 */
+	return 0;
 }
 
 static void rt721_sdca_reset(struct rt721_sdca_priv *rt721)
@@ -2025,10 +2095,15 @@ static void rt721_sdca_reset(struct rt721_sdca_priv *rt721)
 		RT721_HDA_LEGACY_RESET_CTL, 0x1, 0x1);
 }
 
+/* attempts to read the product number on one attach */
+#define RT721_ID_READ_TRIES	3
+
 int rt721_sdca_io_init(struct device *dev, struct sdw_slave *slave)
 {
 	struct rt721_sdca_priv *rt721 = dev_get_drvdata(dev);
-	int val;
+	unsigned int val;
+	int tries = 0;
+	int ret;
 
 	rt721->disable_irq = false;
 	rt721->imp_sensing_done = false;
@@ -2039,6 +2114,37 @@ int rt721_sdca_io_init(struct device *dev, struct sdw_slave *slave)
 
 	regcache_cache_only(rt721->regmap, false);
 	regcache_cache_only(rt721->mbq_regmap, false);
+
+	/*
+	 * The presets and controls depend on wf_id. If it cannot be read, give
+	 * up on this attach before anything is initialized, so that the next
+	 * attach runs the full first-time initialization again. Retry first:
+	 * while the codec stays attached, a next time is not guaranteed.
+	 */
+	if (rt721->wf_id < 0) {
+		do {
+			if (tries)
+				usleep_range(5000, 6000);
+			/* rt_sdca_index_read() would log the unset val on failure */
+			ret = regmap_read(rt721->mbq_regmap,
+					  (RT721_VENDOR_REG << 20) | RT721_JD_PRODUCT_NUM,
+					  &val);
+		} while (ret < 0 && ++tries < RT721_ID_READ_TRIES);
+
+		if (ret < 0) {
+			dev_err(&slave->dev,
+				"%s: failed to read product number after %d attempts: %d\n",
+				__func__, tries, ret);
+			regcache_cache_only(rt721->regmap, true);
+			regcache_cache_only(rt721->mbq_regmap, true);
+			return ret;
+		}
+		rt721->wf_id = (val >> 4) & 0xf;
+		rt721->hw_vid = val & 0xf;
+		dev_dbg(&slave->dev, "%s: wf_id = %d hw_vid = %d\n", __func__,
+			rt721->wf_id, rt721->hw_vid);
+	}
+
 	if (rt721->first_hw_init) {
 		regcache_cache_bypass(rt721->regmap, true);
 		regcache_cache_bypass(rt721->mbq_regmap, true);
@@ -2061,14 +2167,6 @@ int rt721_sdca_io_init(struct device *dev, struct sdw_slave *slave)
 	}
 
 	pm_runtime_get_noresume(&slave->dev);
-
-	if (rt721->wf_id < 0) {
-		rt_sdca_index_read(rt721->mbq_regmap, RT721_VENDOR_REG,
-			RT721_JD_PRODUCT_NUM, &val);
-		rt721->wf_id = (val >> 4) & 0xf;
-		rt721->hw_vid = val & 0xf;
-		dev_dbg(&slave->dev, "wf_id = %d hw_vid = %d\n", rt721->wf_id, rt721->hw_vid);
-	}
 
 	if (!rt721->first_hw_init)
 		rt721_sdca_reset(rt721);
@@ -2095,6 +2193,12 @@ int rt721_sdca_io_init(struct device *dev, struct sdw_slave *slave)
 	rt721->hw_init = true;
 
 	pm_runtime_put_autosuspend(&slave->dev);
+
+	/*
+	 * Registering the component can bind the whole card. Do not do that in
+	 * the SoundWire status thread, other peripherals depend on it to attach.
+	 */
+	queue_work(system_freezable_wq, &rt721->component_register_work);
 
 	dev_dbg(&slave->dev, "%s hw_init complete\n", __func__);
 	return 0;

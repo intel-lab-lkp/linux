@@ -8,6 +8,7 @@
 #ifndef __RT721_H__
 #define __RT721_H__
 
+#include <linux/notifier.h>
 #include <linux/pm.h>
 #include <linux/regmap.h>
 #include <linux/soundwire/sdw.h>
@@ -46,6 +47,9 @@ struct  rt721_sdca_priv {
 	bool fu1e_mixer_mute[4];
 	int wf_id;
 	int hw_vid;
+	/* registers the component once wf_id is known */
+	struct work_struct component_register_work;
+	bool component_registered;
 };
 
 struct rt721_sdca_dmic_kctrl_priv {
@@ -312,6 +316,8 @@ enum rt721u_hw_ver {
 	RT721_U_VB = 1,
 	RT721_U_VD = 3,
 };
+
+extern struct notifier_block rt721_sdca_reboot_notifier;
 
 int rt721_sdca_io_init(struct device *dev, struct sdw_slave *slave);
 int rt721_sdca_init(struct device *dev, struct regmap *regmap,

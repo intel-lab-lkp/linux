@@ -11,6 +11,7 @@
 #include <linux/device.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/reboot.h>
 #include <linux/soundwire/sdw_registers.h>
 
 #include "rt721-sdca.h"
@@ -478,8 +479,13 @@ static void rt721_sdca_sdw_remove(struct sdw_slave *slave)
 {
 	struct rt721_sdca_priv *rt721 = dev_get_drvdata(&slave->dev);
 
+	/* no more attach events at this point, the work cannot be queued again */
+	cancel_work_sync(&rt721->component_register_work);
 	cancel_delayed_work_sync(&rt721->jack_detect_work);
 	cancel_delayed_work_sync(&rt721->jack_btn_check_work);
+
+	if (rt721->component_registered)
+		snd_soc_unregister_component(&slave->dev);
 
 	if (rt721->first_hw_init)
 		pm_runtime_disable(&slave->dev);
@@ -621,7 +627,29 @@ static struct sdw_driver rt721_sdca_sdw_driver = {
 	.ops = &rt721_sdca_slave_ops,
 	.id_table = rt721_sdca_id,
 };
-module_sdw_driver(rt721_sdca_sdw_driver);
+
+static int __init rt721_sdca_sdw_modinit(void)
+{
+	int ret;
+
+	ret = register_reboot_notifier(&rt721_sdca_reboot_notifier);
+	if (ret)
+		return ret;
+
+	ret = sdw_register_driver(&rt721_sdca_sdw_driver);
+	if (ret)
+		unregister_reboot_notifier(&rt721_sdca_reboot_notifier);
+
+	return ret;
+}
+module_init(rt721_sdca_sdw_modinit);
+
+static void __exit rt721_sdca_sdw_modexit(void)
+{
+	sdw_unregister_driver(&rt721_sdca_sdw_driver);
+	unregister_reboot_notifier(&rt721_sdca_reboot_notifier);
+}
+module_exit(rt721_sdca_sdw_modexit);
 
 MODULE_DESCRIPTION("ASoC RT721 SDCA SDW driver");
 MODULE_AUTHOR("Jack Yu <jack.yu@realtek.com>");
