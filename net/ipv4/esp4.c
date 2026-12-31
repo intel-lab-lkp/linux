@@ -141,7 +141,7 @@ static struct sock *esp_find_tcp_sk(struct xfrm_state *x)
 		return ERR_PTR(-ENOENT);
 
 	if (!tcp_is_ulp_esp(sk)) {
-		sock_put(sk);
+		sock_gen_put(sk);
 		return ERR_PTR(-EINVAL);
 	}
 
