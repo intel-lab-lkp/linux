@@ -610,6 +610,11 @@ struct vc4_crtc {
 	 * page flips.
 	 */
 	struct workqueue_struct *async_flip_wq;
+
+	/**
+	 * @async_flip_pending: Number of private async page flips in flight.
+	 */
+	atomic_t async_flip_pending;
 };
 
 #define to_vc4_crtc(_crtc)					\
@@ -1066,6 +1071,8 @@ struct drm_plane *vc4_plane_init(struct drm_device *dev,
 int vc4_plane_create_additional_planes(struct drm_device *dev);
 u32 vc4_plane_write_dlist(struct drm_plane *plane, u32 __iomem *dlist);
 u32 vc4_plane_dlist_size(const struct drm_plane_state *state);
+bool vc4_plane_async_fb_compatible(struct drm_plane *plane,
+				   struct drm_framebuffer *fb);
 void vc4_plane_async_set_fb(struct drm_plane *plane,
 			    struct drm_framebuffer *fb);
 

@@ -2203,6 +2203,52 @@ u32 vc4_plane_dlist_size(const struct drm_plane_state *state)
 	return vc4_state->dlist_count;
 }
 
+bool vc4_plane_async_fb_compatible(struct drm_plane *plane,
+				   struct drm_framebuffer *fb)
+{
+	struct drm_plane_state *state = plane->state;
+	struct drm_framebuffer *old_fb = state ? state->fb : NULL;
+	unsigned int i;
+
+	if (!old_fb || !fb)
+		return false;
+
+	if (old_fb->format != fb->format ||
+	    old_fb->modifier != fb->modifier ||
+	    old_fb->width != fb->width ||
+	    old_fb->height != fb->height)
+		return false;
+
+	/*
+	 * vc4_plane_async_set_fb() only writes the first plane's address and
+	 * does not add the source offset or reflection adjustment that
+	 * mode_set puts into the display list.
+	 */
+	if (state->src.x1 || state->src.y1 ||
+	    state->rotation != DRM_MODE_ROTATE_0 ||
+	    state->crtc_x < 0 || state->crtc_y < 0)
+		return false;
+
+	for (i = 0; i < old_fb->format->num_planes; i++) {
+		if (old_fb->pitches[i] != fb->pitches[i])
+			return false;
+	}
+
+	/* Only the first plane's address can change asynchronously. */
+	for (i = 1; i < old_fb->format->num_planes; i++) {
+		struct drm_gem_dma_object *old_bo =
+			drm_fb_dma_get_gem_obj(old_fb, i);
+		struct drm_gem_dma_object *new_bo =
+			drm_fb_dma_get_gem_obj(fb, i);
+
+		if (old_bo->dma_addr != new_bo->dma_addr ||
+		    old_fb->offsets[i] != fb->offsets[i])
+			return false;
+	}
+
+	return true;
+}
+
 /* Updates the plane to immediately (well, once the FIFO needs
  * refilling) scan out from at a new framebuffer.
  */

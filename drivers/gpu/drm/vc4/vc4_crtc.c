@@ -31,6 +31,7 @@
 
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/completion.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -899,6 +900,7 @@ static void vc4_async_page_flip_work(struct work_struct *work)
 	struct drm_crtc *crtc = flip_state->crtc;
 	struct drm_device *dev = crtc->dev;
 	struct vc4_dev *vc4 = to_vc4_dev(dev);
+	struct vc4_crtc *vc4_crtc = to_vc4_crtc(crtc);
 	struct drm_plane *plane = crtc->primary;
 
 	vc4_plane_async_set_fb(plane, flip_state->fb);
@@ -934,6 +936,7 @@ static void vc4_async_page_flip_work(struct work_struct *work)
 	}
 
 	dma_fence_put(flip_state->fence);
+	atomic_dec(&vc4_crtc->async_flip_pending);
 	kfree(flip_state);
 }
 
@@ -992,6 +995,7 @@ vc4_async_page_flip_common(struct drm_crtc *crtc,
 {
 	struct drm_gem_dma_object *dma_bo = drm_fb_dma_get_gem_obj(fb, 0);
 	struct drm_plane *plane = crtc->primary;
+	struct vc4_crtc *vc4_crtc = to_vc4_crtc(crtc);
 	struct vc4_async_flip_state *flip_state;
 	int ret;
 
@@ -1035,6 +1039,7 @@ vc4_async_page_flip_common(struct drm_crtc *crtc,
 	 */
 	drm_atomic_set_fb_for_plane(plane->state, fb);
 
+	atomic_inc(&vc4_crtc->async_flip_pending);
 	vc4_async_set_fence_cb(flip_state);
 
 	/* Driver takes ownership of state on successful async commit. */
@@ -1097,15 +1102,29 @@ int vc4_page_flip(struct drm_crtc *crtc,
 		  uint32_t flags,
 		  struct drm_modeset_acquire_ctx *ctx)
 {
+	struct vc4_crtc *vc4_crtc = to_vc4_crtc(crtc);
+
 	if (flags & DRM_MODE_PAGE_FLIP_ASYNC) {
 		struct drm_device *dev = crtc->dev;
 		struct vc4_dev *vc4 = to_vc4_dev(dev);
+
+		/* The async path only updates the HVS pointer word. */
+		if (!vc4_plane_async_fb_compatible(crtc->primary, fb))
+			return -EINVAL;
+
+		/* Don't overtake an atomic commit that has not reached the HVS. */
+		if (crtc->state->commit &&
+		    !try_wait_for_completion(&crtc->state->commit->hw_done))
+			return -EBUSY;
 
 		if (vc4->gen > VC4_GEN_4)
 			return vc5_async_page_flip(crtc, fb, event, flags);
 		else
 			return vc4_async_page_flip(crtc, fb, event, flags);
 	} else {
+		if (atomic_read(&vc4_crtc->async_flip_pending))
+			return -EBUSY;
+
 		return drm_atomic_helper_page_flip(crtc, fb, event, flags, ctx);
 	}
 }
