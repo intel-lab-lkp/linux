@@ -1108,6 +1108,10 @@ int vc4_page_flip(struct drm_crtc *crtc,
 		struct drm_device *dev = crtc->dev;
 		struct vc4_dev *vc4 = to_vc4_dev(dev);
 
+		/* The async path bypasses page_flip_common()'s active check. */
+		if (!crtc->state->active)
+			return -EINVAL;
+
 		/* The async path only updates the HVS pointer word. */
 		if (!vc4_plane_async_fb_compatible(crtc->primary, fb))
 			return -EINVAL;
