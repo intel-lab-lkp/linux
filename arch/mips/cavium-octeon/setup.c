@@ -1216,6 +1216,38 @@ void __init device_tree_init(void)
 	init_octeon_system_type();
 }
 
+/* GPIO 9 switches the sensor between host SMBus (0) and local TWSI (1) */
+#define NIC225E_TEMP_SWITCH_GPIO 9
+#define NIC225E_TEMP_SWITCH_CFG CVMX_ADD_IO_SEG(0x0001070000000948ull)
+
+static int __init octeon_nic225e_init(void)
+{
+	static const char * const props[] = { "interrupts", "interrupt-parent" };
+	union cvmx_gpio_bit_cfgx cfg = { .s.tx_oe = 1 };
+	struct device_node *np;
+	int i;
+
+	if (!of_machine_is_compatible("cavium,nic225e"))
+		return 0;
+
+	cvmx_write_csr(CVMX_GPIO_TX_SET, 1ull << NIC225E_TEMP_SWITCH_GPIO);
+	cvmx_write_csr(NIC225E_TEMP_SWITCH_CFG, cfg.u64);
+
+	/* No GPIO irqchip on CN73xx, so the sensor would defer forever */
+	np = of_find_compatible_node(NULL, NULL, "nxp,sa56004");
+	if (!np)
+		return 0;
+	for (i = 0; i < ARRAY_SIZE(props); i++) {
+		struct property *prop = of_find_property(np, props[i], NULL);
+
+		if (prop)
+			of_remove_property(np, prop);
+	}
+	of_node_put(np);
+	return 0;
+}
+arch_initcall(octeon_nic225e_init); /* before the platform devices */
+
 static int __initdata disable_octeon_edac_p;
 
 static int __init disable_octeon_edac(char *str)
