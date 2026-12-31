@@ -98,7 +98,6 @@
 		vsys-supply = <&wl2868c_vsys>;
 
 		regulators {
-			/* Voltages include the offsets programmed by stock firmware. */
 			camera_ldo1: ldo1 {
 				regulator-name = "camera_ldo1";
 				regulator-min-microvolt = <1128000>;
@@ -140,6 +139,7 @@
 };
 
 &tlmm {
+	/* reserved for secure world */
 	gpio-reserved-ranges = <39 1>, <74 1>;
 
 	camera_pmic_default: camera-pmic-default-state {
