@@ -353,6 +353,10 @@ static int parse_reply_info_dir(void **p, void *end,
 				struct ceph_mds_reply_dirfrag **dirfrag,
 				u64 features)
 {
+	size_t dist_len;
+	u32 ndist;
+	unsigned int i;
+
 	if (features == (u64)-1) {
 		u8 struct_v, struct_compat;
 		u32 struct_len;
@@ -369,9 +373,15 @@ static int parse_reply_info_dir(void **p, void *end,
 
 	ceph_decode_need(p, end, sizeof(**dirfrag), bad);
 	*dirfrag = *p;
-	*p += sizeof(**dirfrag) + sizeof(u32) * le32_to_cpu((*dirfrag)->ndist);
-	if (unlikely(*p > end))
-		goto bad;
+	ndist = le32_to_cpu((*dirfrag)->ndist);
+	*p += sizeof(**dirfrag);
+	dist_len = size_mul(sizeof((*dirfrag)->dist[0]), ndist);
+	ceph_decode_need(p, end, dist_len, bad);
+	for (i = 0; i < min_t(u32, ndist, CEPH_MAX_DIRFRAG_REP); i++) {
+		if ((s32)le32_to_cpu((*dirfrag)->dist[i]) < 0)
+			goto bad;
+	}
+	*p += dist_len;
 	if (features == (u64)-1)
 		*p = end;
 	return 0;
