@@ -1827,16 +1827,19 @@ st_write(struct file *filp, const char __user *buf, size_t count, loff_t * ppos)
 			DEBC_printk(STp, "Error on write:\n");
 			if (cmdstatp->have_sense && (cmdstatp->flags & SENSE_EOM)) {
 				scode = cmdstatp->sense_hdr.sense_key;
-				if (cmdstatp->remainder_valid)
+				if (cmdstatp->remainder_valid &&
+				    cmdstatp->uremainder64 > blks)
+					undone = -1;
+				else if (cmdstatp->remainder_valid)
 					undone = (int)cmdstatp->uremainder64;
 				else if (STp->block_size == 0 &&
 					 scode == VOLUME_OVERFLOW)
 					undone = transfer;
 				else
 					undone = 0;
-				if (STp->block_size != 0)
+				if (undone >= 0 && STp->block_size != 0)
 					undone *= STp->block_size;
-				if (undone <= do_count) {
+				if (undone >= 0 && undone <= do_count) {
 					/* Only data from this write is not written */
 					count += undone;
 					b_point -= undone;
@@ -1857,7 +1860,7 @@ st_write(struct file *filp, const char __user *buf, size_t count, loff_t * ppos)
 				} else {
 					/* EOT within data buffered earlier (possible only
 					   in fixed block mode without direct i/o) */
-					if (!retry_eot && !cmdstatp->deferred &&
+					if (undone >= 0 && !retry_eot && !cmdstatp->deferred &&
 					    (scode == NO_SENSE || scode == RECOVERED_ERROR)) {
 						move_buffer_data(STp->buffer, transfer - undone);
 						retry_eot = 1;
@@ -1875,7 +1878,7 @@ st_write(struct file *filp, const char __user *buf, size_t count, loff_t * ppos)
 					else {
 						/* Either error within data buffered by driver or
 						   failed retry */
-						count -= do_count;
+						count += do_count;
 						blks = do_count = 0;
 						STps->eof = ST_EOM_ERROR;
 						STps->drv_block = (-1); /* Too cautious? */
