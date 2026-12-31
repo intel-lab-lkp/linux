@@ -1274,7 +1274,11 @@ struct xfrm_state *xfrm_input_state_lookup(struct net *net, u32 mark,
 	xfrm_hash_ptrs_get(net, &state_ptrs);
 
 	x = __xfrm_state_lookup(&state_ptrs, mark, 0, false, daddr, spi, proto, family);
-	if (x) {
+	/*
+	 * The cache is a plain list: keep it to per cpu states. All others
+	 * are found faster in the hash table once there are many.
+	 */
+	if (x && x->pcpu_num != UINT_MAX) {
 		spin_lock(&net->xfrm.xfrm_state_lock);
 		if (x->km.state != XFRM_STATE_VALID) {
 			/*
