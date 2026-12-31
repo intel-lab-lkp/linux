@@ -459,12 +459,12 @@ static int yoga_c630_psy_probe(struct auxiliary_device *adev,
 	scoped_guard(mutex, &ecbat->lock) {
 		ret = yoga_c630_psy_update_bat_info(ecbat);
 		if (ret)
-			goto err_unreg_bat;
+			return ret;
 	}
 
 	ret = yoga_c630_psy_register_bat_psy(ecbat);
 	if (ret)
-		goto err_unreg_bat;
+		return ret;
 
 	ret = yoga_c630_ec_register_notify(ecbat->ec, &ecbat->nb);
 	if (ret)
