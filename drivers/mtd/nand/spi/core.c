@@ -977,13 +977,28 @@ end_cont_read:
 	return ret;
 }
 
-static void spinand_cont_read_init(struct spinand_device *spinand)
+static bool spinand_cont_read_supported(struct spinand_device *spinand)
 {
 	struct nand_device *nand = spinand_to_nand(spinand);
 	enum nand_ecc_engine_type engine_type = nand->ecc.ctx.conf.engine_type;
 	struct spi_controller *ctlr = spinand->spimem->spi->controller;
 
-	/* OOBs cannot be retrieved so external/on-host ECC engine won't work */
+	/*
+	 * OOBs cannot be retrieved so external/on-host ECC engine won't work.
+	 * Chips needing dedicated continuous read operations can only use
+	 * continuous reads if such an operation was selected for the bus
+	 * interface in use.
+	 */
+	return spinand->set_cont_read &&
+	       (engine_type == NAND_ECC_ENGINE_TYPE_ON_DIE ||
+		engine_type == NAND_ECC_ENGINE_TYPE_NONE) &&
+	       !spi_mem_controller_is_capable(ctlr, no_cs_assertion) &&
+	       (!spinand->needs_cont_read_op ||
+		spinand->op_templates->cont_read_cache);
+}
+
+static void spinand_cont_read_init(struct spinand_device *spinand)
+{
 	if (spinand->set_cont_read) {
 		/*
 		 * Ensure continuous read is disabled on probe.
@@ -993,17 +1008,8 @@ static void spinand_cont_read_init(struct spinand_device *spinand)
 		 */
 		spinand_cont_read_enable(spinand, false);
 
-		/*
-		 * Chips needing dedicated continuous read operations can only
-		 * use continuous reads if such an operation was selected for
-		 * the bus interface in use.
-		 */
-		if ((engine_type == NAND_ECC_ENGINE_TYPE_ON_DIE ||
-		     engine_type == NAND_ECC_ENGINE_TYPE_NONE) &&
-		    !spi_mem_controller_is_capable(ctlr, no_cs_assertion) &&
-		    (!spinand->needs_cont_read_op ||
-		     spinand->op_templates->cont_read_cache))
-			spinand->cont_read_possible = true;
+		spinand->cont_read_possible =
+			spinand_cont_read_supported(spinand);
 	}
 }
 
@@ -1278,6 +1284,13 @@ static struct spi_mem_dirmap_desc *spinand_create_rdesc(
 	return desc;
 }
 
+/* Apply a tuned rate only to ops rated for it; others keep their own limit */
+static void spinand_apply_tuned_freq(struct spi_mem_op *op, unsigned int freq)
+{
+	if (freq && (!op->max_freq || op->max_freq >= freq))
+		op->max_freq = freq;
+}
+
 static int spinand_create_dirmap(struct spinand_device *spinand,
 				 unsigned int plane)
 {
@@ -1309,6 +1322,8 @@ static int spinand_create_dirmap(struct spinand_device *spinand,
 	info.length = nanddev_page_size(nand) + nanddev_per_page_oobsize(nand);
 	info.primary_op_tmpl = *spinand->op_templates->update_cache;
 	info.primary_op_tmpl.data.ecc = enable_ecc;
+	spinand_apply_tuned_freq(&info.primary_op_tmpl,
+				 spinand->max_write_op.max_freq);
 	desc = devm_spi_mem_dirmap_create(&spinand->spimem->spi->dev,
 					  spinand->spimem, &info);
 	if (IS_ERR(desc))
@@ -1319,9 +1334,13 @@ static int spinand_create_dirmap(struct spinand_device *spinand,
 	/* Read descriptor */
 	info.primary_op_tmpl = *spinand->op_templates->read_cache;
 	info.primary_op_tmpl.data.ecc = enable_ecc;
+	spinand_apply_tuned_freq(&info.primary_op_tmpl,
+				 spinand->max_read_op.max_freq);
 	if (secondary_op) {
 		info.secondary_op_tmpl = *spinand->op_templates->cont_read_cache;
 		info.secondary_op_tmpl.data.ecc = enable_ecc;
+		spinand_apply_tuned_freq(&info.secondary_op_tmpl,
+					 spinand->max_read_op.max_freq);
 	}
 	desc = spinand_create_rdesc(spinand, &info);
 	if (IS_ERR(desc))
@@ -1570,22 +1589,58 @@ static int spinand_init_odtr_instruction_set(struct spinand_device *spinand)
 }
 
 /**
+ * spinand_op_shape_matches() - Check whether two ops describe the same
+ *				 datasheet read mode.
+ * @a: first op
+ * @b: second op
+ *
+ * Compares the opcode, cmd/addr/data buswidth and DTR-ness, and the rated
+ * max_freq, ignoring address length, dummy cycle count and address value.
+ * A continuous-read op and its corresponding read_cache op are expected to
+ * differ only in those ignored fields: continuous read ignores the column
+ * address, so devices may trade address bytes for dummy cycles. The rating
+ * is set by the opcode and dummy cycle setting, so it tells apart the
+ * dummy-cycle sub-variants of one opcode, which share the chip-side
+ * configuration (e.g. dummy cycle or high-speed setting) with their
+ * read_cache counterpart.
+ *
+ * Return: true if @a and @b describe the same read mode, false otherwise.
+ */
+static bool spinand_op_shape_matches(const struct spi_mem_op *a,
+				     const struct spi_mem_op *b)
+{
+	return a->cmd.opcode == b->cmd.opcode &&
+	       a->cmd.buswidth == b->cmd.buswidth &&
+	       a->cmd.dtr == b->cmd.dtr &&
+	       a->addr.buswidth == b->addr.buswidth &&
+	       a->addr.dtr == b->addr.dtr &&
+	       a->data.buswidth == b->data.buswidth &&
+	       a->data.dtr == b->data.dtr &&
+	       a->max_freq == b->max_freq;
+}
+
+/**
  * spinand_op_find_best_variant() - Find the fastest eligible op variant.
- * @spinand:    SPI NAND device
- * @variants:   full variant list to search
- * @iface:      bus interface to consider (ODTR or SSDR)
- * @skip_mask:  bitmask of variant indices to skip (already tried)
+ * @spinand:     SPI NAND device
+ * @variants:    full variant list to search
+ * @iface:       bus interface to consider (ODTR or SSDR)
+ * @skip_mask:   bitmask of variant indices to skip (already tried)
+ * @match_shape: if non-NULL, only consider variants whose read mode
+ *		 (see spinand_op_shape_matches()) matches this op
  *
  * Iterates @variants, evaluates transfer duration for each eligible op, and
- * picks the fastest one not in @skip_mask.  Used by both variant selection at
- * init time (skip_mask == 0) and ranked PHY tuning iteration.
+ * picks the fastest one not in @skip_mask.  Used by variant selection at init
+ * time (skip_mask == 0, match_shape == NULL), ranked tuning iteration
+ * (match_shape == NULL), and continuous-read counterpart lookup
+ * (match_shape == the read_cache op just selected).
  *
  * Return: the fastest eligible variant, or NULL when none remains.
  */
 static const struct spi_mem_op *
 spinand_op_find_best_variant(struct spinand_device *spinand,
 			     const struct spinand_op_variants *variants,
-			     enum spinand_bus_interface iface, u32 skip_mask)
+			     enum spinand_bus_interface iface, u32 skip_mask,
+			     const struct spi_mem_op *match_shape)
 {
 	struct nand_device *nand = spinand_to_nand(spinand);
 	const struct spi_mem_op *best_variant = NULL;
@@ -1600,6 +1655,10 @@ spinand_op_find_best_variant(struct spinand_device *spinand,
 
 		if ((skip_mask & BIT(i)) ||
 		    spinand_op_is_odtr(&variants->ops[i]) != (iface == ODTR))
+			continue;
+
+		if (match_shape &&
+		    !spinand_op_shape_matches(&variants->ops[i], match_shape))
 			continue;
 
 		op = variants->ops[i];
@@ -1636,7 +1695,40 @@ spinand_select_op_variant(struct spinand_device *spinand,
 			  enum spinand_bus_interface iface,
 			  const struct spinand_op_variants *variants)
 {
-	return spinand_op_find_best_variant(spinand, variants, iface, 0);
+	return spinand_op_find_best_variant(spinand, variants, iface, 0, NULL);
+}
+
+/**
+ * spinand_find_cont_read_variant() - Find the continuous-read counterpart of
+ *				       a chosen read_cache variant.
+ * @spinand: SPI NAND device
+ * @read_op: the read_cache op that was just selected
+ * @iface:   bus interface @read_op belongs to (ODTR or SSDR)
+ *
+ * Devices that implement continuous read via a distinct op template (rather
+ * than a mode toggle around the existing read_cache op) need that template
+ * re-paired whenever a different read_cache variant is selected, since the
+ * two are not guaranteed to sit at the same index in their respective
+ * variant tables (some devices omit continuous-read counterparts for some
+ * read modes, shifting every later index out of alignment). Matching by
+ * read mode (see spinand_op_shape_matches()) instead of index is unaffected
+ * by such gaps.
+ *
+ * Return: the matching continuous-read op, or NULL if this device has no
+ *	   continuous-read variant table or no matching variant is eligible
+ *	   on this controller.
+ */
+static const struct spi_mem_op *
+spinand_find_cont_read_variant(struct spinand_device *spinand,
+			       const struct spi_mem_op *read_op,
+			       enum spinand_bus_interface iface)
+{
+	if (!spinand->all_cont_read_variants)
+		return NULL;
+
+	return spinand_op_find_best_variant(spinand,
+					    spinand->all_cont_read_variants,
+					    iface, 0, read_op);
 }
 
 /**
@@ -1741,6 +1833,11 @@ int spinand_match_and_init(struct spinand_device *spinand,
 			spinand->ssdr_op_templates.cont_read_cache = op;
 		}
 
+		/* Full variant lists, for ranked controller optimization */
+		spinand->all_read_variants = info->op_variants.read_cache;
+		spinand->all_cont_read_variants =
+			info->op_variants.cont_read_cache;
+
 		/* I/O variants selection with octo-spi DDR commands (optional) */
 
 		ret = spinand_init_odtr_instruction_set(spinand);
@@ -1808,9 +1905,32 @@ static int spinand_detect(struct spinand_device *spinand)
 	return 0;
 }
 
+/* Align the chip with the SSDR templates (QE bit, vendor configuration) */
+static int spinand_configure_ssdr(struct spinand_device *spinand)
+{
+	bool quad_enable = false;
+	int ret;
+
+	if (spinand->flags & SPINAND_HAS_QE_BIT) {
+		if (spinand->ssdr_op_templates.read_cache->data.buswidth == 4 ||
+		    spinand->ssdr_op_templates.write_cache->data.buswidth == 4 ||
+		    spinand->ssdr_op_templates.update_cache->data.buswidth == 4)
+			quad_enable = true;
+
+		ret = spinand_init_quad_enable(spinand, quad_enable);
+		if (ret)
+			return ret;
+	}
+
+	if (spinand->configure_chip)
+		return spinand->configure_chip(spinand, SSDR);
+
+	return 0;
+}
+
 static int spinand_configure_chip(struct spinand_device *spinand)
 {
-	bool odtr = false, quad_enable = false;
+	bool odtr = false;
 	int ret;
 
 	if (spinand->odtr_op_templates.read_cache &&
@@ -1838,24 +1958,7 @@ static int spinand_configure_chip(struct spinand_device *spinand)
 	}
 
 try_ssdr:
-	if (spinand->flags & SPINAND_HAS_QE_BIT) {
-		if (spinand->ssdr_op_templates.read_cache->data.buswidth == 4 ||
-		    spinand->ssdr_op_templates.write_cache->data.buswidth == 4 ||
-		    spinand->ssdr_op_templates.update_cache->data.buswidth == 4)
-			quad_enable = true;
-
-		ret = spinand_init_quad_enable(spinand, quad_enable);
-		if (ret)
-			return ret;
-	}
-
-	if (spinand->configure_chip) {
-		ret = spinand->configure_chip(spinand, SSDR);
-		if (ret)
-			return ret;
-	}
-
-	return 0;
+	return spinand_configure_ssdr(spinand);
 }
 
 static int spinand_init_flash(struct spinand_device *spinand)
@@ -1947,7 +2050,6 @@ static int spinand_mtd_suspend(struct mtd_info *mtd)
 
 static int spinand_init(struct spinand_device *spinand)
 {
-	struct device *dev = &spinand->spimem->spi->dev;
 	struct mtd_info *mtd = spinand_to_mtd(spinand);
 	struct nand_device *nand = mtd_to_nanddev(mtd);
 	int ret;
@@ -2044,14 +2146,6 @@ static int spinand_init(struct spinand_device *spinand)
 	mtd->ecc_step_size = nanddev_get_ecc_conf(nand)->step_size;
 	mtd->bitflip_threshold = DIV_ROUND_UP(mtd->ecc_strength * 3, 4);
 
-	ret = spinand_create_dirmaps(spinand);
-	if (ret) {
-		dev_err(dev,
-			"Failed to create direct mappings for read/write operations (err = %d)\n",
-			ret);
-		goto err_cleanup_ecc_engine;
-	}
-
 	return 0;
 
 err_cleanup_ecc_engine:
@@ -2080,6 +2174,400 @@ static void spinand_cleanup(struct spinand_device *spinand)
 	kfree(spinand->scratchbuf);
 }
 
+/* Align the chip with the @iface templates; ODTR requires configure_chip */
+static int spinand_configure_iface(struct spinand_device *spinand,
+				   enum spinand_bus_interface iface)
+{
+	if (iface == SSDR)
+		return spinand_configure_ssdr(spinand);
+
+	if (!spinand->configure_chip)
+		return -EOPNOTSUPP;
+
+	return spinand->configure_chip(spinand, ODTR);
+}
+
+/**
+ * spinand_pair_cont_read() - Pair cont_read_cache with a tuned read_cache op.
+ * @spinand:   SPI NAND device
+ * @templates: op template set holding @read_op
+ * @read_op:   the tuned read_cache op
+ * @iface:     bus interface of @templates
+ *
+ * Selects the continuous-read op of the same read mode as @read_op so both
+ * share the chip-side read setup and the tuned rate. Only applies to devices
+ * with a distinct cont_read_cache variant table; cont_read_possible is then
+ * re-evaluated for the new pair, as spinand_cont_read_init() did for the
+ * initial one.
+ */
+static void spinand_pair_cont_read(struct spinand_device *spinand,
+				   struct spinand_mem_ops *templates,
+				   const struct spi_mem_op *read_op,
+				   enum spinand_bus_interface iface)
+{
+	if (!spinand->all_cont_read_variants)
+		return;
+
+	templates->cont_read_cache =
+		spinand_find_cont_read_variant(spinand, read_op, iface);
+	spinand->cont_read_possible = spinand_cont_read_supported(spinand);
+}
+
+/**
+ * spinand_execute_tuning() - Run controller tuning on the max_read_op and
+ *			      max_write_op templates.
+ * @spinand:    SPI NAND device
+ * @mem:        SPI memory device
+ *
+ * The controller may load its calibration pattern with @max_write_op, a
+ * program load, which some chips only accept with the write enable latch
+ * set, so it is set first, as in spinand_write_page().
+ *
+ * Return: the spi_mem_execute_tuning() result, or the write enable error
+ *	   with both templates marked not tuned.
+ */
+static int spinand_execute_tuning(struct spinand_device *spinand,
+				  struct spi_mem *mem)
+{
+	int ret;
+
+	ret = spinand_write_enable_op(spinand);
+	if (ret) {
+		spinand->max_read_op.max_freq = 0;
+		spinand->max_write_op.max_freq = 0;
+		return ret;
+	}
+
+	return spi_mem_execute_tuning(mem, &spinand->max_read_op,
+				      &spinand->max_write_op);
+}
+
+/**
+ * spinand_tuning_gains() - Check that tuning @op beats the untuned @base op.
+ * @spinand:    SPI NAND device
+ * @op:         candidate read_cache op, to be run at the post-config rate
+ * @base:       read_cache op the device falls back to untuned
+ *
+ * Compares the time to read a page with @op at the post-config rate
+ * against @base at its untuned rate (its rating, capped to max_speed_hz).
+ * spi_mem_calc_op_duration() rates an untuned op at max_speed_hz, so the
+ * @op duration is scaled from max_speed_hz to the post-config rate. An @op
+ * rated below the post-config rate cannot be tuned, as
+ * spi_mem_execute_tuning() skips it, so it never gains.
+ *
+ * Return: true if @op can be tuned and, tuned, reads a page faster than
+ *	   @base untuned.
+ */
+static bool spinand_tuning_gains(struct spinand_device *spinand,
+				 const struct spi_mem_op *op,
+				 const struct spi_mem_op *base)
+{
+	struct nand_device *nand = spinand_to_nand(spinand);
+	struct spi_mem *mem = spinand->spimem;
+	struct spi_mem_op tuned = *op, untuned = *base;
+	u64 tuned_ns, untuned_ns;
+
+	if (op->max_freq && op->max_freq < mem->spi->post_config_max_speed_hz)
+		return false;
+
+	tuned.data.nbytes = nanddev_page_size(nand) +
+			    nanddev_per_page_oobsize(nand);
+	tuned.max_freq = 0;
+	untuned.data.nbytes = tuned.data.nbytes;
+
+	tuned_ns = spi_mem_calc_op_duration(mem, &tuned);
+	untuned_ns = spi_mem_calc_op_duration(mem, &untuned);
+
+	return tuned_ns * mem->spi->max_speed_hz <
+	       untuned_ns * mem->spi->post_config_max_speed_hz;
+}
+
+/**
+ * spinand_any_tuning_gains() - Check whether an untried variant would gain.
+ * @spinand:    SPI NAND device
+ * @iface:      bus interface of the variants to check
+ * @tried_mask: bitmask of variant indices to leave out
+ * @base:       read_cache op the device falls back to untuned
+ *
+ * Return: true if spinand_tuning_gains() holds for at least one supported
+ *	   @iface variant not in @tried_mask.
+ */
+static bool spinand_any_tuning_gains(struct spinand_device *spinand,
+				     enum spinand_bus_interface iface,
+				     u32 tried_mask,
+				     const struct spi_mem_op *base)
+{
+	const struct spinand_op_variants *variants = spinand->all_read_variants;
+	const struct spi_mem_op *op;
+
+	while ((op = spinand_op_find_best_variant(spinand, variants, iface,
+						  tried_mask, NULL))) {
+		if (spinand_tuning_gains(spinand, op, base))
+			return true;
+		tried_mask |= BIT(op - variants->ops);
+	}
+
+	return false;
+}
+
+/**
+ * spinand_try_ranked_variant() - Try controller optimization on variants in
+ *				  performance order.
+ * @spinand:    SPI NAND device
+ * @mem:        SPI memory device
+ * @iface:      bus interface to iterate (ODTR or SSDR)
+ * @base:       read_cache op the device falls back to untuned
+ * @tried_mask: bitmask of already-tried variant indices; updated on each try
+ *
+ * Iterates the full read variant list in descending performance order,
+ * skipping variants in @tried_mask, and calls execute_tuning on each until
+ * one succeeds. Each candidate becomes the @iface read_cache template and
+ * the chip is configured for it before tuning, as the chip-side read setup
+ * (e.g. dummy cycles) follows that template. Variants for which
+ * spinand_tuning_gains() is false are not tried and the chip is not
+ * reconfigured for them. A tuning error only skips that candidate, as the
+ * chip was reconfigured for it and the failure may be specific to it;
+ * -EOPNOTSUPP stops the search.
+ *
+ * On success, sets spinand->max_read_op, keeps the candidate as the @iface
+ * read_cache template and re-pairs cont_read_cache through
+ * spinand_pair_cont_read(). On failure, restores the original read_cache
+ * template and chip configuration.
+ *
+ * Return: 0 on success, -EOPNOTSUPP if the controller cannot tune at all,
+ *	   -ENOENT if no variant could be tuned, or the error from restoring the
+ *	   chip configuration.
+ */
+static int spinand_try_ranked_variant(struct spinand_device *spinand,
+				      struct spi_mem *mem,
+				      enum spinand_bus_interface iface,
+				      const struct spi_mem_op *base,
+				      u32 *tried_mask)
+{
+	const struct spinand_op_variants *variants = spinand->all_read_variants;
+	struct spinand_mem_ops *templates = iface == ODTR ?
+		&spinand->odtr_op_templates : &spinand->ssdr_op_templates;
+	const struct spi_mem_op *orig = templates->read_cache;
+	const struct spi_mem_op *best;
+	bool reconfigured = false;
+	int ret = -ENOENT, err;
+
+	while ((best = spinand_op_find_best_variant(spinand, variants, iface,
+						    *tried_mask, NULL))) {
+		*tried_mask |= BIT(best - variants->ops);
+
+		if (!spinand_tuning_gains(spinand, best, base))
+			continue;
+
+		templates->read_cache = best;
+		reconfigured = true;
+		if (spinand_configure_iface(spinand, iface))
+			continue;
+
+		spinand->max_read_op = *best;
+		spinand->max_write_op = *templates->write_cache;
+		ret = spinand_execute_tuning(spinand, mem);
+		if (ret == -EOPNOTSUPP)
+			break;
+		if (ret)
+			dev_dbg(&mem->spi->dev, "%s optimization failed: %d\n",
+				iface == ODTR ? "ODTR" : "SSDR", ret);
+		if (!ret && spinand->max_read_op.max_freq) {
+			spinand_pair_cont_read(spinand, templates, best, iface);
+			return 0;
+		}
+	}
+
+	templates->read_cache = orig;
+	if (reconfigured) {
+		err = spinand_configure_iface(spinand, iface);
+		if (err) {
+			dev_err(&mem->spi->dev,
+				"Failed to restore %s chip configuration\n",
+				iface == ODTR ? "ODTR" : "SSDR");
+			return err;
+		}
+	}
+
+	return ret == -EOPNOTSUPP ? ret : -ENOENT;
+}
+
+/**
+ * spinand_reset_max_freq_ops() - Copy op templates and zero max_freq on both.
+ * @spinand:    SPI NAND device
+ * @templates:  op template set to copy from
+ *
+ * Restores the not-tuned state: a non-zero max_freq means
+ * controller-optimized; zero means each dirmap op keeps its own rated limit.
+ */
+static void spinand_reset_max_freq_ops(struct spinand_device *spinand,
+				       struct spinand_mem_ops *templates)
+{
+	spinand->max_read_op = *templates->read_cache;
+	spinand->max_read_op.max_freq = 0;
+	spinand->max_write_op = *templates->write_cache;
+	spinand->max_write_op.max_freq = 0;
+}
+
+/**
+ * spinand_optimize_controller() - Negotiate the optimal controller operating
+ *				   point for the SPI NAND device.
+ * @spinand:    SPI NAND device
+ * @mem:        SPI memory device
+ *
+ * Tries the pre-selected variant first.  If the controller signals that
+ * optimization is not applicable for that specific op, or the op is rated
+ * below the post-config rate, iterates all remaining variants of the current
+ * interface in performance order.  A tuning error on the pre-selected
+ * variant, which the chip is already configured for, leaves the device at
+ * its base rate without trying other variants.  For devices running in DTR
+ * mode, if all DTR variants fail the device is switched to SDR mode and SDR
+ * variants are tried.  Other variants are only tried if, tuned, they read a
+ * page faster than the pre-selected variant does untuned.  On full failure
+ * the device falls back to the best available non-optimized mode.  Devices
+ * running in SDR mode only try SDR variants.
+ *
+ * Tuning failure is never fatal. Failing to restore or re-sync the chip
+ * configuration is, as the chip may no longer match the op templates.
+ *
+ * Note: tried_mask is u32, supporting up to 32 variants total across both
+ * ODTR and SSDR. Flash devices with more than 32 read variants are not
+ * supported.
+ *
+ * Return: 0 on success or tuning failure, or the error from restoring or
+ *	   re-syncing the chip configuration.
+ */
+static int spinand_optimize_controller(struct spinand_device *spinand,
+				       struct spi_mem *mem)
+{
+	enum spinand_bus_interface iface = spinand->bus_iface;
+	const struct spi_mem_op *base = spinand->op_templates->read_cache;
+	u32 tried_mask;
+	int ret;
+
+	/* Skip entirely when no post-config target is configured. */
+	if (!mem->spi->post_config_max_speed_hz)
+		return 0;
+
+	/* Pass the datasheet ratings in; tuning returns the tuned rate or 0 */
+	spinand->max_read_op = *base;
+	spinand->max_write_op = *spinand->op_templates->write_cache;
+
+	ret = spinand_execute_tuning(spinand, mem);
+	if (ret && ret != -EOPNOTSUPP)
+		dev_dbg(&mem->spi->dev, "Controller optimization failed: %d\n",
+			ret);
+
+	/*
+	 * Any non-zero return or a set max_freq means we are done (error,
+	 * unsupported, or success). Fallback only for the op-specific "skip"
+	 * signal: ret == 0 with max_freq still 0.
+	 */
+	if (ret)
+		return 0;
+
+	if (spinand->max_read_op.max_freq) {
+		spinand_pair_cont_read(spinand, spinand->op_templates,
+				       spinand->op_templates->read_cache, iface);
+		return 0;
+	}
+
+	if (!spinand->all_read_variants)
+		return 0;
+
+	if (WARN_ON(spinand->all_read_variants->nops > 32))
+		return 0;
+
+	/* Mark the pre-selected variant as already tried. */
+	tried_mask = BIT(spinand->op_templates->read_cache -
+			 spinand->all_read_variants->ops);
+
+	dev_dbg(&mem->spi->dev,
+		"Optimization skipped for current op; searching for best variant\n");
+
+	/* Pass 1: try all remaining variants of the current interface. */
+	ret = spinand_try_ranked_variant(spinand, mem, iface, base, &tried_mask);
+	if (!ret)
+		return 0;
+
+	if (ret != -ENOENT && ret != -EOPNOTSUPP)
+		return ret;
+
+	if (ret == -EOPNOTSUPP || iface == SSDR) {
+		spinand_reset_max_freq_ops(spinand, spinand->op_templates);
+		return 0;
+	}
+
+	/*
+	 * Pass 2: unless no SSDR variant could beat the untuned ODTR one,
+	 * switch to SSDR and try all SSDR variants in performance order.
+	 * configure_chip is guaranteed non-NULL here: reaching ODTR mode
+	 * requires it.
+	 */
+	if (!spinand_any_tuning_gains(spinand, SSDR, tried_mask, base) ||
+	    WARN_ON(!spinand->configure_chip))
+		goto use_odtr_fallback;
+
+	if (spinand_configure_ssdr(spinand)) {
+		/* Still in ODTR; re-sync the chip with the ODTR templates */
+		ret = spinand->configure_chip(spinand, ODTR);
+		if (ret) {
+			dev_err(&mem->spi->dev,
+				"Failed to re-sync ODTR chip configuration\n");
+			return ret;
+		}
+		goto use_odtr_fallback;
+	}
+
+	spinand->op_templates = &spinand->ssdr_op_templates;
+	spinand->bus_iface = SSDR;
+
+	/*
+	 * Only ODTR variants were candidates in Pass 1; SSDR bits are clear.
+	 * Clear ODTR templates on success so spinand_configure_chip() on
+	 * resume does not re-enter ODTR with mismatched SSDR dirmaps.
+	 */
+	if (!spinand_try_ranked_variant(spinand, mem, SSDR, base, &tried_mask)) {
+		spinand->odtr_op_templates.read_cache = NULL;
+		spinand->odtr_op_templates.write_cache = NULL;
+		spinand->odtr_op_templates.update_cache = NULL;
+		return 0;
+	}
+
+	/*
+	 * All attempts exhausted.  Revert to ODTR for non-optimized DTR
+	 * operation.  If revert fails, stay in SSDR -- a mode mismatch
+	 * (ODTR op templates on SSDR-mode device) would corrupt data -- and
+	 * re-sync the chip with the SSDR templates.  Clear ODTR templates in
+	 * that case to prevent resume from re-entering ODTR with mismatched
+	 * SSDR dirmaps.
+	 */
+	if (spinand->configure_chip(spinand, ODTR)) {
+		dev_warn(&mem->spi->dev,
+			 "Failed to revert to ODTR, staying in SSDR\n");
+		spinand->odtr_op_templates.read_cache = NULL;
+		spinand->odtr_op_templates.write_cache = NULL;
+		spinand->odtr_op_templates.update_cache = NULL;
+		ret = spinand_configure_ssdr(spinand);
+		if (ret) {
+			dev_err(&mem->spi->dev,
+				"Failed to re-sync SSDR chip configuration\n");
+			return ret;
+		}
+		spinand_reset_max_freq_ops(spinand, &spinand->ssdr_op_templates);
+		spinand_pair_cont_read(spinand, &spinand->ssdr_op_templates,
+				       spinand->ssdr_op_templates.read_cache, SSDR);
+		return 0;
+	}
+
+use_odtr_fallback:
+	spinand->op_templates = &spinand->odtr_op_templates;
+	spinand->bus_iface = ODTR;
+	spinand_reset_max_freq_ops(spinand, &spinand->odtr_op_templates);
+
+	return 0;
+}
+
 static int spinand_probe(struct spi_mem *mem)
 {
 	struct spinand_device *spinand;
@@ -2100,6 +2588,22 @@ static int spinand_probe(struct spi_mem *mem)
 	ret = spinand_init(spinand);
 	if (ret)
 		return ret;
+
+	/*
+	 * Negotiate the best controller operating point before creating dirmaps
+	 * so the validated frequency is available at dirmap construction time.
+	 */
+	ret = spinand_optimize_controller(spinand, mem);
+	if (ret)
+		goto err_spinand_cleanup;
+
+	ret = spinand_create_dirmaps(spinand);
+	if (ret) {
+		dev_err(&mem->spi->dev,
+			"Failed to create direct mappings for read/write operations (err = %d)\n",
+			ret);
+		goto err_spinand_cleanup;
+	}
 
 	ret = mtd_device_register(mtd, NULL, 0);
 	if (ret)
