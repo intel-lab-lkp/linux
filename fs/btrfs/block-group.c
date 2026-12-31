@@ -3627,8 +3627,14 @@ static void btrfs_maybe_reset_size_class(struct btrfs_block_group *bg)
 		bg->size_class = BTRFS_BG_SZ_NONE;
 }
 
+/*
+ * Update the used bytes of a block group after allocating or freeing an extent.
+ *
+ * @pin:	Pin the extent, only for @alloc == false. Not set if the caller has
+ *		pinned the space already, see btrfs_remove_extent_from_remap_tree().
+ */
 int btrfs_update_block_group(struct btrfs_trans_handle *trans,
-			     u64 bytenr, u64 num_bytes, bool alloc)
+			     u64 bytenr, u64 num_bytes, bool alloc, bool pin)
 {
 	struct btrfs_fs_info *info = trans->fs_info;
 	struct btrfs_space_info *space_info;
@@ -3664,7 +3670,7 @@ int btrfs_update_block_group(struct btrfs_trans_handle *trans,
 	 * actually add the space back to the block group, otherwise we will
 	 * leak space.
 	 */
-	if (!alloc && !btrfs_block_group_done(cache))
+	if (!alloc && pin && !btrfs_block_group_done(cache))
 		btrfs_cache_block_group(cache, true);
 
 	spin_lock(&space_info->lock);
@@ -3684,9 +3690,11 @@ int btrfs_update_block_group(struct btrfs_trans_handle *trans,
 	} else {
 		old_val -= num_bytes;
 		cache->used = old_val;
-		cache->pinned += num_bytes;
+		if (pin) {
+			cache->pinned += num_bytes;
+			btrfs_space_info_update_bytes_pinned(space_info, num_bytes);
+		}
 		btrfs_maybe_reset_size_class(cache);
-		btrfs_space_info_update_bytes_pinned(space_info, num_bytes);
 		space_info->bytes_used -= num_bytes;
 		space_info->disk_used -= num_bytes * factor;
 		if (!READ_ONCE(space_info->periodic_reclaim))
@@ -3697,8 +3705,9 @@ int btrfs_update_block_group(struct btrfs_trans_handle *trans,
 		spin_unlock(&cache->lock);
 		spin_unlock(&space_info->lock);
 
-		btrfs_set_extent_bit(&trans->transaction->pinned_extents, bytenr,
-				     bytenr + num_bytes - 1, EXTENT_DIRTY, NULL);
+		if (pin)
+			btrfs_set_extent_bit(&trans->transaction->pinned_extents, bytenr,
+					     bytenr + num_bytes - 1, EXTENT_DIRTY, NULL);
 	}
 
 	spin_lock(&trans->transaction->dirty_bgs_lock);

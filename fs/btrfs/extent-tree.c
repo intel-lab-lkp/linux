@@ -1608,7 +1608,7 @@ static int drop_remap_tree_ref(struct btrfs_trans_handle *trans,
 		return ret;
 	}
 
-	ret = btrfs_update_block_group(trans, bytenr, num_bytes, false);
+	ret = btrfs_update_block_group(trans, bytenr, num_bytes, false, true);
 	if (unlikely(ret)) {
 		btrfs_abort_transaction(trans, ret);
 		return ret;
@@ -2704,6 +2704,54 @@ static int pin_down_extent(struct btrfs_trans_handle *trans,
 	return 0;
 }
 
+/*
+ * Pin a range that is freed and has an item in the remap tree.
+ *
+ * @bg:		Block group the range is in: the new one if it has been moved.
+ * @moved:	The range has been moved, so @bg does not count it as used.
+ */
+int btrfs_pin_remap_range(struct btrfs_trans_handle *trans,
+			  struct btrfs_block_group *bg,
+			  u64 bytenr, u64 num_bytes, bool moved)
+{
+	if (moved) {
+		struct btrfs_space_info *space_info = bg->space_info;
+
+		/*
+		 * The caller is going to add the range to the free space tree.
+		 * Load the free space from the last commit root before that.
+		 * If it was loaded after the next commit root is visible, but
+		 * before the range is unpinned, the range could be allocated too
+		 * early. An error while loading is remembered in the block group,
+		 * but without memory the loading is not even started.
+		 */
+		if (!btrfs_block_group_done(bg) &&
+		    btrfs_cache_block_group(bg, true) == -ENOMEM)
+			return -ENOMEM;
+
+		/*
+		 * bytes_readonly has the space of a read-only block group that
+		 * is not used or pinned. This range is part of it until now, and
+		 * is added again when it gets unpinned.
+		 */
+		spin_lock(&space_info->lock);
+		spin_lock(&bg->lock);
+		bg->pinned += num_bytes;
+		btrfs_space_info_update_bytes_pinned(space_info, num_bytes);
+		if (bg->ro)
+			space_info->bytes_readonly -= num_bytes;
+		spin_unlock(&bg->lock);
+		spin_unlock(&space_info->lock);
+
+		btrfs_set_extent_bit(&trans->transaction->pinned_extents, bytenr,
+				     bytenr + num_bytes - 1, EXTENT_DIRTY, NULL);
+	} else {
+		pin_down_extent(trans, bg, bytenr, num_bytes, false);
+	}
+
+	return 0;
+}
+
 int btrfs_pin_extent(struct btrfs_trans_handle *trans, u64 bytenr, u64 num_bytes)
 {
 	struct btrfs_block_group *cache;
@@ -3190,7 +3238,7 @@ static int do_free_extent_accounting(struct btrfs_trans_handle *trans,
 		}
 	}
 
-	ret = btrfs_update_block_group(trans, bytenr, num_bytes, false);
+	ret = btrfs_update_block_group(trans, bytenr, num_bytes, false, !remapped);
 	if (unlikely(ret))
 		btrfs_abort_transaction(trans, ret);
 
@@ -5040,7 +5088,7 @@ static int alloc_reserved_extent(struct btrfs_trans_handle *trans, u64 bytenr,
 	if (ret)
 		return ret;
 
-	ret = btrfs_update_block_group(trans, bytenr, num_bytes, true);
+	ret = btrfs_update_block_group(trans, bytenr, num_bytes, true, false);
 	if (ret) {
 		ASSERT(!ret);
 		btrfs_err(fs_info, "update block group failed for %llu %llu",

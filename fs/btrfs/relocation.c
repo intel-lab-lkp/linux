@@ -6230,12 +6230,23 @@ static int remove_range_from_remap_tree(struct btrfs_trans_handle *trans,
 		if (unlikely(!dest_bg))
 			return -EUCLEAN;
 
+		/* Pin it first, dest_bg may be removed once it is empty. */
+		new_addr += hole_start - remap_start;
+		ret = btrfs_pin_remap_range(trans, dest_bg, new_addr,
+					    overlap_length, true);
+		if (unlikely(ret)) {
+			btrfs_put_block_group(dest_bg);
+			return ret;
+		}
 		adjust_block_group_remap_bytes(trans, dest_bg, -overlap_length);
 		btrfs_put_block_group(dest_bg);
-		ret = btrfs_add_to_free_space_tree(trans,
-						   hole_start - remap_start + new_addr,
-						   overlap_length);
+		ret = btrfs_add_to_free_space_tree(trans, new_addr, overlap_length);
 		if (ret)
+			return ret;
+	} else {
+		ret = btrfs_pin_remap_range(trans, bg, hole_start,
+					    overlap_length, false);
+		if (unlikely(ret))
 			return ret;
 	}
 
@@ -6245,8 +6256,9 @@ static int remove_range_from_remap_tree(struct btrfs_trans_handle *trans,
 }
 
 /*
- * Return 1 if remove_range_from_remap_tree() has been called successfully,
- * 0 if block group wasn't remapped, and a negative number on error.
+ * Return 1 if remove_range_from_remap_tree() has been called successfully, 0 if
+ * block group wasn't remapped, and a negative number on error. If 1 is returned,
+ * the space has been pinned.
  */
 int btrfs_remove_extent_from_remap_tree(struct btrfs_trans_handle *trans,
 					struct btrfs_path *path,
