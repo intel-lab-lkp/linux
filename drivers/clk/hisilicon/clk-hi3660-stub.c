@@ -114,6 +114,7 @@ static struct clk_hw *hi3660_stub_clk_hw_get(struct of_phandle_args *clkspec,
 static int hi3660_stub_clk_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct resource *res;
 	unsigned int i;
 	int ret;
 
@@ -128,9 +129,13 @@ static int hi3660_stub_clk_probe(struct platform_device *pdev)
 	if (IS_ERR(stub_clk_chan.mbox))
 		return PTR_ERR(stub_clk_chan.mbox);
 
-	freq_reg = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(freq_reg))
-		return PTR_ERR(freq_reg);
+	/* Region overlaps hi3660-mailbox; map without requesting it */
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -EINVAL;
+	freq_reg = devm_ioremap(dev, res->start, resource_size(res));
+	if (!freq_reg)
+		return -ENOMEM;
 
 	freq_reg += HI3660_STUB_CLOCK_DATA;
 
