@@ -1162,6 +1162,15 @@ retry:
 		goto out_lock;
 	}
 
+	/* Compressed data is written in whole compression blocks. */
+	if (NInoNonResident(ni) && NInoCompressed(ni) &&
+	    ni->allocated_size & (ni->itype.compressed.block_size - 1)) {
+		ntfs_warning(vi->i_sb, "Inode 0x%llx has a partly allocated compression block",
+			     ni->mft_no);
+		ret = -EIO;
+		goto out_lock;
+	}
+
 	/*
 	 * If stream sizes changed while the lock was dropped, recheck
 	 * the append offset and limits with the original length.
