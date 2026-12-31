@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/gpio-usb-hs-switch.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: GPIO-controlled 2:1 USB High-Speed (USB 2.0) switch
+
+maintainers:
+  - Yating Zhou <tingsyscl@icloud.com>
+
+description:
+  A GPIO-controlled 2:1 USB 2.0 High-Speed (D+/D-) analog switch such as the
+  onsemi FSUSB30, routing a dual-role USB controller's HS data lines between
+  an external USB connector (e.g. Type-C or micro-USB OTG) and an alternate
+  USB path (such as an onboard USB hub).
+
+  When a host or device connection is active on the external USB connector,
+  the switch routes the common port (port@0) to the connector channel. When
+  no cable is attached to the connector, the switch routes the common port to
+  the alternate channel. USB role changes are relayed to the USB controller
+  connected to port@0.
+
+properties:
+  compatible:
+    items:
+      - enum:
+          - onnn,fsusb30
+      - const: gpio-usb-hs-switch
+
+  enable-gpios:
+    maxItems: 1
+    description:
+      GPIO controlling the switch output-enable pin (e.g. /OE on FSUSB30,
+      active low).
+
+  select-gpios:
+    maxItems: 1
+    description:
+      GPIO controlling the channel select pin (e.g. S on FSUSB30). When
+      deasserted (logical 0), port@0 is connected to port@1 (HSD1). When
+      asserted (logical 1), port@0 is connected to port@2 (HSD2).
+
+  vcc-supply:
+    description: Power supply for the switch IC.
+
+  usb-role-switch:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description:
+      Indicates that this switch acts as a USB role switch relay between
+      the USB connector and the USB controller.
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+
+    properties:
+      port@0:
+        $ref: /schemas/graph.yaml#/properties/port
+        description:
+          Common USB 2.0 High-Speed port (D+/D-) connected to the USB
+          controller with usb-role-switch.
+
+      port@1:
+        $ref: /schemas/graph.yaml#/properties/port
+        description:
+          Switched channel 1 (HSD1+/HSD1-), selected when select-gpios is
+          deasserted (logical 0).
+
+      port@2:
+        $ref: /schemas/graph.yaml#/properties/port
+        description:
+          Switched channel 2 (HSD2+/HSD2-), selected when select-gpios is
+          asserted (logical 1).
+
+    required:
+      - port@0
+
+    anyOf:
+      - required:
+          - port@1
+      - required:
+          - port@2
+
+required:
+  - compatible
+  - select-gpios
+  - usb-role-switch
+  - ports
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    usb-hs-switch {
+        compatible = "onnn,fsusb30", "gpio-usb-hs-switch";
+        select-gpios = <&gpio25 6 GPIO_ACTIVE_HIGH>;
+        usb-role-switch;
+
+        ports {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            port@0 {
+                reg = <0>;
+
+                usb_hs_sw_common: endpoint {
+                    remote-endpoint = <&dwc3_role_switch>;
+                };
+            };
+
+            port@1 {
+                reg = <1>;
+
+                usb_hs_sw_typec: endpoint {
+                    remote-endpoint = <&usb_con_hs>;
+                };
+            };
+        };
+    };
+...
