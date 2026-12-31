@@ -1514,7 +1514,6 @@ static int rtw89_pno_scan_update_probe_req(struct rtw89_dev *rtwdev,
 		info = kzalloc_obj(*info);
 		if (!info) {
 			kfree_skb(skb);
-			rtw89_fw_release_pno_pkt_list(rtwdev, rtwvif_link);
 			return -ENOMEM;
 		}
 
@@ -1522,7 +1521,6 @@ static int rtw89_pno_scan_update_probe_req(struct rtw89_dev *rtwdev,
 		if (ret) {
 			kfree_skb(skb);
 			kfree(info);
-			rtw89_fw_release_pno_pkt_list(rtwdev, rtwvif_link);
 			return ret;
 		}
 
@@ -1550,13 +1548,13 @@ static int rtw89_pno_scan_offload(struct rtw89_dev *rtwdev, bool enable)
 		ret = rtw89_pno_scan_update_probe_req(rtwdev, rtwvif_link);
 		if (ret) {
 			rtw89_err(rtwdev, "Update probe request failed\n");
-			return ret;
+			goto err_release_pkt;
 		}
 
 		ret = mac->add_chan_list_pno(rtwdev, rtwvif_link);
 		if (ret) {
 			rtw89_err(rtwdev, "Update channel list failed\n");
-			return ret;
+			goto err_release_pkt;
 		}
 	}
 
@@ -1578,6 +1576,10 @@ static int rtw89_pno_scan_offload(struct rtw89_dev *rtwdev, bool enable)
 	rtw89_mac_scan_offload(rtwdev, &opt, rtwvif_link, true);
 
 	return 0;
+
+err_release_pkt:
+	rtw89_fw_release_pno_pkt_list(rtwdev, rtwvif_link);
+	return ret;
 }
 
 static int rtw89_wow_fw_start(struct rtw89_dev *rtwdev)
