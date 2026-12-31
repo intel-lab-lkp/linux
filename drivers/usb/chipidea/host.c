@@ -15,6 +15,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/string_choices.h>
 #include <linux/pinctrl/consumer.h>
+#include <linux/phy/phy.h>
 
 #include "../host/ehci.h"
 
@@ -122,6 +123,7 @@ static int host_start(struct ci_hdrc *ci)
 	struct usb_hcd *hcd;
 	struct ehci_hcd *ehci;
 	struct ehci_ci_priv *priv;
+	struct usb_otg *otg = &ci->otg;
 	int ret;
 
 	if (usb_disabled())
@@ -180,21 +182,26 @@ static int host_start(struct ci_hdrc *ci)
 	if (ret) {
 		ci->hcd = NULL;
 		goto disable_reg;
-	} else {
-		struct usb_otg *otg = &ci->otg;
-
-		if (ci_otg_is_fsm_mode(ci)) {
-			otg->host = &hcd->self;
-			hcd->self.otg_port = 1;
-		}
-
-		if (ci->platdata->notify_event &&
-			(ci->platdata->flags & CI_HDRC_IMX_IS_HSIC))
-			ci->platdata->notify_event
-				(ci, CI_HDRC_IMX_HSIC_ACTIVE_EVENT);
 	}
 
-	return ret;
+	ret = phy_calibrate(ci->phy);
+	if (ret) {
+		dev_err(ci->dev, "failed to calibrate the PHY: %d\n", ret);
+		usb_remove_hcd(hcd);
+		ci->hcd = NULL;
+		goto disable_reg;
+	}
+
+	if (ci_otg_is_fsm_mode(ci)) {
+		otg->host = &hcd->self;
+		hcd->self.otg_port = 1;
+	}
+
+	if (ci->platdata->notify_event &&
+	    (ci->platdata->flags & CI_HDRC_IMX_IS_HSIC))
+		ci->platdata->notify_event(ci, CI_HDRC_IMX_HSIC_ACTIVE_EVENT);
+
+	return 0;
 
 disable_reg:
 	if (ci->platdata->reg_vbus && !ci_otg_is_fsm_mode(ci) &&
