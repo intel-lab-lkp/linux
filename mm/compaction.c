@@ -1605,11 +1605,11 @@ static void fast_isolate_freepages(struct compact_control *cc)
 		unsigned long high_pfn = 0;
 
 		/*
-		 * Opportunistic lockless check.  A false non-zero is fine, we
-		 * inspect the freelist under the lock.  A false zero is fine,
+		 * Opportunistic lockless check.  A false non-empty is fine, we
+		 * inspect the freelist under the lock.  A false empty is fine,
 		 * we just miss this order.
 		 */
-		if (!data_race(area->nr_free))
+		if (data_race(free_area_empty(area, MIGRATE_MOVABLE)))
 			continue;
 
 		spin_lock_irqsave(&cc->zone->lock, flags);
@@ -2040,11 +2040,11 @@ static unsigned long fast_find_migrateblock(struct compact_control *cc)
 		struct page *freepage;
 
 		/*
-		 * Opportunistic lockless check.  A false non-zero is fine, we
-		 * inspect the freelist under the lock.  A false zero is fine,
+		 * Opportunistic lockless check.  A false non-empty is fine, we
+		 * inspect the freelist under the lock.  A false empty is fine,
 		 * we just miss this order.
 		 */
-		if (!data_race(area->nr_free))
+		if (data_race(free_area_empty(area, MIGRATE_MOVABLE)))
 			continue;
 
 		spin_lock_irqsave(&cc->zone->lock, flags);
