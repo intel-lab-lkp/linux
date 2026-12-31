@@ -93,6 +93,7 @@ static inline void ksmbd_tcp_reuseaddr(struct socket *sock)
 
 static struct tcp_transport *alloc_transport(struct socket *client_sk)
 {
+	struct sockaddr_storage *peer_addr;
 	struct tcp_transport *t;
 	struct ksmbd_conn *conn;
 
@@ -111,17 +112,24 @@ static struct tcp_transport *alloc_transport(struct socket *client_sk)
 		return NULL;
 	}
 
+	peer_addr = &conn->peer_addr;
 #if IS_ENABLED(CONFIG_IPV6)
 	if (client_sk->sk->sk_family == AF_INET6) {
 		memcpy(&conn->inet6_addr, &client_sk->sk->sk_v6_daddr, 16);
+		peer_addr->ss_family = AF_INET6;
+		((struct sockaddr_in6 *)peer_addr)->sin6_addr = client_sk->sk->sk_v6_daddr;
 		conn->inet_hash = ipv6_addr_hash(&client_sk->sk->sk_v6_daddr);
 		conn->is_ipv6 = true;
 	} else {
 		conn->inet_addr = inet_sk(client_sk->sk)->inet_daddr;
+		peer_addr->ss_family = AF_INET;
+		((struct sockaddr_in *)peer_addr)->sin_addr.s_addr = conn->inet_addr;
 		conn->inet_hash = ipv4_addr_hash(inet_sk(client_sk->sk)->inet_daddr);
 	}
 #else
 	conn->inet_addr = inet_sk(client_sk->sk)->inet_daddr;
+	peer_addr->ss_family = AF_INET;
+	((struct sockaddr_in *)peer_addr)->sin_addr.s_addr = conn->inet_addr;
 	conn->inet_hash = ipv4_addr_hash(inet_sk(client_sk->sk)->inet_daddr);
 #endif
 	conn->transport = KSMBD_TRANS(t);
