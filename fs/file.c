@@ -869,12 +869,16 @@ static inline unsigned int last_fd_to_close(struct fdtable *fdt, unsigned int n,
 		unsigned long set = fdt->open_fds[i];
 
 		if (!set) {
-			/* Skip the empty stretch at find_last_bit() speed. */
-			unsigned int last = find_last_bit(fdt->open_fds, i * BITS_PER_LONG);
+			unsigned int nbits = (i - lo) * BITS_PER_LONG;
+			unsigned int last;
 
-			if (last >= i * BITS_PER_LONG)
+			/* Only words [lo, i) can still contain a match. */
+			if (!nbits)
 				break;
-			i = last / BITS_PER_LONG + 1;
+			last = find_last_bit(fdt->open_fds + lo, nbits);
+			if (last >= nbits)
+				break;
+			i = lo + last / BITS_PER_LONG + 1;
 			continue;
 		}
 		/* Hop below the kept window in one step. */
