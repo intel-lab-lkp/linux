@@ -56,7 +56,15 @@ Description:
 		Throttle thermal policy mode:
 			* 0 - default,
 			* 1 - overboost,
-			* 2 - silent
+			* 2 - silent,
+			* 3 - full speed (read-only, on supported systems).
+
+		Select full speed using the max-power profile on the
+		asus-wmi platform profile device. This selects a fan curve
+		and may change power limits. Fan speed varies with temperature.
+
+		This attribute reports the mode selected through the driver.
+		Writes still accept only modes 0 through 2.
 
 What:		/sys/devices/platform/<platform>/keystone
 Date:		Jun 2026

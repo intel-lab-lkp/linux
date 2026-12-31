@@ -99,12 +99,15 @@ module_param(fnlock_default, bool, 0444);
 #define ASUS_THROTTLE_THERMAL_POLICY_DEFAULT	0
 #define ASUS_THROTTLE_THERMAL_POLICY_OVERBOOST	1
 #define ASUS_THROTTLE_THERMAL_POLICY_SILENT	2
+#define ASUS_THROTTLE_THERMAL_POLICY_FULLSPEED	3
 
 #define ASUS_THROTTLE_THERMAL_POLICY_DEFAULT_VIVO	0
 #define ASUS_THROTTLE_THERMAL_POLICY_SILENT_VIVO	1
 #define ASUS_THROTTLE_THERMAL_POLICY_OVERBOOST_VIVO	2
+#define ASUS_THROTTLE_THERMAL_POLICY_FULLSPEED_VIVO	3
 
-#define PLATFORM_PROFILE_MAX 2
+#define ASUS_VIVO_FULLSPEED_MASK	(BIT(18) | BIT(27))
+#define ASUS_VIVO_POWER_RESTRICTED	BIT(24)
 
 #define USB_INTEL_XUSB2PR		0xD0
 #define PCI_DEVICE_ID_INTEL_LYNXPOINT_LP_XHCI	0x9c31
@@ -153,7 +156,7 @@ module_param(fnlock_default, bool, 0444);
 
 static const char * const ashs_ids[] = { "ATK4001", "ATK4002", NULL };
 
-static int throttle_thermal_policy_write(struct asus_wmi *);
+static int throttle_thermal_policy_write(struct asus_wmi *asus, u8 mode);
 
 static const struct dmi_system_id asus_rog_ally_device[] = {
 	{
@@ -315,6 +318,7 @@ struct asus_wmi {
 	bool kbd_rgb_state_available;
 	bool oobe_state_available;
 
+	bool vivo_fullspeed_available;
 	u8 throttle_thermal_policy_mode;
 	u32 throttle_thermal_policy_dev;
 
@@ -3905,7 +3909,8 @@ static ssize_t fan_curve_enable_store(struct device *dev,
 		 * to default mode of operation (does not erase curve data).
 		 */
 		if (asus->throttle_thermal_policy_dev) {
-			err = throttle_thermal_policy_write(asus);
+			err = throttle_thermal_policy_write(asus,
+							    asus->throttle_thermal_policy_mode);
 			if (err)
 				return err;
 		/* Similar is true for laptops with this fan */
@@ -4196,13 +4201,43 @@ bool asus_wmi_custom_fan_curve_is_enabled(void)
 EXPORT_SYMBOL_NS_GPL(asus_wmi_custom_fan_curve_is_enabled, "ASUS_WMI");
 
 /* Throttle thermal policy ****************************************************/
-static int throttle_thermal_policy_write(struct asus_wmi *asus)
+static void throttle_thermal_policy_check_present(struct asus_wmi *asus)
+{
+	u32 dev_id = ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO;
+	u32 status;
+
+	if (asus_wmi_dev_is_present(asus, ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY)) {
+		asus->throttle_thermal_policy_dev = ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY;
+		return;
+	}
+
+	if (asus_wmi_get_devstate(asus, dev_id, &status) ||
+	    !(status & ASUS_WMI_DSTS_PRESENCE_BIT))
+		return;
+
+	asus->throttle_thermal_policy_dev = dev_id;
+
+	/*
+	 * MyASUS requires both capability bits for Full Speed. Some ECs
+	 * echo unsupported modes. The low bits can also use a different
+	 * ordering from DEVS, even on Vivo devices. Skip models with
+	 * additional AC and charge restrictions.
+	 */
+	asus->vivo_fullspeed_available =
+		(status & ASUS_VIVO_FULLSPEED_MASK) == ASUS_VIVO_FULLSPEED_MASK &&
+		!(status & ASUS_VIVO_POWER_RESTRICTED);
+}
+
+static int throttle_thermal_policy_write(struct asus_wmi *asus, u8 mode)
 {
 	u8 value;
 	int err;
 
+	if (mode == ASUS_THROTTLE_THERMAL_POLICY_FULLSPEED && !asus->vivo_fullspeed_available)
+		return -EOPNOTSUPP;
+
 	if (asus->throttle_thermal_policy_dev == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO) {
-		switch (asus->throttle_thermal_policy_mode) {
+		switch (mode) {
 		case ASUS_THROTTLE_THERMAL_POLICY_DEFAULT:
 			value = ASUS_THROTTLE_THERMAL_POLICY_DEFAULT_VIVO;
 			break;
@@ -4212,23 +4247,26 @@ static int throttle_thermal_policy_write(struct asus_wmi *asus)
 		case ASUS_THROTTLE_THERMAL_POLICY_SILENT:
 			value = ASUS_THROTTLE_THERMAL_POLICY_SILENT_VIVO;
 			break;
+		case ASUS_THROTTLE_THERMAL_POLICY_FULLSPEED:
+			value = ASUS_THROTTLE_THERMAL_POLICY_FULLSPEED_VIVO;
+			break;
 		default:
 			return -EINVAL;
 		}
 	} else {
-		value = asus->throttle_thermal_policy_mode;
+		value = mode;
 	}
 
 	/* Some machines do not return an error code as a result, so we ignore it */
 	err = asus_wmi_set_devstate(asus->throttle_thermal_policy_dev, value, NULL);
 
-	sysfs_notify(&asus->platform_device->dev.kobj, NULL,
-			"throttle_thermal_policy");
-
 	if (err) {
 		pr_warn("Failed to set throttle thermal policy: %d\n", err);
 		return err;
 	}
+
+	asus->throttle_thermal_policy_mode = mode;
+	sysfs_notify(&asus->platform_device->dev.kobj, NULL, "throttle_thermal_policy");
 
 	/* Must set to disabled if mode is toggled */
 	if (asus->cpu_fan_curve_available)
@@ -4246,8 +4284,7 @@ static int throttle_thermal_policy_set_default(struct asus_wmi *asus)
 	if (!asus->throttle_thermal_policy_dev)
 		return 0;
 
-	asus->throttle_thermal_policy_mode = ASUS_THROTTLE_THERMAL_POLICY_DEFAULT;
-	return throttle_thermal_policy_write(asus);
+	return throttle_thermal_policy_write(asus, ASUS_THROTTLE_THERMAL_POLICY_DEFAULT);
 }
 
 #if IS_ENABLED(CONFIG_ASUS_WMI_DEPRECATED_ATTRS)
@@ -4273,11 +4310,11 @@ static ssize_t throttle_thermal_policy_store(struct device *dev,
 	if (result < 0)
 		return result;
 
-	if (new_mode > PLATFORM_PROFILE_MAX)
+	/* Keep the legacy write ABI limited to modes 0 through 2. */
+	if (new_mode > ASUS_THROTTLE_THERMAL_POLICY_SILENT)
 		return -EINVAL;
 
-	asus->throttle_thermal_policy_mode = new_mode;
-	err = throttle_thermal_policy_write(asus);
+	err = throttle_thermal_policy_write(asus, new_mode);
 	if (err)
 		return err;
 
@@ -4291,7 +4328,8 @@ static ssize_t throttle_thermal_policy_store(struct device *dev,
 }
 
 /*
- * Throttle thermal policy: 0 - default, 1 - overboost, 2 - silent
+ * Throttle thermal policy: 0 - default, 1 - overboost, 2 - silent,
+ * 3 - full speed (selectable only through platform_profile).
  */
 static DEVICE_ATTR_RW(throttle_thermal_policy);
 #endif /* IS_ENABLED(CONFIG_ASUS_WMI_DEPRECATED_ATTRS) */
@@ -4315,6 +4353,9 @@ static int asus_wmi_platform_profile_get(struct device *dev,
 		break;
 	case ASUS_THROTTLE_THERMAL_POLICY_SILENT:
 		*profile = PLATFORM_PROFILE_QUIET;
+		break;
+	case ASUS_THROTTLE_THERMAL_POLICY_FULLSPEED:
+		*profile = PLATFORM_PROFILE_MAX_POWER;
 		break;
 	default:
 		return -EINVAL;
@@ -4341,19 +4382,25 @@ static int asus_wmi_platform_profile_set(struct device *dev,
 	case PLATFORM_PROFILE_QUIET:
 		tp = ASUS_THROTTLE_THERMAL_POLICY_SILENT;
 		break;
+	case PLATFORM_PROFILE_MAX_POWER:
+		tp = ASUS_THROTTLE_THERMAL_POLICY_FULLSPEED;
+		break;
 	default:
 		return -EOPNOTSUPP;
 	}
 
-	asus->throttle_thermal_policy_mode = tp;
-	return throttle_thermal_policy_write(asus);
+	return throttle_thermal_policy_write(asus, tp);
 }
 
 static int asus_wmi_platform_profile_probe(void *drvdata, unsigned long *choices)
 {
+	struct asus_wmi *asus = drvdata;
+
 	set_bit(PLATFORM_PROFILE_QUIET, choices);
 	set_bit(PLATFORM_PROFILE_BALANCED, choices);
 	set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
+	if (asus->vivo_fullspeed_available)
+		set_bit(PLATFORM_PROFILE_MAX_POWER, choices);
 
 	return 0;
 }
@@ -5269,10 +5316,7 @@ static int asus_wmi_add(struct platform_device *pdev)
 
 	asus->oobe_state_available = asus_wmi_dev_is_present(asus, ASUS_WMI_DEVID_OOBE);
 
-	if (asus_wmi_dev_is_present(asus, ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY))
-		asus->throttle_thermal_policy_dev = ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY;
-	else if (asus_wmi_dev_is_present(asus, ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO))
-		asus->throttle_thermal_policy_dev = ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO;
+	throttle_thermal_policy_check_present(asus);
 
 	if (asus_wmi_dev_is_present(asus, ASUS_WMI_DEVID_TUF_RGB_MODE))
 		asus->kbd_rgb_dev = ASUS_WMI_DEVID_TUF_RGB_MODE;
