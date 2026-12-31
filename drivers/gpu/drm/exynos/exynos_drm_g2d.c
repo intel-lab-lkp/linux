@@ -1407,17 +1407,17 @@ static int g2d_bind(struct device *dev, struct device *master, void *data)
 
 	g2d->drm_dev = drm_dev;
 
+	ret = exynos_drm_register_dma(drm_dev, dev, &g2d->dma_priv);
+	if (ret < 0) {
+		dev_err(dev, "failed to enable iommu.\n");
+		return ret;
+	}
+
 	/* allocate dma-aware cmdlist buffer. */
 	ret = g2d_init_cmdlist(g2d);
 	if (ret < 0) {
 		dev_err(dev, "cmdlist init failed\n");
-		return ret;
-	}
-
-	ret = exynos_drm_register_dma(drm_dev, dev, &g2d->dma_priv);
-	if (ret < 0) {
-		dev_err(dev, "failed to enable iommu.\n");
-		g2d_fini_cmdlist(g2d);
+		exynos_drm_unregister_dma(drm_dev, dev, &g2d->dma_priv);
 		return ret;
 	}
 	priv->g2d_dev = dev;
@@ -1440,6 +1440,8 @@ static void g2d_unbind(struct device *dev, struct device *master, void *data)
 
 	cancel_work_sync(&g2d->runqueue_work);
 	exynos_drm_unregister_dma(g2d->drm_dev, dev, &g2d->dma_priv);
+	g2d_fini_cmdlist(g2d);
+	g2d->drm_dev = NULL;
 }
 
 static const struct component_ops g2d_component_ops = {
@@ -1543,7 +1545,7 @@ static void g2d_remove(struct platform_device *pdev)
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 
-	g2d_fini_cmdlist(g2d);
+	devm_free_irq(&pdev->dev, g2d->irq, g2d);
 	destroy_workqueue(g2d->g2d_workq);
 	kmem_cache_destroy(g2d->runqueue_slab);
 }
