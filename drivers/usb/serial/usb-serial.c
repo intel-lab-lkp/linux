@@ -237,6 +237,7 @@ static int serial_install(struct tty_driver *driver, struct tty_struct *tty)
 		serial->type->init_termios(tty);
 
 	tty->driver_data = port;
+	tty->port = &port->port;
 
 	return retval;
 
