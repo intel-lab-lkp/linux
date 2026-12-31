@@ -50,9 +50,17 @@ static int usb_serial_device_probe(struct device *dev)
 	}
 
 	minor = port->minor;
+
+	/* Publish the port before creating the tty device node so that
+	 * opens triggered by the KOBJ_ADD uevent find a fully functional
+	 * port, and hide it again if registration fails (before
+	 * port_remove() runs) so racing opens cannot reach it.
+	 */
+	usb_serial_port_publish(port);
 	tty_dev = tty_port_register_device(&port->port, usb_serial_tty_driver,
 					   minor, dev);
 	if (IS_ERR(tty_dev)) {
+		usb_serial_port_unpublish(port);
 		retval = PTR_ERR(tty_dev);
 		goto err_port_remove;
 	}
