@@ -299,6 +299,10 @@ static void usb_conn_remove(struct platform_device *pdev)
 {
 	struct usb_conn_info *info = platform_get_drvdata(pdev);
 
+	if (info->id_gpiod)
+		devm_free_irq(&pdev->dev, info->id_irq, info);
+	if (info->vbus_gpiod)
+		devm_free_irq(&pdev->dev, info->vbus_irq, info);
 	cancel_delayed_work_sync(&info->dw_det);
 
 	if (info->last_role == USB_ROLE_HOST && info->vbus)
