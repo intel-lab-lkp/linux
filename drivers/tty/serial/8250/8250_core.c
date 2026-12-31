@@ -51,7 +51,7 @@ struct irq_info {
 
 #define IRQ_HASH_BITS		5	/* Can be adjusted later */
 static DEFINE_HASHTABLE(irq_lists, IRQ_HASH_BITS);
-static DEFINE_MUTEX(hash_mutex);	/* Used to walk the hash */
+static DEFINE_MUTEX(hash_mutex);	/* Protects hash and IRQ chain link/unlink */
 
 static bool skip_txen_test;
 module_param(skip_txen_test, bool, 0644);
@@ -108,6 +108,10 @@ static irqreturn_t serial8250_interrupt(int irq, void *dev_id)
  */
 static void serial_do_unlink(struct irq_info *i, struct uart_8250_port *up)
 {
+	bool empty = false;
+
+	lockdep_assert_held(&hash_mutex);
+
 	spin_lock_irq(&i->lock);
 
 	if (!list_empty(i->head)) {
@@ -117,10 +121,11 @@ static void serial_do_unlink(struct irq_info *i, struct uart_8250_port *up)
 	} else {
 		BUG_ON(i->head != &up->list);
 		i->head = NULL;
+		empty = true;
 	}
 	spin_unlock_irq(&i->lock);
 	/* List empty so throw away the hash node */
-	if (i->head == NULL) {
+	if (empty) {
 		hlist_del(&i->node);
 		kfree(i);
 	}
@@ -135,7 +140,7 @@ static struct irq_info *serial_get_or_create_irq_info(const struct uart_8250_por
 {
 	struct irq_info *i;
 
-	guard(mutex)(&hash_mutex);
+	lockdep_assert_held(&hash_mutex);
 
 	hash_for_each_possible(irq_lists, i, node, up->port.irq)
 		if (i->irq == up->port.irq)
@@ -156,6 +161,8 @@ static int serial_link_irq_chain(struct uart_8250_port *up)
 {
 	struct irq_info *i;
 	int ret;
+
+	guard(mutex)(&hash_mutex);
 
 	i = serial_get_or_create_irq_info(up);
 	if (IS_ERR(i))
