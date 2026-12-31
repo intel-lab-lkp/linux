@@ -57,6 +57,16 @@ static int usb_serial_device_probe(struct device *dev)
 		goto err_port_remove;
 	}
 
+	/*
+	 * The port is published to usb_serial_port_get_by_minor() only
+	 * once the subdriver probe and the tty device registration have
+	 * both succeeded, so opens cannot reach a port whose private
+	 * data is missing or being torn down.  The console also sets up
+	 * against the fully functional port.
+	 */
+	usb_serial_port_publish(port);
+	usb_serial_console_init(minor);
+
 	usb_autopm_put_interface(port->serial->interface);
 
 	dev_info(&port->serial->dev->dev,
