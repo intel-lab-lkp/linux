@@ -517,14 +517,20 @@ static inline void local_r4k_flush_cache_mm(void * args)
 		return;
 	}
 
-	r4k_blast_dcache();
+	if (cpu_has_dc_aliases || !cpu_has_ic_fills_f_dc)
+		r4k_blast_dcache();
+
+	/*
+	 * exit_mmap() does not call flush_cache_range(), so drop the code of
+	 * this mm here. Its pages may be filled with other code later, and
+	 * __update_cache() does not flush the icache then.
+	 */
+	mb(); /* cache instructions may be reordered */
+	r4k_blast_icache();
 }
 
 static void r4k_flush_cache_mm(struct mm_struct *mm)
 {
-	if (!cpu_has_dc_aliases)
-		return;
-
 	r4k_on_each_cpu(R4K_INDEX, local_r4k_flush_cache_mm, mm);
 }
 
