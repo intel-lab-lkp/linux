@@ -602,7 +602,12 @@ mtk_flow_entry_update(struct mtk_ppe *ppe, struct mtk_flow_entry *entry)
 
 	hwe = mtk_foe_get_entry(ppe, entry->hash);
 	memcpy(&foe, hwe, ppe->eth->soc->foe_entry_size);
-	if (!mtk_flow_entry_match(ppe->eth, entry, &foe)) {
+	/* The hardware unbinds an entry that aged out but keeps its tuple.
+	 * Taking ib1 from such an entry would make the next commit write an
+	 * unbound entry.
+	 */
+	if (!mtk_flow_entry_match(ppe->eth, entry, &foe) ||
+	    FIELD_GET(MTK_FOE_IB1_STATE, foe.ib1) != MTK_FOE_STATE_BIND) {
 		entry->hash = 0xffff;
 		goto out;
 	}
