@@ -418,12 +418,18 @@ static u64 loop_check_gen = 0;
 #define PATH_ARR_SIZE 5
 
 /*
- * Per-do_epoll_ctl() scratch for the loop / path checks. Allocated on
- * the caller's stack; populated by ep_ctl_lock() and the downward
- * walk; consumed by reverse_path_check(); released by ep_ctl_unlock().
- * Only valid while the caller holds epnested_mutex.
+ * Per-call state for do_epoll_ctl_file(). Only the loop and path
+ * checks require epnested_mutex.
  */
 struct ep_ctl_ctx {
+	/*
+	 * ep_find() saves the insertion point on a miss. Keep ep->mtx
+	 * held and the tree unchanged until insertion.
+	 */
+	struct rb_node **link;
+	struct rb_node *parent;
+	bool leftmost;
+
 	/*
 	 * Outer eventpoll for one ep_loop_check(); if the downward walk
 	 * reaches it the insert would form a cycle.
@@ -1461,26 +1467,33 @@ static int ep_alloc(struct eventpoll **pep)
  * are protected by the "mtx" mutex, and ep_find() must be called with
  * "mtx" held.
  */
-static struct epitem *ep_find(struct eventpoll *ep, struct epoll_key *tf)
+static struct epitem *ep_find(struct eventpoll *ep, struct epoll_key *tf,
+			      struct ep_ctl_ctx *ctx)
 {
-	int kcmp;
-	struct rb_node *rbp;
-	struct epitem *epi, *epir = NULL;
+	struct rb_node **link = &ep->rbr.rb_root.rb_node, *parent = NULL;
+	bool leftmost = true;
 
-	for (rbp = ep->rbr.rb_root.rb_node; rbp; ) {
-		epi = rb_entry(rbp, struct epitem, rbn);
+	while (*link) {
+		struct epitem *epi;
+		int kcmp;
+
+		parent = *link;
+		epi = rb_entry(parent, struct epitem, rbn);
 		kcmp = ep_cmp_ffd(tf, &epi->ffd);
-		if (kcmp > 0)
-			rbp = rbp->rb_right;
-		else if (kcmp < 0)
-			rbp = rbp->rb_left;
-		else {
-			epir = epi;
-			break;
+		if (kcmp > 0) {
+			link = &parent->rb_right;
+			leftmost = false;
+		} else if (kcmp < 0) {
+			link = &parent->rb_left;
+		} else {
+			return epi;
 		}
 	}
 
-	return epir;
+	ctx->parent = parent;
+	ctx->link = link;
+	ctx->leftmost = leftmost;
+	return NULL;
 }
 
 /*
@@ -1647,29 +1660,6 @@ static void ep_ptable_queue_proc(struct file *file, wait_queue_head_t *whead,
 	pwq->next = epi->pwqlist;
 	epi->pwqlist = pwq;
 }
-
-static void ep_rbtree_insert(struct eventpoll *ep, struct epitem *epi)
-{
-	int kcmp;
-	struct rb_node **p = &ep->rbr.rb_root.rb_node, *parent = NULL;
-	struct epitem *epic;
-	bool leftmost = true;
-
-	while (*p) {
-		parent = *p;
-		epic = rb_entry(parent, struct epitem, rbn);
-		kcmp = ep_cmp_ffd(&epi->ffd, &epic->ffd);
-		if (kcmp > 0) {
-			p = &parent->rb_right;
-			leftmost = false;
-		} else
-			p = &parent->rb_left;
-	}
-	rb_link_node(&epi->rbn, parent, p);
-	rb_insert_color_cached(&epi->rbn, &ep->rbr, leftmost);
-}
-
-
 
 /*
  * Upper bound on wakeup paths emanating from any one watched file,
@@ -1896,7 +1886,8 @@ static int ep_register_epitem(struct ep_ctl_ctx *ctx, struct eventpoll *ep,
 	if (full_check && !tep)
 		list_file(tfile, ctx);
 
-	ep_rbtree_insert(ep, epi);
+	rb_link_node(&epi->rbn, ctx->parent, ctx->link);
+	rb_insert_color_cached(&epi->rbn, &ep->rbr, ctx->leftmost);
 
 	if (tep)
 		mutex_unlock(&tep->mtx);
@@ -2719,7 +2710,7 @@ int do_epoll_ctl_file(struct file *f, int op, struct epoll_key *tf,
 	 * Look the target up in ep's RB tree. We hold ep->mtx, so the
 	 * item stays valid until we release.
 	 */
-	epi = ep_find(ep, tf);
+	epi = ep_find(ep, tf, &ctx);
 
 	error = -EINVAL;
 	switch (op) {
