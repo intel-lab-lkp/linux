@@ -4,6 +4,8 @@
  * Copyright (C) 2018-2024 Linaro Ltd.
  */
 
+#include <linux/lockdep.h>
+#include <linux/mutex.h>
 #include <linux/qrtr.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -76,38 +78,64 @@
 
 #define QMI_INIT_DRIVER_TIMEOUT		60000	/* A minute in milliseconds */
 
-/* Send an INIT_COMPLETE indication message to the modem */
+/* Send an INIT_COMPLETE indication message to the modem.  The caller
+ * holds ipa_qmi->mutex, which is dropped while the message is sent: a
+ * send can block until the link to the modem is torn down, and nothing
+ * that needs the mutex should wait that long.  While it is dropped,
+ * indication_sending keeps other callers from sending too.
+ */
 static void ipa_server_init_complete(struct ipa_qmi *ipa_qmi)
 {
 	struct ipa *ipa = container_of(ipa_qmi, struct ipa, qmi);
 	struct qmi_handle *qmi = &ipa_qmi->server_handle;
-	struct sockaddr_qrtr *sq = &ipa_qmi->modem_sq;
 	struct ipa_init_complete_ind ind = { };
+	struct sockaddr_qrtr sq;
 	int ret;
 
 	ind.status.result = QMI_RESULT_SUCCESS_V01;
 	ind.status.error = QMI_ERR_NONE_V01;
 
-	ret = qmi_send_indication(qmi, sq, IPA_QMI_INIT_COMPLETE,
-				   IPA_QMI_INIT_COMPLETE_IND_SZ,
-				   ipa_init_complete_ind_ei, &ind);
-	if (ret)
+	sq = ipa_qmi->modem_sq;
+	ipa_qmi->indication_sending = true;
+	mutex_unlock(&ipa_qmi->mutex);
+
+	ret = qmi_send_indication(qmi, &sq, IPA_QMI_INIT_COMPLETE,
+				  IPA_QMI_INIT_COMPLETE_IND_SZ,
+				  ipa_init_complete_ind_ei, &ind);
+
+	mutex_lock(&ipa_qmi->mutex);
+	ipa_qmi->indication_sending = false;
+
+	if (ret) {
 		dev_err(ipa->dev,
 			"error %d sending init complete indication\n", ret);
-	else
+		return;
+	}
+
+	/* A BYE while we sent clears indication_requested, and the modem's
+	 * address may have changed; the indication went to the old modem.
+	 */
+	if (ipa_qmi->indication_requested &&
+	    ipa_qmi->modem_sq.sq_family == sq.sq_family &&
+	    ipa_qmi->modem_sq.sq_node == sq.sq_node &&
+	    ipa_qmi->modem_sq.sq_port == sq.sq_port)
 		ipa_qmi->indication_sent = true;
 }
 
-/* If requested (and not already sent) send the INIT_COMPLETE indication */
-static void ipa_qmi_indication(struct ipa_qmi *ipa_qmi)
+/* If requested (and not already sent) send the INIT_COMPLETE indication.
+ * Returns true if it tried to send it, which drops the mutex for a while.
+ */
+static bool ipa_qmi_indication(struct ipa_qmi *ipa_qmi)
 {
 	if (!ipa_qmi->indication_requested)
-		return;
+		return false;
 
 	if (ipa_qmi->indication_sent)
-		return;
+		return false;
 
 	ipa_server_init_complete(ipa_qmi);
+
+	return true;
 }
 
 /* Determine whether everything is ready to start normal operation.
@@ -124,12 +152,22 @@ static void ipa_qmi_ready(struct ipa_qmi *ipa_qmi)
 	struct ipa *ipa;
 	int ret;
 
+	lockdep_assert_held(&ipa_qmi->mutex);
+
 	/* We aren't ready until the modem and microcontroller are */
 	if (!ipa_qmi->modem_ready || !ipa_qmi->uc_ready)
 		return;
 
-	/* Send the indication message if it was requested */
-	ipa_qmi_indication(ipa_qmi);
+	/* Whoever is sending the indication checks again when it's done */
+	if (ipa_qmi->indication_sending)
+		return;
+
+	/* Send the indication message if it was requested.  That drops the
+	 * mutex, so check again whether we are still ready.
+	 */
+	if (ipa_qmi_indication(ipa_qmi) &&
+	    (!ipa_qmi->modem_ready || !ipa_qmi->uc_ready))
+		return;
 
 	/* The initial boot requires us to send the indication. */
 	if (ipa_qmi->initial_boot) {
@@ -154,6 +192,8 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 
 	ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
 
+	mutex_lock(&ipa_qmi->mutex);
+
 	/* The modem client and server go away at the same time */
 	memset(&ipa_qmi->modem_sq, 0, sizeof(ipa_qmi->modem_sq));
 
@@ -162,6 +202,8 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 	ipa_qmi->modem_ready = false;
 	ipa_qmi->indication_requested = false;
 	ipa_qmi->indication_sent = false;
+
+	mutex_unlock(&ipa_qmi->mutex);
 }
 
 static const struct qmi_ops ipa_server_ops = {
@@ -192,8 +234,10 @@ static void ipa_server_indication_register(struct qmi_handle *qmi,
 				IPA_QMI_INDICATION_REGISTER_RSP_SZ,
 				ipa_indication_register_rsp_ei, &rsp);
 	if (!ret) {
+		mutex_lock(&ipa_qmi->mutex);
 		ipa_qmi->indication_requested = true;
 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
+		mutex_unlock(&ipa_qmi->mutex);
 	} else {
 		dev_err(ipa->dev,
 			"error %d sending register indication response\n", ret);
@@ -221,8 +265,10 @@ static void ipa_server_driver_init_complete(struct qmi_handle *qmi,
 				IPA_QMI_DRIVER_INIT_COMPLETE_RSP_SZ,
 				ipa_driver_init_complete_rsp_ei, &rsp);
 	if (!ret) {
+		mutex_lock(&ipa_qmi->mutex);
 		ipa_qmi->uc_ready = true;
 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
+		mutex_unlock(&ipa_qmi->mutex);
 	} else {
 		dev_err(ipa->dev,
 			"error %d sending init complete response\n", ret);
@@ -403,6 +449,7 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 	unsigned long timeout = msecs_to_jiffies(QMI_INIT_DRIVER_TIMEOUT);
 	const struct ipa_init_modem_driver_req *req;
 	struct ipa_qmi *ipa_qmi;
+	struct sockaddr_qrtr sq;
 	struct qmi_handle *qmi;
 	struct qmi_txn txn;
 	struct device *dev;
@@ -415,6 +462,13 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 	ipa = container_of(ipa_qmi, struct ipa, qmi);
 	dev = ipa->dev;
 
+	/* Send to a copy of the modem's address.  We can't hold the mutex
+	 * while we wait for the response, and modem_sq can change then.
+	 */
+	mutex_lock(&ipa_qmi->mutex);
+	sq = ipa_qmi->modem_sq;
+	mutex_unlock(&ipa_qmi->mutex);
+
 	ret = qmi_txn_init(qmi, &txn, NULL, NULL);
 	if (ret < 0) {
 		dev_err(dev, "error %d preparing init driver request\n", ret);
@@ -423,7 +477,7 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 
 	/* Send the request, and if successful wait for its response */
 	req = init_modem_driver_req(ipa_qmi);
-	ret = qmi_send_request(qmi, &ipa_qmi->modem_sq, &txn,
+	ret = qmi_send_request(qmi, &sq, &txn,
 			       IPA_QMI_INIT_DRIVER, IPA_QMI_INIT_DRIVER_REQ_SZ,
 			       ipa_init_modem_driver_req_ei, req);
 	if (ret)
@@ -432,8 +486,10 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 		dev_err(dev, "error %d awaiting init driver response\n", ret);
 
 	if (!ret) {
+		mutex_lock(&ipa_qmi->mutex);
 		ipa_qmi->modem_ready = true;
 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
+		mutex_unlock(&ipa_qmi->mutex);
 	} else {
 		/* If any error occurs we need to cancel the transaction */
 		qmi_txn_cancel(&txn);
@@ -451,9 +507,11 @@ ipa_client_new_server(struct qmi_handle *qmi, struct qmi_service *svc)
 
 	ipa_qmi = container_of(qmi, struct ipa_qmi, client_handle);
 
+	mutex_lock(&ipa_qmi->mutex);
 	ipa_qmi->modem_sq.sq_family = AF_QIPCRTR;
 	ipa_qmi->modem_sq.sq_node = svc->node;
 	ipa_qmi->modem_sq.sq_port = svc->port;
+	mutex_unlock(&ipa_qmi->mutex);
 
 	schedule_work(&ipa_qmi->init_driver_work);
 
@@ -470,6 +528,7 @@ int ipa_qmi_setup(struct ipa *ipa)
 	struct ipa_qmi *ipa_qmi = &ipa->qmi;
 	int ret;
 
+	mutex_init(&ipa_qmi->mutex);
 	ipa_qmi->initial_boot = true;
 
 	/* The server handle is used to handle the DRIVER_INIT_COMPLETE
@@ -530,4 +589,6 @@ void ipa_qmi_teardown(struct ipa *ipa)
 
 	qmi_handle_release(&ipa->qmi.server_handle);
 	memset(&ipa->qmi.server_handle, 0, sizeof(ipa->qmi.server_handle));
+
+	mutex_destroy(&ipa->qmi.mutex);
 }

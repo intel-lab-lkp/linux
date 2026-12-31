@@ -6,6 +6,7 @@
 #ifndef _IPA_QMI_H_
 #define _IPA_QMI_H_
 
+#include <linux/mutex.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
@@ -17,6 +18,7 @@ struct ipa;
  * struct ipa_qmi - QMI state associated with an IPA
  * @client_handle:	Used to send an QMI requests to the modem
  * @server_handle:	Used to handle QMI requests from the modem
+ * @mutex:		Protects @modem_sq and the readiness flags
  * @modem_sq:		QMAP socket address for the modem QMI server
  * @init_driver_work:	Work structure used for INIT_DRIVER message handling
  * @initial_boot:	True if first boot has not yet completed
@@ -24,10 +26,14 @@ struct ipa;
  * @modem_ready:	True when INIT_DRIVER response received
  * @indication_requested: True when INDICATION_REGISTER request received
  * @indication_sent:	True when INIT_COMPLETE indication sent
+ * @indication_sending:	True while the INIT_COMPLETE indication is being sent
  */
 struct ipa_qmi {
 	struct qmi_handle client_handle;
 	struct qmi_handle server_handle;
+
+	/* Taken by the server and client handlers and the INIT_DRIVER work */
+	struct mutex mutex;
 
 	/* Information used for the client handle */
 	struct sockaddr_qrtr modem_sq;
@@ -39,6 +45,7 @@ struct ipa_qmi {
 	bool modem_ready;
 	bool indication_requested;
 	bool indication_sent;
+	bool indication_sending;
 };
 
 /**
