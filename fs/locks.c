@@ -952,26 +952,34 @@ static bool locks_conflict(struct file_lock_core *caller_flc,
 	return false;
 }
 
+/*
+ * Determine if lock sys_fl blocks lock caller_fl. Callers must have already
+ * verified !posix_same_owner(&caller_fl->c, &sys_fl->c).
+ */
+static bool __posix_locks_conflict(struct file_lock *caller_fl,
+				   struct file_lock *sys_fl)
+{
+	/* Check whether they overlap */
+	if (!locks_overlap(caller_fl, sys_fl))
+		return false;
+
+	return locks_conflict(&caller_fl->c, &sys_fl->c);
+}
+
 /* Determine if lock sys_fl blocks lock caller_fl. POSIX specific
  * checking before calling the locks_conflict().
  */
 static bool posix_locks_conflict(struct file_lock_core *caller_flc,
 				 struct file_lock_core *sys_flc)
 {
-	struct file_lock *caller_fl = file_lock(caller_flc);
-	struct file_lock *sys_fl = file_lock(sys_flc);
-
 	/* POSIX locks owned by the same process do not conflict with
 	 * each other.
 	 */
 	if (posix_same_owner(caller_flc, sys_flc))
 		return false;
 
-	/* Check whether they overlap */
-	if (!locks_overlap(caller_fl, sys_fl))
-		return false;
-
-	return locks_conflict(caller_flc, sys_flc);
+	return __posix_locks_conflict(file_lock(caller_flc),
+				      file_lock(sys_flc));
 }
 
 /* Determine if lock sys_fl blocks lock caller_fl. Used on xx_GETLK
@@ -1208,11 +1216,13 @@ static int posix_lock_inode(struct inode *inode, struct file_lock *request,
 			    struct file_lock *conflock)
 {
 	struct file_lock *fl, *tmp;
+	struct file_lock *first_same;
 	struct file_lock *new_fl = NULL;
 	struct file_lock *new_fl2 = NULL;
 	struct file_lock *left = NULL;
 	struct file_lock *right = NULL;
 	struct file_lock_context *ctx;
+	struct list_head *before;
 	int error;
 	bool added = false;
 	LIST_HEAD(dispose);
@@ -1237,16 +1247,23 @@ static int posix_lock_inode(struct inode *inode, struct file_lock *request,
 	}
 
 retry:
+	first_same = NULL;
 	percpu_down_read(&file_rwsem);
 	spin_lock(&ctx->flc_lock);
 	/*
 	 * New lock request. Walk all POSIX locks and look for conflicts. If
 	 * there are any, either return error or put the request on the
-	 * blocker's list of waiters and the global blocked_hash.
+	 * blocker's list of waiters and the global blocked_hash. Also record
+	 * the first lock with the same owner to avoid a second scan below.
 	 */
-	if (request->c.flc_type != F_UNLCK) {
+	if (!lock_is_unlock(request)) {
 		list_for_each_entry(fl, &ctx->flc_posix, c.flc_list) {
-			if (!posix_locks_conflict(&request->c, &fl->c))
+			if (posix_same_owner(&request->c, &fl->c)) {
+				if (!first_same)
+					first_same = fl;
+				continue;
+			}
+			if (!__posix_locks_conflict(request, fl))
 				continue;
 			if (fl->fl_lmops && fl->fl_lmops->lm_lock_expirable
 				&& (*fl->fl_lmops->lm_lock_expirable)(fl)) {
@@ -1294,13 +1311,26 @@ retry:
 	if (request->c.flc_flags & FL_ACCESS)
 		goto out;
 
-	/* Find the first old lock with the same owner as the new lock */
-	list_for_each_entry(fl, &ctx->flc_posix, c.flc_list) {
-		if (posix_same_owner(&request->c, &fl->c))
-			break;
+	/*
+	 * F_UNLCK skips the conflict loop above, so locate the first existing
+	 * lock with the same owner here.
+	 */
+	if (lock_is_unlock(request)) {
+		list_for_each_entry(fl, &ctx->flc_posix, c.flc_list) {
+			if (posix_same_owner(&request->c, &fl->c)) {
+				first_same = fl;
+				break;
+			}
+		}
+	}
+
+	if (!first_same) {
+		before = &ctx->flc_posix;
+		goto insert;
 	}
 
 	/* Process locks with this owner. */
+	fl = first_same;
 	list_for_each_entry_safe_from(fl, tmp, &ctx->flc_posix, c.flc_list) {
 		if (!posix_same_owner(&request->c, &fl->c))
 			break;
@@ -1396,6 +1426,8 @@ retry:
 	if (right && left == right && !new_fl2)
 		goto out;
 
+	before = &fl->c.flc_list;
+insert:
 	error = 0;
 	if (!added) {
 		if (lock_is_unlock(request)) {
@@ -1410,8 +1442,8 @@ retry:
 		}
 		locks_copy_lock(new_fl, request);
 		locks_move_blocks(new_fl, request);
-		locks_insert_lock_ctx(&new_fl->c, &fl->c.flc_list);
-		fl = new_fl;
+		locks_insert_lock_ctx(&new_fl->c, before);
+		before = &new_fl->c.flc_list;
 		new_fl = NULL;
 	}
 	if (right) {
@@ -1422,7 +1454,7 @@ retry:
 			left = new_fl2;
 			new_fl2 = NULL;
 			locks_copy_lock(left, right);
-			locks_insert_lock_ctx(&left->c, &fl->c.flc_list);
+			locks_insert_lock_ctx(&left->c, before);
 		}
 		right->fl_start = request->fl_end + 1;
 		locks_wake_up_blocks(&right->c);
