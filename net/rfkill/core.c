@@ -1148,19 +1148,27 @@ void rfkill_unregister(struct rfkill *rfkill)
 {
 	BUG_ON(!rfkill);
 
+	/* Serialize against /dev/rfkill and sysfs writes, which hold
+	 * rfkill_global_mutex while running ops->query() and scheduling
+	 * uevent_work.  Clearing registered and unlinking before cancelling
+	 * the work items ensures no new uevent_work can be queued after the
+	 * cancellations complete.
+	 */
+	mutex_lock(&rfkill_global_mutex);
+	rfkill->registered = false;
+	list_del_init(&rfkill->node);
+	mutex_unlock(&rfkill_global_mutex);
+
 	if (rfkill->ops->poll)
 		cancel_delayed_work_sync(&rfkill->poll_work);
 
 	cancel_work_sync(&rfkill->uevent_work);
 	cancel_work_sync(&rfkill->sync_work);
 
-	rfkill->registered = false;
-
 	device_del(&rfkill->dev);
 
 	mutex_lock(&rfkill_global_mutex);
 	rfkill_send_events(rfkill, RFKILL_OP_DEL);
-	list_del_init(&rfkill->node);
 	rfkill_global_led_trigger_event();
 	mutex_unlock(&rfkill_global_mutex);
 
