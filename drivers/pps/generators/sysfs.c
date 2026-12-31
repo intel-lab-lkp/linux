@@ -49,6 +49,7 @@ static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
 	if (ret)
 		return ret;
 
+	guard(mutex)(&pps_gen->info_lock);
 	ret = pps_gen->info->enable(pps_gen, status);
 	if (ret)
 		return ret;
