@@ -50,30 +50,41 @@ async_memcpy(struct page *dest, struct page *src, unsigned int dest_offset,
 		if (submit->flags & ASYNC_TX_FENCE)
 			dma_prep_flags |= DMA_PREP_FENCE;
 
-		unmap->to_cnt = 1;
+		unmap->len = len;
 		unmap->addr[0] = dma_map_page(device->dev, src, src_offset, len,
 					      DMA_TO_DEVICE);
+		if (dma_mapping_error(device->dev, unmap->addr[0]))
+			goto sync_fallback;
+		unmap->to_cnt = 1;
+
+		unmap->addr[1] = dma_map_page(device->dev, dest, dest_offset,
+					      len, DMA_FROM_DEVICE);
+		if (dma_mapping_error(device->dev, unmap->addr[1]))
+			goto sync_fallback;
 		unmap->from_cnt = 1;
-		unmap->addr[1] = dma_map_page(device->dev, dest, dest_offset, len,
-					      DMA_FROM_DEVICE);
-		unmap->len = len;
 
 		tx = device->device_prep_dma_memcpy(chan, unmap->addr[1],
 						    unmap->addr[0], len,
 						    dma_prep_flags);
 	}
 
+sync_fallback:
+
 	if (tx) {
 		pr_debug("%s: (async) len: %zu\n", __func__, len);
 
 		dma_set_unmap(tx, unmap);
 		async_tx_submit(chan, tx, submit);
+		dmaengine_unmap_put(unmap);
 	} else {
 		void *dest_buf, *src_buf;
+
 		pr_debug("%s: (sync) len: %zu\n", __func__, len);
 
 		/* wait for any prerequisite operations */
 		async_tx_quiesce(&submit->depend_tx);
+
+		dmaengine_unmap_put(unmap);
 
 		dest_buf = kmap_atomic(dest) + dest_offset;
 		src_buf = kmap_atomic(src) + src_offset;
@@ -85,8 +96,6 @@ async_memcpy(struct page *dest, struct page *src, unsigned int dest_offset,
 
 		async_tx_sync_epilog(submit);
 	}
-
-	dmaengine_unmap_put(unmap);
 
 	return tx;
 }
