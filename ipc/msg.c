@@ -214,33 +214,19 @@ static void ss_wakeup(struct msg_queue *msq,
 		      struct wake_q_head *wake_q, bool kill)
 {
 	struct msg_sender *mss, *t;
-	struct task_struct *stop_tsk = NULL;
+	struct list_head *first_blocked = NULL;
 	struct list_head *h = &msq->q_senders;
 
 	list_for_each_entry_safe(mss, t, h, list) {
-		if (kill)
+		if (kill) {
 			mss->list.next = NULL;
-
-		/*
-		 * Stop at the first task we don't wakeup,
-		 * we've already iterated the original
-		 * sender queue.
-		 */
-		else if (stop_tsk == mss->tsk)
-			break;
-		/*
-		 * We are not in an EIDRM scenario here, therefore
-		 * verify that we really need to wakeup the task.
-		 * To maintain current semantics and wakeup order,
-		 * move the sender to the tail on behalf of the
-		 * blocked task.
-		 */
-		else if (!msg_fits_inqueue(msq, mss->msgsz)) {
-			if (!stop_tsk)
-				stop_tsk = mss->tsk;
-
-			list_move_tail(&mss->list, &msq->q_senders);
+		} else if (!msg_fits_inqueue(msq, mss->msgsz)) {
+			if (!first_blocked)
+				first_blocked = &mss->list;
 			continue;
+		} else if (first_blocked) {
+			/* Preserve order within each group, eligible first. */
+			list_move_tail(&mss->list, first_blocked);
 		}
 
 		wake_q_add(wake_q, mss->tsk);
