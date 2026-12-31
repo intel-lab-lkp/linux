@@ -196,6 +196,14 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 
 	ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
 
+	/* ctrl_cmd_bye() queued a DEL_SERVER for the node's services on
+	 * the client handle's socket before this BYE.  Let the client
+	 * worker handle it first, so modem_ready has been reset before we
+	 * handle any request from the modem's next instance.  The client
+	 * worker takes the mutex, so don't hold it here.
+	 */
+	flush_work(&ipa_qmi->client_handle.work);
+
 	mutex_lock(&ipa_qmi->mutex);
 
 	/* We get a BYE when any QRTR node goes away, not just the modem.
@@ -204,12 +212,11 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 	if (ipa_qmi->modem_sq.sq_family && node != ipa_qmi->modem_sq.sq_node)
 		goto out_unlock;
 
-	/* The modem client and server go away at the same time */
-	memset(&ipa_qmi->modem_sq, 0, sizeof(ipa_qmi->modem_sq));
-
-	/* initial_boot doesn't change when modem reboots */
-	/* uc_ready doesn't change when modem reboots */
-	ipa_qmi->modem_ready = false;
+	/* The modem's address and modem_ready belong to the client handle;
+	 * ipa_client_del_server() resets them, in order with the next
+	 * NEW_SERVER.  initial_boot and uc_ready don't change when the
+	 * modem reboots.
+	 */
 	ipa_qmi->indication_requested = false;
 	ipa_qmi->indication_sent = false;
 
@@ -465,6 +472,7 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 	struct qmi_txn txn;
 	struct device *dev;
 	struct ipa *ipa;
+	u32 gen;
 	int ret;
 
 	ipa_qmi = container_of(work, struct ipa_qmi, init_driver_work);
@@ -478,6 +486,7 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 	 */
 	mutex_lock(&ipa_qmi->mutex);
 	sq = ipa_qmi->modem_sq;
+	gen = ipa_qmi->modem_gen;
 	mutex_unlock(&ipa_qmi->mutex);
 
 	ret = qmi_txn_init(qmi, &txn, NULL, NULL);
@@ -498,8 +507,13 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 
 	if (!ret) {
 		mutex_lock(&ipa_qmi->mutex);
-		ipa_qmi->modem_ready = true;
-		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
+		/* If the modem's service went away or came back while we
+		 * waited, the response is from an instance that is gone.
+		 */
+		if (ipa_qmi->modem_gen == gen) {
+			ipa_qmi->modem_ready = true;
+			ipa_qmi_ready(ipa_qmi);	/* We might be ready now */
+		}
 		mutex_unlock(&ipa_qmi->mutex);
 	} else {
 		/* If any error occurs we need to cancel the transaction */
@@ -522,6 +536,7 @@ ipa_client_new_server(struct qmi_handle *qmi, struct qmi_service *svc)
 	ipa_qmi->modem_sq.sq_family = AF_QIPCRTR;
 	ipa_qmi->modem_sq.sq_node = svc->node;
 	ipa_qmi->modem_sq.sq_port = svc->port;
+	ipa_qmi->modem_gen++;
 	mutex_unlock(&ipa_qmi->mutex);
 
 	schedule_work(&ipa_qmi->init_driver_work);
@@ -529,19 +544,62 @@ ipa_client_new_server(struct qmi_handle *qmi, struct qmi_service *svc)
 	return 0;
 }
 
+/* The modem's QMI service has gone away, because the modem shut down or
+ * crashed, or the QRTR network was reset.  The name server sends this on
+ * the client handle's socket before a NEW_SERVER for the next instance, so
+ * unlike a BYE on the server handle it can't overtake that NEW_SERVER.
+ */
+static void ipa_client_del_server(struct qmi_handle *qmi,
+				  struct qmi_service *svc)
+{
+	struct ipa_qmi *ipa_qmi;
+
+	ipa_qmi = container_of(qmi, struct ipa_qmi, client_handle);
+
+	mutex_lock(&ipa_qmi->mutex);
+
+	if (ipa_qmi->modem_sq.sq_family &&
+	    svc->node == ipa_qmi->modem_sq.sq_node &&
+	    svc->port == ipa_qmi->modem_sq.sq_port) {
+		memset(&ipa_qmi->modem_sq, 0, sizeof(ipa_qmi->modem_sq));
+		ipa_qmi->modem_ready = false;
+		ipa_qmi->modem_gen++;
+	}
+
+	mutex_unlock(&ipa_qmi->mutex);
+}
+
 static const struct qmi_ops ipa_client_ops = {
 	.new_server	= ipa_client_new_server,
+	.del_server	= ipa_client_del_server,
 };
 
 /* Set up for QMI message exchange */
 int ipa_qmi_setup(struct ipa *ipa)
 {
+	static struct lock_class_key ipa_qmi_client_work_key;
 	struct ipa_qmi *ipa_qmi = &ipa->qmi;
 	int ret;
 
 	mutex_init(&ipa_qmi->mutex);
 	ipa_qmi->initial_boot = true;
 	ipa_qmi->stopped = false;
+
+	/* The client handle is only used for sending an INIT_DRIVER request
+	 * to the modem, and receiving its response message.  ipa_server_bye()
+	 * flushes its work, so set it up before the server can get a BYE.
+	 */
+	ret = qmi_handle_init(&ipa_qmi->client_handle,
+			      IPA_QMI_CLIENT_MAX_RCV_SZ, &ipa_client_ops,
+			      ipa_client_msg_handlers);
+	if (ret)
+		return ret;
+
+	/* Both handles' works get one lock class from qmi_handle_init(), and
+	 * the server handle's work flushes this one; give it its own class.
+	 */
+	lockdep_init_map(&ipa_qmi->client_handle.work.lockdep_map,
+			 "ipa_qmi_client_work", &ipa_qmi_client_work_key, 0);
 
 	/* The server handle is used to handle the DRIVER_INIT_COMPLETE
 	 * request on the first modem boot.  It also receives the
@@ -553,19 +611,10 @@ int ipa_qmi_setup(struct ipa *ipa)
 			      IPA_QMI_SERVER_MAX_RCV_SZ, &ipa_server_ops,
 			      ipa_server_msg_handlers);
 	if (ret)
-		return ret;
+		goto err_client_handle_release;
 
 	ret = qmi_add_server(&ipa_qmi->server_handle, IPA_HOST_SERVICE_SVC_ID,
 			     IPA_HOST_SVC_VERS, IPA_HOST_SERVICE_INS_ID);
-	if (ret)
-		goto err_server_handle_release;
-
-	/* The client handle is only used for sending an INIT_DRIVER request
-	 * to the modem, and receiving its response message.
-	 */
-	ret = qmi_handle_init(&ipa_qmi->client_handle,
-			      IPA_QMI_CLIENT_MAX_RCV_SZ, &ipa_client_ops,
-			      ipa_client_msg_handlers);
 	if (ret)
 		goto err_server_handle_release;
 
@@ -575,18 +624,19 @@ int ipa_qmi_setup(struct ipa *ipa)
 	ret = qmi_add_lookup(&ipa_qmi->client_handle, IPA_MODEM_SERVICE_SVC_ID,
 			     IPA_MODEM_SVC_VERS, IPA_MODEM_SERVICE_INS_ID);
 	if (ret)
-		goto err_client_handle_release;
+		goto err_server_handle_release;
 
 	return 0;
 
-err_client_handle_release:
-	/* Releasing the handle also removes registered lookups */
-	qmi_handle_release(&ipa_qmi->client_handle);
-	memset(&ipa_qmi->client_handle, 0, sizeof(ipa_qmi->client_handle));
 err_server_handle_release:
-	/* Releasing the handle also removes registered services */
+	/* Release the server handle first, as ipa_qmi_teardown() does.
+	 * Releasing a handle also removes its services and lookups.
+	 */
 	qmi_handle_release(&ipa_qmi->server_handle);
 	memset(&ipa_qmi->server_handle, 0, sizeof(ipa_qmi->server_handle));
+err_client_handle_release:
+	qmi_handle_release(&ipa_qmi->client_handle);
+	memset(&ipa_qmi->client_handle, 0, sizeof(ipa_qmi->client_handle));
 
 	return ret;
 }
@@ -614,11 +664,14 @@ void ipa_qmi_teardown(struct ipa *ipa)
 	 */
 	disable_work_sync(&ipa->qmi.init_driver_work);
 
-	qmi_handle_release(&ipa->qmi.client_handle);
-	memset(&ipa->qmi.client_handle, 0, sizeof(ipa->qmi.client_handle));
-
+	/* ipa_server_bye() flushes the client handle's work, so release
+	 * the server handle first.
+	 */
 	qmi_handle_release(&ipa->qmi.server_handle);
 	memset(&ipa->qmi.server_handle, 0, sizeof(ipa->qmi.server_handle));
+
+	qmi_handle_release(&ipa->qmi.client_handle);
+	memset(&ipa->qmi.client_handle, 0, sizeof(ipa->qmi.client_handle));
 
 	mutex_destroy(&ipa->qmi.mutex);
 }
