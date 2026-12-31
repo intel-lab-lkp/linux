@@ -452,6 +452,31 @@ const char *
 drm_hdmi_connector_get_broadcast_rgb_name(enum drm_hdmi_broadcast_rgb broadcast_rgb);
 
 /**
+ * enum drm_allm_mode - Auto Low-Latency Mode selection for a &drm_connector
+ *
+ * Values of the "allm_mode" connector property. Any value other than
+ * %DRM_ALLM_MODE_AUTO forces the ALLM state requested by userspace.
+ */
+enum drm_allm_mode {
+	/**
+	 * @DRM_ALLM_MODE_AUTO: ALLM is signalled to the sink while Gaming
+	 * VRR is enabled on it, and is not signalled otherwise.
+	 */
+	DRM_ALLM_MODE_AUTO = 0,
+
+	/**
+	 * @DRM_ALLM_MODE_DISABLED: ALLM is never signalled to the sink.
+	 * May be rejected while Gaming VRR is enabled on ALLM capable sinks.
+	 */
+	DRM_ALLM_MODE_DISABLED,
+
+	/**
+	 * @DRM_ALLM_MODE_ENABLED: ALLM is always signalled to the sink.
+	 */
+	DRM_ALLM_MODE_ENABLED,
+};
+
+/**
  * struct drm_monitor_range_info - Panel's Monitor range in EDID for
  * &drm_display_info
  *
@@ -1277,6 +1302,12 @@ struct drm_connector_state {
 	 * handle self_refresh requests.
 	 */
 	bool self_refresh_aware;
+
+	/**
+	 * @allm_mode: Auto Low-Latency Mode (ALLM) selection, controlled
+	 * by the "allm_mode" connector property.
+	 */
+	enum drm_allm_mode allm_mode;
 
 	/**
 	 * @picture_aspect_ratio: Connector property to control the
@@ -2482,6 +2513,16 @@ struct drm_connector {
 	struct drm_property *vrr_capable_property;
 
 	/**
+	 * @allm_mode_property: Optional connector property used to control
+	 * Auto Low-Latency Mode (ALLM) on ALLM-capable HDMI sinks.
+	 *
+	 * Drivers attach it with drm_connector_attach_allm_mode_property().
+	 * Note this is called automatically from drmm_connector_hdmi_init()
+	 * for HDMI 2.0 or later controllers.
+	 */
+	struct drm_property *allm_mode_property;
+
+	/**
 	 * @colorspace_property: Connector property to set the suitable
 	 * colorspace supported by the sink.
 	 */
@@ -2913,6 +2954,7 @@ int drm_connector_attach_scaling_mode_property(struct drm_connector *connector,
 					       u32 scaling_mode_mask);
 int drm_connector_attach_vrr_capable_property(
 		struct drm_connector *connector);
+int drm_connector_attach_allm_mode_property(struct drm_connector *connector);
 void drm_connector_attach_panel_type_property(struct drm_connector *connector);
 int drm_connector_attach_broadcast_rgb_property(struct drm_connector *connector);
 int drm_connector_attach_colorspace_property(struct drm_connector *connector);

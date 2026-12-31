@@ -662,6 +662,19 @@ int drmm_connector_hdmi_init(struct drm_device *dev,
 	if (hdmi_funcs->max_bpc > 8)
 		drm_connector_attach_hdr_output_metadata_property(connector);
 
+	/*
+	 * Although the ALLM bit was only defined in HDMI 2.1, it's carried by
+	 * the HF-VSIF, which was introduced in HDMI 2.0 and doesn't depend on
+	 * FRL. Hence expose ALLM on any HDMI 2.0+ controller. Whether it's
+	 * actually signalled depends on the sink advertising support in its
+	 * HF-SCDB.
+	 */
+	if (hdmi_funcs->supported_hdmi_ver >= HDMI_VERSION_2_0) {
+		ret = drm_connector_attach_allm_mode_property(connector);
+		if (ret)
+			return ret;
+	}
+
 	ret = drm_connector_attach_color_format_property(connector,
 							 hdmi_funcs->supported_formats);
 	if (ret)
@@ -1283,6 +1296,27 @@ static const struct drm_prop_enum_list drm_content_type_enum_list[] = {
 	{ DRM_MODE_CONTENT_TYPE_CINEMA, "Cinema" },
 	{ DRM_MODE_CONTENT_TYPE_GAME, "Game" },
 };
+
+static const struct drm_prop_enum_list drm_allm_mode_enum_list[] = {
+	{ DRM_ALLM_MODE_AUTO, "Auto" },
+	{ DRM_ALLM_MODE_DISABLED, "Disabled" },
+	{ DRM_ALLM_MODE_ENABLED, "Enabled" },
+};
+
+/**
+ * drm_get_allm_mode_name - return a string for an ALLM mode
+ * @allm_mode: ALLM mode to compute the name of
+ *
+ * Returns: the name of the ALLM mode, as exposed by the "allm_mode"
+ * connector property, or "(null)" if the mode is not valid.
+ */
+const char *drm_get_allm_mode_name(enum drm_allm_mode allm_mode)
+{
+	if (allm_mode >= ARRAY_SIZE(drm_allm_mode_enum_list))
+		return "(null)";
+
+	return drm_allm_mode_enum_list[allm_mode].name;
+}
 
 static const struct drm_prop_enum_list drm_panel_orientation_enum_list[] = {
 	{ DRM_MODE_PANEL_ORIENTATION_NORMAL,	"Normal"	},
@@ -2476,6 +2510,87 @@ int drm_connector_attach_vrr_capable_property(
 	return 0;
 }
 EXPORT_SYMBOL(drm_connector_attach_vrr_capable_property);
+
+/**
+ * DOC: Auto Low-Latency Mode
+ *
+ * Auto Low-Latency Mode (ALLM) is an HDMI 2.1 feature that allows a source to
+ * instruct an ALLM-capable sink to switch into its low-latency presentation
+ * mode, commonly labelled "Game Mode" on TVs.
+ *
+ * This is useful, for example, when a source switches between movie content
+ * and interactive (gaming) content on the same display. The low-latency mode
+ * typically bypasses post-processing such as motion interpolation, which
+ * reduces latency but may also degrade the image quality on some sinks, hence
+ * users may prefer to keep it off.
+ *
+ * Userspace controls ALLM through a single connector property:
+ *
+ * "allm_mode":
+ *	Optional &drm_connector enum property that drivers attach with
+ *	drm_connector_attach_allm_mode_property(); called automatically from
+ *	drmm_connector_hdmi_init() for HDMI 2.0 or later controllers. It selects
+ *	when the source signals ALLM to the sink (see &enum drm_allm_mode):
+ *
+ *	"Auto":
+ *		The default. ALLM is signalled while Gaming VRR is enabled on
+ *		the sink, as required by the HDMI 2.1 specification, section
+ *		7.6.6, and is not signalled otherwise.
+ *	"Disabled":
+ *		ALLM is never signalled. Since this conflicts with the above
+ *		HDMI 2.1 requirement, combining this value with Gaming VRR may
+ *		be rejected at atomic check time.
+ *	"Enabled":
+ *		ALLM is always signalled.
+ *
+ *	"Auto" doesn't take the "content type" property into account. Userspace
+ *	implementing its own policy (e.g. signalling ALLM for fullscreen games)
+ *	should switch between "Auto" and "Enabled", and reserve "Disabled" for
+ *	honouring an explicit user preference.
+ *
+ *	ALLM is only signalled if the sink advertises support for it in its
+ *	HDMI Forum VSDB or SCDB; otherwise the property has no effect.
+ *	Userspace can detect sink support by parsing the EDID directly.
+ */
+
+/**
+ * drm_connector_attach_allm_mode_property - attach "allm_mode" property
+ * @connector: connector to attach the property on.
+ *
+ * Creates and attaches the "allm_mode" connector property, used by userspace
+ * to control Auto Low-Latency Mode on ALLM-capable HDMI sinks. The property
+ * defaults to %DRM_ALLM_MODE_AUTO. See the "Auto Low-Latency Mode" section
+ * above for the userspace contract.
+ *
+ * Drivers that create HDMI connectors via drmm_connector_hdmi_init() do not
+ * need to call this helper directly; the property is attached automatically if
+ * the controller supports HDMI 2.0 or later. Drivers attaching it manually
+ * must also act upon its changes, e.g. by using
+ * drm_atomic_helper_connector_hdmi_check().
+ *
+ * Returns:
+ * Zero on success, negative errno on failure.
+ */
+int drm_connector_attach_allm_mode_property(struct drm_connector *connector)
+{
+	struct drm_device *dev = connector->dev;
+	struct drm_property *prop;
+
+	if (connector->allm_mode_property)
+		return 0;
+
+	prop = drm_property_create_enum(dev, 0, "allm_mode",
+					drm_allm_mode_enum_list,
+					ARRAY_SIZE(drm_allm_mode_enum_list));
+	if (!prop)
+		return -ENOMEM;
+
+	connector->allm_mode_property = prop;
+	drm_object_attach_property(&connector->base, prop, DRM_ALLM_MODE_AUTO);
+
+	return 0;
+}
+EXPORT_SYMBOL(drm_connector_attach_allm_mode_property);
 
 /**
  * drm_connector_attach_scaling_mode_property - attach atomic scaling mode property

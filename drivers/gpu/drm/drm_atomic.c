@@ -1580,6 +1580,9 @@ void drm_atomic_connector_print_state(struct drm_printer *p,
 	drm_printf_indent(p, 1, "ycbcr_420_allowed=%d\n", connector->ycbcr_420_allowed);
 	drm_printf_indent(p, 1, "max_requested_bpc=%d\n", state->max_requested_bpc);
 	drm_printf_indent(p, 1, "colorspace=%s\n", drm_get_colorspace_name(state->colorspace));
+	if (connector->allm_mode_property)
+		drm_printf_indent(p, 1, "allm_mode=%s\n",
+				  drm_get_allm_mode_name(state->allm_mode));
 
 	if (connector->connector_type == DRM_MODE_CONNECTOR_HDMIA ||
 	    connector->connector_type == DRM_MODE_CONNECTOR_HDMIB) {

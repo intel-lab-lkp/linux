@@ -638,6 +638,12 @@ Variable Refresh Properties
 .. kernel-doc:: drivers/gpu/drm/drm_connector.c
    :doc: Variable refresh properties
 
+Auto Low-Latency Mode Properties
+--------------------------------
+
+.. kernel-doc:: drivers/gpu/drm/drm_connector.c
+   :doc: Auto Low-Latency Mode
+
 Cursor Hotspot Properties
 ---------------------------
 
