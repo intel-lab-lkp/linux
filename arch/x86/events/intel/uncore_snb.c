@@ -883,28 +883,40 @@ static const struct attribute_group snb_uncore_imc_format_group = {
 	.attrs = snb_uncore_imc_formats_attr,
 };
 
+static int uncore_read_mmio_bar(struct pci_dev *pdev, int bar_offset,
+				const char *name, resource_size_t *base)
+{
+	resource_size_t addr;
+	u32 bar;
+
+	pci_read_config_dword(pdev, bar_offset, &bar);
+	if (!(bar & BIT(0))) {
+		pr_warn("perf uncore: BAR 0x%x is disabled. Failed to map %s counters.\n",
+			bar_offset, name);
+		return -ENODEV;
+	}
+
+	addr = bar;
+
+#ifdef CONFIG_PHYS_ADDR_T_64BIT
+	pci_read_config_dword(pdev, bar_offset + 4, &bar);
+	addr |= ((resource_size_t)bar << 32);
+#endif
+
+	*base = PAGE_ALIGN_DOWN(addr);
+	return 0;
+}
+
 static int snb_uncore_imc_init_box(struct intel_uncore_box *box)
 {
 	struct intel_uncore_type *type = box->pmu->type;
-	struct pci_dev *pdev = box->pci_dev;
-	int where = SNB_UNCORE_PCI_IMC_BAR_OFFSET;
 	resource_size_t addr;
-	u32 pci_dword;
+	int ret;
 
-	pci_read_config_dword(pdev, where, &pci_dword);
-	if (!(pci_dword & BIT(0))) {
-		pr_warn("perf uncore: BAR 0x%x is disabled. Failed to map %s counters.\n",
-			where, type->name);
-		return -ENODEV;
-	}
-	addr = pci_dword;
-
-#ifdef CONFIG_PHYS_ADDR_T_64BIT
-	pci_read_config_dword(pdev, where + 4, &pci_dword);
-	addr |= ((resource_size_t)pci_dword << 32);
-#endif
-
-	addr = PAGE_ALIGN_DOWN(addr);
+	ret = uncore_read_mmio_bar(box->pci_dev, SNB_UNCORE_PCI_IMC_BAR_OFFSET,
+				   type->name, &addr);
+	if (ret)
+		return ret;
 
 	box->io_addr = ioremap(addr, type->mmio_map_size);
 	if (!box->io_addr) {
@@ -1558,28 +1570,16 @@ uncore_get_box_mmio_addr(struct intel_uncore_box *box,
 	struct intel_uncore_pmu *pmu = box->pmu;
 	struct intel_uncore_type *type = pmu->type;
 	resource_size_t addr;
-	int ret = 0;
-	u32 bar;
+	int ret;
 
 	if (!pdev) {
 		pr_warn("perf uncore: Cannot find matched IMC device.\n");
 		return -ENODEV;
 	}
 
-	pci_read_config_dword(pdev, bar_offset, &bar);
-	if (!(bar & BIT(0))) {
-		pr_warn("perf uncore: BAR 0x%x is disabled. Failed to map %s counters.\n",
-			bar_offset, type->name);
-		ret = -ENODEV;
+	ret = uncore_read_mmio_bar(pdev, bar_offset, type->name, &addr);
+	if (ret)
 		goto out;
-	}
-	bar &= ~BIT(0);
-	addr = bar;
-
-#ifdef CONFIG_PHYS_ADDR_T_64BIT
-	pci_read_config_dword(pdev, bar_offset + 4, &bar);
-	addr |= ((resource_size_t)bar << 32);
-#endif
 
 	addr += base_offset + (s64)step * pmu->pmu_idx;
 	box->io_addr = ioremap(addr, type->mmio_map_size);
