@@ -579,6 +579,14 @@ static int btrfs_dev_replace_start(struct btrfs_fs_info *fs_info,
 	if (IS_ERR(src_device))
 		return PTR_ERR(src_device);
 
+	/* Balance cannot run at the same time, so this does not change later. */
+	if (btrfs_has_remapped_blocks(fs_info)) {
+		btrfs_warn(fs_info,
+	  "cannot replace device %s (devid %llu), not supported with remapped data",
+			btrfs_dev_name(src_device), src_device->devid);
+		return -EOPNOTSUPP;
+	}
+
 	if (btrfs_pinned_by_swapfile(fs_info, src_device)) {
 		btrfs_warn(fs_info,
 	  "cannot replace device %s (devid %llu) due to active swapfile",
@@ -1251,6 +1259,15 @@ int btrfs_resume_dev_replace_async(struct btrfs_fs_info *fs_info)
 		btrfs_info(fs_info,
 		"cannot resume dev-replace, other exclusive operation running");
 		return 0;
+	}
+
+	/* A balance may have run while the replace was suspended. */
+	if (btrfs_has_remapped_blocks(fs_info)) {
+		btrfs_warn(fs_info,
+		"cannot resume dev-replace, not supported with remapped data");
+		btrfs_warn(fs_info,
+		"you may cancel the operation with 'btrfs replace cancel'");
+		goto suspend;
 	}
 
 	/* Re-deny for the resumed replace; stay suspended if frozen now. */

@@ -318,6 +318,7 @@ struct btrfs_block_group *btrfs_lookup_first_block_group(
 		struct btrfs_fs_info *info, u64 bytenr);
 struct btrfs_block_group *btrfs_lookup_block_group(
 		struct btrfs_fs_info *info, u64 bytenr);
+bool btrfs_has_remapped_blocks(struct btrfs_fs_info *fs_info);
 struct btrfs_block_group *btrfs_next_block_group(
 		struct btrfs_block_group *cache);
 void btrfs_get_block_group(struct btrfs_block_group *cache);

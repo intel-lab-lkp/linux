@@ -310,6 +310,32 @@ struct btrfs_block_group *btrfs_lookup_block_group(
 	return block_group_cache_tree_search(info, bytenr, 1);
 }
 
+/*
+ * Check if the filesystem has blocks that were moved with the remap tree, or
+ * block groups they were moved from.
+ */
+bool btrfs_has_remapped_blocks(struct btrfs_fs_info *fs_info)
+{
+	bool ret = false;
+
+	if (!btrfs_fs_incompat(fs_info, REMAP_TREE))
+		return false;
+
+	read_lock(&fs_info->block_group_cache_lock);
+	for (struct rb_node *node = rb_first_cached(&fs_info->block_group_cache_tree);
+	     node && !ret; node = rb_next(node)) {
+		struct btrfs_block_group *bg;
+
+		bg = rb_entry(node, struct btrfs_block_group, cache_node);
+		spin_lock(&bg->lock);
+		ret = (bg->flags & BTRFS_BLOCK_GROUP_REMAPPED) || bg->remap_bytes;
+		spin_unlock(&bg->lock);
+	}
+	read_unlock(&fs_info->block_group_cache_lock);
+
+	return ret;
+}
+
 struct btrfs_block_group *btrfs_next_block_group(
 		struct btrfs_block_group *cache)
 {
