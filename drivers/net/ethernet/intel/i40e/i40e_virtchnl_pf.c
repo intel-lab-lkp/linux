@@ -2372,6 +2372,10 @@ static int i40e_vc_config_queues_msg(struct i40e_vf *vf, u8 *msg)
 			aq_ret = -EINVAL;
 			goto error_param;
 		}
+	} else if (qci->num_queue_pairs >
+		   pf->vsi[vf->lan_vsi_idx]->alloc_queue_pairs) {
+		aq_ret = -EINVAL;
+		goto error_param;
 	}
 
 	vsi_id = qci->vsi_id;
