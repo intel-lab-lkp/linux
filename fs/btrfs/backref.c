@@ -439,29 +439,20 @@ static int add_indirect_ref(const struct btrfs_fs_info *fs_info,
 			      wanted_disk_byte, count, sc, gfp_mask);
 }
 
-static int is_shared_data_backref(struct preftrees *preftrees, u64 bytenr)
+static int prelim_ref_find_cmp(const void *key, const struct rb_node *node)
 {
-	struct rb_node **p = &preftrees->direct.root.rb_root.rb_node;
-	struct rb_node *parent = NULL;
-	struct prelim_ref *ref = NULL;
-	struct prelim_ref target = {};
-	int result;
+	/*
+	 * Matches prelim_ref_rb_add_cmp(), which passes the existing node
+	 * first to prelim_ref_compare() (storing the tree in descending order).
+	 */
+	return prelim_ref_compare(rb_entry(node, struct prelim_ref, rbnode), key);
+}
 
-	target.parent = bytenr;
+static bool is_shared_data_backref(const struct preftrees *preftrees, u64 bytenr)
+{
+	const struct prelim_ref target = { .parent = bytenr };
 
-	while (*p) {
-		parent = *p;
-		ref = rb_entry(parent, struct prelim_ref, rbnode);
-		result = prelim_ref_compare(ref, &target);
-
-		if (result < 0)
-			p = &(*p)->rb_left;
-		else if (result > 0)
-			p = &(*p)->rb_right;
-		else
-			return 1;
-	}
-	return 0;
+	return rb_find(&target, &preftrees->direct.root.rb_root, prelim_ref_find_cmp);
 }
 
 static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
