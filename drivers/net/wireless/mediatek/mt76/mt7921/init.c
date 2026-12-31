@@ -258,6 +258,7 @@ int mt7921_register_device(struct mt792x_dev *dev)
 	if (ret)
 		return ret;
 
+	hw->max_rate_tries = 1;
 	ret = mt792x_init_wiphy(hw);
 	if (ret)
 		return ret;
