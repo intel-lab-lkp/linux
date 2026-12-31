@@ -4,13 +4,15 @@
  *
  * Copyright 2018 Analog Devices Inc.
  *
- * TODO: Currently CRC is not supported in this driver
+ * TODO: Currently CRC is not supported for the AD5758
  */
 #include <linux/bsearch.h>
+#include <linux/crc8.h>
 #include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/once.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
@@ -201,11 +203,15 @@ static const int ad5758_dc_dc_ilim[6] = {
 	150000, 200000, 250000, 300000, 350000, 400000
 };
 
-static void ad5758_spi_fill_frame(u8 *frame, unsigned int addr, u16 val)
+DECLARE_CRC8_TABLE(ad5758_crc8_table);
+
+/* The CRC covers the first three bytes of the 32-bit frame */
+static void ad5758_spi_fill_frame(struct ad5758_state *st, u8 *frame,
+				  unsigned int addr, u16 val)
 {
 	frame[0] = AD5758_WR_FLAG_MSK(addr);
 	put_unaligned_be16(val, &frame[1]);
-	frame[3] = 0;
+	frame[3] = st->chip->has_crc ? crc8(ad5758_crc8_table, frame, 3, 0) : 0;
 }
 
 static int ad5758_spi_reg_read(struct ad5758_state *st, unsigned int addr)
@@ -223,8 +229,8 @@ static int ad5758_spi_reg_read(struct ad5758_state *st, unsigned int addr)
 	};
 	int ret;
 
-	ad5758_spi_fill_frame(st->d8[0], AD5758_TWO_STAGE_READBACK_SELECT, addr);
-	ad5758_spi_fill_frame(st->d8[1], AD5758_NOP, 0);
+	ad5758_spi_fill_frame(st, st->d8[0], AD5758_TWO_STAGE_READBACK_SELECT, addr);
+	ad5758_spi_fill_frame(st, st->d8[1], AD5758_NOP, 0);
 
 	ret = spi_sync_transfer(st->spi, t, ARRAY_SIZE(t));
 	if (ret < 0)
@@ -237,7 +243,7 @@ static int ad5758_spi_reg_write(struct ad5758_state *st,
 				unsigned int addr,
 				unsigned int val)
 {
-	ad5758_spi_fill_frame(st->d8[0], addr, val);
+	ad5758_spi_fill_frame(st, st->d8[0], addr, val);
 
 	return spi_write(st->spi, st->d8[0], sizeof(st->d8[0]));
 }
@@ -690,7 +696,7 @@ static bool ad5758_is_valid_mode(enum ad5758_dc_dc_mode mode)
 static int ad5758_crc_disable(struct ad5758_state *st)
 {
 	/* Clear SPI_CRC_EN; 0x3A is the CRC-8 of the first three bytes */
-	ad5758_spi_fill_frame(st->d8[0], AD5758_DIGITAL_DIAG_CONFIG, 0x005C);
+	ad5758_spi_fill_frame(st, st->d8[0], AD5758_DIGITAL_DIAG_CONFIG, 0x005C);
 	st->d8[0][3] = 0x3A;
 
 	return spi_write(st->spi, st->d8[0], sizeof(st->d8[0]));
@@ -921,6 +927,10 @@ static int ad5758_probe(struct spi_device *spi)
 	if (ret && ret != -ENODEV)
 		return dev_err_probe(&spi->dev, ret,
 				     "Failed to enable the AVSS supply\n");
+
+	/* CRC-8, polynomial x^8 + x^2 + x + 1 */
+	if (st->chip->has_crc)
+		DO_ONCE_SLEEPABLE(crc8_populate_msb, ad5758_crc8_table, 0x07);
 
 	ret = ad5758_init(st);
 	if (ret < 0) {
