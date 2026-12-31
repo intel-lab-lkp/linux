@@ -784,6 +784,11 @@ void mhi_pm_sys_err_handler(struct mhi_controller *mhi_cntrl)
 		return;
 	}
 
+	if (mhi_cntrl->platform_managed_recovery) {
+		mhi_cntrl->status_cb(mhi_cntrl, MHI_CB_SYS_ERROR);
+		return;
+	}
+
 	mhi_queue_state_transition(mhi_cntrl, DEV_ST_TRANSITION_SYS_ERR);
 }
 
@@ -1208,6 +1213,12 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 		TO_MHI_EXEC_STR(current_ee), mhi_state_str(state));
 
 	if (state == MHI_STATE_SYS_ERR) {
+		if (mhi_cntrl->platform_managed_recovery) {
+			dev_err(dev, "MHI in SYS_ERR state, platform recovery required\n");
+			ret = -EIO;
+			goto error_exit;
+		}
+
 		mhi_set_mhi_state(mhi_cntrl, MHI_STATE_RESET);
 		ret = mhi_poll_reg_field(mhi_cntrl, mhi_cntrl->regs, MHICTRL,
 				 MHICTRL_RESET_MASK, 0, interval_us,

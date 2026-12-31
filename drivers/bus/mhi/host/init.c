@@ -156,7 +156,26 @@ static struct attribute *mhi_dev_attrs[] = {
 	&dev_attr_soc_reset.attr,
 	NULL,
 };
-ATTRIBUTE_GROUPS(mhi_dev);
+
+static umode_t mhi_dev_is_visible(struct kobject *kobj, struct attribute *attr,
+				  int idx)
+{
+	struct device *dev = kobj_to_dev(kobj);
+	struct mhi_device *mhi_dev = to_mhi_device(dev);
+	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
+
+	if (attr == &dev_attr_soc_reset.attr &&
+	    mhi_cntrl->platform_managed_recovery)
+		return 0;
+
+	return attr->mode;
+}
+
+static const struct attribute_group mhi_dev_group = {
+	.attrs = mhi_dev_attrs,
+	.is_visible = mhi_dev_is_visible,
+};
+__ATTRIBUTE_GROUPS(mhi_dev);
 
 /* MHI protocol requires the transfer ring to be aligned with ring length */
 static int mhi_alloc_aligned_ring(struct mhi_controller *mhi_cntrl,

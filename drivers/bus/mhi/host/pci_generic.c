@@ -51,6 +51,7 @@
  *		   of inband wake support (such as sdx24)
  * @no_m3: M3 not supported
  * @reset_on_remove: Set true for devices that require SoC during driver removal
+ * @platform_managed_recovery: Platform manages fault recovery and resets
  */
 struct mhi_pci_dev_info {
 	const struct mhi_controller_config *config;
@@ -66,6 +67,7 @@ struct mhi_pci_dev_info {
 	bool sideband_wake;
 	bool no_m3;
 	bool reset_on_remove;
+	bool platform_managed_recovery;
 };
 
 #define MHI_CHANNEL_CONFIG_UL(ch_num, ch_name, el_count, ev_ring) \
@@ -1229,6 +1231,7 @@ static const struct dmi_system_id mhi_pci_dmi_overrides[] = {
 enum mhi_pci_device_status {
 	MHI_PCI_DEV_STARTED,
 	MHI_PCI_DEV_SUSPENDED,
+	MHI_PCI_DEV_FAULT,
 };
 
 struct mhi_pci_device {
@@ -1254,15 +1257,57 @@ static void mhi_pci_write_reg(struct mhi_controller *mhi_cntrl,
 	writel(val, addr);
 }
 
+static void mhi_pci_handle_platform_fault(struct mhi_pci_device *mhi_pdev)
+{
+	if (test_and_set_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status))
+		return;
+
+	queue_work(system_long_wq, &mhi_pdev->recovery_work);
+}
+
+static void mhi_pci_platform_fault_cleanup(struct mhi_pci_device *mhi_pdev)
+{
+	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
+
+	set_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status);
+	pm_runtime_forbid(&pdev->dev);
+
+	if (!pdev->is_virtfn)
+		timer_delete_sync(&mhi_pdev->health_check_timer);
+
+	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
+		if (!pci_dev_is_disconnected(pdev))
+			pci_clear_master(pdev);
+		mhi_power_down(mhi_cntrl, false);
+		mhi_unprepare_after_power_down(mhi_cntrl);
+		dev_err(&pdev->dev,
+			"MHI stopped, platform recovery required\n");
+	}
+}
+
+static void mhi_pci_platform_stop(struct mhi_pci_device *mhi_pdev)
+{
+	set_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status);
+	cancel_work_sync(&mhi_pdev->recovery_work);
+	mhi_pci_platform_fault_cleanup(mhi_pdev);
+}
+
 static void mhi_pci_status_cb(struct mhi_controller *mhi_cntrl,
 			      enum mhi_callback cb)
 {
+	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl,
+						       struct mhi_pci_device,
+						       mhi_cntrl);
 	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
 
-	/* Nothing to do for now */
 	switch (cb) {
 	case MHI_CB_FATAL_ERROR:
 	case MHI_CB_SYS_ERROR:
+		if (mhi_cntrl->platform_managed_recovery) {
+			mhi_pci_handle_platform_fault(mhi_pdev);
+			break;
+		}
 		dev_warn(&pdev->dev, "firmware crashed (%u)\n", cb);
 		pm_runtime_forbid(&pdev->dev);
 		break;
@@ -1404,6 +1449,11 @@ static void mhi_pci_recovery_work(struct work_struct *work)
 	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
 	int err;
 
+	if (mhi_cntrl->platform_managed_recovery) {
+		mhi_pci_platform_fault_cleanup(mhi_pdev);
+		return;
+	}
+
 	dev_warn(&pdev->dev, "device recovery started\n");
 
 	if (!pdev->is_virtfn)
@@ -1456,7 +1506,8 @@ static void health_check(struct timer_list *t)
 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
 
 	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
-			test_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
+	    test_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status) ||
+	    test_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status))
 		return;
 
 	if (!mhi_pci_is_alive(mhi_cntrl)) {
@@ -1558,6 +1609,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	mhi_cntrl->runtime_put = mhi_pci_runtime_put;
 	mhi_cntrl->mru = info->mru_default;
 	mhi_cntrl->name = info->name;
+	mhi_cntrl->platform_managed_recovery = info->platform_managed_recovery;
 
 	mhi_pdev->no_m3 = info->no_m3;
 
@@ -1608,9 +1660,12 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	}
 
 	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
+	/* Order STARTED visibility before checking a fault raised during power-up */
+	smp_mb__after_atomic();
 
-	/* start health check */
-	if (!pdev->is_virtfn)
+	if (test_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status))
+		queue_work(system_long_wq, &mhi_pdev->recovery_work);
+	else if (!pdev->is_virtfn)
 		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
 
 	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
@@ -1624,6 +1679,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	return 0;
 
 err_unprepare:
+	disable_work_sync(&mhi_pdev->recovery_work);
 	mhi_unprepare_after_power_down(mhi_cntrl);
 err_unregister:
 	mhi_unregister_controller(mhi_cntrl);
@@ -1641,7 +1697,7 @@ static void mhi_pci_remove(struct pci_dev *pdev)
 
 	if (!pdev->is_virtfn)
 		timer_shutdown_sync(&mhi_pdev->health_check_timer);
-	cancel_work_sync(&mhi_pdev->recovery_work);
+	disable_work_sync(&mhi_pdev->recovery_work);
 
 	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
 		mhi_power_down(mhi_cntrl, !pci_dev_is_disconnected(pdev));
@@ -1669,6 +1725,11 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
 
+	if (mhi_cntrl->platform_managed_recovery) {
+		mhi_pci_platform_stop(mhi_pdev);
+		return;
+	}
+
 	dev_info(&pdev->dev, "reset\n");
 
 	if (!pdev->is_virtfn)
@@ -1692,6 +1753,9 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
 	int err;
+
+	if (mhi_cntrl->platform_managed_recovery)
+		return;
 
 	/* Restore initial known working PCI state */
 	pci_load_saved_state(pdev, mhi_pdev->pci_state);
@@ -1731,6 +1795,11 @@ static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
 
 	if (state == pci_channel_io_perm_failure)
 		return PCI_ERS_RESULT_DISCONNECT;
+
+	if (mhi_cntrl->platform_managed_recovery) {
+		mhi_pci_platform_stop(mhi_pdev);
+		return PCI_ERS_RESULT_DISCONNECT;
+	}
 
 	/* Clean up MHI state */
 	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {

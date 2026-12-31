@@ -173,6 +173,9 @@ void mhi_soc_reset(struct mhi_controller *mhi_cntrl)
 	int __maybe_unused ret;
 	u32 tmp;
 
+	if (mhi_cntrl->platform_managed_recovery)
+		return;
+
 	if (mhi_cntrl->reset) {
 		mhi_cntrl->reset(mhi_cntrl);
 		return;
@@ -520,6 +523,10 @@ irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
 			mhi_cntrl->ee = ee;
 			mhi_uevent_notify(mhi_cntrl, mhi_cntrl->ee);
 			wake_up_all(&mhi_cntrl->state_event);
+		} else if (mhi_cntrl->platform_managed_recovery &&
+			   mhi_is_active(mhi_cntrl)) {
+			wake_up_all(&mhi_cntrl->state_event);
+			mhi_pm_sys_err_handler(mhi_cntrl);
 		}
 		break;
 	case MHI_EE_PBL:
@@ -528,7 +535,8 @@ irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
 		mhi_cntrl->status_cb(mhi_cntrl, MHI_CB_FATAL_ERROR);
 		mhi_cntrl->ee = ee;
 		wake_up_all(&mhi_cntrl->state_event);
-		mhi_pm_sys_err_handler(mhi_cntrl);
+		if (!mhi_cntrl->platform_managed_recovery)
+			mhi_pm_sys_err_handler(mhi_cntrl);
 		break;
 	default:
 		wake_up_all(&mhi_cntrl->state_event);

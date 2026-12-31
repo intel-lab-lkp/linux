@@ -379,6 +379,11 @@ struct mhi_controller_config {
  * @fbc_download: MHI host needs to do complete image transfer (optional)
  * @wake_set: Device wakeup set flag
  * @no_m3: Device doesn't support M3 state
+ * @platform_managed_recovery: Platform owns fault recovery and device resets;
+ *                             host stops MHI on fault without resetting the
+ *                             endpoint and hides sysfs soc_reset, while
+ *                             normal unbind/shutdown still follow standard
+ *                             lifecycle handling
  * @irq_flags: irq flags passed to request_irq (optional)
  * @mru: the default MRU for the MHI device
  *
@@ -465,6 +470,7 @@ struct mhi_controller {
 	bool fbc_download;
 	bool wake_set;
 	bool no_m3;
+	bool platform_managed_recovery;
 	unsigned long irq_flags;
 	u32 mru;
 };
