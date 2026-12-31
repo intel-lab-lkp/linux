@@ -104,7 +104,7 @@ static bool ceph_mdsc_send_metrics(struct ceph_mds_client *mdsc,
 	struct ceph_write_io_size *wsize;
 	struct ceph_client_metric *m = &mdsc->metric;
 	struct ceph_subvol_metric_snapshot *subvols = NULL;
-	u64 nr_caps = atomic64_read(&m->total_caps);
+	u64 nr_caps = percpu_counter_sum_positive(&m->total_caps);
 	u32 header_len = sizeof(struct ceph_metric_header);
 	struct ceph_client *cl = mdsc->fsc->client;
 	struct ceph_msg *msg;
@@ -222,7 +222,7 @@ static bool ceph_mdsc_send_metrics(struct ceph_mds_client *mdsc,
 	dlease->header.data_len = cpu_to_le32(sizeof(*dlease) - header_len);
 	dlease->hit = cpu_to_le64(percpu_counter_sum(&m->d_lease_hit));
 	dlease->mis = cpu_to_le64(percpu_counter_sum(&m->d_lease_mis));
-	dlease->total = cpu_to_le64(atomic64_read(&m->total_dentries));
+	dlease->total = cpu_to_le64(percpu_counter_sum_positive(&m->total_dentries));
 	items++;
 
 	sum = percpu_counter_sum(&m->total_inodes);
@@ -233,7 +233,7 @@ static bool ceph_mdsc_send_metrics(struct ceph_mds_client *mdsc,
 	files->header.ver = 1;
 	files->header.compat = 1;
 	files->header.data_len = cpu_to_le32(sizeof(*files) - header_len);
-	files->opened_files = cpu_to_le64(atomic64_read(&m->opened_files));
+	files->opened_files = cpu_to_le64(percpu_counter_sum_positive(&m->opened_files));
 	files->total = cpu_to_le64(sum);
 	items++;
 
@@ -412,16 +412,22 @@ int ceph_metric_init(struct ceph_client_metric *m)
 	if (!m)
 		return -EINVAL;
 
-	atomic64_set(&m->total_dentries, 0);
-	ret = percpu_counter_init(&m->d_lease_hit, 0, GFP_KERNEL);
+	ret = percpu_counter_init(&m->total_dentries, 0, GFP_KERNEL);
 	if (ret)
 		return ret;
+
+	ret = percpu_counter_init(&m->d_lease_hit, 0, GFP_KERNEL);
+	if (ret)
+		goto err_d_lease_hit;
 
 	ret = percpu_counter_init(&m->d_lease_mis, 0, GFP_KERNEL);
 	if (ret)
 		goto err_d_lease_mis;
 
-	atomic64_set(&m->total_caps, 0);
+	ret = percpu_counter_init(&m->total_caps, 0, GFP_KERNEL);
+	if (ret)
+		goto err_total_caps;
+
 	ret = percpu_counter_init(&m->i_caps_hit, 0, GFP_KERNEL);
 	if (ret)
 		goto err_i_caps_hit;
@@ -444,7 +450,9 @@ int ceph_metric_init(struct ceph_client_metric *m)
 		metric->latency_max = 0;
 	}
 
-	atomic64_set(&m->opened_files, 0);
+	ret = percpu_counter_init(&m->opened_files, 0, GFP_KERNEL);
+	if (ret)
+		goto err_opened_files;
 	ret = percpu_counter_init(&m->opened_inodes, 0, GFP_KERNEL);
 	if (ret)
 		goto err_opened_inodes;
@@ -460,13 +468,19 @@ int ceph_metric_init(struct ceph_client_metric *m)
 err_total_inodes:
 	percpu_counter_destroy(&m->opened_inodes);
 err_opened_inodes:
+	percpu_counter_destroy(&m->opened_files);
+err_opened_files:
 	percpu_counter_destroy(&m->i_caps_mis);
 err_i_caps_mis:
 	percpu_counter_destroy(&m->i_caps_hit);
 err_i_caps_hit:
+	percpu_counter_destroy(&m->total_caps);
+err_total_caps:
 	percpu_counter_destroy(&m->d_lease_mis);
 err_d_lease_mis:
 	percpu_counter_destroy(&m->d_lease_hit);
+err_d_lease_hit:
+	percpu_counter_destroy(&m->total_dentries);
 
 	return ret;
 }
@@ -480,10 +494,13 @@ void ceph_metric_destroy(struct ceph_client_metric *m)
 
 	percpu_counter_destroy(&m->total_inodes);
 	percpu_counter_destroy(&m->opened_inodes);
+	percpu_counter_destroy(&m->opened_files);
 	percpu_counter_destroy(&m->i_caps_mis);
 	percpu_counter_destroy(&m->i_caps_hit);
+	percpu_counter_destroy(&m->total_caps);
 	percpu_counter_destroy(&m->d_lease_mis);
 	percpu_counter_destroy(&m->d_lease_hit);
+	percpu_counter_destroy(&m->total_dentries);
 
 	ceph_put_mds_session(m->session);
 }

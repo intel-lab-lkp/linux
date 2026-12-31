@@ -203,18 +203,18 @@ struct ceph_metric {
 
 /* This is the global metrics */
 struct ceph_client_metric {
-	atomic64_t            total_dentries;
+	struct percpu_counter total_dentries;
 	struct percpu_counter d_lease_hit;
 	struct percpu_counter d_lease_mis;
 
-	atomic64_t            total_caps;
+	struct percpu_counter total_caps;
 	struct percpu_counter i_caps_hit;
 	struct percpu_counter i_caps_mis;
 
 	struct ceph_metric metric[METRIC_MAX];
 
 	/* The total number of directories and files that are opened */
-	atomic64_t opened_files;
+	struct percpu_counter opened_files;
 
 	/* The total number of inodes that have opened files or directories */
 	struct percpu_counter opened_inodes;

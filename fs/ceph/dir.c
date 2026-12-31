@@ -51,7 +51,7 @@ static int ceph_d_init(struct dentry *dentry)
 	dentry->d_fsdata = di;
 	INIT_LIST_HEAD(&di->lease_list);
 
-	atomic64_inc(&mdsc->metric.total_dentries);
+	percpu_counter_inc(&mdsc->metric.total_dentries);
 
 	return 0;
 }
@@ -2185,7 +2185,7 @@ static void ceph_d_release(struct dentry *dentry)
 
 	doutc(fsc->client, "dentry %p '%pd'\n", dentry, dentry);
 
-	atomic64_dec(&fsc->mdsc->metric.total_dentries);
+	percpu_counter_dec(&fsc->mdsc->metric.total_dentries);
 
 	spin_lock(&dentry->d_lock);
 	__dentry_lease_unlist(di);

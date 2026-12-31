@@ -197,9 +197,9 @@ static int metrics_file_show(struct seq_file *s, void *p)
 	seq_printf(s, "%-35s%lld\n", "total inodes",
 		   percpu_counter_sum(&m->total_inodes));
 	seq_printf(s, "%-35s%lld\n", "opened files",
-		   atomic64_read(&m->opened_files));
+		   percpu_counter_sum_positive(&m->opened_files));
 	seq_printf(s, "%-35s%lld\n", "pinned i_caps",
-		   atomic64_read(&m->total_caps));
+		   percpu_counter_sum_positive(&m->total_caps));
 	seq_printf(s, "%-35s%lld\n", "opened inodes",
 		   percpu_counter_sum(&m->opened_inodes));
 	return 0;
@@ -277,11 +277,11 @@ static int metrics_caps_show(struct seq_file *s, void *p)
 	seq_printf(s, "-------------------------------------------------\n");
 
 	seq_printf(s, "%-14s%-16lld%-16lld%lld\n", "d_lease",
-		   atomic64_read(&m->total_dentries),
+		   percpu_counter_sum_positive(&m->total_dentries),
 		   percpu_counter_sum(&m->d_lease_mis),
 		   percpu_counter_sum(&m->d_lease_hit));
 
-	nr_caps = atomic64_read(&m->total_caps);
+	nr_caps = percpu_counter_sum_positive(&m->total_caps);
 	seq_printf(s, "%-14s%-16d%-16lld%lld\n", "caps", nr_caps,
 		   percpu_counter_sum(&m->i_caps_mis),
 		   percpu_counter_sum(&m->i_caps_hit));

@@ -785,7 +785,7 @@ void ceph_add_cap(struct inode *inode,
 		spin_lock(&session->s_cap_lock);
 		list_add_tail(&cap->session_caps, &session->s_caps);
 		session->s_nr_caps++;
-		atomic64_inc(&mdsc->metric.total_caps);
+		percpu_counter_inc(&mdsc->metric.total_caps);
 		spin_unlock(&session->s_cap_lock);
 	} else {
 		spin_lock(&session->s_cap_lock);
@@ -1364,7 +1364,7 @@ static void __ceph_remove_cap(struct ceph_inode_info *ci, struct ceph_cap *cap, 
 	} else {
 		list_del_init(&cap->session_caps);
 		session->s_nr_caps--;
-		atomic64_dec(&mdsc->metric.total_caps);
+		percpu_counter_dec(&mdsc->metric.total_caps);
 		cap->session = NULL;
 		removed = 1;
 	}
@@ -5369,7 +5369,7 @@ void ceph_get_fmode(struct ceph_inode_info *ci, int fmode, int count)
 	int i;
 
 	if (count == 1)
-		atomic64_inc(&mdsc->metric.opened_files);
+		percpu_counter_inc(&mdsc->metric.opened_files);
 
 	spin_lock(&ci->i_ceph_lock);
 	for (i = 0; i < CEPH_FILE_MODE_BITS; i++) {
@@ -5403,7 +5403,7 @@ void ceph_put_fmode(struct ceph_inode_info *ci, int fmode, int count)
 	int i;
 
 	if (count == 1)
-		atomic64_dec(&mdsc->metric.opened_files);
+		percpu_counter_dec(&mdsc->metric.opened_files);
 
 	spin_lock(&ci->i_ceph_lock);
 	for (i = 0; i < CEPH_FILE_MODE_BITS; i++) {
