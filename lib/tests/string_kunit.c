@@ -595,6 +595,23 @@ static void string_test_strncat(struct kunit *test)
 	KUNIT_EXPECT_STREQ(test, dest, "fourAB");
 }
 
+static void string_test_strncat_alignment(struct kunit *test)
+{
+	const char src[] __aligned(8) = "d";
+	char buf[16] __aligned(8);
+	int i;
+
+	/* The appended byte and its terminator can span two words. */
+	for (i = 0; i < 8; i++) {
+		char *dest = buf + i;
+
+		memcpy(dest, "abc\0!!", 6);
+		KUNIT_EXPECT_PTR_EQ(test, strncat(dest, src, 1 + unconst), dest);
+		KUNIT_EXPECT_MEMEQ_MSG(test, dest, "abcd\0!", 6,
+				       "destination offset %d", i);
+	}
+}
+
 static void string_test_strlcat(struct kunit *test)
 {
 	char dest[8] = "";
@@ -902,6 +919,7 @@ static struct kunit_case string_test_cases[] = {
 	KUNIT_CASE(string_test_strscpy),
 	KUNIT_CASE(string_test_strcat),
 	KUNIT_CASE(string_test_strncat),
+	KUNIT_CASE(string_test_strncat_alignment),
 	KUNIT_CASE(string_test_strlcat),
 	KUNIT_CASE(string_test_strtomem),
 	KUNIT_CASE(string_test_memtostr),
