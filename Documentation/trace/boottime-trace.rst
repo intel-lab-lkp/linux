@@ -79,7 +79,11 @@ ftrace.[instance.INSTANCE.]cpumask = CPUMASK
    Set CPUMASK as trace cpu-mask.
 
 ftrace.[instance.INSTANCE.]events = EVENT[, EVENT2[...]]
-   Enable given events on boot. You can use a wild card in EVENT.
+   Process events in order, using the same syntax as ``set_event``.
+   Prefix an event with ``!`` to disable it. For example, to enable all
+   scheduler events except ``sched_switch``::
+
+      ftrace.events = "sched:*", "!sched:sched_switch"
 
 ftrace.[instance.INSTANCE.]tracer = TRACER
    Set TRACER to current tracer on boot. (e.g. function)

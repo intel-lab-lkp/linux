@@ -89,13 +89,16 @@ trace_boot_enable_events(struct trace_array *tr, struct xbc_node *node)
 	const char *p;
 
 	xbc_node_for_each_array_value(node, "events", anode, p) {
+		bool enable = *p != '!';
+
 		if (strscpy(buf, p, ARRAY_SIZE(buf)) < 0) {
 			pr_err("String is too long: %s\n", p);
 			continue;
 		}
 
-		if (ftrace_set_clr_event(tr, buf, 1, false) < 0)
-			pr_err("Failed to enable event: %s\n", p);
+		if (ftrace_set_clr_event(tr, buf + !enable, enable, false) < 0)
+			pr_err("Failed to %s event: %s\n",
+			       enable ? "enable" : "disable", p);
 	}
 }
 
