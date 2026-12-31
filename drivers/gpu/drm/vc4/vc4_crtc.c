@@ -966,6 +966,24 @@ static void vc4_async_set_fence_cb(struct vc4_async_flip_state *flip_state)
 	vc4_async_page_flip_work(&flip_state->work);
 }
 
+static int vc4_crtc_ensure_async_flip_wq(struct drm_crtc *crtc)
+{
+	struct vc4_crtc *vc4_crtc = to_vc4_crtc(crtc);
+	struct workqueue_struct *wq;
+
+	if (vc4_crtc->async_flip_wq)
+		return 0;
+
+	wq = drmm_alloc_ordered_workqueue(crtc->dev, "%s-async-flip",
+					  0, crtc->name);
+	if (IS_ERR(wq))
+		return PTR_ERR(wq);
+
+	vc4_crtc->async_flip_wq = wq;
+
+	return 0;
+}
+
 static int
 vc4_async_page_flip_common(struct drm_crtc *crtc,
 			   struct drm_framebuffer *fb,
@@ -976,6 +994,10 @@ vc4_async_page_flip_common(struct drm_crtc *crtc,
 	struct drm_plane *plane = crtc->primary;
 	struct vc4_async_flip_state *flip_state;
 	int ret;
+
+	ret = vc4_crtc_ensure_async_flip_wq(crtc);
+	if (ret)
+		return ret;
 
 	flip_state = kzalloc_obj(*flip_state);
 	if (!flip_state)
@@ -1399,11 +1421,6 @@ int __vc4_crtc_init(struct drm_device *drm,
 		return ret;
 
 	drm_crtc_helper_add(crtc, crtc_helper_funcs);
-
-	vc4_crtc->async_flip_wq = drmm_alloc_ordered_workqueue(drm, "%s-async-flip",
-							       0, crtc->name);
-	if (IS_ERR(vc4_crtc->async_flip_wq))
-		return PTR_ERR(vc4_crtc->async_flip_wq);
 
 	if (vc4->gen == VC4_GEN_4) {
 		drm_mode_crtc_set_gamma_size(crtc, ARRAY_SIZE(vc4_crtc->lut_r));
