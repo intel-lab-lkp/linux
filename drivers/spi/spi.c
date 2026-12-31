@@ -939,6 +939,8 @@ static int __spi_add_device(struct spi_device *spi, struct spi_device *parent)
 	 */
 	device_property_read_u32(&spi->dev, "rx-sample-delay-ns",
 				 &spi->rx_sample_delay_ns);
+	device_property_read_u32(&spi->dev, "spi-max-post-config-frequency-hz",
+				 &spi->post_config_max_speed_hz);
 
 	/*
 	 * Drivers may modify this initial i/o setup, but will
@@ -4441,6 +4443,21 @@ static int __spi_setup(struct spi_device *spi, bool initial_setup)
 			dev_err(&spi->controller->dev, "Failed to setup device: %d\n",
 				status);
 			return status;
+		}
+	}
+
+	if (initial_setup && spi->post_config_max_speed_hz) {
+		spi->post_config_max_speed_hz =
+			min_not_zero(spi->post_config_max_speed_hz,
+				     spi->controller->max_speed_hz);
+
+		/* A post-config rate is only meaningful above the base rate */
+		if (!spi->max_speed_hz ||
+		    spi->post_config_max_speed_hz <= spi->max_speed_hz) {
+			dev_warn(&spi->dev,
+				 "setup: post-config speed %u Hz ignored, max speed %u Hz is unset or not below it\n",
+				 spi->post_config_max_speed_hz, spi->max_speed_hz);
+			spi->post_config_max_speed_hz = 0;
 		}
 	}
 
