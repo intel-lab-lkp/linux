@@ -5446,12 +5446,22 @@ hit:
 static bool fast_pgd_switch(struct kvm *kvm, struct kvm_mmu *mmu,
 			    gpa_t new_pgd, union kvm_mmu_page_role new_role)
 {
+	bool special_root = !new_role.direct &&
+			    mmu->w->cpu_role.base.level < PT64_ROOT_4LEVEL;
+
 	/*
 	 * Limit reuse to 64-bit hosts+VMs without "special" roots in order to
-	 * avoid having to deal with PDPTEs and other complexities.
+	 * avoid having to deal with PDPTEs and other complexities.  Check both
+	 * the current root and the new MMU context, as the root role is the
+	 * same for nested NPT with 4-level and with PAE (or 32-bit) NPTs, i.e.
+	 * can't be used to detect that a special root is needed.
 	 */
-	if (VALID_PAGE(mmu->root.hpa) && !root_to_sp(mmu->root.hpa))
+	if (VALID_PAGE(mmu->root.hpa) &&
+	    (special_root || !root_to_sp(mmu->root.hpa)))
 		kvm_mmu_free_roots(kvm, mmu, KVM_MMU_ROOT_CURRENT);
+
+	if (special_root)
+		return false;
 
 	if (VALID_PAGE(mmu->root.hpa))
 		return cached_root_find_and_keep_current(kvm, mmu, new_pgd, new_role);
