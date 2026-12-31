@@ -1027,7 +1027,7 @@ static __poll_t s5p_mfc_poll(struct file *file,
 				 struct poll_table_struct *wait)
 {
 	struct s5p_mfc_ctx *ctx = file_to_ctx(file);
-	struct s5p_mfc_dev *dev = ctx->dev;
+	struct s5p_mfc_dev *dev = video_drvdata(file);
 	struct vb2_queue *src_q, *dst_q;
 	struct vb2_buffer *src_vb = NULL, *dst_vb = NULL;
 	__poll_t rc = 0;
@@ -1458,12 +1458,19 @@ static void s5p_mfc_remove(struct platform_device *pdev)
 
 	v4l2_info(&dev->v4l2_dev, "Removing %s\n", pdev->name);
 
+	timer_shutdown_sync(&dev->watchdog_timer);
+	cancel_work_sync(&dev->watchdog_work);
+
+	video_unregister_device(dev->vfd_enc);
+	video_unregister_device(dev->vfd_dec);
+
 	/*
 	 * Clear ctx dev pointer to avoid races between s5p_mfc_remove()
 	 * and s5p_mfc_release() and s5p_mfc_release() accessing ctx->dev
 	 * after s5p_mfc_remove() is run during unbind.
 	 */
 	mutex_lock(&dev->mfc_mutex);
+	disable_irq(dev->irq);
 	for (i = 0; i < MFC_NUM_CONTEXTS; i++) {
 		ctx = dev->ctx[i];
 		if (!ctx)
@@ -1473,11 +1480,6 @@ static void s5p_mfc_remove(struct platform_device *pdev)
 	}
 	mutex_unlock(&dev->mfc_mutex);
 
-	timer_shutdown_sync(&dev->watchdog_timer);
-	cancel_work_sync(&dev->watchdog_work);
-
-	video_unregister_device(dev->vfd_enc);
-	video_unregister_device(dev->vfd_dec);
 	v4l2_device_unregister(&dev->v4l2_dev);
 	s5p_mfc_unconfigure_dma_memory(dev);
 
