@@ -321,7 +321,7 @@ static bool its_v5_init_dev_msi_info(struct device *dev, struct irq_domain *doma
 
 const struct msi_parent_ops gic_v3_its_msi_parent_ops = {
 	.supported_flags	= ITS_MSI_FLAGS_SUPPORTED,
-	.required_flags		= ITS_MSI_FLAGS_REQUIRED,
+	.required_flags		= ITS_MSI_FLAGS_REQUIRED | MSI_FLAG_REMOVE_UNUSED_DOMAIN,
 	.chip_flags		= MSI_CHIP_FLAG_SET_EOI,
 	.bus_select_token	= DOMAIN_BUS_NEXUS,
 	.bus_select_mask	= MATCH_PCI_MSI | MATCH_PLATFORM_MSI,
