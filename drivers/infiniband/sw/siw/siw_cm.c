@@ -391,7 +391,7 @@ static int siw_cm_upcall(struct siw_cep *cep, enum iw_cm_event_type reason,
 	    reason == IW_CM_EVENT_CONNECT_REPLY) {
 		u16 pd_len = be16_to_cpu(cep->mpa.hdr.params.pd_len);
 
-		if (pd_len) {
+		if (pd_len && cep->mpa.pdata) {
 			/*
 			 * hand over MPA private data
 			 */
