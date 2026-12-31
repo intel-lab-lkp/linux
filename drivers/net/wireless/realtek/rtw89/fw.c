@@ -9924,8 +9924,10 @@ static void rtw89_hw_scan_release_pkt_list(struct rtw89_dev *rtwdev)
 
 	for_each_set_bit(idx, rtwdev->supported_bands, NUM_NL80211_BANDS) {
 		wildcard_pkt_id = scan_info->wildcard_pkt_id[idx];
-		if (wildcard_pkt_id != RTW89_SCANOFLD_PKT_NONE)
+		if (wildcard_pkt_id != RTW89_SCANOFLD_PKT_NONE) {
 			rtw89_fw_h2c_del_pkt_offload(rtwdev, wildcard_pkt_id);
+			scan_info->wildcard_pkt_id[idx] = RTW89_SCANOFLD_PKT_NONE;
+		}
 
 		list_for_each_entry_safe(info, tmp, &pkt_list[idx], list) {
 			if (test_bit(info->id, rtwdev->pkt_offload))
