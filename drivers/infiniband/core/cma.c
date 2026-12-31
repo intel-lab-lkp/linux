@@ -453,13 +453,18 @@ static int cma_igmp_send(struct net_device *ndev, union ib_gid *mgid, bool join)
 	return (in_dev) ? 0 : -ENODEV;
 }
 
-static int compare_netdev_and_ip(int ifindex_a, struct sockaddr *sa,
+static int compare_netdev_and_ip(struct net *net_a, int ifindex_a,
+				 struct sockaddr *sa,
 				 struct id_table_entry *entry_b)
 {
 	struct rdma_id_private *id_priv = list_first_entry(
 		&entry_b->id_list, struct rdma_id_private, id_list_entry);
 	int ifindex_b = id_priv->id.route.addr.dev_addr.bound_dev_if;
+	struct net *net_b = id_priv->id.route.addr.dev_addr.net;
 	struct sockaddr *sb = cma_dst_addr(id_priv);
+
+	if (net_a->net_cookie != net_b->net_cookie)
+		return net_a->net_cookie > net_b->net_cookie ? 1 : -1;
 
 	if (ifindex_a != ifindex_b)
 		return (ifindex_a > ifindex_b) ? 1 : -1;
@@ -499,6 +504,7 @@ static int cma_add_id_to_tree(struct rdma_id_private *node_id_priv)
 	while (*new) {
 		this = container_of(*new, struct id_table_entry, rb_node);
 		result = compare_netdev_and_ip(
+			node_id_priv->id.route.addr.dev_addr.net,
 			node_id_priv->id.route.addr.dev_addr.bound_dev_if,
 			cma_dst_addr(node_id_priv), this);
 
@@ -527,7 +533,8 @@ unlock:
 }
 
 static struct id_table_entry *
-node_from_ndev_ip(struct rb_root *root, int ifindex, struct sockaddr *sa)
+node_from_ndev_ip(struct rb_root *root, struct net *net, int ifindex,
+		  struct sockaddr *sa)
 {
 	struct rb_node *node = root->rb_node;
 	struct id_table_entry *data;
@@ -535,7 +542,7 @@ node_from_ndev_ip(struct rb_root *root, int ifindex, struct sockaddr *sa)
 
 	while (node) {
 		data = container_of(node, struct id_table_entry, rb_node);
-		result = compare_netdev_and_ip(ifindex, sa, data);
+		result = compare_netdev_and_ip(net, ifindex, sa, data);
 		if (result < 0)
 			node = node->rb_left;
 		else if (result > 0)
@@ -556,7 +563,7 @@ static void cma_remove_id_from_tree(struct rdma_id_private *id_priv)
 	if (list_empty(&id_priv->id_list_entry))
 		goto out;
 
-	data = node_from_ndev_ip(&id_table,
+	data = node_from_ndev_ip(&id_table, id_priv->id.route.addr.dev_addr.net,
 				 id_priv->id.route.addr.dev_addr.bound_dev_if,
 				 cma_dst_addr(id_priv));
 	if (!data)
@@ -5253,14 +5260,16 @@ static int cma_netevent_callback(struct notifier_block *self,
 
 		neigh_sock_6.sin6_family = AF_INET6;
 		neigh_sock_6.sin6_addr = *(struct in6_addr *)neigh->primary_key;
-		ips_node = node_from_ndev_ip(&id_table, neigh->dev->ifindex,
+		ips_node = node_from_ndev_ip(&id_table, dev_net(neigh->dev),
+					     neigh->dev->ifindex,
 					     (struct sockaddr *)&neigh_sock_6);
 	} else if (neigh->tbl->family == AF_INET) {
 		struct sockaddr_in neigh_sock_4;
 
 		neigh_sock_4.sin_family = AF_INET;
 		neigh_sock_4.sin_addr.s_addr = *(__be32 *)(neigh->primary_key);
-		ips_node = node_from_ndev_ip(&id_table, neigh->dev->ifindex,
+		ips_node = node_from_ndev_ip(&id_table, dev_net(neigh->dev),
+					     neigh->dev->ifindex,
 					     (struct sockaddr *)&neigh_sock_4);
 	} else
 		goto out;
