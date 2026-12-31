@@ -908,11 +908,12 @@ static int mt6370_leds_probe(struct platform_device *pdev)
 	unsigned int i = 0;
 	int ret;
 
+	if (!dev_fwnode(dev))
+		return dev_err_probe(dev, -EINVAL, "Missing indicator node\n");
+
 	count = device_get_child_node_count(dev);
-	if (!count || count > MT6370_MAX_LEDS)
-		return dev_err_probe(dev, -EINVAL,
-				     "No child node or node count over max LED number %zu\n",
-				      count);
+	if (count > MT6370_MAX_LEDS)
+		return dev_err_probe(dev, -EINVAL, "Too many LEDs: %zu\n", count);
 
 	priv = devm_kzalloc(dev, struct_size(priv, leds, count), GFP_KERNEL);
 	if (!priv)
@@ -933,6 +934,19 @@ static int mt6370_leds_probe(struct platform_device *pdev)
 					   F_MAX_FIELDS);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to allocate regmap field\n");
+
+	if (!count) {
+		/* Clear the enables before taking software control of ISNK4. */
+		ret = regmap_field_write(priv->fields[F_RGB_EN], 0);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to disable current sinks\n");
+
+		ret = regmap_field_write(priv->fields[F_CHGIND_EN], 1);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to set CHRIND to SW\n");
+
+		return 0;
+	}
 
 	device_for_each_child_node_scoped(dev, child) {
 		struct mt6370_led *led = priv->leds + i++;
