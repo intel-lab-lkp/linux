@@ -6,6 +6,7 @@
 // Copyright Intel Corporation (C) 2019-2020. All rights reserved.
 // Copyright (C) 2020 Texas Instruments Incorporated - http://www.ti.com
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
@@ -134,6 +135,8 @@ struct cqspi_st {
 	bool			is_rzn1; /* Flag for Renesas RZ/N1 SoC */
 	bool			disable_stig_mode;
 	bool			phy_tuning_active;
+	bool			dll_locked;
+	u8			phy_saved_dummy;
 	refcount_t		refcount;
 	refcount_t		inflight_ops;
 
@@ -155,6 +158,8 @@ struct cqspi_driver_platdata {
 #define CQSPI_READ_TIMEOUT_MS			10
 #define CQSPI_BUSYWAIT_TIMEOUT_US		500
 #define CQSPI_DLL_TIMEOUT_US			300
+/* Minimum length of a direct read that may use the PHY */
+#define CQSPI_PHY_MIN_DIRECT_READ_LEN		32
 
 /* Runtime_pm autosuspend delay */
 #define CQSPI_AUTOSUSPEND_TIMEOUT		2000
@@ -1078,6 +1083,115 @@ re_enable:
 	reg |= CQSPI_REG_CONFIG_ENABLE_MASK;
 	writel(reg, reg_base + CQSPI_REG_CONFIG);
 
+	cqspi->dll_locked = !ret;
+
+	return ret;
+}
+
+static int cqspi_phy_reprogram_dll(struct cqspi_flash_pdata *f_pdata)
+{
+	struct cqspi_st *cqspi = f_pdata->cqspi;
+	void __iomem *reg_base = cqspi->iobase;
+	unsigned int reg;
+	int ret;
+
+	/* CQSPI_REG_PHY_CONFIG is global; resync if it doesn't match this CS. */
+	reg = readl(reg_base + CQSPI_REG_PHY_CONFIG);
+	if (cqspi->dll_locked &&
+	    ((reg >> CQSPI_REG_PHY_CONFIG_RX_DEL_LSB) &
+	     CQSPI_REG_PHY_CONFIG_RX_DEL_MASK) == f_pdata->phy_setting.rx &&
+	    ((reg >> CQSPI_REG_PHY_CONFIG_TX_DEL_LSB) &
+	     CQSPI_REG_PHY_CONFIG_TX_DEL_MASK) == f_pdata->phy_setting.tx)
+		return 0;
+
+	ret = cqspi_resync_dll(cqspi, f_pdata->phy_setting.rx,
+			       f_pdata->phy_setting.tx);
+	/* Calibration handles its own failures; otherwise stop using PHY */
+	if (ret && !cqspi->phy_tuning_active) {
+		dev_warn(&cqspi->pdev->dev,
+			 "PHY DLL resync failed: %d, disabling PHY\n", ret);
+		f_pdata->use_tuned_phy = false;
+	}
+
+	return ret;
+}
+
+static void cqspi_phy_restore_read_config(struct cqspi_flash_pdata *f_pdata)
+{
+	struct cqspi_st *cqspi = f_pdata->cqspi;
+	void __iomem *reg_base = cqspi->iobase;
+	unsigned int reg;
+
+	cqspi_readdata_capture(cqspi, !cqspi->rclk_en, false,
+			       f_pdata->read_delay);
+
+	reg = readl(reg_base + CQSPI_REG_READCAPTURE);
+	reg &= ~BIT(CQSPI_REG_READCAPTURE_EDGE_LSB);
+	writel(reg, reg_base + CQSPI_REG_READCAPTURE);
+
+	reg = readl(reg_base + CQSPI_REG_CONFIG);
+	reg &= ~(CQSPI_REG_CONFIG_PHY_EN | CQSPI_REG_CONFIG_PHY_PIPELINE);
+	writel(reg, reg_base + CQSPI_REG_CONFIG);
+
+	reg = readl(reg_base + CQSPI_REG_RD_INSTR);
+	reg &= ~(CQSPI_REG_RD_INSTR_DUMMY_MASK << CQSPI_REG_RD_INSTR_DUMMY_LSB);
+	reg |= FIELD_PREP(CQSPI_REG_RD_INSTR_DUMMY_MASK
+				  << CQSPI_REG_RD_INSTR_DUMMY_LSB,
+			  cqspi->phy_saved_dummy);
+	writel(reg, reg_base + CQSPI_REG_RD_INSTR);
+}
+
+static int cqspi_tune_phy_read(struct cqspi_flash_pdata *f_pdata, bool enable)
+{
+	struct cqspi_st *cqspi = f_pdata->cqspi;
+	void __iomem *reg_base = cqspi->iobase;
+	u32 reg;
+	u8 dummy;
+	int ret;
+
+	/* Wait for idle before touching CONFIG/READCAPTURE/RD_INSTR */
+	ret = cqspi_wait_idle(cqspi);
+
+	if (!enable) {
+		/* Restore even on timeout so untuned ops don't inherit PHY state */
+		cqspi_phy_restore_read_config(f_pdata);
+		return ret;
+	}
+
+	if (ret)
+		return ret;
+
+	cqspi_readdata_capture(cqspi, !f_pdata->use_dqs, f_pdata->use_dqs,
+			       f_pdata->phy_setting.read_delay);
+
+	/* Match the capture edge used during calibration */
+	reg = readl(reg_base + CQSPI_REG_READCAPTURE);
+	reg |= BIT(CQSPI_REG_READCAPTURE_EDGE_LSB);
+	writel(reg, reg_base + CQSPI_REG_READCAPTURE);
+
+	reg = readl(reg_base + CQSPI_REG_CONFIG);
+	reg |= CQSPI_REG_CONFIG_PHY_EN | CQSPI_REG_CONFIG_PHY_PIPELINE;
+	writel(reg, reg_base + CQSPI_REG_CONFIG);
+
+	/* PHY pipeline adds one cycle of latency; save count, then reduce it. */
+	reg = readl(reg_base + CQSPI_REG_RD_INSTR);
+	dummy = FIELD_GET(CQSPI_REG_RD_INSTR_DUMMY_MASK
+				  << CQSPI_REG_RD_INSTR_DUMMY_LSB,
+			  reg);
+	cqspi->phy_saved_dummy = dummy;
+	if (dummy)
+		dummy--;
+	reg &= ~(CQSPI_REG_RD_INSTR_DUMMY_MASK
+		 << CQSPI_REG_RD_INSTR_DUMMY_LSB);
+	reg |= FIELD_PREP(CQSPI_REG_RD_INSTR_DUMMY_MASK
+				  << CQSPI_REG_RD_INSTR_DUMMY_LSB,
+			  dummy);
+	writel(reg, reg_base + CQSPI_REG_RD_INSTR);
+
+	ret = cqspi_wait_idle(cqspi);
+	if (ret)
+		cqspi_phy_restore_read_config(f_pdata);
+
 	return ret;
 }
 
@@ -1507,6 +1621,14 @@ static void cqspi_configure(struct cqspi_flash_pdata *f_pdata,
 		cqspi_controller_enable(cqspi, 1);
 }
 
+static bool cqspi_use_tuned_phy(struct cqspi_flash_pdata *f_pdata,
+				const struct spi_mem_op *op,
+				u32 post_config_max_speed_hz)
+{
+	return f_pdata->use_tuned_phy &&
+	       op->max_freq == post_config_max_speed_hz;
+}
+
 static ssize_t cqspi_write(struct cqspi_flash_pdata *f_pdata,
 			   const struct spi_mem_op *op)
 {
@@ -1598,13 +1720,46 @@ err_unmap:
 	return ret;
 }
 
+static bool cqspi_use_direct_read(const struct cqspi_st *cqspi, loff_t from,
+				  size_t len)
+{
+	return (cqspi->use_direct_mode && ((from + len) <= cqspi->ahb_size)) ||
+	       (cqspi->ddata && cqspi->ddata->quirks & CQSPI_NO_INDIRECT_MODE);
+}
+
+/* PHY reads need a direct-mode DMA transfer with 16-byte aligned bounds */
+static bool cqspi_phy_read_possible(const struct cqspi_st *cqspi, loff_t from,
+				    size_t len)
+{
+	return cqspi_use_direct_read(cqspi, from, len) && cqspi->rx_chan &&
+	       len >= CQSPI_PHY_MIN_DIRECT_READ_LEN &&
+	       IS_ALIGNED(from, 16) && IS_ALIGNED(from + len, 16);
+}
+
+static int cqspi_direct_read_phy(struct cqspi_flash_pdata *f_pdata,
+				 u_char *buf, loff_t from, size_t len)
+{
+	int ret;
+
+	ret = cqspi_tune_phy_read(f_pdata, true);
+	if (ret)
+		return ret;
+
+	ret = cqspi_direct_read_dma(f_pdata, buf, from, len);
+
+	return cqspi_tune_phy_read(f_pdata, false) ?: ret;
+}
+
 static int cqspi_direct_read_execute(struct cqspi_flash_pdata *f_pdata,
-				     const struct spi_mem_op *op)
+				     const struct spi_mem_op *op, bool use_phy)
 {
 	struct cqspi_st *cqspi = f_pdata->cqspi;
 	loff_t from = op->addr.val;
 	size_t len = op->data.nbytes;
 	u_char *buf = op->data.buf.in;
+
+	if (use_phy)
+		return cqspi_direct_read_phy(f_pdata, buf, from, len);
 
 	if (!cqspi->rx_chan || !virt_addr_valid(buf)) {
 		memcpy_fromio(buf, cqspi->ahb_base + from, len);
@@ -1615,7 +1770,7 @@ static int cqspi_direct_read_execute(struct cqspi_flash_pdata *f_pdata,
 }
 
 static ssize_t cqspi_read(struct cqspi_flash_pdata *f_pdata,
-			  const struct spi_mem_op *op)
+			  const struct spi_mem_op *op, bool use_phy)
 {
 	struct cqspi_st *cqspi = f_pdata->cqspi;
 	const struct cqspi_driver_platdata *ddata = cqspi->ddata;
@@ -1629,9 +1784,8 @@ static ssize_t cqspi_read(struct cqspi_flash_pdata *f_pdata,
 	if (ret)
 		return ret;
 
-	if ((cqspi->use_direct_mode && ((from + len) <= cqspi->ahb_size)) ||
-	    (cqspi->ddata && cqspi->ddata->quirks & CQSPI_NO_INDIRECT_MODE))
-		return cqspi_direct_read_execute(f_pdata, op);
+	if (cqspi_use_direct_read(cqspi, from, len))
+		return cqspi_direct_read_execute(f_pdata, op, use_phy);
 
 	if (cqspi->use_dma_read && ddata && ddata->indirect_read_dma &&
 	    virt_addr_valid(buf) && ((dma_align & CQSPI_DMA_UNALIGN) == 0))
@@ -1644,22 +1798,50 @@ static int cqspi_mem_process(struct spi_mem *mem, const struct spi_mem_op *op)
 {
 	struct cqspi_st *cqspi = spi_controller_get_devdata(mem->spi->controller);
 	struct cqspi_flash_pdata *f_pdata;
-
-	f_pdata = &cqspi->f_pdata[spi_get_chipselect(mem->spi, 0)];
-	cqspi_configure(f_pdata, op->max_freq);
-
-	if (op->data.dir == SPI_MEM_DATA_IN && op->data.buf.in) {
+	unsigned long sclk = op->max_freq;
+	bool is_read = op->data.dir == SPI_MEM_DATA_IN && op->data.buf.in;
 	/*
 	 * Performing reads in DAC mode forces to read minimum 4 bytes
 	 * which is unsupported on some flash devices during register
 	 * reads, prefer STIG mode for such small reads.
 	 */
-		if (!op->addr.nbytes ||
-		    (op->data.nbytes <= CQSPI_STIG_DATA_LEN_MAX &&
-		     !cqspi->disable_stig_mode))
+	bool use_stig = is_read &&
+			(!op->addr.nbytes ||
+			 (op->data.nbytes <= CQSPI_STIG_DATA_LEN_MAX &&
+			  !cqspi->disable_stig_mode));
+	bool use_phy = false;
+	int ret;
+
+	f_pdata = &cqspi->f_pdata[spi_get_chipselect(mem->spi, 0)];
+
+	if (is_read && !use_stig &&
+	    cqspi_use_tuned_phy(f_pdata, op, mem->spi->post_config_max_speed_hz))
+		use_phy = virt_addr_valid(op->data.buf.in) &&
+			  cqspi_phy_read_possible(cqspi, op->addr.val,
+						  op->data.nbytes);
+
+	if (WARN_ON_ONCE(cqspi->phy_tuning_active && !use_phy))
+		return -EINVAL;
+
+	if (use_phy) {
+		ret = cqspi_phy_reprogram_dll(f_pdata);
+		if (ret && f_pdata->use_tuned_phy)
+			return ret;
+		/* PHY disabled by a DLL lock failure; serve this op untuned */
+		use_phy = !ret;
+	}
+
+	/* Only PHY transfers may run at the post-config rate */
+	if (sclk == mem->spi->post_config_max_speed_hz && !use_phy)
+		sclk = mem->spi->max_speed_hz;
+
+	cqspi_configure(f_pdata, sclk);
+
+	if (is_read) {
+		if (use_stig)
 			return cqspi_command_read(f_pdata, op);
 
-		return cqspi_read(f_pdata, op);
+		return cqspi_read(f_pdata, op, use_phy);
 	}
 
 	if (!op->addr.nbytes || !op->data.buf.out)
@@ -1804,6 +1986,7 @@ static void cqspi_phy_set_dll_master(struct cqspi_st *cqspi)
 		CQSPI_REG_PHY_DLL_MASTER_CYCLE);
 
 	writel(reg, reg_base + CQSPI_REG_PHY_DLL_MASTER);
+	cqspi->dll_locked = false;
 }
 
 static int cqspi_phy_pre_config(struct cqspi_st *cqspi,
@@ -3230,6 +3413,13 @@ static int cqspi_am654_ospi_execute_tuning(struct spi_mem *mem,
 	if (!write_op)
 		f_pdata->phy_read_op.addr.val =
 			f_pdata->phy_pattern_partition_offset;
+
+	/* Otherwise pattern reads fall back to the base rate and always match */
+	if (!cqspi_phy_read_possible(cqspi, f_pdata->phy_read_op.addr.val,
+				     sizeof(phy_tuning_pattern))) {
+		dev_warn(dev, "pattern read cannot use PHY, skipping tuning\n");
+		return -EOPNOTSUPP;
+	}
 
 	f_pdata->phy_read_op.max_freq = mem->spi->max_speed_hz;
 
