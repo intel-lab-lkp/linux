@@ -25,16 +25,10 @@ static void ceph_block_o_direct(struct ceph_inode_info *ci, struct inode *inode)
 
 	lockdep_assert_held_write(&inode->i_rwsem);
 
-	spin_lock(&ci->i_ceph_lock);
-	/* ensure that bit state is consistent */
-	smp_mb__before_atomic();
+	/* only changes with i_rwsem held exclusively */
 	is_odirect = READ_ONCE(ci->i_ceph_flags) & CEPH_I_ODIRECT;
-	if (is_odirect) {
+	if (is_odirect)
 		clear_bit(CEPH_I_ODIRECT_BIT, &ci->i_ceph_flags);
-		/* ensure modified bit is visible */
-		smp_mb__after_atomic();
-	}
-	spin_unlock(&ci->i_ceph_lock);
 
 	if (is_odirect)
 		inode_dio_wait(inode);
@@ -67,11 +61,7 @@ int ceph_start_io_read(struct inode *inode)
 	if (err)
 		return err;
 
-	spin_lock(&ci->i_ceph_lock);
-	/* ensure that bit state is consistent */
-	smp_mb__before_atomic();
 	is_odirect = READ_ONCE(ci->i_ceph_flags) & CEPH_I_ODIRECT;
-	spin_unlock(&ci->i_ceph_lock);
 	if (!is_odirect)
 		return 0;
 	up_read(&inode->i_rwsem);
@@ -135,16 +125,10 @@ static void ceph_block_buffered(struct ceph_inode_info *ci, struct inode *inode)
 
 	lockdep_assert_held_write(&inode->i_rwsem);
 
-	spin_lock(&ci->i_ceph_lock);
-	/* ensure that bit state is consistent */
-	smp_mb__before_atomic();
+	/* only changes with i_rwsem held exclusively */
 	is_odirect = READ_ONCE(ci->i_ceph_flags) & CEPH_I_ODIRECT;
-	if (!is_odirect) {
+	if (!is_odirect)
 		set_bit(CEPH_I_ODIRECT_BIT, &ci->i_ceph_flags);
-		/* ensure modified bit is visible */
-		smp_mb__after_atomic();
-	}
-	spin_unlock(&ci->i_ceph_lock);
 
 	if (!is_odirect) {
 		/* FIXME: unmap_mapping_range? */
@@ -179,11 +163,7 @@ int ceph_start_io_direct(struct inode *inode)
 	if (err)
 		return err;
 
-	spin_lock(&ci->i_ceph_lock);
-	/* ensure that bit state is consistent */
-	smp_mb__before_atomic();
 	is_odirect = READ_ONCE(ci->i_ceph_flags) & CEPH_I_ODIRECT;
-	spin_unlock(&ci->i_ceph_lock);
 	if (is_odirect)
 		return 0;
 	up_read(&inode->i_rwsem);
