@@ -1111,6 +1111,8 @@ void btrfs_remove_bg_from_sinfo(struct btrfs_block_group *bg)
 	bg->space_info->bytes_readonly -= (bg->length - bg->zone_unusable);
 	btrfs_space_info_update_bytes_zone_unusable(bg->space_info, -bg->zone_unusable);
 	bg->space_info->disk_total -= bg->length * factor;
+	/* Or statfs would subtract its free space from what is left. */
+	list_del_init(&bg->ro_list);
 	spin_unlock(&bg->space_info->lock);
 }
 
@@ -2666,6 +2668,93 @@ static int fill_dummy_bgs(struct btrfs_fs_info *fs_info)
 	return ret;
 }
 
+/*
+ * All blocks of @bg have been moved, so it is not in the total of the space_info
+ * yet. If its stripes have not been removed, btrfs_remove_bg_from_sinfo() is
+ * going to subtract it, so add it like before the unmount, with the whole length
+ * as read-only space. In both cases it has to be read-only, or deleting it would
+ * count its length as read-only space.
+ */
+static void account_fully_remapped_bg(struct btrfs_block_group *bg)
+{
+	struct btrfs_space_info *space_info = bg->space_info;
+	const int factor = btrfs_bg_type_to_factor(bg->flags);
+	struct btrfs_chunk_map *map;
+	bool has_stripes = false;
+
+	map = btrfs_find_chunk_map(bg->fs_info, bg->start, bg->length);
+	if (map) {
+		has_stripes = (map->num_stripes != 0);
+		btrfs_free_chunk_map(map);
+	}
+
+	if (!has_stripes) {
+		spin_lock(&bg->lock);
+		bg->ro++;
+		spin_unlock(&bg->lock);
+		return;
+	}
+
+	spin_lock(&space_info->lock);
+	space_info->total_bytes += bg->length;
+	space_info->disk_total += bg->length * factor;
+	space_info->bytes_readonly += bg->used;
+	spin_unlock(&space_info->lock);
+
+	/* This adds the rest, unless a device is read-only and it already has. */
+	inc_block_group_ro(bg, true);
+}
+
+/*
+ * Take the unusable space of partially remapped block groups out of the free
+ * space, as relocation does at run time.
+ *
+ * Nothing can be allocated from these block groups, so make them read-only.
+ * This covers the space that was free when the remapping started.
+ *
+ * Extents that have been moved still count as used in the block group they came
+ * from, but the space they really use is in another one, where it is only
+ * counted in remap_bytes. For fully remapped block groups this evens out, as
+ * they are not part of total_bytes. The rest are the moved extents of partially
+ * remapped block groups. Their old location is unusable, too.
+ */
+static void account_partially_remapped_bgs(struct btrfs_space_info *space_info)
+{
+	struct btrfs_block_group *bg;
+	bool partial = false;
+	s64 moved = 0;
+
+	for (int i = 0; i < BTRFS_NR_RAID_TYPES; i++) {
+		list_for_each_entry(bg, &space_info->block_groups[i], list) {
+			moved += bg->remap_bytes;
+
+			if (!(bg->flags & BTRFS_BLOCK_GROUP_REMAPPED))
+				continue;
+
+			if (bg->identity_remap_count == 0) {
+				moved -= bg->used;
+				account_fully_remapped_bg(bg);
+			} else {
+				inc_block_group_ro(bg, true);
+				partial = true;
+			}
+		}
+	}
+
+	if (!partial || moved == 0)
+		return;
+
+	if (unlikely(moved < 0)) {
+		btrfs_warn(space_info->fs_info,
+			   "remapped bytes and used bytes of block groups do not match");
+		return;
+	}
+
+	spin_lock(&space_info->lock);
+	space_info->bytes_readonly += moved;
+	spin_unlock(&space_info->lock);
+}
+
 int btrfs_read_block_groups(struct btrfs_fs_info *info)
 {
 	struct btrfs_root *root = btrfs_block_group_root(info);
@@ -2732,6 +2821,9 @@ int btrfs_read_block_groups(struct btrfs_fs_info *info)
 
 	list_for_each_entry(space_info, &info->space_info, list) {
 		int i;
+
+		if (btrfs_fs_incompat(info, REMAP_TREE))
+			account_partially_remapped_bgs(space_info);
 
 		for (i = 0; i < BTRFS_NR_RAID_TYPES; i++) {
 			if (list_empty(&space_info->block_groups[i]))

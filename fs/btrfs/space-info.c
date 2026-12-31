@@ -2018,8 +2018,16 @@ u64 btrfs_account_ro_block_groups_free_space(struct btrfs_space_info *sinfo)
 		}
 
 		factor = btrfs_bg_type_to_factor(block_group->flags);
-		free_bytes += (block_group->length -
-			       block_group->used) * factor;
+		free_bytes += block_group->length * factor;
+		/*
+		 * The extents of a fully remapped block group are somewhere
+		 * else, so nothing in it is used. Extents that were moved to
+		 * a block group are not part of its used bytes.
+		 */
+		if (!(block_group->flags & BTRFS_BLOCK_GROUP_REMAPPED) ||
+		    block_group->identity_remap_count != 0)
+			free_bytes -= (block_group->used +
+				       block_group->remap_bytes) * factor;
 
 		spin_unlock(&block_group->lock);
 	}

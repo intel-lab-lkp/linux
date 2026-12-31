@@ -5364,9 +5364,19 @@ static int start_block_group_remapping(struct btrfs_fs_info *fs_info,
 		goto end;
 	}
 
+	/*
+	 * Nothing can be allocated from this block group any more. Take another
+	 * read-only reference, so that its free space does not become available
+	 * again if we fail before everything has been moved. It is not dropped,
+	 * as the block group stays remapped until it is removed.
+	 */
+	spin_lock(&bg->space_info->lock);
 	spin_lock(&bg->lock);
+	ASSERT(bg->ro);
+	bg->ro++;
 	bg->flags |= BTRFS_BLOCK_GROUP_REMAPPED;
 	spin_unlock(&bg->lock);
+	spin_unlock(&bg->space_info->lock);
 
 	spin_lock(&trans->transaction->dirty_bgs_lock);
 	if (list_empty(&bg->dirty_list)) {
