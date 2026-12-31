@@ -89,7 +89,13 @@ static int allocate_minors(struct usb_serial *serial, int num_ports)
 	mutex_lock(&table_lock);
 	for (i = 0; i < num_ports; ++i) {
 		port = serial->port[i];
-		minor = idr_alloc(&serial_minors, port, 0,
+		/* Reserve the minor with a NULL entry: the port is only
+		 * published (usb_serial_port_publish()) once its port
+		 * device has been fully probed and registered with the
+		 * tty layer, so failed and in-flight probes stay
+		 * invisible to usb_serial_port_get_by_minor().
+		 */
+		minor = idr_alloc(&serial_minors, NULL, 0,
 					USB_SERIAL_TTY_MINORS, GFP_KERNEL);
 		if (minor < 0)
 			goto error;
@@ -105,6 +111,21 @@ error:
 		idr_remove(&serial_minors, serial->port[j]->minor);
 	mutex_unlock(&table_lock);
 	return minor;
+}
+
+/**
+ * usb_serial_port_publish - expose a port to usb_serial_port_get_by_minor()
+ * @port: port to publish
+ *
+ * The port's minor table entry is reserved with a NULL value by
+ * allocate_minors() and is only linked to the port here, once the port
+ * device has been fully probed and registered with the tty layer by
+ * usb_serial_device_probe().  In-flight and failed probes therefore stay
+ * invisible to opens.
+ */
+void usb_serial_port_publish(struct usb_serial_port *port)
+{
+	idr_replace(&serial_minors, port, port->minor);
 }
 
 static void release_minors(struct usb_serial *serial)
@@ -226,7 +247,12 @@ static int serial_install(struct tty_driver *driver, struct tty_struct *tty)
 
 	init_termios = (driver->termios[idx] == NULL);
 
-	retval = tty_standard_install(driver, tty);
+	/*
+	 * tty_port_install() sets tty->port to the port whose serial
+	 * reference we hold above and links the driver's flip workqueue.
+	 * Neither rely on the stale driver->ports[] slot.
+	 */
+	retval = tty_port_install(&port->port, driver, tty);
 	if (retval)
 		goto err_put_module;
 

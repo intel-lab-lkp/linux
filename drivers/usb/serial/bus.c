@@ -57,6 +57,8 @@ static int usb_serial_device_probe(struct device *dev)
 		goto err_port_remove;
 	}
 
+	usb_serial_port_publish(port);
+
 	usb_autopm_put_interface(port->serial->interface);
 
 	dev_info(&port->serial->dev->dev,

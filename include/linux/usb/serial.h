@@ -393,6 +393,7 @@ void usb_serial_bus_remove_new_id(struct usb_serial_driver *driver);
 
 extern const struct bus_type usb_serial_bus_type;
 extern struct tty_driver *usb_serial_tty_driver;
+void usb_serial_port_publish(struct usb_serial_port *port);
 
 static inline void usb_serial_debug_data(struct device *dev,
 					 const char *function, int size,
