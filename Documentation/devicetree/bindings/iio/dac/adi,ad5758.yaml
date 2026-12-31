@@ -18,6 +18,20 @@ properties:
 
   spi-cpha: true
 
+  avdd1-supply:
+    description: Positive analog supply on the AVDD1 pin.
+
+  avdd2-supply:
+    description: Positive low voltage analog supply on the AVDD2 pin.
+
+  avss-supply:
+    description:
+      Negative analog supply on the AVSS pin. Optional only for unipolar
+      current output, where AVSS may be tied to AGND.
+
+  vlogic-supply:
+    description: Digital supply on the VLOGIC pin.
+
   adi,dc-dc-mode:
     $ref: /schemas/types.yaml#/definitions/uint32
     enum: [1, 2, 3]
@@ -97,6 +111,9 @@ required:
   - reg
   - spi-cpha
   - adi,dc-dc-mode
+  - avdd1-supply
+  - avdd2-supply
+  - vlogic-supply
 
 allOf:
   - $ref: /schemas/spi/spi-peripheral-props.yaml#
@@ -114,6 +131,24 @@ allOf:
         adi,range-microamp: false
       required:
         - adi,range-microvolt
+  - if:
+      anyOf:
+        - properties:
+            adi,dc-dc-mode:
+              const: 2
+          required:
+            - adi,dc-dc-mode
+        - properties:
+            adi,range-microamp:
+              items:
+                - not:
+                    enum: [0, 4000]
+                - {}
+          required:
+            - adi,range-microamp
+    then:
+      required:
+        - avss-supply
 
 unevaluatedProperties: false
 
@@ -128,6 +163,10 @@ examples:
             reg = <0>;
             spi-max-frequency = <1000000>;
             spi-cpha;
+            avdd1-supply = <&avdd1>;
+            avdd2-supply = <&avdd2>;
+            avss-supply = <&avss>;
+            vlogic-supply = <&vlogic>;
 
             reset-gpios = <&gpio 22 0>;
 
