@@ -28,6 +28,7 @@
 #include <linux/export.h>
 #include <linux/hdmi.h>
 #include <linux/string.h>
+#include <linux/string_choices.h>
 #include <linux/device.h>
 
 #define hdmi_log(fmt, ...) dev_printk(level, dev, fmt, ##__VA_ARGS__)
@@ -1721,6 +1722,68 @@ hdmi_3d_structure_get_name(enum hdmi_3d_structure s3d_struct)
 	return "Reserved";
 }
 
+static const char *hdmi_3d_pref_2d_view_get_name(enum hdmi_3d_pref_2d_view view)
+{
+	switch (view) {
+	case HDMI_3D_PREF_2D_VIEW_NONE:	return "No preferred view";
+	case HDMI_3D_PREF_2D_VIEW_RIGHT: return "Right view";
+	case HDMI_3D_PREF_2D_VIEW_LEFT:	return "Left view";
+	case HDMI_3D_PREF_2D_VIEW_ANY:	return "Either view";
+	}
+	return "Reserved";
+}
+
+static const char *hdmi_3d_view_depend_get_name(enum hdmi_3d_view_depend dep)
+{
+	switch (dep) {
+	case HDMI_3D_VIEW_DEPEND_NONE:	return "No view-dependent rendering";
+	case HDMI_3D_VIEW_DEPEND_RIGHT:	return "Right view is view-dependent";
+	case HDMI_3D_VIEW_DEPEND_LEFT:	return "Left view is view-dependent";
+	case HDMI_3D_VIEW_DEPEND_BOTH:	return "Both views are view-dependent";
+	}
+	return "Reserved";
+}
+
+static void
+hdmi_forum_vendor_infoframe_log(const char *level,
+				struct device *dev,
+				const struct hdmi_forum_vendor_infoframe *hfvf)
+{
+	hdmi_log("    HF-VSIF version: %u\n", hfvf->hf_vsif_ver);
+	hdmi_log("    ALLM: %s\n", str_yes_no(hfvf->allm));
+	if (!hfvf->ccbpc)
+		hdmi_log("    CCBPC: not indicated\n");
+	else if (hfvf->ccbpc > 9)
+		hdmi_log("    CCBPC: reserved (%u)\n", hfvf->ccbpc);
+	else
+		hdmi_log("    CCBPC: %u bpc\n", hfvf->ccbpc + 7);
+
+	if (!hfvf->s3d_valid) {
+		hdmi_log("    3D: not valid\n");
+		return;
+	}
+
+	hdmi_log("    3D structure: %s\n",
+		 hdmi_3d_structure_get_name(hfvf->s3d_f_struct));
+	if (hfvf->s3d_f_struct >= HDMI_3D_STRUCTURE_SIDE_BY_SIDE_HALF)
+		hdmi_log("    3D extension data: %u\n", hfvf->s3d_f_ext_data);
+
+	if (hfvf->s3d_addinfo_present) {
+		hdmi_log("    3D dual view: %s\n", str_yes_no(hfvf->s3d_dualview));
+		hdmi_log("    3D view dependency: %s\n",
+			 hdmi_3d_view_depend_get_name(hfvf->s3d_view_depend));
+		hdmi_log("    3D preferred 2D view: %s\n",
+			 hdmi_3d_pref_2d_view_get_name(hfvf->s3d_pref_2d_view));
+	}
+
+	if (hfvf->s3d_dispdata_present)
+		hdmi_log("    3D disparity data: version %u, %u byte(s)\n",
+			 hfvf->s3d_dispdata_version, hfvf->s3d_dispdata_length);
+	if (hfvf->s3d_metadata_present)
+		hdmi_log("    3D metadata: type %u, %u byte(s)\n",
+			 hfvf->s3d_metadata_type, hfvf->s3d_metadata_length);
+}
+
 static void
 hdmi_vendor_any_infoframe_log(const char *level,
 			      struct device *dev,
@@ -1730,6 +1793,11 @@ hdmi_vendor_any_infoframe_log(const char *level,
 
 	hdmi_infoframe_log_header(level, dev,
 				  (const struct hdmi_any_infoframe *)frame);
+
+	if (frame->any.oui == HDMI_FORUM_IEEE_OUI) {
+		hdmi_forum_vendor_infoframe_log(level, dev, &frame->hdmi_forum);
+		return;
+	}
 
 	if (frame->any.oui != HDMI_IEEE_OUI) {
 		hdmi_log("    not a HDMI vendor infoframe\n");
