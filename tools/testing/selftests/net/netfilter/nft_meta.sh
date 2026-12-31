@@ -59,8 +59,8 @@ table inet filter {
 		meta l4proto icmp counter name "il4protocounter"
 		meta mark 42 counter name "imarkcounter"
 		meta cpu 0 counter name "icpu0counter"
-		meta time "$lastyear-01-01" - "$lastyear-12-31" counter name ilastyearcounter
-		meta time "$currentyear-01-01" - "$currentyear-12-31" counter name icurrentyearcounter
+		meta time "$lastyear-01-01" - "$lastyear-12-31 23:59:59" counter name ilastyearcounter
+		meta time "$currentyear-01-01" - "$currentyear-12-31 23:59:59" counter name icurrentyearcounter
 	}
 
 	chain output {
