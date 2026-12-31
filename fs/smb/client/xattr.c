@@ -167,14 +167,61 @@ static int cifs_xattr_set(const struct xattr_handler *handler,
 	case XATTR_CIFS_NTSD:
 	case XATTR_CIFS_NTSD_FULL: {
 		struct smb_ntsd *pacl;
+		unsigned int sbflags = cifs_sb_flags(cifs_sb);
 
 		if (!value)
 			goto out;
+		/*
+		 * The VFS leaves the permission check for system.* to the
+		 * filesystem, and without multiuser the server only sees the
+		 * account of the mount.
+		 */
+		if (!(sbflags & CIFS_MOUNT_NO_PERM)) {
+			/* The DACL can hold S_ISGID */
+			bool sgid = (sbflags & CIFS_MOUNT_MODE_FROM_SID) ||
+				    pTcon->posix_extensions;
+			vfsgid_t vfsgid = i_gid_into_vfsgid(idmap, inode);
+
+			rc = -EPERM;
+			if (handler->flags != XATTR_CIFS_ACL) {
+				/*
+				 * These names can set the owner and group.
+				 * Their SIDs aren't translated from the user
+				 * namespace of the caller, and unlike chown()
+				 * this doesn't clear setuid and setgid. The
+				 * SACL name is included, as some servers
+				 * apply all that is in the descriptor.
+				 */
+				if (!capable(CAP_CHOWN) ||
+				    !capable(CAP_FOWNER) ||
+				    !capable(CAP_FSETID))
+					goto out;
+			} else if (!inode_owner_or_capable(idmap, inode) ||
+				   (sgid && !in_group_or_capable(idmap, inode,
+								 vfsgid))) {
+				goto out;
+			}
+		}
+		if (size < sizeof(*pacl)) {
+			rc = -EINVAL;
+			goto out;
+		}
 		pacl = kmalloc(size, GFP_KERNEL);
 		if (!pacl) {
 			rc = -ENOMEM;
 		} else {
 			memcpy(pacl, value, size);
+			if (handler->flags == XATTR_CIFS_ACL) {
+				/*
+				 * Some servers set the owner and group from
+				 * the descriptor even if only the DACL is
+				 * requested.
+				 */
+				pacl->osidoffset = 0;
+				pacl->gsidoffset = 0;
+				pacl->sacloffset = 0;
+				pacl->type &= ~cpu_to_le16(ACL_CONTROL_SP);
+			}
 			if (pTcon->ses->server->ops->set_acl) {
 				int aclflags = 0;
 
