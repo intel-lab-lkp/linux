@@ -12,6 +12,7 @@
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/property.h>
+#include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
 #include <linux/gpio/consumer.h>
@@ -865,6 +866,12 @@ static int ad5758_init(struct ad5758_state *st)
 				     AD5758_DAC_CONFIG_OUT_EN_MODE(1));
 }
 
+static const char * const ad5758_supply_names[] = {
+	"avdd1",
+	"avdd2",
+	"vlogic",
+};
+
 static int ad5758_probe(struct spi_device *spi)
 {
 	struct ad5758_state *st;
@@ -901,6 +908,19 @@ static int ad5758_probe(struct spi_device *spi)
 		indio_dev->channels = ad5758_voltage_ch;
 	else
 		indio_dev->channels = ad5758_current_ch;
+
+	ret = devm_regulator_bulk_get_enable(&spi->dev,
+					     ARRAY_SIZE(ad5758_supply_names),
+					     ad5758_supply_names);
+	if (ret)
+		return dev_err_probe(&spi->dev, ret,
+				     "Failed to enable supplies\n");
+
+	/* AVSS may be tied to AGND for a unipolar current output */
+	ret = devm_regulator_get_enable_optional(&spi->dev, "avss");
+	if (ret && ret != -ENODEV)
+		return dev_err_probe(&spi->dev, ret,
+				     "Failed to enable the AVSS supply\n");
 
 	ret = ad5758_init(st);
 	if (ret < 0) {
