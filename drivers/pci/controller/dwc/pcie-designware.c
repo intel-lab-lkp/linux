@@ -392,6 +392,10 @@ u32 dw_pcie_read_dbi(struct dw_pcie *pci, u32 reg, size_t size)
 	int ret;
 	u32 val;
 
+	if (pci->pl_offset &&
+	    reg >= DW_PCIE_PL_LEGACY_BASE && reg < DW_PCIE_PL_LEGACY_END)
+		reg = pci->pl_offset + reg - DW_PCIE_PL_LEGACY_BASE;
+
 	if (pci->ops && pci->ops->read_dbi)
 		return pci->ops->read_dbi(pci, pci->dbi_base, reg, size);
 
@@ -406,6 +410,10 @@ EXPORT_SYMBOL_GPL(dw_pcie_read_dbi);
 void dw_pcie_write_dbi(struct dw_pcie *pci, u32 reg, size_t size, u32 val)
 {
 	int ret;
+
+	if (pci->pl_offset &&
+	    reg >= DW_PCIE_PL_LEGACY_BASE && reg < DW_PCIE_PL_LEGACY_END)
+		reg = pci->pl_offset + reg - DW_PCIE_PL_LEGACY_BASE;
 
 	if (pci->ops && pci->ops->write_dbi) {
 		pci->ops->write_dbi(pci, pci->dbi_base, reg, size, val);

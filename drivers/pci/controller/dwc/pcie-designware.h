@@ -40,6 +40,9 @@
 #define DW_PCIE_VER_540A		0x3534302a
 #define DW_PCIE_VER_562A		0x3536322a
 
+#define DW_PCIE_PL_LEGACY_BASE		0x700
+#define DW_PCIE_PL_LEGACY_END		0x1000
+
 #define __dw_pcie_ver_cmp(_pci, _ver, _op) \
 	((_pci)->version _op DW_PCIE_VER_ ## _ver)
 
@@ -552,6 +555,7 @@ struct dw_pcie {
 	void __iomem		*dbi_base;
 	resource_size_t		dbi_phys_addr;
 	void __iomem		*dbi_base2;
+	u32			pl_offset;
 	void __iomem		*atu_base;
 	void __iomem		*elbi_base;
 	resource_size_t		atu_phys_addr;
