@@ -3301,11 +3301,20 @@ int btrfs_reset_unused_block_groups(struct btrfs_space_info *space_info, u64 num
 {
 	struct btrfs_fs_info *fs_info = space_info->fs_info;
 	const sector_t zone_size_sectors = fs_info->zone_size >> SECTOR_SHIFT;
+	const bool is_data = (space_info->flags & BTRFS_BLOCK_GROUP_DATA);
 	LIST_HEAD(retry_list);
 	int ret = 0;
 
 	if (!btrfs_is_zoned(fs_info))
 		return 0;
+
+	/*
+	 * Keep writers of tree blocks away until the zones are reset. Take the
+	 * lock before a block group is chosen: a relocation could remove it while
+	 * we wait.
+	 */
+	if (!is_data)
+		btrfs_zoned_meta_io_lock(fs_info);
 
 	while (num_bytes > 0) {
 		struct btrfs_chunk_map *map;
@@ -3355,6 +3364,14 @@ int btrfs_reset_unused_block_groups(struct btrfs_space_info *space_info, u64 num
 		 * allocate from this block group anymore, we don't need to set
 		 * this block group read-only.
 		 */
+
+		/*
+		 * Freed blocks of a log tree may not be written yet. They must not
+		 * end up in the zones after the reset.
+		 */
+		ret = btrfs_zoned_drop_freed_metadata(bg);
+		if (unlikely(ret))
+			goto requeue;
 
 		down_read(&fs_info->dev_replace.rwsem);
 		map = bg->physical_map;
@@ -3430,6 +3447,8 @@ out:
 		list_splice_tail(&retry_list, &fs_info->unused_bgs);
 		spin_unlock(&fs_info->unused_bgs_lock);
 	}
+	if (!is_data)
+		btrfs_zoned_meta_io_unlock(fs_info);
 
 	return ret;
 }
