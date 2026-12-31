@@ -390,6 +390,12 @@ int public_key_verify_signature(const struct public_key *pkey,
 	BUG_ON(!sig);
 	BUG_ON(!sig->s);
 
+	if ((!sig->m && sig->m_size) ||
+	    (!sig->algo_takes_data && sig->hash_algo &&
+	     strcmp(sig->hash_algo, "none") != 0 &&
+	     (!sig->m || !sig->m_size)))
+		return -EINVAL;
+
 	/*
 	 * If the signature specifies a public key algorithm, it *must* match
 	 * the key's actual public key algorithm.
