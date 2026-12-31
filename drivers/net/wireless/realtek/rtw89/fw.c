@@ -9924,8 +9924,10 @@ static void rtw89_hw_scan_release_pkt_list(struct rtw89_dev *rtwdev)
 
 	for_each_set_bit(idx, rtwdev->supported_bands, NUM_NL80211_BANDS) {
 		wildcard_pkt_id = scan_info->wildcard_pkt_id[idx];
-		if (wildcard_pkt_id != RTW89_SCANOFLD_PKT_NONE)
+		if (wildcard_pkt_id != RTW89_SCANOFLD_PKT_NONE) {
 			rtw89_fw_h2c_del_pkt_offload(rtwdev, wildcard_pkt_id);
+			scan_info->wildcard_pkt_id[idx] = RTW89_SCANOFLD_PKT_NONE;
+		}
 
 		list_for_each_entry_safe(info, tmp, &pkt_list[idx], list) {
 			if (test_bit(info->id, rtwdev->pkt_offload))
@@ -10080,22 +10082,28 @@ static int rtw89_hw_scan_update_probe_req(struct rtw89_dev *rtwdev,
 	int ret;
 
 	ret = rtw89_hw_scan_append_wildcard_probe_req(rtwdev, rtwvif_link, mac_addr, false);
-	if (ret)
+	if (ret) {
+		rtw89_hw_scan_release_pkt_list(rtwdev);
 		return ret;
+	}
 
 	for (i = 0; i < num; i++) {
 		skb = ieee80211_probereq_get(rtwdev->hw, mac_addr,
 					     req->ssids[i].ssid,
 					     req->ssids[i].ssid_len,
 					     req->ie_len);
-		if (!skb)
+		if (!skb) {
+			rtw89_hw_scan_release_pkt_list(rtwdev);
 			return -ENOMEM;
+		}
 
 		ret = rtw89_append_probe_req_ie(rtwdev, rtwvif_link, skb, i);
 		kfree_skb(skb);
 
-		if (ret)
+		if (ret) {
+			rtw89_hw_scan_release_pkt_list(rtwdev);
 			return ret;
+		}
 	}
 
 	return 0;
@@ -11141,8 +11149,10 @@ int rtw89_hw_scan_offload(struct rtw89_dev *rtwdev,
 	opt.delay = rtwdev->scan_info.delay;
 	if (enable) {
 		ret = mac->add_chan_list(rtwdev, rtwvif_link);
-		if (ret)
+		if (ret) {
+			rtw89_hw_scan_release_pkt_list(rtwdev);
 			goto out;
+		}
 	}
 
 	if (rtwdev->chip->chip_gen == RTW89_CHIP_BE) {
