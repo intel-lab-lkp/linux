@@ -2006,54 +2006,12 @@ static int hdmi_audio_infoframe_unpack(struct hdmi_audio_infoframe *frame,
 	return 0;
 }
 
-/**
- * hdmi_vendor_any_infoframe_unpack() - unpack binary buffer to a HDMI
- * 	vendor infoframe
- * @frame: HDMI Vendor infoframe
- * @buffer: source buffer
- * @size: size of buffer
- *
- * Unpacks the information contained in binary @buffer into a structured
- * @frame of the HDMI Vendor information frame.
- * Also verifies the checksum as required by section 5.3.5 of the HDMI 1.4
- * specification.
- *
- * Returns 0 on success or a negative error code on failure.
- */
 static int
-hdmi_vendor_any_infoframe_unpack(union hdmi_vendor_any_infoframe *frame,
-				 const void *buffer, size_t size)
+hdmi_vendor_infoframe_unpack_payload(struct hdmi_vendor_infoframe *hvf,
+				     const u8 *ptr, size_t length)
 {
-	const u8 *ptr = buffer;
-	size_t length;
-	int ret;
 	u8 hdmi_video_format;
-	struct hdmi_vendor_infoframe *hvf = &frame->hdmi;
-
-	if (size < HDMI_INFOFRAME_HEADER_SIZE)
-		return -EINVAL;
-
-	if (ptr[0] != HDMI_INFOFRAME_TYPE_VENDOR ||
-	    ptr[1] != 1 ||
-	    (ptr[2] != 4 && ptr[2] != 5 && ptr[2] != 6))
-		return -EINVAL;
-
-	length = ptr[2];
-
-	if (size < HDMI_INFOFRAME_HEADER_SIZE + length)
-		return -EINVAL;
-
-	if (hdmi_infoframe_checksum(buffer,
-				    HDMI_INFOFRAME_HEADER_SIZE + length) != 0)
-		return -EINVAL;
-
-	ptr += HDMI_INFOFRAME_HEADER_SIZE;
-
-	/* HDMI OUI */
-	if ((ptr[0] != 0x03) ||
-	    (ptr[1] != 0x0c) ||
-	    (ptr[2] != 0x00))
-		return -EINVAL;
+	int ret;
 
 	hdmi_video_format = ptr[3] >> 5;
 
@@ -2085,6 +2043,152 @@ hdmi_vendor_any_infoframe_unpack(union hdmi_vendor_any_infoframe *frame,
 	}
 
 	return 0;
+}
+
+static int
+hdmi_forum_vendor_infoframe_unpack_payload(struct hdmi_forum_vendor_infoframe *hfvf,
+					   const u8 *ptr, size_t length)
+{
+	size_t consumed = HDMI_FORUM_VENDOR_INFOFRAME_SIZE;
+	int ret;
+
+	/*
+	 * Minimum HF-VSIF payload is 5 bytes: OUI (3) + HF_VSIF_Version (1)
+	 * + PB5 carrying CCBPC, ALLM and 3D_Valid (1).
+	 */
+	if (length < consumed)
+		return -EINVAL;
+
+	if (ptr[3] != 1)
+		return -EINVAL;
+
+	ret = hdmi_forum_vendor_infoframe_init(hfvf);
+	if (ret)
+		return ret;
+
+	hfvf->ccbpc = (ptr[4] >> 4) & 0xf;
+	hfvf->allm = !!(ptr[4] & BIT(1));
+	hfvf->s3d_valid = !!(ptr[4] & BIT(0));
+
+	if (!hfvf->s3d_valid)
+		return 0;
+
+	if (length < consumed + 1)
+		return -EINVAL;
+
+	hfvf->s3d_f_struct = (ptr[5] >> 4) & 0xf;
+	hfvf->s3d_addinfo_present = !!(ptr[5] & BIT(3));
+	hfvf->s3d_dispdata_present = !!(ptr[5] & BIT(2));
+	hfvf->s3d_metadata_present = !!(ptr[5] & BIT(1));
+	consumed++;
+
+	if (hfvf->s3d_f_struct >= HDMI_3D_STRUCTURE_SIDE_BY_SIDE_HALF) {
+		if (length < consumed + 1)
+			return -EINVAL;
+		hfvf->s3d_f_ext_data = (ptr[consumed] >> 4) & 0xf;
+		consumed++;
+	}
+
+	if (hfvf->s3d_addinfo_present) {
+		if (length < consumed + 1)
+			return -EINVAL;
+		hfvf->s3d_dualview = !!(ptr[consumed] & BIT(4));
+		hfvf->s3d_view_depend = (ptr[consumed] >> 2) & 0x3;
+		hfvf->s3d_pref_2d_view = ptr[consumed] & 0x3;
+		consumed++;
+	}
+
+	if (hfvf->s3d_dispdata_present) {
+		u8 dlen;
+
+		if (length < consumed + 1)
+			return -EINVAL;
+		hfvf->s3d_dispdata_version = (ptr[consumed] >> 5) & 0x7;
+		dlen = ptr[consumed] & 0x1f;
+		hfvf->s3d_dispdata_length = dlen;
+		consumed++;
+		if (!dlen || length < consumed + dlen ||
+		    dlen > sizeof(hfvf->s3d_data))
+			return -EINVAL;
+		memcpy(hfvf->s3d_data, ptr + consumed, dlen);
+		consumed += dlen;
+	}
+
+	if (hfvf->s3d_metadata_present) {
+		u8 doff = hfvf->s3d_dispdata_length;
+		u8 mlen;
+
+		if (length < consumed + 1)
+			return -EINVAL;
+		hfvf->s3d_metadata_type = (ptr[consumed] >> 5) & 0x7;
+		mlen = ptr[consumed] & 0x1f;
+		hfvf->s3d_metadata_length = mlen;
+		consumed++;
+		if (!mlen || length < consumed + mlen ||
+		    doff + mlen > sizeof(hfvf->s3d_data))
+			return -EINVAL;
+		memcpy(hfvf->s3d_data + doff, ptr + consumed, mlen);
+		consumed += mlen;
+	}
+
+	/* Ignore any trailing padding beyond the decoded payload */
+	hfvf->length = consumed;
+
+	return 0;
+}
+
+/**
+ * hdmi_vendor_any_infoframe_unpack() - unpack binary buffer to a HDMI
+ *                                      vendor infoframe
+ * @frame: HDMI Vendor infoframe
+ * @buffer: source buffer
+ * @size: size of buffer
+ *
+ * Unpacks the information contained in binary @buffer into a structured
+ * @frame of the HDMI Vendor information frame.
+ * Also verifies the checksum as required by section 5.3.5 of the HDMI 1.4
+ * specification.
+ *
+ * Returns 0 on success or a negative error code on failure.
+ */
+static int
+hdmi_vendor_any_infoframe_unpack(union hdmi_vendor_any_infoframe *frame,
+				 const void *buffer, size_t size)
+{
+	const u8 *ptr = buffer;
+	size_t length;
+	unsigned int oui;
+
+	if (size < HDMI_INFOFRAME_HEADER_SIZE)
+		return -EINVAL;
+
+	if (ptr[0] != HDMI_INFOFRAME_TYPE_VENDOR ||
+	    ptr[1] != 1 ||
+	    ptr[2] < 4 || ptr[2] > HDMI_MAX_INFOFRAME_SIZE)
+		return -EINVAL;
+
+	length = ptr[2];
+
+	if (size < HDMI_INFOFRAME_HEADER_SIZE + length)
+		return -EINVAL;
+
+	if (hdmi_infoframe_checksum(buffer,
+				    HDMI_INFOFRAME_HEADER_SIZE + length) != 0)
+		return -EINVAL;
+
+	ptr += HDMI_INFOFRAME_HEADER_SIZE;
+
+	oui = (u32)ptr[2] << 16 | (u32)ptr[1] << 8 | ptr[0];
+
+	if (oui == HDMI_IEEE_OUI)
+		return hdmi_vendor_infoframe_unpack_payload(&frame->hdmi,
+							    ptr, length);
+
+	if (oui == HDMI_FORUM_IEEE_OUI)
+		return hdmi_forum_vendor_infoframe_unpack_payload(&frame->hdmi_forum,
+								  ptr, length);
+
+	return -EINVAL;
 }
 
 /**
