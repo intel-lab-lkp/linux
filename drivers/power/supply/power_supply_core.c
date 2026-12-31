@@ -10,6 +10,7 @@
  */
 
 #include <linux/cleanup.h>
+#include <linux/overflow.h>
 #include <linux/module.h>
 #include <linux/types.h>
 #include <linux/init.h>
@@ -1109,25 +1110,30 @@ int power_supply_battery_info_get_prop(struct power_supply_battery_info *info,
 		return 0;
 	case POWER_SUPPLY_PROP_TEMP_AMBIENT_ALERT_MIN:
 		val->intval = info->temp_ambient_alert_min;
-		return 0;
+		break;
 	case POWER_SUPPLY_PROP_TEMP_AMBIENT_ALERT_MAX:
 		val->intval = info->temp_ambient_alert_max;
-		return 0;
+		break;
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MIN:
 		val->intval = info->temp_alert_min;
-		return 0;
+		break;
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MAX:
 		val->intval = info->temp_alert_max;
-		return 0;
+		break;
 	case POWER_SUPPLY_PROP_TEMP_MIN:
 		val->intval = info->temp_min;
-		return 0;
+		break;
 	case POWER_SUPPLY_PROP_TEMP_MAX:
 		val->intval = info->temp_max;
-		return 0;
+		break;
 	default:
 		return -EINVAL;
 	}
+
+	if (check_mul_overflow(val->intval, 10, &val->intval))
+		return -ERANGE;
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(power_supply_battery_info_get_prop);
 
