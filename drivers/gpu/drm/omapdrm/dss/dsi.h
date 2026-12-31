@@ -354,6 +354,7 @@ struct dsi_data {
 	struct dss_device *dss;
 
 	struct mipi_dsi_host host;
+	bool host_registered;
 
 	struct dispc_clock_info user_dispc_cinfo;
 	struct dss_pll_clock_info user_dsi_cinfo;

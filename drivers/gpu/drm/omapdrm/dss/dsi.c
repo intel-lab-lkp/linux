@@ -4610,12 +4610,28 @@ static int dsi_bridge_attach(struct drm_bridge *bridge,
 			     enum drm_bridge_attach_flags flags)
 {
 	struct dsi_data *dsi = drm_bridge_to_dsi(bridge);
+	struct drm_bridge *next_bridge;
+	int r;
 
 	if (!(flags & DRM_BRIDGE_ATTACH_NO_CONNECTOR))
 		return -EINVAL;
 
-	return drm_bridge_attach(encoder, dsi->output.next_bridge,
-				 bridge, flags);
+	/*
+	 * component_add() may have triggered the omapdrm probe before the
+	 * DSI host has been registered.
+	 */
+	if (!smp_load_acquire(&dsi->host_registered))
+		return -EPROBE_DEFER;
+
+	next_bridge = of_drm_get_bridge_by_endpoint(dsi->dev->of_node,
+						   dsi->output.of_port, 0);
+	if (IS_ERR(next_bridge))
+		return PTR_ERR(next_bridge);
+
+	r = drm_bridge_attach(encoder, next_bridge, bridge, flags);
+	drm_bridge_put(next_bridge);
+
+	return r;
 }
 
 static enum drm_mode_status
@@ -4710,10 +4726,10 @@ static void dsi_bridge_cleanup(struct dsi_data *dsi)
  * Probe & Remove, Suspend & Resume
  */
 
-static int dsi_init_output(struct dsi_data *dsi)
+static void dsi_init_output(struct dsi_data *dsi)
 {
 	struct omap_dss_device *out = &dsi->output;
-	int r;
+	struct device_node *remote;
 
 	dsi_bridge_init(dsi);
 
@@ -4730,15 +4746,20 @@ static int dsi_init_output(struct dsi_data *dsi)
 		       | DRM_BUS_FLAG_DE_HIGH
 		       | DRM_BUS_FLAG_SYNC_DRIVE_NEGEDGE;
 
-	r = omapdss_device_init_output(out, &dsi->bridge);
-	if (r < 0) {
-		dsi_bridge_cleanup(dsi);
-		return r;
+	/*
+	 * Only expose an output if there is a video sink in the DT.
+	 * Look up its bridge in dsi_bridge_attach(), not in our probe.
+	 */
+	if (of_graph_is_present(out->dev->of_node)) {
+		remote = of_graph_get_remote_node(out->dev->of_node,
+						  out->of_port, 0);
+		if (remote) {
+			out->bridge = drm_bridge_get(&dsi->bridge);
+			of_node_put(remote);
+		}
 	}
 
 	omapdss_device_register(out);
-
-	return 0;
 }
 
 static void dsi_uninit_output(struct dsi_data *dsi)
@@ -5013,26 +5034,28 @@ static int dsi_probe(struct platform_device *pdev)
 		goto err_pm_disable;
 	}
 
-	r = mipi_dsi_host_register(&dsi->host);
-	if (r < 0) {
-		dev_err(&pdev->dev, "failed to register DSI host: %d\n", r);
-		goto err_pm_disable;
-	}
-
-	r = dsi_init_output(dsi);
-	if (r)
-		goto err_dsi_host_unregister;
+	dsi_init_output(dsi);
 
 	r = component_add(&pdev->dev, &dsi_component_ops);
 	if (r)
 		goto err_uninit_output;
 
+	/* Do not defer probing after registering the DSI child devices. */
+	r = mipi_dsi_host_register(&dsi->host);
+	if (r < 0) {
+		dev_err(&pdev->dev, "failed to register DSI host: %d\n", r);
+		goto err_component_del;
+	}
+
+	/* Paired with smp_load_acquire() in dsi_bridge_attach(). */
+	smp_store_release(&dsi->host_registered, true);
+
 	return 0;
 
+err_component_del:
+	component_del(&pdev->dev, &dsi_component_ops);
 err_uninit_output:
 	dsi_uninit_output(dsi);
-err_dsi_host_unregister:
-	mipi_dsi_host_unregister(&dsi->host);
 err_pm_disable:
 	pm_runtime_disable(dev);
 	return r;
