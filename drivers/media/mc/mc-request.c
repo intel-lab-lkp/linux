@@ -38,15 +38,36 @@ media_request_state_str(enum media_request_state state)
 
 static void media_request_clean(struct media_request *req)
 {
-	struct media_request_object *obj, *obj_safe;
+	struct media_request_object *obj;
+	unsigned long flags;
 
 	/* Just a sanity check. No other code path is allowed to change this. */
 	WARN_ON(req->state != MEDIA_REQUEST_STATE_CLEANING);
 	WARN_ON(req->updating_count);
 	WARN_ON(req->access_count);
 
-	list_for_each_entry_safe(obj, obj_safe, &req->objects, list) {
-		media_request_object_unbind(obj);
+	/*
+	 * Take one object off the shared list at a time while holding the
+	 * request lock, and finish unbinding it after dropping the lock. The
+	 * temporary reference taken under the lock keeps the object alive,
+	 * and media_request_object_unbind() decides which of the concurrent
+	 * teardown paths unbinds it and drops its request reference.
+	 */
+	for (;;) {
+		spin_lock_irqsave(&req->lock, flags);
+		obj = list_first_entry_or_null(&req->objects,
+					       struct media_request_object,
+					       list);
+		if (obj) {
+			list_del_init(&obj->list);
+			media_request_object_get(obj);
+		}
+		spin_unlock_irqrestore(&req->lock, flags);
+		if (!obj)
+			break;
+
+		if (media_request_object_unbind(obj))
+			media_request_object_put(obj);
 		media_request_object_put(obj);
 	}
 
@@ -432,16 +453,26 @@ unlock:
 }
 EXPORT_SYMBOL_GPL(media_request_object_bind);
 
-void media_request_object_unbind(struct media_request_object *obj)
+/*
+ * Unbind an object from its request. Returns true if this call performed
+ * the unbind; on false the caller must not put its request reference, as
+ * a concurrent unbind already did.
+ */
+bool media_request_object_unbind(struct media_request_object *obj)
 {
 	struct media_request *req = obj->req;
 	unsigned long flags;
 	bool completed = false;
 
-	if (WARN_ON(!req))
-		return;
+	if (!req)
+		return false;
 
 	spin_lock_irqsave(&req->lock, flags);
+	if (obj->req != req) {
+		/* Another path unbound the object concurrently. */
+		spin_unlock_irqrestore(&req->lock, flags);
+		return false;
+	}
 	list_del(&obj->list);
 	obj->req = NULL;
 
@@ -474,6 +505,7 @@ unlock:
 		obj->ops->unbind(obj);
 	if (completed)
 		media_request_put(req);
+	return true;
 }
 EXPORT_SYMBOL_GPL(media_request_object_unbind);
 

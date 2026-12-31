@@ -1256,8 +1256,8 @@ void vb2_buffer_done(struct vb2_buffer *vb, enum vb2_buffer_state state)
 	atomic_dec(&q->owned_by_drv_count);
 
 	if (state != VB2_BUF_STATE_QUEUED && vb->req_obj.req) {
-		media_request_object_unbind(&vb->req_obj);
-		media_request_object_put(&vb->req_obj);
+		if (media_request_object_unbind(&vb->req_obj))
+			media_request_object_put(&vb->req_obj);
 	}
 
 	spin_unlock_irqrestore(&q->done_lock, flags);
@@ -1811,8 +1811,8 @@ static void __vb2_buf_cancel(struct vb2_buffer *vb)
 	__vb2_dqbuf(vb);
 
 	if (vb->req_obj.req) {
-		media_request_object_unbind(&vb->req_obj);
-		media_request_object_put(&vb->req_obj);
+		if (media_request_object_unbind(&vb->req_obj))
+			media_request_object_put(&vb->req_obj);
 	}
 	if (vb->request)
 		media_request_put(vb->request);
@@ -2273,8 +2273,8 @@ int vb2_core_dqbuf(struct vb2_queue *q, unsigned int *pindex, void *pb,
 	__vb2_dqbuf(vb);
 
 	if (WARN_ON(vb->req_obj.req)) {
-		media_request_object_unbind(&vb->req_obj);
-		media_request_object_put(&vb->req_obj);
+		if (media_request_object_unbind(&vb->req_obj))
+			media_request_object_put(&vb->req_obj);
 	}
 	if (vb->request)
 		media_request_put(vb->request);

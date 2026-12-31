@@ -401,9 +401,12 @@ int media_request_object_bind(struct media_request *req,
  *
  * @obj: The object
  *
- * Unbind the media request object from the request.
+ * Unbind the media request object from the request. Returns true if the
+ * object was bound and has been unbound by this call, false if it was
+ * already unbound by a concurrent unbind (the caller must then not put
+ * its request reference, as the winner of the unbind took care of it).
  */
-void media_request_object_unbind(struct media_request_object *obj);
+bool media_request_object_unbind(struct media_request_object *obj);
 
 /**
  * media_request_object_complete - Mark the media request object as complete
@@ -467,8 +470,9 @@ static inline int media_request_object_bind(struct media_request *req,
 	return 0;
 }
 
-static inline void media_request_object_unbind(struct media_request_object *obj)
+static inline bool media_request_object_unbind(struct media_request_object *obj)
 {
+	return false;
 }
 
 static inline void media_request_object_complete(struct media_request_object *obj)

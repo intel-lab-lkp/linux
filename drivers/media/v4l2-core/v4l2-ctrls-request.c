@@ -27,7 +27,7 @@ void v4l2_ctrl_handler_init_request(struct v4l2_ctrl_handler *hdl)
 /* Free the request-related fields in a control handler */
 void v4l2_ctrl_handler_free_request(struct v4l2_ctrl_handler *hdl)
 {
-	struct v4l2_ctrl_handler *req, *next_req;
+	struct v4l2_ctrl_handler *req;
 
 	/*
 	 * Do nothing if this isn't the main handler or the main
@@ -40,12 +40,26 @@ void v4l2_ctrl_handler_free_request(struct v4l2_ctrl_handler *hdl)
 		return;
 
 	/*
-	 * If the main handler is freed and it is used by handler objects in
-	 * outstanding requests, then unbind and put those objects before
-	 * freeing the main handler.
+	 * Unlink the request handlers one at a time while holding the
+	 * handler lock, and pin each object with a temporary reference so
+	 * that the request release racing with this teardown cannot free the
+	 * object before the unbind below is done with it.
 	 */
-	list_for_each_entry_safe(req, next_req, &hdl->requests, requests) {
-		media_request_object_unbind(&req->req_obj);
+	for (;;) {
+		mutex_lock(hdl->lock);
+		req = list_first_entry_or_null(&hdl->requests,
+					       struct v4l2_ctrl_handler,
+					       requests);
+		if (req) {
+			list_del_init(&req->requests);
+			media_request_object_get(&req->req_obj);
+		}
+		mutex_unlock(hdl->lock);
+		if (!req)
+			break;
+
+		if (media_request_object_unbind(&req->req_obj))
+			media_request_object_put(&req->req_obj);
 		media_request_object_put(&req->req_obj);
 	}
 }
