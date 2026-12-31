@@ -67,18 +67,18 @@ static int ufs_handle_dirsync(struct inode *dir)
 	return err;
 }
 
-ino_t ufs_inode_by_name(struct inode *dir, const struct qstr *qstr)
+int ufs_inode_by_name(struct inode *dir, const struct qstr *qstr, ino_t *ino)
 {
-	ino_t res = 0;
 	struct ufs_dir_entry *de;
 	struct folio *folio;
-	
+
 	de = ufs_find_entry(dir, qstr, &folio);
-	if (de) {
-		res = fs32_to_cpu(dir->i_sb, de->d_ino);
-		folio_release_kmap(folio, de);
-	}
-	return res;
+	if (IS_ERR(de))
+		return PTR_ERR(de);
+
+	*ino = fs32_to_cpu(dir->i_sb, de->d_ino);
+	folio_release_kmap(folio, de);
+	return 0;
 }
 
 
@@ -244,7 +244,8 @@ struct ufs_dir_entry *ufs_dotdot(struct inode *dir, struct folio **foliop)
  * finds an entry in the specified directory with the wanted name. It
  * returns the page in which the entry was found, and the entry itself
  * (as a parameter - res_dir). Page is returned mapped and unlocked.
- * Entry is guaranteed to be valid.
+ * Entry is guaranteed to be valid. If there is no such entry or a page
+ * is bad, an ERR_PTR is returned.
  */
 struct ufs_dir_entry *ufs_find_entry(struct inode *dir, const struct qstr *qstr,
 				     struct folio **foliop)
@@ -271,21 +272,22 @@ struct ufs_dir_entry *ufs_find_entry(struct inode *dir, const struct qstr *qstr,
 	do {
 		char *kaddr = ufs_get_folio(dir, n, foliop);
 
-		if (!IS_ERR(kaddr)) {
-			de = (struct ufs_dir_entry *)kaddr;
-			kaddr += ufs_last_byte(dir, n) - reclen;
-			while ((char *) de <= kaddr) {
-				if (ufs_match(sb, namelen, name, de))
-					goto found;
-				de = ufs_next_entry(sb, de);
-			}
-			folio_release_kmap(*foliop, kaddr);
+		if (IS_ERR(kaddr))
+			return ERR_CAST(kaddr);
+
+		de = (struct ufs_dir_entry *)kaddr;
+		kaddr += ufs_last_byte(dir, n) - reclen;
+		while ((char *)de <= kaddr) {
+			if (ufs_match(sb, namelen, name, de))
+				goto found;
+			de = ufs_next_entry(sb, de);
 		}
+		folio_release_kmap(*foliop, kaddr);
 		if (++n >= npages)
 			n = 0;
 	} while (n != start);
 out:
-	return NULL;
+	return ERR_PTR(-ENOENT);
 
 found:
 	ui->i_dir_start_lookup = n;

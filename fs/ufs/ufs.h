@@ -96,7 +96,7 @@ extern void ufs_put_cylinder (struct super_block *, unsigned);
 extern const struct inode_operations ufs_dir_inode_operations;
 
 int ufs_add_link(struct dentry *, struct inode *);
-ino_t ufs_inode_by_name(struct inode *, const struct qstr *);
+int ufs_inode_by_name(struct inode *dir, const struct qstr *qstr, ino_t *ino);
 int ufs_make_empty(struct inode *, struct inode *);
 struct ufs_dir_entry *ufs_find_entry(struct inode *, const struct qstr *,
 		struct folio **);

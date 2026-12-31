@@ -51,13 +51,16 @@ static struct dentry *ufs_lookup(struct inode * dir, struct dentry *dentry, unsi
 {
 	struct inode * inode = NULL;
 	ino_t ino;
-	
+	int err;
+
 	if (dentry->d_name.len > UFS_MAXNAMLEN)
 		return ERR_PTR(-ENAMETOOLONG);
 
-	ino = ufs_inode_by_name(dir, &dentry->d_name);
-	if (ino)
+	err = ufs_inode_by_name(dir, &dentry->d_name, &ino);
+	if (!err)
 		inode = ufs_iget(dir->i_sb, ino);
+	else if (err != -ENOENT)
+		return ERR_PTR(err);
 	return d_splice_alias(inode, dentry);
 }
 
@@ -212,8 +215,8 @@ static int ufs_unlink(struct inode *dir, struct dentry *dentry)
 	int err;
 
 	de = ufs_find_entry(dir, &dentry->d_name, &folio);
-	if (!de)
-		return -ENOENT;
+	if (IS_ERR(de))
+		return PTR_ERR(de);
 
 	err = ufs_delete_entry(dir, de, folio);
 	if (!err) {
@@ -256,8 +259,8 @@ static int ufs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 		return -EINVAL;
 
 	old_de = ufs_find_entry(old_dir, &old_dentry->d_name, &old_folio);
-	if (!old_de)
-		return -ENOENT;
+	if (IS_ERR(old_de))
+		return PTR_ERR(old_de);
 
 	if (S_ISDIR(old_inode->i_mode)) {
 		err = -EIO;
@@ -274,10 +277,11 @@ static int ufs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 		if (dir_de && !ufs_empty_dir(new_inode))
 			goto out_dir;
 
-		err = -ENOENT;
 		new_de = ufs_find_entry(new_dir, &new_dentry->d_name, &new_folio);
-		if (!new_de)
+		if (IS_ERR(new_de)) {
+			err = PTR_ERR(new_de);
 			goto out_dir;
+		}
 		err = ufs_set_link(new_dir, new_de, new_folio, old_inode, 1);
 		folio_release_kmap(new_folio, new_de);
 		if (err)
