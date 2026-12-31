@@ -192,6 +192,35 @@ static int exfat_write_iomap_begin(struct inode *inode, loff_t offset, loff_t le
 	return ret;
 }
 
+static int exfat_fiemap_begin(struct inode *inode, loff_t offset,
+			      loff_t length, unsigned int flags,
+			      struct iomap *iomap, struct iomap *srcmap)
+{
+	unsigned int blocksize = i_blocksize(inode);
+	loff_t start = round_down(offset, blocksize);
+	loff_t end = round_up(offset + length, blocksize);
+	int ret;
+
+	/*
+	 * Unlike SEEK_HOLE, FIEMAP needs whole blocks and must report
+	 * allocated blocks beyond the valid data length as unwritten.
+	 */
+	inode_lock_shared(inode);
+	ret = __exfat_iomap_begin(inode, start, end - start,
+				  flags & ~IOMAP_REPORT, iomap, false,
+				  exfat_get_valid_size(EXFAT_I(inode)));
+	inode_unlock_shared(inode);
+	return ret;
+}
+
+static DEFINE_IOMAP_ITER_NEXT(exfat_fiemap_next, exfat_fiemap_begin);
+
+int exfat_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
+		 u64 start, u64 len)
+{
+	return iomap_fiemap(inode, fieinfo, start, len, exfat_fiemap_next);
+}
+
 #ifdef CONFIG_SWAP
 static int exfat_swap_iomap_begin(struct inode *inode, loff_t offset,
 		loff_t length, unsigned int flags, struct iomap *iomap,
