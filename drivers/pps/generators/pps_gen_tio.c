@@ -173,12 +173,14 @@ static int pps_tio_gen_enable(struct pps_gen_device *pps_gen, bool enable)
 		return -ENODEV;
 	}
 
+	if (!enable)
+		hrtimer_cancel(&tio->timer);
+
 	guard(spinlock_irqsave)(&tio->lock);
 	if (enable && !pps_gen->enabled) {
 		pps_tio_direction_output(tio);
 		hrtimer_start(&tio->timer, first_event(tio), HRTIMER_MODE_ABS);
 	} else if (!enable && pps_gen->enabled) {
-		hrtimer_cancel(&tio->timer);
 		pps_tio_disable(tio);
 	}
 
@@ -235,7 +237,8 @@ static void pps_gen_tio_remove(struct platform_device *pdev)
 	struct pps_tio *tio = platform_get_drvdata(pdev);
 
 	hrtimer_cancel(&tio->timer);
-	pps_tio_disable(tio);
+	scoped_guard(spinlock_irqsave, &tio->lock)
+		pps_tio_disable(tio);
 	pps_gen_unregister_source(tio->pps_gen);
 }
 
