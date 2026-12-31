@@ -1005,7 +1005,15 @@ vc4_async_page_flip_common(struct drm_crtc *crtc,
 	if (flip_state->old_fb)
 		drm_framebuffer_get(flip_state->old_fb);
 
-	WARN_ON(drm_crtc_vblank_get(crtc) != 0);
+	ret = drm_crtc_vblank_get(crtc);
+	if (ret) {
+		drm_framebuffer_put(flip_state->fb);
+		if (flip_state->old_fb)
+			drm_framebuffer_put(flip_state->old_fb);
+		dma_fence_put(flip_state->fence);
+		kfree(flip_state);
+		return ret;
+	}
 
 	/* Immediately update the plane's legacy fb pointer, so that later
 	 * modeset prep sees the state that will be present when the semaphore
