@@ -732,6 +732,18 @@ hdmi_compute_config(const struct drm_connector *connector,
 	return ret;
 }
 
+/*
+ * Whether the HDMI Forum VSIF (HF-VSIF) is to be emitted instead of the legacy
+ * HDMI VSIF, i.e. when ALLM is to be signalled to the sink, as resolved by
+ * hdmi_compute_allm().
+ */
+static bool hdmi_use_hf_vsif(const struct drm_connector *connector,
+			     const struct drm_connector_state *conn_state)
+{
+	return connector->display_info.has_hdmi_infoframe &&
+	       conn_state->hdmi.allm;
+}
+
 static int hdmi_generate_avi_infoframe(const struct drm_connector *connector,
 				       struct drm_connector_state *conn_state)
 {
@@ -751,6 +763,18 @@ static int hdmi_generate_avi_infoframe(const struct drm_connector *connector,
 	ret = drm_hdmi_avi_infoframe_from_display_mode(frame, connector, mode);
 	if (ret)
 		return ret;
+
+	if (hdmi_use_hf_vsif(connector, conn_state)) {
+		/*
+		 * The HDMI 1.4b 4Kx2K modes can't be signalled via an HDMI VIC
+		 * when the HF-VSIF replaces the H14b-VSIF, hence the AVI
+		 * InfoFrame must carry the equivalent CTA-861-G VIC instead.
+		 */
+		u8 cta_vic = drm_hdmi_cta_vic_from_h14b_4k_mode(mode);
+
+		if (cta_vic)
+			frame->video_code = cta_vic;
+	}
 
 	frame->colorspace =
 		output_color_format_to_hdmi_colorspace(connector,
@@ -834,8 +858,6 @@ static int hdmi_generate_hdmi_vendor_infoframe(const struct drm_connector *conne
 		connector_state_get_mode(conn_state);
 	struct drm_connector_hdmi_infoframe *infoframe =
 		&conn_state->hdmi.infoframes.hdmi;
-	struct hdmi_vendor_infoframe *frame =
-		&infoframe->data.vendor.hdmi;
 	int ret;
 
 	infoframe->set = false;
@@ -843,11 +865,71 @@ static int hdmi_generate_hdmi_vendor_infoframe(const struct drm_connector *conne
 	if (!info->has_hdmi_infoframe)
 		return 0;
 
-	ret = drm_hdmi_vendor_infoframe_from_display_mode(frame, connector, mode);
-	if (ret)
-		return ret;
+	if (hdmi_use_hf_vsif(connector, conn_state)) {
+		struct hdmi_forum_vendor_infoframe *frame =
+			&infoframe->data.vendor.hdmi_forum;
+
+		ret = drm_hdmi_forum_vendor_infoframe_from_display_mode(frame, connector, mode);
+		if (ret)
+			return ret;
+
+		frame->allm = conn_state->hdmi.allm;
+	} else {
+		struct hdmi_vendor_infoframe *frame =
+			&infoframe->data.vendor.hdmi;
+
+		ret = drm_hdmi_vendor_infoframe_from_display_mode(frame, connector, mode);
+		if (ret)
+			return ret;
+	}
 
 	infoframe->set = true;
+
+	return 0;
+}
+
+static int hdmi_compute_allm(const struct drm_connector *connector,
+			     struct drm_connector_state *conn_state)
+{
+	const struct drm_display_info *info = &connector->display_info;
+	bool gaming_vrr;
+
+	conn_state->hdmi.allm = false;
+
+	if (!connector->allm_mode_property)
+		return 0;
+
+	if (!info->is_hdmi || !info->hdmi.allm)
+		return 0;
+
+	if (conn_state->allm_mode == DRM_ALLM_MODE_ENABLED) {
+		conn_state->hdmi.allm = true;
+		return 0;
+	}
+
+	/*
+	 * TODO: Handle HDMI Gaming VRR support, i.e. VRR_EN signalling via the
+	 * VTEM, which no driver using the HDMI state helper provides yet.
+	 */
+	gaming_vrr = false;
+
+	/*
+	 * Per HDMI 2.1 spec, section 7.6.6, when Gaming VRR is enabled and
+	 * the sink advertises ALLM support, the source must set ALLM_Mode
+	 * in HF-VSIF.
+	 */
+	if (conn_state->allm_mode == DRM_ALLM_MODE_DISABLED) {
+		if (gaming_vrr) {
+			drm_dbg_kms(connector->dev,
+				    "[CONNECTOR:%d:%s] ALLM cannot be disabled while Gaming VRR is enabled\n",
+				    connector->base.id, connector->name);
+			return -EINVAL;
+		}
+
+		return 0;
+	}
+
+	conn_state->hdmi.allm = gaming_vrr;
 
 	return 0;
 }
@@ -917,6 +999,18 @@ int drm_atomic_helper_connector_hdmi_check(struct drm_connector *connector,
 		return ret;
 
 	new_conn_state->hdmi.is_limited_range = hdmi_is_limited_range(connector, new_conn_state);
+
+	/*
+	 * FIXME: A change of the resolved ALLM state only requires the HF-VSIF
+	 * to be updated, but the HDMI state helper provides no way to update
+	 * infoframes without a full modeset, since drivers only reprogram them
+	 * from their enable path. As userspace doesn't expect "allm_mode"
+	 * changes to require a modeset, the updated HF-VSIF only reaches the
+	 * sink on the next modeset, similarly to HDR output metadata changes.
+	 */
+	ret = hdmi_compute_allm(connector, new_conn_state);
+	if (ret)
+		return ret;
 
 	ret = hdmi_generate_infoframes(connector, new_conn_state);
 	if (ret)

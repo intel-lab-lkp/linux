@@ -2551,6 +2551,8 @@ EXPORT_SYMBOL(drm_connector_attach_vrr_capable_property);
  *	ALLM is only signalled if the sink advertises support for it in its
  *	HDMI Forum VSDB or SCDB; otherwise the property has no effect.
  *	Userspace can detect sink support by parsing the EDID directly.
+ *	Depending on the driver, a change of the property value may only take
+ *	effect on the next modeset.
  */
 
 /**

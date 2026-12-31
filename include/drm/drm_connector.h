@@ -1211,6 +1211,13 @@ struct drm_connector_hdmi_state {
 	bool is_limited_range;
 
 	/**
+	 * @allm: Is Auto Low-Latency Mode (ALLM) signalled to the sink?
+	 * Resolved from &drm_connector_state.allm_mode and the sink
+	 * capabilities.
+	 */
+	bool allm;
+
+	/**
 	 * @output_bpc: Bits per color channel to output.
 	 */
 	unsigned int output_bpc;
