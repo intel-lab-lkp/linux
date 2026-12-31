@@ -8,6 +8,7 @@
 #include "ps.h"
 #include "rtl8192c/fw_common.h"
 #include <linux/export.h>
+#include <linux/dma-mapping.h>
 #include <linux/module.h>
 
 MODULE_AUTHOR("lizhaoming	<chaoming_li@realsil.com.cn>");
@@ -57,6 +58,15 @@ static void _usbctrl_vendorreq_sync(struct usb_device *udev, u8 reqtype,
 		       value, status, *(u32 *)pdata, reqtype);
 }
 
+/* Every slot is the target or source of its own DMA transfer. Slots must not
+ * share a cache line: on non-coherent machines the CPU writing to one slot
+ * could otherwise overwrite what the device has just stored in another one.
+ */
+static unsigned int rtl_usb_data_stride(void)
+{
+	return ALIGN(sizeof(__le32), dma_get_cache_alignment()) / sizeof(__le32);
+}
+
 static u32 _usb_read_sync(struct rtl_priv *rtlpriv, u32 addr, u16 len)
 {
 	struct device *dev = rtlpriv->io.dev;
@@ -68,7 +78,8 @@ static u32 _usb_read_sync(struct rtl_priv *rtlpriv, u32 addr, u16 len)
 	spin_lock_irqsave(&rtlpriv->locks.usb_lock, flags);
 	if (++rtlpriv->usb_data_index >= RTL_USB_MAX_RX_COUNT)
 		rtlpriv->usb_data_index = 0;
-	data = &rtlpriv->usb_data[rtlpriv->usb_data_index];
+	data = &rtlpriv->usb_data[rtlpriv->usb_data_index *
+				  rtl_usb_data_stride()];
 	spin_unlock_irqrestore(&rtlpriv->locks.usb_lock, flags);
 
 	wvalue = (u16)addr;
@@ -88,7 +99,8 @@ static void _usb_write_sync(struct rtl_priv *rtlpriv, u32 addr, u32 val, u16 len
 	spin_lock_irqsave(&rtlpriv->locks.usb_lock, flags);
 	if (++rtlpriv->usb_data_index >= RTL_USB_MAX_RX_COUNT)
 		rtlpriv->usb_data_index = 0;
-	data = &rtlpriv->usb_data[rtlpriv->usb_data_index];
+	data = &rtlpriv->usb_data[rtlpriv->usb_data_index *
+				  rtl_usb_data_stride()];
 	spin_unlock_irqrestore(&rtlpriv->locks.usb_lock, flags);
 
 	wvalue = (u16)(addr & 0x0000ffff);
@@ -918,7 +930,8 @@ int rtl_usb_probe(struct usb_interface *intf,
 	}
 	rtlpriv = hw->priv;
 	rtlpriv->hw = hw;
-	rtlpriv->usb_data = kcalloc(RTL_USB_MAX_RX_COUNT, sizeof(u32),
+	rtlpriv->usb_data = kcalloc(RTL_USB_MAX_RX_COUNT,
+				    rtl_usb_data_stride() * sizeof(__le32),
 				    GFP_KERNEL);
 	if (!rtlpriv->usb_data) {
 		ieee80211_free_hw(hw);
