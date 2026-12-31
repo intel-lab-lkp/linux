@@ -5643,6 +5643,12 @@ static int send_extent_data(struct send_ctx *sctx, struct btrfs_path *path,
 		if (IS_ERR(btrfs_inode))
 			return PTR_ERR(btrfs_inode);
 
+		/* It reads as zeroes past i_size, unlike the extents on disk. */
+		if (test_bit(BTRFS_INODE_TRUNCATE_PENDING, &btrfs_inode->runtime_flags)) {
+			iput(&btrfs_inode->vfs_inode);
+			return -EBUSY;
+		}
+
 		sctx->cur_inode = &btrfs_inode->vfs_inode;
 		memset(&sctx->ra, 0, sizeof(struct file_ra_state));
 		file_ra_state_init(&sctx->ra, sctx->cur_inode->i_mapping);

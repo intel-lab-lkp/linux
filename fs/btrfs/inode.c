@@ -116,7 +116,7 @@ static const struct file_operations btrfs_dir_file_operations;
 static struct kmem_cache *btrfs_inode_cachep;
 
 static int btrfs_setsize(struct inode *inode, struct iattr *attr);
-static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback);
+static int btrfs_truncate(struct btrfs_inode *inode, u64 old_size, bool skip_writeback);
 
 static noinline int run_delalloc_cow(struct btrfs_inode *inode,
 				     struct folio *locked_folio, u64 start,
@@ -5410,6 +5410,10 @@ static int btrfs_setsize(struct inode *inode, struct iattr *attr)
 	}
 
 	if (newsize > oldsize) {
+		ret = btrfs_finish_truncate(BTRFS_I(inode));
+		if (ret)
+			return ret;
+
 		/*
 		 * Don't do an expanding truncate while snapshotting is ongoing.
 		 * This is to ensure the snapshot captures a fully consistent
@@ -5456,25 +5460,38 @@ static int btrfs_setsize(struct inode *inode, struct iattr *attr)
 			set_bit(BTRFS_INODE_FLUSH_ON_CLOSE,
 				&BTRFS_I(inode)->runtime_flags);
 
+		/*
+		 * Under the lock, so that btrfs_inode_safe_disk_i_size_write()
+		 * can't see the new i_size without the flag.
+		 */
+		if (newsize < oldsize) {
+			spin_lock(&BTRFS_I(inode)->lock);
+			set_bit(BTRFS_INODE_TRUNCATE_PENDING,
+				&BTRFS_I(inode)->runtime_flags);
+			spin_unlock(&BTRFS_I(inode)->lock);
+		}
+
 		truncate_setsize(inode, newsize);
 
 		inode_dio_wait(inode);
 
-		ret = btrfs_truncate(BTRFS_I(inode), newsize == oldsize);
-		if (ret && inode->i_nlink) {
-			int ret2;
+		/*
+		 * If this fails, i_size stays at the new size. The page cache
+		 * past it is gone, and it can have been newer than the extents,
+		 * so the old size can't be restored.
+		 */
+		ret = btrfs_truncate(BTRFS_I(inode), oldsize, newsize == oldsize &&
+				     !test_bit(BTRFS_INODE_TRUNCATE_PENDING,
+					       &BTRFS_I(inode)->runtime_flags));
 
-			/*
-			 * Truncate failed, so fix up the in-memory size. We
-			 * adjusted disk_i_size down as we removed extents, so
-			 * wait for disk_i_size to be stable and then update the
-			 * in-memory size to match.
-			 */
-			ret2 = btrfs_wait_ordered_range(BTRFS_I(inode), 0, (u64)-1);
-			if (ret2)
-				return ret2;
-			i_size_write(inode, BTRFS_I(inode)->disk_i_size);
-		}
+		/*
+		 * Without a file open for writing there may be no close to finish
+		 * it. Most failures do not last, so try again now.
+		 */
+		if (ret &&
+		    !((mask & ATTR_FILE) && (attr->ia_file->f_mode & FMODE_WRITE)) &&
+		    test_bit(BTRFS_INODE_TRUNCATE_PENDING, &BTRFS_I(inode)->runtime_flags))
+			ret = btrfs_finish_truncate(BTRFS_I(inode));
 	}
 
 	return ret;
@@ -5487,6 +5504,7 @@ static int btrfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	struct btrfs_root *root = BTRFS_I(inode)->root;
 	umode_t old_mode = inode->i_mode;
 	bool update_acl = attr->ia_valid & ATTR_MODE;
+	loff_t old_size = i_size_read(inode);
 	bool truncated = false;
 	int ret;
 
@@ -5499,8 +5517,14 @@ static int btrfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 	if (S_ISREG(inode->i_mode) && (attr->ia_valid & ATTR_SIZE)) {
 		ret = btrfs_setsize(inode, attr);
-		if (ret)
+		if (ret) {
+			/* Finishing the truncate will write the inode. */
+			if (i_size_read(inode) < old_size) {
+				setattr_copy(idmap, inode, attr);
+				inode_inc_iversion(inode);
+			}
 			return ret;
+		}
 		truncated = true;
 	}
 
@@ -7896,7 +7920,7 @@ next:
 	clear_folio_extent_mapped(folio);
 }
 
-static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
+static int btrfs_truncate(struct btrfs_inode *inode, u64 old_size, bool skip_writeback)
 {
 	struct btrfs_truncate_control control = {
 		.inode = inode,
@@ -7986,6 +8010,7 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
 
 	while (1) {
 		struct extent_state *cached_state = NULL;
+		const u64 extents_found = control.extents_found;
 
 		btrfs_lock_extent(&inode->io_tree, lock_start, (u64)-1, &cached_state);
 		/*
@@ -7998,7 +8023,10 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
 		ret = btrfs_truncate_inode_items(trans, root, &control);
 
 		inode_sub_bytes(&inode->vfs_inode, control.sub_bytes);
-		btrfs_inode_safe_disk_i_size_write(inode, control.last_size);
+		/* If nothing was dropped before an error, last_size is the new size. */
+		if (ret >= 0 || control.extents_found > extents_found)
+			btrfs_inode_truncate_disk_i_size(inode, control.last_size,
+							 old_size);
 
 		btrfs_unlock_extent(&inode->io_tree, lock_start, (u64)-1, &cached_state);
 
@@ -8039,7 +8067,7 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
 	 * be cut in place.
 	 */
 	if (ret == BTRFS_NEED_TRUNCATE_BLOCK) {
-		btrfs_inode_safe_disk_i_size_write(inode, control.new_size);
+		btrfs_inode_truncate_disk_i_size(inode, control.new_size, old_size);
 		rewrite_block = true;
 		ret = 0;
 	}
@@ -8086,7 +8114,26 @@ out:
 	if (control.extents_found > 0)
 		btrfs_set_inode_full_sync(inode);
 
+	if (!ret)
+		clear_bit(BTRFS_INODE_TRUNCATE_PENDING, &inode->runtime_flags);
+
 	return ret;
+}
+
+/*
+ * Drop the extents that a failed truncate left past i_size, if there are any.
+ * Call this with the inode locked before the file grows, or their data shows up
+ * again, and before the inode is logged.
+ */
+int btrfs_finish_truncate(struct btrfs_inode *inode)
+{
+	if (!test_bit(BTRFS_INODE_TRUNCATE_PENDING, &inode->runtime_flags))
+		return 0;
+
+	if (sb_rdonly(inode->vfs_inode.i_sb) || btrfs_root_readonly(inode->root))
+		return -EROFS;
+
+	return btrfs_truncate(inode, i_size_read(&inode->vfs_inode), false);
 }
 
 struct inode *btrfs_new_subvol_inode(const struct mnt_idmap *idmap,
@@ -10140,9 +10187,10 @@ ssize_t btrfs_do_encoded_write(struct kiocb *iocb, struct iov_iter *from,
 	if (ret)
 		goto out_qgroup_free_data;
 
-	/* Try an inline extent first. */
+	/* Try an inline extent first, unless a failed truncate has left others. */
 	if (encoded->unencoded_len == encoded->len &&
 	    encoded->unencoded_offset == 0 &&
+	    !test_bit(BTRFS_INODE_TRUNCATE_PENDING, &inode->runtime_flags) &&
 	    can_cow_file_range_inline(inode, start, encoded->len, orig_count)) {
 		ret = __cow_file_range_inline(inode, encoded->len,
 					      orig_count, compression,

@@ -611,6 +611,11 @@ static int btrfs_begin_enable_verity(struct file *filp)
 	if (test_bit(BTRFS_INODE_VERITY_IN_PROGRESS, &inode->runtime_flags))
 		return -EBUSY;
 
+	/* The descriptor gets i_size, so the size on disk must be the same. */
+	ret = btrfs_finish_truncate(inode);
+	if (ret)
+		return ret;
+
 	/*
 	 * This should almost never do anything, but theoretically, it's
 	 * possible that we failed to enable verity on a file, then were

@@ -6965,7 +6965,7 @@ static int btrfs_log_inode(struct btrfs_trans_handle *trans,
 			   enum btrfs_log_mode log_mode,
 			   struct btrfs_log_ctx *ctx)
 {
-	struct btrfs_path *path;
+	struct btrfs_path *path = NULL;
 	struct btrfs_path *dst_path = NULL;
 	struct btrfs_key min_key;
 	struct btrfs_key max_key;
@@ -6983,6 +6983,12 @@ static int btrfs_log_inode(struct btrfs_trans_handle *trans,
 	LIST_HEAD(delayed_del_list);
 
 	trace_btrfs_log_inode_enter(trans, inode, ctx, log_mode);
+
+	/* A log replay would leave the extents past the new i_size. */
+	if (test_bit(BTRFS_INODE_TRUNCATE_PENDING, &inode->runtime_flags)) {
+		ret = BTRFS_LOG_FORCE_COMMIT;
+		goto out;
+	}
 
 	path = btrfs_alloc_path();
 	if (!path) {

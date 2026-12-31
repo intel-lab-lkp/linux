@@ -26,6 +26,28 @@
 #define MAX_CSUM_ITEMS(r, size) (min_t(u32, __MAX_CSUM_ITEMS(r, size), \
 				       PAGE_SIZE))
 
+/* Set disk_i_size to @i_size, or to where the first gap in the extents is. */
+static void set_safe_disk_i_size(struct btrfs_inode *inode, u64 i_size)
+{
+	u64 start, end;
+	bool found;
+
+	lockdep_assert_held(&inode->lock);
+
+	if (!inode->file_extent_tree) {
+		inode->disk_i_size = i_size;
+		return;
+	}
+
+	found = btrfs_find_contiguous_extent_bit(inode->file_extent_tree, 0, &start,
+						 &end, EXTENT_DIRTY);
+	if (found && start == 0)
+		i_size = min(i_size, end + 1);
+	else
+		i_size = 0;
+	inode->disk_i_size = i_size;
+}
+
 /*
  * Set inode's size according to filesystem options.
  *
@@ -40,29 +62,34 @@
  * from the 0 offset of the file.  Otherwise we could end up adjust i_size up
  * to an extent that has a gap in between.
  *
- * Finally new_i_size should only be set in the case of truncate where we're not
- * ready to use i_size_read() as the limiter yet.
+ * Finally new_i_size should only be set where i_size_read() can't be the limiter.
+ * A truncate uses btrfs_inode_truncate_disk_i_size().
  */
 void btrfs_inode_safe_disk_i_size_write(struct btrfs_inode *inode, u64 new_i_size)
 {
-	u64 start, end, i_size;
-	bool found;
+	u64 i_size;
 
 	spin_lock(&inode->lock);
 	i_size = new_i_size ?: i_size_read(&inode->vfs_inode);
-	if (!inode->file_extent_tree) {
-		inode->disk_i_size = i_size;
-		goto out_unlock;
-	}
+	/*
+	 * Only btrfs_truncate() lowers it then, as it drops the extents. A write
+	 * that completes meanwhile must not.
+	 */
+	if (new_i_size || i_size >= inode->disk_i_size ||
+	    !test_bit(BTRFS_INODE_TRUNCATE_PENDING, &inode->runtime_flags))
+		set_safe_disk_i_size(inode, i_size);
+	spin_unlock(&inode->lock);
+}
 
-	found = btrfs_find_contiguous_extent_bit(inode->file_extent_tree, 0, &start,
-						 &end, EXTENT_DIRTY);
-	if (found && start == 0)
-		i_size = min(i_size, end + 1);
-	else
-		i_size = 0;
-	inode->disk_i_size = i_size;
-out_unlock:
+/*
+ * The same for btrfs_truncate(), which has dropped the extents past @i_size.
+ * If there are more to drop, that can be the start of a preallocated extent past
+ * @old_size, the i_size before the truncate. The file never had such a size.
+ */
+void btrfs_inode_truncate_disk_i_size(struct btrfs_inode *inode, u64 i_size, u64 old_size)
+{
+	spin_lock(&inode->lock);
+	set_safe_disk_i_size(inode, min(i_size, max(old_size, inode->disk_i_size)));
 	spin_unlock(&inode->lock);
 }
 

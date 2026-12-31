@@ -110,6 +110,12 @@ enum {
 	 */
 	BTRFS_INODE_REFLINK_SRC,
 	/*
+	 * A truncate has lowered i_size but not dropped all extents past it yet.
+	 * If it failed, this stays set until btrfs_finish_truncate() drops them.
+	 * Changed with the inode locked.
+	 */
+	BTRFS_INODE_TRUNCATE_PENDING,
+	/*
 	 * Indicate this is a directory that points to a subvolume for which
 	 * there is no root reference item. That's a case like the following:
 	 *
@@ -596,6 +602,7 @@ int btrfs_update_inode_fallback(struct btrfs_trans_handle *trans,
 int btrfs_orphan_add(struct btrfs_trans_handle *trans, struct btrfs_inode *inode);
 int btrfs_orphan_cleanup(struct btrfs_root *root);
 int btrfs_cont_expand(struct btrfs_inode *inode, loff_t oldsize, loff_t size);
+int btrfs_finish_truncate(struct btrfs_inode *inode);
 void btrfs_add_delayed_iput(struct btrfs_inode *inode);
 void btrfs_run_delayed_iputs(struct btrfs_fs_info *fs_info);
 int btrfs_wait_on_delayed_iputs(struct btrfs_fs_info *fs_info);
