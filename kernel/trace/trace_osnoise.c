@@ -2633,10 +2633,15 @@ static int timerlat_fd_release(struct inode *inode, struct file *file)
 
 	/*
 	 * We are leaving, not being stopped... see stop_kthread();
+	 * Stop_kthread() clears kthread with xchg_relaxed() and does not
+	 * hold interface_lock, so take ownership atomically here as well.
 	 */
-	if (osn_var->kthread) {
-		put_task_struct(osn_var->kthread);
-		osn_var->kthread = NULL;
+	{
+		struct task_struct *kthread;
+
+		kthread = xchg_relaxed(&osn_var->kthread, NULL);
+		if (kthread)
+			put_task_struct(kthread);
 	}
 
 	mutex_unlock(&interface_lock);
