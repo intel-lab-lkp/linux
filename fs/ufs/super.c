@@ -1061,6 +1061,12 @@ magic_found:
 		       __func__, uspi->s_bsize / uspi->s_fsize);
 		goto failed;
 	}
+	if (uspi->s_sbsize < 2 * UFS_SECTOR_SIZE +
+			     sizeof(struct ufs_super_block_third)) {
+		pr_err("%s(): superblock size %u is too small\n",
+		       __func__, uspi->s_sbsize);
+		goto failed;
+	}
 	if (uspi->s_fsize != block_size || uspi->s_sbsize != super_block_size) {
 		ubh_brelse_uspi(uspi);
 		ubh = NULL;
