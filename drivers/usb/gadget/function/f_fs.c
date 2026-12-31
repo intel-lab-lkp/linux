@@ -4459,11 +4459,14 @@ static void ffs_closed(struct ffs_data *ffs)
 	    || !kref_read(&opts->func_inst.group.cg_item.ci_kref))
 		goto done;
 
+	/* The gadget can be removed as soon as ffs_lock is dropped. */
 	ci = opts->func_inst.group.cg_item.ci_parent->ci_parent;
+	config_item_get(ci);
 	ffs_dev_unlock();
 
 	if (test_bit(FFS_FL_BOUND, &ffs->flags))
 		unregister_gadget_item(ci);
+	config_item_put(ci);
 	return;
 done:
 	ffs_dev_unlock();
