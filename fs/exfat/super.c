@@ -560,6 +560,9 @@ static int exfat_read_boot_sector(struct super_block *sb)
 	sb->s_maxbytes = min(MAX_LFS_FILESIZE,
 			     exfat_cluster_to_bytes(sbi, (loff_t)EXFAT_MAX_NUM_CLUSTER));
 
+	super_set_uuid(sb, (const u8 *)&p_boot->vol_serial,
+		       sizeof(p_boot->vol_serial));
+
 	/* check logical sector size */
 	if (exfat_calibrate_blocksize(sb, 1 << p_boot->sect_size_bits))
 		return -EIO;
