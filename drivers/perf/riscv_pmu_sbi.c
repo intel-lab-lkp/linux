@@ -1100,18 +1100,12 @@ static u64 rvpmu_ctr_read(struct perf_event *event)
 	u64 val = 0;
 	struct riscv_pmu *pmu = to_riscv_pmu(event->pmu);
 	struct cpu_hw_events *cpu_hw_evt = this_cpu_ptr(pmu->hw_events);
-	struct riscv_pmu_snapshot_data *sdata = cpu_hw_evt->snapshot_addr;
 	union sbi_pmu_ctr_info info = pmu_ctr_list[idx];
 
-	/*
-	 * Read from shared memory only if the counter is stopped. Delegated
-	 * counters stop via scountinhibit, so their snapshot copy is stale.
-	 */
+	/* Only SBI STOP saves the counter value in the snapshot. */
 	if (sbi_pmu_snapshot_available() && (hwc->state & PERF_HES_STOPPED) &&
-	    !rvpmu_is_deleg_event(event)) {
-		val = sdata->ctr_values[idx];
-		return val;
-	}
+	    !rvpmu_is_deleg_event(event))
+		return cpu_hw_evt->snapshot_cval_shcopy[idx];
 
 	if (pmu_sbi_is_fw_event(event) && riscv_pmu_sbi_available()) {
 		ret = sbi_ecall(SBI_EXT_PMU, SBI_EXT_PMU_COUNTER_FW_READ,
@@ -1197,18 +1191,8 @@ static void rvpmu_sbi_ctr_stop(struct perf_event *event, unsigned long flag)
 	ret = sbi_ecall(SBI_EXT_PMU, SBI_EXT_PMU_COUNTER_STOP,
 			hwc->idx, 1, flag);
 	if (!ret.error && sbi_pmu_snapshot_available()) {
-		/*
-		 * The counter snapshot is based on the index base specified by hwc->idx.
-		 * The actual counter value is updated in shared memory at index 0 when counter
-		 * mask is 0x01. To ensure accurate counter values, it's necessary to transfer
-		 * the counter value to shared memory. However, if hwc->idx is zero, the counter
-		 * value is already correctly updated in shared memory, requiring no further
-		 * adjustment.
-		 */
-		if (hwc->idx > 0) {
-			sdata->ctr_values[hwc->idx] = sdata->ctr_values[0];
-			sdata->ctr_values[0] = 0;
-		}
+		/* A single-counter STOP uses the counter index as its base. */
+		cpu_hw_evt->snapshot_cval_shcopy[hwc->idx] = sdata->ctr_values[0];
 	} else if (ret.error && (ret.error != SBI_ERR_ALREADY_STOPPED) &&
 		flag != SBI_PMU_STOP_FLAG_RESET) {
 		pr_err("Stopping counter idx %d failed with error %d\n",
@@ -1341,12 +1325,8 @@ static inline u64 rvpmu_sbi_stop_hw_ctrs(struct riscv_pmu *pmu)
 		}
 	}
 
-	/* Restore the counter values to the shared memory for used hw counters */
-	if (sbi_pmu_snapshot_available()) {
-		for_each_set_bit(idx, cpu_hw_evt->used_hw_ctrs, RISCV_MAX_COUNTERS)
-			sdata->ctr_values[idx] = cpu_hw_evt->snapshot_cval_shcopy[idx];
+	if (sbi_pmu_snapshot_available())
 		sdata->ctr_overflow_mask = temp_ctr_overflow_mask;
-	}
 
 	return fallback_ctrs;
 }
