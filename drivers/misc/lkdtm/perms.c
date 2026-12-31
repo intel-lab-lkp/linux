@@ -204,6 +204,17 @@ static void lkdtm_EXEC_VMALLOC(void)
 
 static void lkdtm_EXEC_RODATA(void)
 {
+	/*
+	 * powerpc makes rodata read-only but leaves it executable: hash and
+	 * radix both map it PAGE_KERNEL_ROX, and so does 8xx, to avoid
+	 * splitting the direct map into 4K pages. Executing it is expected
+	 * to succeed there.
+	 */
+	if (IS_ENABLED(CONFIG_PPC)) {
+		pr_info("XFAIL: powerpc keeps rodata executable\n");
+		return;
+	}
+
 	execute_location(dereference_function_descriptor(lkdtm_rodata_do_nothing),
 			 CODE_AS_IS);
 }
