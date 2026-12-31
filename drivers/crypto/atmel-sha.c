@@ -153,6 +153,7 @@ struct atmel_sha_dev {
 	struct scatterlist	tmp;
 
 	u32	hw_version;
+	bool	stopping;
 };
 
 struct atmel_sha_drv {
@@ -283,14 +284,19 @@ static inline void atmel_sha_write(struct atmel_sha_dev *dd,
 static inline int atmel_sha_complete(struct atmel_sha_dev *dd, int err)
 {
 	struct ahash_request *req = dd->req;
-
-	dd->flags &= ~(SHA_FLAGS_BUSY | SHA_FLAGS_FINAL | SHA_FLAGS_CPU |
-		       SHA_FLAGS_DMA_READY | SHA_FLAGS_OUTPUT_READY |
-		       SHA_FLAGS_DUMP_REG);
+	bool complete = (dd->is_async || dd->force_complete) &&
+			req->base.complete;
+	unsigned long flags;
 
 	clk_disable(dd->iclk);
 
-	if ((dd->is_async || dd->force_complete) && req->base.complete)
+	spin_lock_irqsave(&dd->lock, flags);
+	dd->flags &= ~(SHA_FLAGS_BUSY | SHA_FLAGS_FINAL | SHA_FLAGS_CPU |
+		       SHA_FLAGS_DMA_READY | SHA_FLAGS_OUTPUT_READY |
+		       SHA_FLAGS_DUMP_REG);
+	spin_unlock_irqrestore(&dd->lock, flags);
+
+	if (complete)
 		ahash_request_complete(req, err);
 
 	/* handle new request */
@@ -622,6 +628,9 @@ static int atmel_sha_xmit_pdc(struct atmel_sha_dev *dd, dma_addr_t dma_addr1,
 static void atmel_sha_dma_callback(void *data)
 {
 	struct atmel_sha_dev *dd = data;
+
+	if (READ_ONCE(dd->stopping))
+		return;
 
 	dd->is_async = true;
 
@@ -1055,6 +1064,10 @@ static int atmel_sha_handle_queue(struct atmel_sha_dev *dd,
 	int err = 0, ret = 0;
 
 	spin_lock_irqsave(&dd->lock, flags);
+	if (dd->stopping) {
+		spin_unlock_irqrestore(&dd->lock, flags);
+		return req ? -ESHUTDOWN : 0;
+	}
 	if (req)
 		ret = ahash_enqueue_request(&dd->queue, req);
 
@@ -1350,6 +1363,9 @@ static void atmel_sha_done_task(unsigned long data)
 {
 	struct atmel_sha_dev *dd = (struct atmel_sha_dev *)data;
 
+	if (READ_ONCE(dd->stopping))
+		return;
+
 	dd->is_async = true;
 	(void)dd->resume(dd);
 }
@@ -1362,6 +1378,8 @@ static irqreturn_t atmel_sha_irq(int irq, void *dev_id)
 	reg = atmel_sha_read(sha_dd, SHA_ISR);
 	if (reg & atmel_sha_read(sha_dd, SHA_IMR)) {
 		atmel_sha_write(sha_dd, SHA_IDR, reg);
+		if (READ_ONCE(sha_dd->stopping))
+			return IRQ_HANDLED;
 		if (SHA_FLAGS_BUSY & sha_dd->flags) {
 			sha_dd->flags |= SHA_FLAGS_OUTPUT_READY;
 			if (!(SHA_FLAGS_CPU & sha_dd->flags))
@@ -1374,6 +1392,56 @@ static irqreturn_t atmel_sha_irq(int irq, void *dev_id)
 	}
 
 	return IRQ_NONE;
+}
+
+static void atmel_sha_quiesce(struct atmel_sha_dev *sha_dd)
+{
+	unsigned long flags;
+	unsigned int limit = 500;
+	bool timed_out;
+	int clk_err;
+
+	spin_lock_irqsave(&sha_dd->lock, flags);
+	while ((crypto_queue_len(&sha_dd->queue) ||
+		(sha_dd->flags & SHA_FLAGS_BUSY)) && limit--) {
+		spin_unlock_irqrestore(&sha_dd->lock, flags);
+		msleep(20);
+		spin_lock_irqsave(&sha_dd->lock, flags);
+	}
+	timed_out = crypto_queue_len(&sha_dd->queue) ||
+		    (sha_dd->flags & SHA_FLAGS_BUSY);
+	WRITE_ONCE(sha_dd->stopping, true);
+	spin_unlock_irqrestore(&sha_dd->lock, flags);
+
+	if (timed_out)
+		dev_warn(sha_dd->dev, "timed out waiting for active requests\n");
+
+	synchronize_irq(sha_dd->irq);
+	tasklet_kill(&sha_dd->done_task);
+	tasklet_kill(&sha_dd->queue_task);
+	if (sha_dd->caps.has_dma) {
+		dmaengine_terminate_sync(sha_dd->dma_lch_in.chan);
+		tasklet_kill(&sha_dd->queue_task);
+	}
+
+	clk_err = clk_enable(sha_dd->iclk);
+	if (!clk_err) {
+		atmel_sha_write(sha_dd, SHA_IDR, ~0U);
+		if (!sha_dd->caps.has_dma)
+			atmel_sha_write(sha_dd, SHA_PTCR, SHA_PTCR_TXTDIS);
+		atmel_sha_write(sha_dd, SHA_CR, SHA_CR_SWRST);
+		(void)atmel_sha_read(sha_dd, SHA_IMR);
+	}
+
+	free_irq(sha_dd->irq, sha_dd);
+
+	if (!clk_err)
+		clk_disable(sha_dd->iclk);
+
+	if (sha_dd->flags & SHA_FLAGS_BUSY) {
+		sha_dd->flags &= ~SHA_FLAGS_BUSY;
+		clk_disable(sha_dd->iclk);
+	}
 }
 
 
@@ -1428,6 +1496,9 @@ static void atmel_sha_dma_callback2(void *data)
 		sg = sg_next(sg);
 	sg->length = dma->last_sg_length;
 
+	if (READ_ONCE(dd->stopping))
+		return;
+
 	dd->is_async = true;
 	(void)atmel_sha_wait_for_data_ready(dd, dd->resume);
 }
@@ -1444,6 +1515,9 @@ static int atmel_sha_dma_start(struct atmel_sha_dev *dd,
 	dma_cookie_t cookie;
 	unsigned int sg_len;
 	int err;
+
+	if (READ_ONCE(dd->stopping))
+		return -ESHUTDOWN;
 
 	dd->resume = resume;
 
@@ -2617,11 +2691,6 @@ static int atmel_sha_probe(struct platform_device *pdev)
 		goto err_tasklet_kill;
 	}
 
-	err = devm_request_irq(&pdev->dev, sha_dd->irq, atmel_sha_irq,
-			       IRQF_SHARED, "atmel-sha", sha_dd);
-	if (err)
-		goto err_tasklet_kill;
-
 	/* Initializing the clock */
 	sha_dd->iclk = devm_clk_get_prepared(&pdev->dev, "sha_clk");
 	if (IS_ERR(sha_dd->iclk)) {
@@ -2645,6 +2714,11 @@ static int atmel_sha_probe(struct platform_device *pdev)
 				dma_chan_name(sha_dd->dma_lch_in.chan));
 	}
 
+	err = request_irq(sha_dd->irq, atmel_sha_irq, IRQF_SHARED,
+			  "atmel-sha", sha_dd);
+	if (err)
+		goto err_irq;
+
 	spin_lock(&atmel_sha.lock);
 	list_add_tail(&sha_dd->list, &atmel_sha.dev_list);
 	spin_unlock(&atmel_sha.lock);
@@ -2663,11 +2737,13 @@ err_algs:
 	spin_lock(&atmel_sha.lock);
 	list_del(&sha_dd->list);
 	spin_unlock(&atmel_sha.lock);
+	atmel_sha_quiesce(sha_dd);
+err_irq:
 	if (sha_dd->caps.has_dma)
 		atmel_sha_dma_cleanup(sha_dd);
 err_tasklet_kill:
-	tasklet_kill(&sha_dd->queue_task);
 	tasklet_kill(&sha_dd->done_task);
+	tasklet_kill(&sha_dd->queue_task);
 
 	return err;
 }
@@ -2681,9 +2757,7 @@ static void atmel_sha_remove(struct platform_device *pdev)
 	spin_unlock(&atmel_sha.lock);
 
 	atmel_sha_unregister_algs(sha_dd);
-
-	tasklet_kill(&sha_dd->queue_task);
-	tasklet_kill(&sha_dd->done_task);
+	atmel_sha_quiesce(sha_dd);
 
 	if (sha_dd->caps.has_dma)
 		atmel_sha_dma_cleanup(sha_dd);
