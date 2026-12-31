@@ -7,6 +7,7 @@
  */
 
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/gpio/driver.h>
@@ -18,12 +19,25 @@
 #define RX_DAT 0x80
 #define TX_SET 0x88
 #define TX_CLEAR 0x90
+/* CN73xx, CN78xx and CNF75xx: one contiguous block */
+#define CN7XXX_BIT_CFG 0x100
+
+struct octeon_gpio {
+	struct gpio_chip chip;
+	u64 register_base;
+	bool contiguous;
+};
+
 /*
  * The address offset of the GPIO configuration register for a given
  * line.
  */
-static unsigned int bit_cfg_reg(unsigned int offset)
+static unsigned int bit_cfg_reg(const struct octeon_gpio *gpio,
+				unsigned int offset)
 {
+	if (gpio->contiguous)
+		return CN7XXX_BIT_CFG + 8 * offset;
+
 	/*
 	 * The register stride is 8, with a discontinuity after the
 	 * first 16.
@@ -34,16 +48,11 @@ static unsigned int bit_cfg_reg(unsigned int offset)
 		return 8 * (offset - 16) + 0x100;
 }
 
-struct octeon_gpio {
-	struct gpio_chip chip;
-	u64 register_base;
-};
-
 static int octeon_gpio_dir_in(struct gpio_chip *chip, unsigned offset)
 {
 	struct octeon_gpio *gpio = gpiochip_get_data(chip);
 
-	cvmx_write_csr(gpio->register_base + bit_cfg_reg(offset), 0);
+	cvmx_write_csr(gpio->register_base + bit_cfg_reg(gpio, offset), 0);
 	return 0;
 }
 
@@ -69,7 +78,8 @@ static int octeon_gpio_dir_out(struct gpio_chip *chip, unsigned offset,
 	cfgx.u64 = 0;
 	cfgx.s.tx_oe = 1;
 
-	cvmx_write_csr(gpio->register_base + bit_cfg_reg(offset), cfgx.u64);
+	cvmx_write_csr(gpio->register_base + bit_cfg_reg(gpio, offset),
+		       cfgx.u64);
 	return 0;
 }
 
@@ -98,6 +108,8 @@ static int octeon_gpio_probe(struct platform_device *pdev)
 		return PTR_ERR(reg_base);
 
 	gpio->register_base = (u64)reg_base;
+	gpio->contiguous = device_is_compatible(&pdev->dev,
+						"cavium,octeon-7890-gpio");
 	pdev->dev.platform_data = chip;
 	chip->label = "octeon-gpio";
 	chip->parent = &pdev->dev;
@@ -107,6 +119,9 @@ static int octeon_gpio_probe(struct platform_device *pdev)
 	if (OCTEON_IS_MODEL(OCTEON_CN30XX) || OCTEON_IS_MODEL(OCTEON_CN31XX) ||
 	    OCTEON_IS_MODEL(OCTEON_CN50XX))
 		chip->ngpio = 24;
+	else if (OCTEON_IS_MODEL(OCTEON_CN73XX) ||
+		 OCTEON_IS_MODEL(OCTEON_CNF75XX))
+		chip->ngpio = 32;
 	else
 		chip->ngpio = 20;
 	chip->direction_input = octeon_gpio_dir_in;
@@ -124,6 +139,9 @@ static int octeon_gpio_probe(struct platform_device *pdev)
 static const struct of_device_id octeon_gpio_match[] = {
 	{
 		.compatible = "cavium,octeon-3860-gpio",
+	},
+	{
+		.compatible = "cavium,octeon-7890-gpio",
 	},
 	{ }
 };
