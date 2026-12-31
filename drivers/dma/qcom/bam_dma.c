@@ -1401,12 +1401,24 @@ err_disable_clk:
 static void bam_dma_remove(struct platform_device *pdev)
 {
 	struct bam_device *bdev = platform_get_drvdata(pdev);
+	int ret;
 	u32 i;
 
 	of_dma_controller_free(pdev->dev.of_node);
 	dma_async_device_unregister(&bdev->common);
 
-	pm_runtime_get_sync(&pdev->dev);
+	free_irq(bdev->irq, bdev);
+	tasklet_kill(&bdev->task);
+	for (i = 0; i < bdev->num_channels; i++)
+		tasklet_kill(&bdev->channels[i].vc.task);
+
+	/*
+	 * If the resume failed the channels cannot be reset. Leak their
+	 * descriptors and FIFOs, the BAM may still use the FIFOs.
+	 */
+	ret = pm_runtime_get_sync(&pdev->dev);
+	if (ret < 0)
+		goto out_disable_pm;
 
 	/*
 	 * Mask all interrupts for this execution environment. A remotely
@@ -1417,11 +1429,8 @@ static void bam_dma_remove(struct platform_device *pdev)
 	if (!bdev->controlled_remotely && !bdev->powered_remotely)
 		writel_relaxed(0, bam_addr(bdev, 0,  BAM_IRQ_SRCS_MSK_EE));
 
-	free_irq(bdev->irq, bdev);
-
 	for (i = 0; i < bdev->num_channels; i++) {
 		bam_dma_terminate_all(&bdev->channels[i].vc.chan);
-		tasklet_kill(&bdev->channels[i].vc.task);
 
 		if (!bdev->channels[i].fifo_virt)
 			continue;
@@ -1431,11 +1440,12 @@ static void bam_dma_remove(struct platform_device *pdev)
 			    bdev->channels[i].fifo_phys);
 	}
 
-	tasklet_kill(&bdev->task);
-
+out_disable_pm:
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_put_noidle(&pdev->dev);
-	clk_disable_unprepare(bdev->bamclk);
+	if (ret >= 0)
+		clk_disable(bdev->bamclk);
+	clk_unprepare(bdev->bamclk);
 }
 
 static int __maybe_unused bam_dma_runtime_suspend(struct device *dev)
