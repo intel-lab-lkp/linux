@@ -60,10 +60,10 @@ $tail:
 	ret	$31, ($26), 1	# .. e1 :
 
 1:	EX( ldq_u $5, 0($16) )	# e0    :
-	clr	$0		# .. e1 :
 	nop			# e1    :
 	mskqh	$5, $0, $5	# e0    :
 	EX( stq_u $5, 0($16) )	# e0    :
+	clr	$0		# .. e1 :
 	ret	$31, ($26), 1	# .. e1 :
 
 __clear_user:
