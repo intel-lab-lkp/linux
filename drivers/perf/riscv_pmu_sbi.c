@@ -1140,7 +1140,12 @@ static u64 rvpmu_ctr_read(struct perf_event *event)
 
 static void rvpmu_set_scounteren(void *arg)
 {
-	struct perf_event *event = (struct perf_event *)arg;
+	struct perf_event *event = arg;
+	int state = READ_ONCE(event->hw.state);
+
+	/* A counter awaiting reload is only temporarily stopped. */
+	if ((state & PERF_HES_STOPPED) && !(state & PERF_HES_ARCH))
+		return;
 
 	if (event->hw.idx != -1)
 		csr_write(CSR_SCOUNTEREN,
@@ -1170,9 +1175,12 @@ static void rvpmu_sbi_ctr_start(struct perf_event *event, u64 ival)
 	ret = sbi_ecall(SBI_EXT_PMU, SBI_EXT_PMU_COUNTER_START, hwc->idx,
 			1, flag, ival);
 #endif
-	if (ret.error && (ret.error != SBI_ERR_ALREADY_STARTED))
+	if (ret.error && ret.error != SBI_ERR_ALREADY_STARTED) {
+		/* The counter still holds the old period's value. */
+		hwc->state |= PERF_HES_STOPPED | PERF_HES_UPTODATE;
 		pr_err("Starting counter idx %d failed with error %d\n",
 			hwc->idx, sbi_err_map_linux_errno(ret.error));
+	}
 }
 
 static void rvpmu_sbi_ctr_stop(struct perf_event *event, unsigned long flag)
@@ -1556,8 +1564,8 @@ static irqreturn_t rvpmu_ovf_handler(int irq, void *dev)
 		 */
 		overflowed_ctrs |= BIT_ULL(lidx);
 		hw_evt = &event->hw;
-		/* Update the event states here so that we know the state while reading */
-		hw_evt->state |= PERF_HES_STOPPED;
+		/* Mark the counter for reload while accounting for the overflow. */
+		hw_evt->state |= PERF_HES_STOPPED | PERF_HES_ARCH;
 		riscv_pmu_event_update(event);
 		hw_evt->state |= PERF_HES_UPTODATE;
 		perf_sample_data_init(&data, 0, hw_evt->last_period);
