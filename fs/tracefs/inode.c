@@ -40,15 +40,16 @@ static LIST_HEAD(tracefs_inodes);
 static struct inode *tracefs_alloc_inode(struct super_block *sb)
 {
 	struct tracefs_inode *ti;
-	unsigned long flags;
 
 	ti = alloc_inode_sb(sb, tracefs_inode_cachep, GFP_KERNEL);
 	if (!ti)
 		return NULL;
 
-	spin_lock_irqsave(&tracefs_inode_lock, flags);
-	list_add_rcu(&ti->list, &tracefs_inodes);
-	spin_unlock_irqrestore(&tracefs_inode_lock, flags);
+	/*
+	 * If alloc_inode() fails after this, it frees the inode without
+	 * waiting for RCU readers. tracefs_get_inode() adds it to the list.
+	 */
+	INIT_LIST_HEAD(&ti->list);
 
 	return &ti->vfs_inode;
 }
@@ -248,9 +249,17 @@ static const struct inode_operations tracefs_file_inode_operations = {
 struct inode *tracefs_get_inode(struct super_block *sb)
 {
 	struct inode *inode = new_inode(sb);
+	struct tracefs_inode *ti;
+	unsigned long flags;
+
 	if (inode) {
 		inode->i_ino = get_next_ino();
 		simple_inode_init_ts(inode);
+
+		ti = get_tracefs(inode);
+		spin_lock_irqsave(&tracefs_inode_lock, flags);
+		list_add_rcu(&ti->list, &tracefs_inodes);
+		spin_unlock_irqrestore(&tracefs_inode_lock, flags);
 	}
 	return inode;
 }
