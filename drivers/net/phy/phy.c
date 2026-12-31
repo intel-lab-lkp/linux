@@ -1005,6 +1005,7 @@ EXPORT_SYMBOL(phy_config_aneg);
  */
 static int phy_check_link_status(struct phy_device *phydev)
 {
+	bool old_link = phydev->link;
 	int err;
 
 	lockdep_assert_held(&phydev->lock);
@@ -1016,8 +1017,13 @@ static int phy_check_link_status(struct phy_device *phydev)
 		return 0;
 
 	err = phy_read_status(phydev);
-	if (err)
+	if (err) {
+		/* A partial read must not hide a pending link-down event
+		 * from PHY_ERROR or PHY_HALTED.
+		 */
+		phydev->link = old_link;
 		return err;
+	}
 
 	if (phydev->link && phydev->state != PHY_RUNNING) {
 		phy_check_downshift(phydev);
