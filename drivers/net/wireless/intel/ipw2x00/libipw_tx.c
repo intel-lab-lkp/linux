@@ -495,10 +495,13 @@ netdev_tx_t libipw_xmit(struct sk_buff *skb, struct net_device *dev)
 	dev_kfree_skb_any(skb);
 
 	if (txb) {
-		netdev_tx_t ret = (*ieee->hard_start_xmit)(txb, dev, priority);
+		int payload_size = txb->payload_size;
+		netdev_tx_t ret;
+
+		ret = (*ieee->hard_start_xmit)(txb, dev, priority);
 		if (ret == NETDEV_TX_OK) {
 			dev->stats.tx_packets++;
-			dev->stats.tx_bytes += txb->payload_size;
+			dev->stats.tx_bytes += payload_size;
 			return NETDEV_TX_OK;
 		}
 
