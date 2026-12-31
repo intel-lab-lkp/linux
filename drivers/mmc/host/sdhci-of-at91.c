@@ -38,6 +38,7 @@
 struct sdhci_at91_soc_data {
 	const struct sdhci_pltfm_data *pdata;
 	bool baseclk_is_generated_internally;
+	bool reset_before_clk_disable;
 	unsigned int divider_for_baseclk;
 };
 
@@ -116,6 +117,16 @@ static void sdhci_at91_reset(struct sdhci_host *host, u8 mask)
 	struct sdhci_at91_priv *priv = sdhci_pltfm_priv(pltfm_host);
 	unsigned int tmp;
 
+	/*
+	 * Stop SDCLK before a full reset, as for the SAMA7G5 SDMMC
+	 * erratum in DS80001016K, section 21.1.
+	 */
+	if (priv->soc_data->reset_before_clk_disable && (mask & SDHCI_RESET_ALL)) {
+		u16 clk = sdhci_readw(host, SDHCI_CLOCK_CONTROL);
+
+		sdhci_writew(host, clk & ~SDHCI_CLOCK_CARD_EN, SDHCI_CLOCK_CONTROL);
+	}
+
 	sdhci_reset(host, mask);
 
 	if ((host->mmc->caps & MMC_CAP_NONREMOVABLE)
@@ -157,9 +168,17 @@ static const struct sdhci_at91_soc_data soc_data_sam9x60 = {
 	.divider_for_baseclk = 2,
 };
 
+static const struct sdhci_at91_soc_data soc_data_lan969x = {
+	.pdata = &sdhci_sama5d2_pdata,
+	.baseclk_is_generated_internally = true,
+	.reset_before_clk_disable = true,
+	.divider_for_baseclk = 2,
+};
+
 static const struct of_device_id sdhci_at91_dt_match[] = {
 	{ .compatible = "atmel,sama5d2-sdhci", .data = &soc_data_sama5d2 },
 	{ .compatible = "microchip,sam9x60-sdhci", .data = &soc_data_sam9x60 },
+	{ .compatible = "microchip,lan9691-sdhci", .data = &soc_data_lan969x },
 	{}
 };
 MODULE_DEVICE_TABLE(of, sdhci_at91_dt_match);
@@ -253,6 +272,13 @@ static int sdhci_at91_runtime_suspend(struct device *dev)
 
 	if (host->tuning_mode != SDHCI_TUNING_MODE_3)
 		mmc_retune_needed(host->mmc);
+
+	/*
+	 * Reset the controller so the internal DLL can stop when GCLK
+	 * is gated, as described for SAMA7G5 in DS80001016K, section 21.3.
+	 */
+	if (priv->soc_data->reset_before_clk_disable)
+		sdhci_do_reset(host, SDHCI_RESET_ALL);
 
 	clk_disable_unprepare(priv->gck);
 	clk_disable_unprepare(priv->hclock);
@@ -423,6 +449,9 @@ pm_runtime_disable:
 	pm_runtime_set_suspended(&pdev->dev);
 	pm_runtime_put_noidle(&pdev->dev);
 clocks_disable_unprepare:
+	if (soc_data->reset_before_clk_disable)
+		sdhci_do_reset(host, SDHCI_RESET_ALL);
+
 	clk_disable_unprepare(priv->gck);
 	clk_disable_unprepare(priv->mainck);
 	clk_disable_unprepare(priv->hclock);
