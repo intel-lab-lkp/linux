@@ -252,9 +252,12 @@ static void msm_hdmi_unbind(struct device *dev, struct device *master,
 		void *data)
 {
 	struct msm_drm_private *priv = msm_drm_get_priv(master);
+	struct hdmi *hdmi = priv->kms->hdmi;
 
-	if (priv->kms->hdmi) {
-		msm_hdmi_destroy(priv->kms->hdmi);
+	if (hdmi) {
+		if (hdmi->dev)
+			devm_free_irq(master, hdmi->irq, hdmi);
+		msm_hdmi_destroy(hdmi);
 		priv->kms->hdmi = NULL;
 	}
 }
