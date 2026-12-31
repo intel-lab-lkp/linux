@@ -113,6 +113,7 @@ static inline void rcu_request_urgent_qs_task(struct task_struct *t) { }
 static inline void rcu_virt_note_context_switch(void) { }
 static inline void rcu_cpu_stall_reset(void) { }
 static inline int rcu_jiffies_till_stall_check(void) { return 21 * HZ; }
+static inline bool rcu_cpu_owes_gp_qs(int cpu) { return false; }
 static inline void rcu_irq_exit_check_preempt(void) { }
 static inline void exit_rcu(void) { }
 static inline bool rcu_preempt_need_deferred_qs(struct task_struct *t)

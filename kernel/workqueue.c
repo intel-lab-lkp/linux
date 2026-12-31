@@ -8364,6 +8364,19 @@ notrace void wq_watchdog_touch(int cpu)
 		WRITE_ONCE(wq_watchdog_touched, jiffies);
 }
 
+notrace void wq_watchdog_touch_cpu(int cpu)
+{
+	if (cpu >= 0)
+		WRITE_ONCE(per_cpu(wq_watchdog_touched_cpu, cpu), jiffies);
+	else
+		WARN_ONCE(1, "%s should be called with valid CPU", __func__);
+}
+
+unsigned long wq_watchdog_thresh_secs(void)
+{
+	return READ_ONCE(wq_watchdog_thresh);
+}
+
 static void wq_watchdog_set_thresh(unsigned long thresh)
 {
 	wq_watchdog_thresh = 0;

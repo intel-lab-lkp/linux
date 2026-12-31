@@ -201,6 +201,18 @@ void rcu_cpu_stall_reset(void)
 	WRITE_ONCE(rcu_state.jiffies_stall, ULONG_MAX);
 }
 
+bool rcu_cpu_owes_gp_qs(int cpu)
+{
+	struct rcu_data *rdp;
+	struct rcu_node *rnp;
+
+	if (!rcu_gp_in_progress() || (unsigned int)cpu >= nr_cpu_ids)
+		return false;
+	rdp = per_cpu_ptr(&rcu_data, cpu);
+	rnp = rdp->mynode;
+	return !!(READ_ONCE(rnp->qsmask) & rdp->grpmask);
+}
+
 //////////////////////////////////////////////////////////////////////////////
 //
 // Interaction with RCU grace periods

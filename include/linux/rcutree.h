@@ -21,6 +21,8 @@ void rcu_softirq_qs(void);
 void rcu_note_context_switch(bool preempt);
 int rcu_needs_cpu(void);
 void rcu_cpu_stall_reset(void);
+int rcu_jiffies_till_stall_check(void);
+bool rcu_cpu_owes_gp_qs(int cpu);
 void rcu_request_urgent_qs_task(struct task_struct *t);
 
 /*

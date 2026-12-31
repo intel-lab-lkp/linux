@@ -895,8 +895,12 @@ static inline int workqueue_sysfs_register(struct workqueue_struct *wq)
 
 #ifdef CONFIG_WQ_WATCHDOG
 void wq_watchdog_touch(int cpu);
+void wq_watchdog_touch_cpu(int cpu);
+unsigned long wq_watchdog_thresh_secs(void);
 #else	/* CONFIG_WQ_WATCHDOG */
 static inline void wq_watchdog_touch(int cpu) { }
+static inline void wq_watchdog_touch_cpu(int cpu) { }
+static inline unsigned long wq_watchdog_thresh_secs(void) { return 0; }
 #endif	/* CONFIG_WQ_WATCHDOG */
 
 #ifdef CONFIG_SMP
