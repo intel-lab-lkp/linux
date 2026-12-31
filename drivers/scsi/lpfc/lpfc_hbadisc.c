@@ -985,18 +985,17 @@ lpfc_work_done(struct lpfc_hba *phba)
 
 	/* Handle VMID Events */
 	if (lpfc_is_vmid_enabled(phba) && !hba_pci_err) {
-		if (phba->pport->work_port_events &
-		    WORKER_CHECK_VMID_ISSUE_QFPA) {
+		spin_lock_irq(&phba->pport->work_port_lock);
+		work_port_events = phba->pport->work_port_events &
+				   (WORKER_CHECK_VMID_ISSUE_QFPA |
+				    WORKER_CHECK_INACTIVE_VMID);
+		phba->pport->work_port_events &= ~work_port_events;
+		spin_unlock_irq(&phba->pport->work_port_lock);
+
+		if (work_port_events & WORKER_CHECK_VMID_ISSUE_QFPA)
 			lpfc_check_vmid_qfpa_issue(phba);
-			phba->pport->work_port_events &=
-				~WORKER_CHECK_VMID_ISSUE_QFPA;
-		}
-		if (phba->pport->work_port_events &
-		    WORKER_CHECK_INACTIVE_VMID) {
+		if (work_port_events & WORKER_CHECK_INACTIVE_VMID)
 			lpfc_check_inactive_vmid(phba);
-			phba->pport->work_port_events &=
-			    ~WORKER_CHECK_INACTIVE_VMID;
-		}
 	}
 
 	/* Process SLI4 events */

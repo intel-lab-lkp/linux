@@ -5173,7 +5173,10 @@ lpfc_vmid_poll(struct timer_list *t)
 {
 	struct lpfc_hba *phba = timer_container_of(phba, t,
 						   inactive_vmid_poll);
+	unsigned long iflag;
 	u32 wake_up = 0;
+
+	spin_lock_irqsave(&phba->pport->work_port_lock, iflag);
 
 	/* check if there is a need to issue QFPA */
 	if (phba->pport->vmid_priority_tagging) {
@@ -5187,6 +5190,8 @@ lpfc_vmid_poll(struct timer_list *t)
 		wake_up = 1;
 		phba->pport->work_port_events |= WORKER_CHECK_INACTIVE_VMID;
 	}
+
+	spin_unlock_irqrestore(&phba->pport->work_port_lock, iflag);
 
 	if (wake_up)
 		lpfc_worker_wake_up(phba);
