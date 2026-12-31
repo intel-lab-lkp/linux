@@ -1093,7 +1093,15 @@ vc4_core_clock_atomic_check(struct drm_atomic_commit *state)
 static int
 vc4_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
 {
-	int ret;
+	struct drm_crtc_state *crtc_state;
+	struct drm_crtc *crtc;
+	int i, ret;
+
+	/* Atomic async page flips are not supported yet. */
+	for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
+		if (crtc_state->async_flip)
+			return -EINVAL;
+	}
 
 	ret = vc4_pv_muxing_atomic_check(dev, state);
 	if (ret)
