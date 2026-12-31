@@ -1676,13 +1676,19 @@ ssize_t vfs_copy_file_range(struct file *file_in, loff_t pos_in,
 done:
 	if (ret > 0) {
 		fsnotify_access(file_in);
-		add_rchar(current, ret);
 		fsnotify_modify(file_out);
-		add_wchar(current, ret);
 	}
 
-	inc_syscr(current);
-	inc_syscw(current);
+	if (!(file_in->f_mode & FMODE_BACKING)) {
+		if (ret > 0)
+			add_rchar(current, ret);
+		inc_syscr(current);
+	}
+	if (!(file_out->f_mode & FMODE_BACKING)) {
+		if (ret > 0)
+			add_wchar(current, ret);
+		inc_syscw(current);
+	}
 
 	return ret;
 }
