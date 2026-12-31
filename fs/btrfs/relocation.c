@@ -4122,13 +4122,16 @@ static void reloc_endio(struct btrfs_bio *bbio)
 	bio_put(&bbio->bio);
 }
 
+/*
+ * Read or write @length bytes at logical address @addr.  The data starts
+ * @offset bytes into @pages.  @mirror_num is only used for reads, 0 means any.
+ */
 static int copy_remapped_data_io(struct btrfs_fs_info *fs_info,
 				 struct reloc_io_private *priv,
-				 struct page **pages, u64 addr, u64 length,
-				 blk_opf_t op)
+				 struct page **pages, u64 offset, u64 addr,
+				 u64 length, blk_opf_t op, int mirror_num)
 {
 	struct btrfs_bio *bbio;
-	int i;
 
 	init_completion(&priv->done);
 	refcount_set(&priv->pending_refs, 1);
@@ -4139,13 +4142,14 @@ static int copy_remapped_data_io(struct btrfs_fs_info *fs_info,
 	bbio->bio.bi_iter.bi_sector = (addr >> SECTOR_SHIFT);
 	bbio->is_remap = true;
 
-	i = 0;
 	do {
-		size_t bytes = min_t(u64, length, PAGE_SIZE);
+		struct page *page = pages[offset >> PAGE_SHIFT];
+		const u32 pgoff = offset_in_page(offset);
+		size_t bytes = min_t(u64, length, PAGE_SIZE - pgoff);
 
-		if (bio_add_page(&bbio->bio, pages[i], bytes, 0) < bytes) {
+		if (bio_add_page(&bbio->bio, page, bytes, pgoff) < bytes) {
 			refcount_inc(&priv->pending_refs);
-			btrfs_submit_bbio(bbio, 0);
+			btrfs_submit_bbio(bbio, mirror_num);
 
 			bbio = btrfs_bio_alloc(BIO_MAX_VECS, op,
 					       BTRFS_I(fs_info->btree_inode),
@@ -4155,13 +4159,13 @@ static int copy_remapped_data_io(struct btrfs_fs_info *fs_info,
 			continue;
 		}
 
-		i++;
+		offset += bytes;
 		addr += bytes;
 		length -= bytes;
 	} while (length);
 
 	refcount_inc(&priv->pending_refs);
-	btrfs_submit_bbio(bbio, 0);
+	btrfs_submit_bbio(bbio, mirror_num);
 
 	if (!refcount_dec_and_test(&priv->pending_refs))
 		wait_for_completion_io(&priv->done);
@@ -4169,8 +4173,171 @@ static int copy_remapped_data_io(struct btrfs_fs_info *fs_info,
 	return blk_status_to_errno(READ_ONCE(priv->status));
 }
 
+/*
+ * Check the data in @pages against the checksums of the @nblocks blocks and set
+ * the blocks that do not match in @bad.  Only blocks set in @check are checked.
+ */
+static void check_remapped_data(struct btrfs_fs_info *fs_info,
+				struct page **pages, const u8 *csums,
+				const unsigned long *check, unsigned long *bad,
+				unsigned int nblocks)
+{
+	unsigned int i;
+
+	for_each_set_bit(i, check, nblocks) {
+		const u64 offset = (u64)i << fs_info->sectorsize_bits;
+		u8 csum[BTRFS_CSUM_SIZE];
+		void *kaddr;
+
+		kaddr = kmap_local_page(pages[offset >> PAGE_SHIFT]);
+		btrfs_csum(fs_info->csum_type, kaddr + offset_in_page(offset),
+			   fs_info->sectorsize, csum);
+		kunmap_local(kaddr);
+
+		if (memcmp(csum, csums + i * fs_info->csum_size, fs_info->csum_size))
+			__set_bit(i, bad);
+	}
+}
+
+/*
+ * Read data that is about to be moved, and verify it.
+ *
+ * The copy gets written to all mirrors of the destination, so a bad block that
+ * is not noticed here would replace the good ones.  Blocks that cannot be read
+ * or do not match their checksum are read again from the other mirrors.
+ *
+ * @addr is where the data is now, @csum_addr is its nominal address, which is
+ * the one used in the csum tree.  Must not be called with a path into the remap
+ * tree held, as reading the csum tree may have to search the remap tree.
+ */
+static int read_remapped_data(struct btrfs_fs_info *fs_info,
+			      struct reloc_io_private *priv,
+			      struct page **pages, u64 addr, u64 csum_addr,
+			      u64 length)
+{
+	const unsigned int nblocks = length >> fs_info->sectorsize_bits;
+	struct btrfs_root *csum_root;
+	unsigned long *has_csum = NULL;
+	unsigned long *bad = NULL;
+	unsigned long *check = NULL;
+	u8 *csums = NULL;
+	unsigned int nr_bad;
+	unsigned int first_bad = 0;
+	int num_copies;
+	int ret;
+
+	csum_root = btrfs_csum_root(fs_info, csum_addr);
+	if (unlikely(!csum_root)) {
+		btrfs_err(fs_info, "missing csum root for extent at bytenr %llu",
+			  csum_addr);
+		return -EUCLEAN;
+	}
+
+	has_csum = bitmap_zalloc(nblocks, GFP_NOFS);
+	bad = bitmap_zalloc(nblocks, GFP_NOFS);
+	check = bitmap_zalloc(nblocks, GFP_NOFS);
+	csums = kvcalloc(nblocks, fs_info->csum_size, GFP_NOFS);
+	if (!has_csum || !bad || !check || !csums) {
+		ret = -ENOMEM;
+		goto out;
+	}
+
+	ret = btrfs_lookup_csums_bitmap(csum_root, NULL, csum_addr,
+					csum_addr + length - 1, csums, has_csum);
+	if (ret < 0)
+		goto out;
+
+	ret = copy_remapped_data_io(fs_info, priv, pages, 0, addr, length,
+				    REQ_OP_READ, 0);
+	if (unlikely(ret == -ENOMEM))
+		goto out;
+	if (ret)
+		bitmap_fill(bad, nblocks);
+	else
+		check_remapped_data(fs_info, pages, csums, has_csum, bad, nblocks);
+
+	nr_bad = bitmap_weight(bad, nblocks);
+	if (nr_bad)
+		first_bad = find_first_bit(bad, nblocks);
+
+	/* With a single copy this still finds out which blocks are bad. */
+	num_copies = btrfs_num_copies(fs_info, addr, length);
+	for (int mirror = 1; mirror <= num_copies; mirror++) {
+		unsigned int i, end;
+
+		if (bitmap_empty(bad, nblocks))
+			break;
+
+		bitmap_copy(check, bad, nblocks);
+		for_each_set_bitrange(i, end, check, nblocks) {
+			const u64 offset = (u64)i << fs_info->sectorsize_bits;
+
+			/* Read all of a bad range at once if that works. */
+			ret = copy_remapped_data_io(fs_info, priv, pages, offset,
+						    addr + offset,
+						    (u64)(end - i) << fs_info->sectorsize_bits,
+						    REQ_OP_READ, mirror);
+			if (unlikely(ret == -ENOMEM))
+				goto out;
+			if (!ret) {
+				bitmap_clear(bad, i, end - i);
+				continue;
+			}
+
+			for (unsigned int j = i; j < end; j++) {
+				const u64 cur = (u64)j << fs_info->sectorsize_bits;
+
+				if (end - i > 1)
+					ret = copy_remapped_data_io(fs_info, priv,
+							pages, cur, addr + cur,
+							fs_info->sectorsize,
+							REQ_OP_READ, mirror);
+				if (unlikely(ret == -ENOMEM))
+					goto out;
+				if (ret)
+					__clear_bit(j, check);
+				else
+					__clear_bit(j, bad);
+			}
+		}
+
+		/* Blocks without a checksum are fine if they could be read. */
+		bitmap_and(check, check, has_csum, nblocks);
+		check_remapped_data(fs_info, pages, csums, check, bad, nblocks);
+	}
+
+	ret = 0;
+	if (unlikely(!bitmap_empty(bad, nblocks))) {
+		const u64 offset = (u64)find_first_bit(bad, nblocks) <<
+				   fs_info->sectorsize_bits;
+
+		btrfs_err_rl(fs_info,
+	"cannot relocate data at logical %llu, no good copy of %u blocks",
+			     csum_addr + offset, bitmap_weight(bad, nblocks));
+		ret = -EIO;
+	} else if (nr_bad) {
+		/* The bad copy is about to be freed, scrub will not see it. */
+		btrfs_warn_rl(fs_info,
+	"relocating data at logical %llu, up to %u blocks had to be read again",
+			      csum_addr + ((u64)first_bad << fs_info->sectorsize_bits),
+			      nr_bad);
+	}
+out:
+	bitmap_free(has_csum);
+	bitmap_free(bad);
+	bitmap_free(check);
+	kvfree(csums);
+
+	return ret;
+}
+
+/*
+ * Copy @length bytes from @old_addr to @new_addr.  For data, @csum_addr is the
+ * nominal address of the extent, which its checksums are stored under.
+ */
 static int copy_remapped_data(struct btrfs_fs_info *fs_info, u64 old_addr,
-			      u64 new_addr, u64 length)
+			      u64 new_addr, u64 length, u64 csum_addr,
+			      bool is_data)
 {
 	int ret;
 	const u64 copy_len = min_t(u64, length, SZ_1M);
@@ -4195,13 +4362,18 @@ static int copy_remapped_data(struct btrfs_fs_info *fs_info, u64 old_addr,
 		/* Limit to one bio. */
 		to_copy = min_t(u64, to_copy, BIO_MAX_VECS << PAGE_SHIFT);
 
-		ret = copy_remapped_data_io(fs_info, &priv, pages, old_addr,
-					    to_copy, REQ_OP_READ);
+		if (is_data)
+			ret = read_remapped_data(fs_info, &priv, pages, old_addr,
+						 csum_addr, to_copy);
+		else
+			ret = copy_remapped_data_io(fs_info, &priv, pages, 0,
+						    old_addr, to_copy,
+						    REQ_OP_READ, 0);
 		if (ret)
 			goto end;
 
-		ret = copy_remapped_data_io(fs_info, &priv, pages, new_addr,
-					    to_copy, REQ_OP_WRITE);
+		ret = copy_remapped_data_io(fs_info, &priv, pages, 0, new_addr,
+					    to_copy, REQ_OP_WRITE, 0);
 		if (ret)
 			goto end;
 
@@ -4210,6 +4382,7 @@ static int copy_remapped_data(struct btrfs_fs_info *fs_info, u64 old_addr,
 
 		old_addr += to_copy;
 		new_addr += to_copy;
+		csum_addr += to_copy;
 		length -= to_copy;
 	} while (true);
 
@@ -4349,12 +4522,17 @@ static int move_existing_remap(struct btrfs_fs_info *fs_info,
 	mutex_lock(&fs_info->remap_mutex);
 	mutex_taken = true;
 
-	/* Find old remap entry. */
+	/*
+	 * Find old remap entry. For metadata keep the leaf locked during the
+	 * copy, so that writes of tree blocks cannot look up the old address
+	 * meanwhile.
+	 */
 	key.objectid = old_addr;
 	key.type = BTRFS_REMAP_KEY;
 	key.offset = length;
 
-	ret = btrfs_search_slot(trans, fs_info->remap_root, &key, path, 0, 1);
+	ret = btrfs_search_slot(is_data ? NULL : trans, fs_info->remap_root, &key,
+				path, 0, !is_data);
 	if (ret == 1) {
 		/*
 		 * Not a problem if the remap entry wasn't found: that means
@@ -4369,12 +4547,30 @@ static int move_existing_remap(struct btrfs_fs_info *fs_info,
 		goto end;
 	}
 
-	ret = copy_remapped_data(fs_info, new_addr, dest_addr, dest_length);
+	/*
+	 * Reading the csum tree may search the remap tree, so drop the path for
+	 * data. The entry cannot change, as we are holding remap_mutex.
+	 */
+	if (is_data)
+		btrfs_release_path(path);
+
+	ret = copy_remapped_data(fs_info, new_addr, dest_addr, dest_length,
+				 old_addr, is_data);
 	if (unlikely(ret)) {
 		btrfs_release_path(path);
 		/* The remap tree has not been changed yet, no need to abort. */
 		copy_failed = true;
 		goto end;
+	}
+
+	if (is_data) {
+		ret = btrfs_search_slot(trans, fs_info->remap_root, &key, path, 0, 1);
+		if (unlikely(ret)) {
+			btrfs_release_path(path);
+			if (ret == 1)
+				ret = -ENOENT;
+			goto end;
+		}
 	}
 
 	/* Change data of old remap entry. */
@@ -5199,7 +5395,7 @@ static int do_remap_reloc_trans(struct btrfs_fs_info *fs_info,
 	 * The remap tree has not been changed for this range yet, so there is no
 	 * need to abort the transaction if the copy fails.
 	 */
-	ret = copy_remapped_data(fs_info, start, new_addr, length);
+	ret = copy_remapped_data(fs_info, start, new_addr, length, start, is_data);
 	if (unlikely(ret))
 		goto fail;
 
