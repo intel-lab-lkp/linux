@@ -245,6 +245,10 @@ static void ipa_server_indication_register(struct qmi_handle *qmi,
 	ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
 	ipa = container_of(ipa_qmi, struct ipa, qmi);
 
+	/* Only the modem may drive the handshake, not a local socket */
+	if (sq->sq_node == qmi->sq.sq_node)
+		return;
+
 	rsp.rsp.result = QMI_RESULT_SUCCESS_V01;
 	rsp.rsp.error = QMI_ERR_NONE_V01;
 
@@ -275,6 +279,10 @@ static void ipa_server_driver_init_complete(struct qmi_handle *qmi,
 
 	ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
 	ipa = container_of(ipa_qmi, struct ipa, qmi);
+
+	/* Only the modem may drive the handshake, not a local socket */
+	if (sq->sq_node == qmi->sq.sq_node)
+		return;
 
 	rsp.rsp.result = QMI_RESULT_SUCCESS_V01;
 	rsp.rsp.error = QMI_ERR_NONE_V01;
@@ -317,6 +325,10 @@ static void ipa_client_init_driver(struct qmi_handle *qmi,
 				   struct sockaddr_qrtr *sq,
 				   struct qmi_txn *txn, const void *decoded)
 {
+	/* Only the modem may answer; the request keeps waiting for it */
+	if (sq->sq_node == qmi->sq.sq_node)
+		return;
+
 	txn->result = 0;	/* IPA_QMI_INIT_DRIVER request was successful */
 	complete(&txn->completion);
 }
@@ -531,6 +543,13 @@ ipa_client_new_server(struct qmi_handle *qmi, struct qmi_service *svc)
 	struct ipa_qmi *ipa_qmi;
 
 	ipa_qmi = container_of(qmi, struct ipa_qmi, client_handle);
+
+	/* Any local socket can register a service, so only a remote one
+	 * can be the modem's.  Returning an error makes the QMI helper
+	 * forget the service, so no DEL_SERVER follows for it either.
+	 */
+	if (svc->node == qmi->sq.sq_node)
+		return -EPERM;
 
 	mutex_lock(&ipa_qmi->mutex);
 	ipa_qmi->modem_sq.sq_family = AF_QIPCRTR;
