@@ -326,6 +326,16 @@ extBalloc(struct inode *ip, s64 hint, s64 * nblocks, s64 * blkno)
 	if (bmp->db_maxfreebud == -1)
 		return -ENOSPC;
 
+	/* db_maxfreebud is reloaded from the dmap control pages while
+	 * blocks are freed and allocated, so recheck it here as well.
+	 */
+	if (bmp->db_maxfreebud < -1 ||
+	    bmp->db_maxfreebud > L2MAXL2SIZE - L2MAXAG) {
+		jfs_error(ip->i_sb, "invalid db_maxfreebud: %d\n",
+			  bmp->db_maxfreebud);
+		return -EIO;
+	}
+
 	max = (s64) 1 << bmp->db_maxfreebud;
 	if (*nblocks >= max && *nblocks > nbperpage)
 		nb = nblks = (max > nbperpage) ? max : nbperpage;

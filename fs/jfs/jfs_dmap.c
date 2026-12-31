@@ -275,6 +275,7 @@ int dbMount(struct inode *ipbmap)
 	bmp->db_agwidth = le32_to_cpu(dbmp_le->dn_agwidth);
 	bmp->db_agstart = le32_to_cpu(dbmp_le->dn_agstart);
 	bmp->db_agl2size = le32_to_cpu(dbmp_le->dn_agl2size);
+	bmp->db_maxfreebud = dbmp_le->dn_maxfreebud;
 
 	if ((bmp->db_l2nbperpage > L2PSIZE - L2MINBLOCKSIZE) ||
 	    (bmp->db_l2nbperpage < 0) ||
@@ -288,6 +289,8 @@ int dbMount(struct inode *ipbmap)
 	    (bmp->db_agstart > (CTLTREESIZE - 1 - bmp->db_agwidth * (MAXAG - 1))) ||
 	    (bmp->db_agl2size > L2MAXL2SIZE - L2MAXAG) ||
 	    (bmp->db_agl2size < 0) ||
+	    (bmp->db_maxfreebud < -1) ||
+	    (bmp->db_maxfreebud > L2MAXL2SIZE - L2MAXAG) ||
 	    ((bmp->db_mapsize - 1) >> bmp->db_agl2size) > MAXAG) {
 		err = -EINVAL;
 		goto err_release_metapage;
@@ -296,7 +299,6 @@ int dbMount(struct inode *ipbmap)
 	for (i = 0; i < MAXAG; i++)
 		bmp->db_agfree[i] = le64_to_cpu(dbmp_le->dn_agfree[i]);
 	bmp->db_agsize = le64_to_cpu(dbmp_le->dn_agsize);
-	bmp->db_maxfreebud = dbmp_le->dn_maxfreebud;
 
 	/* release the buffer. */
 	release_metapage(mp);
