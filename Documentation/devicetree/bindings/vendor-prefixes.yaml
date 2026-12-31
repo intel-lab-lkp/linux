@@ -696,6 +696,8 @@ patternProperties:
     description: Giantec Semiconductor, Inc.
   "^giantplus,.*":
     description: Giantplus Technology Co., Ltd.
+  "^gigaset,.*":
+    description: Gigaset Technologies GmbH
   "^gira,.*":
     description: Gira Giersiepen GmbH & Co. KG
   "^glinet,.*":
