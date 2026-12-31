@@ -11,12 +11,14 @@
 #include <linux/rculist.h>
 #include <linux/sched.h>
 #include <linux/sched/task.h>
+#include <linux/slab.h>
 #include <linux/spinlock.h>
 
 #include "hooks-impl.h"
 
 struct kunit_suppressed_warning {
 	struct list_head node;
+	struct rcu_head rcu;
 	struct task_struct *task;
 	struct kunit *test;
 	atomic_t counter;
@@ -33,6 +35,7 @@ static void kunit_suppress_warning_remove(struct kunit_suppressed_warning *w)
 	list_del_rcu(&w->node);
 	spin_unlock_irqrestore(&suppressed_warnings_lock, flags);
 	put_task_struct(w->task);
+	kfree_rcu(w, rcu);
 }
 
 KUNIT_DEFINE_ACTION_WRAPPER(kunit_suppress_warning_cleanup,
@@ -57,7 +60,7 @@ kunit_start_suppress_warning(struct kunit *test)
 		return NULL;
 	}
 
-	w = kunit_kzalloc(test, sizeof(*w), GFP_KERNEL);
+	w = kzalloc(sizeof(*w), GFP_KERNEL);
 	if (!w) {
 		KUNIT_FAIL(test, "Failed to allocate suppression handle.");
 		return NULL;
