@@ -164,6 +164,7 @@ static struct test_suite *generic_tests[] = {
 	&suite__synthesize_stat_config,
 	&suite__synthesize_stat,
 	&suite__synthesize_stat_round,
+	&suite__stat_merge_repeat,
 	&suite__event_update,
 	&suite__event_times,
 	&suite__backward_ring_buffer,

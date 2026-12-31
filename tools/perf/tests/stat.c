@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/compiler.h>
 #include "event.h"
+#include "evlist.h"
+#include "evsel.h"
+#include "target.h"
 #include "tests.h"
 #include "stat.h"
 #include "counts.h"
@@ -119,3 +122,73 @@ static int test__synthesize_stat_round(struct test_suite *test __maybe_unused, i
 DEFINE_SUITE("Synthesize stat config", synthesize_stat_config);
 DEFINE_SUITE("Synthesize stat", synthesize_stat);
 DEFINE_SUITE("Synthesize stat round", synthesize_stat_round);
+
+static struct aggr_cpu_id global_id(struct perf_stat_config *config __maybe_unused,
+				    struct perf_cpu cpu)
+{
+	return aggr_cpu_id__global(cpu, NULL);
+}
+
+static int test__stat_merge_repeat(struct test_suite *test __maybe_unused,
+				   int subtest __maybe_unused)
+{
+	struct perf_stat_config config = {
+		.aggr_mode = AGGR_GLOBAL,
+		.aggr_get_id = global_id,
+		.run_count = 2,
+		.output = stderr,
+	};
+	struct evlist *evlist = evlist__new_dummy();
+	struct target target = {};
+	struct evsel *first, *second;
+	int ret = TEST_FAIL;
+
+	if (!evlist)
+		return ret;
+
+	if (evlist__add_dummy(evlist) || evlist__create_maps(evlist, &target))
+		goto out;
+
+	config.aggr_map = cpu_aggr_map__new(evlist__core(evlist)->user_requested_cpus,
+					    aggr_cpu_id__global, NULL, false);
+	if (!config.aggr_map || evlist__alloc_stats(&config, evlist, false))
+		goto out;
+
+	/* Force merge of two counters. */
+	first = evlist__first(evlist);
+	second = evlist__last(evlist);
+	second->first_wildcard_match = first;
+
+	/* Two runs with total 100 and 120 should give mean of 110 and stddev of 10. */
+	for (int i = 0; i < config.run_count; i++) {
+		evlist__reset_aggr_stats(evlist);
+		perf_counts(first->counts, 0, 0)->val = i ? 70 : 30;
+		perf_counts(second->counts, 0, 0)->val = i ? 50 : 70;
+
+		if (perf_stat_process_counter(&config, first) ||
+		    perf_stat_process_counter(&config, second))
+			goto out_stats;
+
+		perf_stat_merge_counters(&config, evlist);
+	}
+
+	evlist__copy_res_stats(&config, evlist);
+
+	if (first->stats->aggr[0].counts.val != 110 ||
+	    stddev_stats(&first->stats->res_stats) != 10) {
+		pr_debug("Expected mean 110 and standard error 10, got %llu and %g\n",
+			 (unsigned long long)first->stats->aggr[0].counts.val,
+			 stddev_stats(&first->stats->res_stats));
+		goto out_stats;
+	}
+
+	ret = TEST_OK;
+out_stats:
+	evlist__free_stats(evlist);
+out:
+	free(config.aggr_map);
+	evlist__put(evlist);
+	return ret;
+}
+
+DEFINE_SUITE("Repeated stat with merged counters", stat_merge_repeat);
