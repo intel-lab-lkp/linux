@@ -13,6 +13,7 @@
 #include <linux/dmi.h>
 #include <linux/mhi.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
 #include <linux/timer.h>
@@ -1028,6 +1029,16 @@ static const struct mhi_pci_dev_info mhi_netprisma_fcun69_info = {
 	.sideband_wake = true,
 };
 
+static const struct mhi_pci_dev_info mhi_oppo_ckb01_info = {
+	.name = "oppo-ckb01",
+	.config = &modem_qcom_v2_mhiv_config,
+	.bar_num = MHI_PCI_DEFAULT_BAR_NUM,
+	.dma_data_width = 32,
+	.mru_default = 16384,
+	.no_m3 = true,
+	.platform_managed_recovery = true,
+};
+
 /* Keep the list sorted based on the PID. New VID should be added as the last entry */
 static const struct pci_device_id mhi_pci_id_table[] = {
 	{PCI_DEVICE(PCI_VENDOR_ID_QCOM, 0x0116),
@@ -1227,6 +1238,44 @@ static const struct dmi_system_id mhi_pci_dmi_overrides[] = {
 	},
 	{}
 };
+
+static const struct pci_device_id mhi_oppo_ckb01_override_ids[] = {
+	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, PCI_VENDOR_ID_QCOM, 0x010c) },
+	{}
+};
+
+static const struct mhi_pci_dev_override mhi_oppo_ckb01_override = {
+	.ids = mhi_oppo_ckb01_override_ids,
+	.info = &mhi_oppo_ckb01_info,
+};
+
+static const struct of_device_id mhi_pci_of_overrides[] = {
+	{
+		.compatible = "oppo,ckb01",
+		.data = &mhi_oppo_ckb01_override,
+	},
+	{}
+};
+
+static const struct mhi_pci_dev_info *
+mhi_pci_get_dev_info(struct pci_dev *pdev, const struct pci_device_id *id)
+{
+	const struct mhi_pci_dev_override *override;
+	const struct dmi_system_id *dmi_id;
+
+	dmi_id = dmi_first_match(mhi_pci_dmi_overrides);
+	if (dmi_id) {
+		override = dmi_id->driver_data;
+		if (pci_match_id(override->ids, pdev))
+			return override->info;
+	}
+
+	override = of_machine_get_match_data(mhi_pci_of_overrides);
+	if (override && pci_match_id(override->ids, pdev))
+		return override->info;
+
+	return (const struct mhi_pci_dev_info *)id->driver_data;
+}
 
 enum mhi_pci_device_status {
 	MHI_PCI_DEV_STARTED,
@@ -1556,21 +1605,12 @@ err_get_chdb:
 
 static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
-	const struct mhi_pci_dev_info *info = (struct mhi_pci_dev_info *) id->driver_data;
+	const struct mhi_pci_dev_info *info = mhi_pci_get_dev_info(pdev, id);
 	const struct mhi_controller_config *mhi_cntrl_config;
-	const struct dmi_system_id *dmi_id;
 	struct mhi_pci_device *mhi_pdev;
 	struct mhi_controller *mhi_cntrl;
 	unsigned int dma_data_width;
 	int err;
-
-	dmi_id = dmi_first_match(mhi_pci_dmi_overrides);
-	if (dmi_id) {
-		const struct mhi_pci_dev_override *override = dmi_id->driver_data;
-
-		if (pci_match_id(override->ids, pdev))
-			info = override->info;
-	}
 
 	dev_info(&pdev->dev, "MHI PCI device found: %s\n", info->name);
 
