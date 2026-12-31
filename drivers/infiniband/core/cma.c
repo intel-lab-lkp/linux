@@ -480,6 +480,13 @@ static int compare_netdev_and_ip(int ifindex_a, struct sockaddr *sa,
 				     &((struct sockaddr_in6 *)sb)->sin6_addr);
 	}
 
+	if (sa->sa_family == AF_IB &&
+	    __builtin_object_size(sa, 0) >= sizeof(struct sockaddr_ib)) {
+		return memcmp(&((struct sockaddr_ib *)sa)->sib_addr,
+			      &((struct sockaddr_ib *)sb)->sib_addr,
+			      sizeof(((struct sockaddr_ib *)sa)->sib_addr));
+	}
+
 	return -1;
 }
 
