@@ -1482,7 +1482,8 @@ move_freelist_head(struct list_head *freelist, struct page *freepage)
 {
 	LIST_HEAD(sublist);
 
-	if (!list_is_first(&freepage->buddy_list, freelist)) {
+	if (!list_entry_is_head(freepage, freelist, buddy_list) &&
+	    !list_is_first(&freepage->buddy_list, freelist)) {
 		list_cut_before(&sublist, freelist, &freepage->buddy_list);
 		list_splice_tail(&sublist, freelist);
 	}
