@@ -76,6 +76,7 @@ enum hdmi_infoframe_type {
 #define HDMI_AUDIO_INFOFRAME_SIZE  10
 #define HDMI_DRM_INFOFRAME_SIZE    26
 #define HDMI_VENDOR_INFOFRAME_SIZE  4
+#define HDMI_FORUM_VENDOR_INFOFRAME_SIZE 5
 
 /*
  * HDMI 1.3a table 5-14 states that the largest InfoFrame_length is 27,
@@ -85,6 +86,14 @@ enum hdmi_infoframe_type {
  * for any HDMI infoframe.
  */
 #define HDMI_MAX_INFOFRAME_SIZE    27
+
+/*
+ * Upper bound for the combined HF-VSIF 3D disparity data and metadata
+ * content: the maximum payload minus the fixed HF-VSIF fields (PB1-PB5),
+ * the 3D flags byte (PB6) and at least one disparity/metadata header byte.
+ */
+#define HDMI_FORUM_VENDOR_3D_DATA_SIZE \
+	(HDMI_MAX_INFOFRAME_SIZE - HDMI_FORUM_VENDOR_INFOFRAME_SIZE - 2)
 
 #define HDMI_INFOFRAME_SIZE(type)	\
 	(HDMI_INFOFRAME_HEADER_SIZE + HDMI_ ## type ## _INFOFRAME_SIZE)
@@ -385,6 +394,21 @@ enum hdmi_3d_structure {
 	HDMI_3D_STRUCTURE_SIDE_BY_SIDE_HALF = 8,
 };
 
+/* Preferred 2D view for HF-VSIF 3D content */
+enum hdmi_3d_pref_2d_view {
+	HDMI_3D_PREF_2D_VIEW_NONE = 0,
+	HDMI_3D_PREF_2D_VIEW_RIGHT,
+	HDMI_3D_PREF_2D_VIEW_LEFT,
+	HDMI_3D_PREF_2D_VIEW_ANY,
+};
+
+/* View-dependent 2D rendering for HF-VSIF 3D content */
+enum hdmi_3d_view_depend {
+	HDMI_3D_VIEW_DEPEND_NONE = 0,
+	HDMI_3D_VIEW_DEPEND_RIGHT,
+	HDMI_3D_VIEW_DEPEND_LEFT,
+	HDMI_3D_VIEW_DEPEND_BOTH,
+};
 
 struct hdmi_vendor_infoframe {
 	enum hdmi_infoframe_type type;
@@ -394,6 +418,62 @@ struct hdmi_vendor_infoframe {
 	u8 vic;
 	enum hdmi_3d_structure s3d_struct;
 	unsigned int s3d_ext_data;
+};
+
+/**
+ * struct hdmi_forum_vendor_infoframe - HDMI Forum Vendor Specific InfoFrame
+ *
+ * Represents an HF-VSIF as defined by the HDMI 2.1 specification. The HF-VSIF
+ * is used to signal HDMI 2.1 features (e.g. Auto Low-Latency Mode, colour
+ * content bit depth) and the extended 3D structures introduced in HDMI 2.0.
+ *
+ * @type: infoframe type, always %HDMI_INFOFRAME_TYPE_VENDOR
+ * @version: infoframe version, always 1
+ * @length: payload length in bytes, computed by
+ *	hdmi_forum_vendor_infoframe_check()
+ * @oui: vendor IEEE OUI, always %HDMI_FORUM_IEEE_OUI
+ * @hf_vsif_ver: HF-VSIF version (currently 1)
+ * @s3d_valid: %true if the 3D fields are valid
+ * @allm: %true to request Auto Low-Latency Mode on the sink
+ * @ccbpc: colour content bits per component, encoded as the number of
+ *	meaningful bits per component minus 7, or 0 if not indicated
+ * @s3d_metadata_present: %true if 3D metadata is appended
+ * @s3d_dispdata_present: %true if 3D disparity data is appended
+ * @s3d_addinfo_present: %true if 3D additional info is appended
+ * @s3d_f_struct: extended 3D transmission format
+ * @s3d_f_ext_data: 3D_Ext_Data field, only for side-by-side (half)
+ * @s3d_pref_2d_view: preferred 2D view when rendering 3D as 2D
+ * @s3d_view_depend: which views are view-dependent
+ * @s3d_dualview: %true for dual-view content
+ * @s3d_dispdata_length: length of disparity data in @s3d_data
+ * @s3d_dispdata_version: disparity data version
+ * @s3d_metadata_length: length of metadata in @s3d_data
+ * @s3d_metadata_type: 3D metadata type
+ * @s3d_data: storage for the disparity data, if present, immediately
+ *	followed by the 3D metadata content, if present
+ */
+struct hdmi_forum_vendor_infoframe {
+	enum hdmi_infoframe_type type;
+	unsigned char version;
+	unsigned char length;
+	unsigned int oui;
+	unsigned char hf_vsif_ver;
+	bool s3d_valid;
+	bool allm;
+	unsigned char ccbpc;
+	bool s3d_metadata_present;
+	bool s3d_dispdata_present;
+	bool s3d_addinfo_present;
+	enum hdmi_3d_structure s3d_f_struct;
+	unsigned int s3d_f_ext_data;
+	enum hdmi_3d_pref_2d_view s3d_pref_2d_view;
+	enum hdmi_3d_view_depend s3d_view_depend;
+	bool s3d_dualview;
+	unsigned char s3d_dispdata_length;
+	unsigned char s3d_dispdata_version;
+	unsigned char s3d_metadata_length;
+	unsigned char s3d_metadata_type;
+	unsigned char s3d_data[HDMI_FORUM_VENDOR_3D_DATA_SIZE];
 };
 
 /* HDR Metadata as per 861.G spec */
@@ -430,6 +510,13 @@ ssize_t hdmi_vendor_infoframe_pack_only(const struct hdmi_vendor_infoframe *fram
 					void *buffer, size_t size);
 int hdmi_vendor_infoframe_check(struct hdmi_vendor_infoframe *frame);
 
+int hdmi_forum_vendor_infoframe_init(struct hdmi_forum_vendor_infoframe *frame);
+ssize_t hdmi_forum_vendor_infoframe_pack(struct hdmi_forum_vendor_infoframe *frame,
+					 void *buffer, size_t size);
+ssize_t hdmi_forum_vendor_infoframe_pack_only(const struct hdmi_forum_vendor_infoframe *frame,
+					      void *buffer, size_t size);
+int hdmi_forum_vendor_infoframe_check(struct hdmi_forum_vendor_infoframe *frame);
+
 union hdmi_vendor_any_infoframe {
 	struct {
 		enum hdmi_infoframe_type type;
@@ -438,6 +525,7 @@ union hdmi_vendor_any_infoframe {
 		unsigned int oui;
 	} any;
 	struct hdmi_vendor_infoframe hdmi;
+	struct hdmi_forum_vendor_infoframe hdmi_forum;
 };
 
 /**
