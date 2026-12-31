@@ -56,6 +56,16 @@
 #define DRV260X_VBAT_MON		0x21
 #define DRV260X_LRA_RES_PERIOD	0x22
 #define DRV260X_MAX_REG			0x23
+#define DRV2604L_RAM_HI		0xfd
+#define DRV2604L_RAM_LO		0xfe
+#define DRV2604L_RAM_DATA	0xff
+#define DRV2604L_INTERVAL_1MS	BIT(4)
+#define DRV2604L_DEVICE_ID	6
+#define DRV2604L_DIAG_FAILED	BIT(3)
+
+static bool ram_playback;
+module_param(ram_playback, bool, 0444);
+MODULE_PARM_DESC(ram_playback, "Use DRV2604L waveform RAM for isolated LRA rumble");
 
 #define DRV260X_GO_BIT				0x01
 
@@ -181,7 +191,17 @@
  * @work: Work item used to off load the enable/disable of the vibration
  * @enable_gpio: Pointer to the gpio used for enable/disabling
  * @regulator: Pointer to the regulator for the IC
- * @magnitude: Magnitude of the vibration event
+ * @ram: use the native one-shot waveform engine
+ * @calibration: voltage, feedback and control registers after LRA calibration
+ * @suspended: regulator disabled and playback work blocked
+ * @restore: supply was disabled since the last successful configuration
+ * @upload: original memless upload callback
+ * @timed_id: slot owning the hardware pulse
+ * @playback: original memless playback callback
+ * @set_gain: original memless gain callback
+ * @duration: eligible one-shot length during synchronous mixing
+ * @command: mixed RTP magnitude in the high byte, optional duration in ms
+ * @loaded: waveform cached by the worker
  * @mode: The operating mode of the IC (LRA_NO_CAL, ERM or LRA)
  * @library: The vibration library to be used
  * @rated_voltage: The rated_voltage of the actuator
@@ -194,7 +214,17 @@ struct drv260x_data {
 	struct work_struct work;
 	struct gpio_desc *enable_gpio;
 	struct regulator *regulator;
-	u8 magnitude;
+	bool ram;
+	u8 calibration[DRV260X_CTRL3 - DRV260X_RATED_VOLT + 1];
+	bool suspended;
+	bool restore;
+	int (*upload)(struct input_dev *input, struct ff_effect *effect, struct ff_effect *old);
+	int timed_id;
+	int (*playback)(struct input_dev *input, int id, int value);
+	void (*set_gain)(struct input_dev *input, u16 gain);
+	u8 duration;
+	u16 command;
+	u16 loaded;
 	u32 mode;
 	u32 library;
 	int rated_voltage;
@@ -215,6 +245,102 @@ static int drv260x_calculate_voltage(unsigned int voltage)
 	return (voltage * 255 / 5600);
 }
 
+/*
+ * Waveform 1 starts at RAM address 4. Its two data bytes specify a
+ * six-bit amplitude and a duration in units of one millisecond.
+ */
+static int drv2604l_load(struct drv260x_data *h, u16 pulse)
+{
+	u8 image[] = { 0, 0, 4, 2, pulse >> 8, pulse & 0xff };
+	static const struct reg_sequence setup[] = {
+		{ DRV260X_MODE, DRV260X_INTERNAL_TRIGGER },
+		{ DRV260X_WV_SEQ_1, 1 },
+		{ DRV260X_WV_SEQ_2, 0 },
+	};
+	int error;
+
+	h->loaded = 0;
+	error = regmap_multi_reg_write(h->regmap, setup, ARRAY_SIZE(setup));
+	if (error)
+		return error;
+
+	error = regmap_update_bits(h->regmap, DRV260X_CTRL5,
+				   DRV2604L_INTERVAL_1MS, DRV2604L_INTERVAL_1MS);
+	if (error)
+		return error;
+
+	error = i2c_smbus_write_byte_data(h->client, DRV2604L_RAM_HI, 0);
+	if (error)
+		return error;
+
+	error = i2c_smbus_write_byte_data(h->client, DRV2604L_RAM_LO, 0);
+	if (error)
+		return error;
+
+	error = i2c_smbus_write_i2c_block_data(h->client, DRV2604L_RAM_DATA,
+					       sizeof(image), image);
+	if (!error)
+		h->loaded = pulse;
+
+	return error;
+}
+
+static int drv2604l_output(struct drv260x_data *h, u16 command)
+{
+	u8 duration = command;
+	u8 level = DIV_ROUND_UP((command >> 8) * 63U, U8_MAX);
+	u16 pulse = level << 8 | duration;
+	int error;
+
+	if (h->restore) {
+		error = regmap_write(h->regmap, DRV260X_MODE, DRV260X_INTERNAL_TRIGGER);
+		if (error)
+			return error;
+
+		error = regmap_bulk_write(h->regmap, DRV260X_RATED_VOLT,
+					  h->calibration, sizeof(h->calibration));
+		if (error)
+			return error;
+
+		h->restore = false;
+	}
+
+	if (h->loaded) {
+		error = regmap_write(h->regmap, DRV260X_GO, 0);
+		if (error || !command)
+			return error;
+	}
+
+	if (!duration) {
+		h->loaded = 0;
+		error = regmap_write(h->regmap, DRV260X_RT_PB_IN, command >> 8);
+		if (error)
+			return error;
+
+		return regmap_write(h->regmap, DRV260X_MODE, DRV260X_RT_PLAYBACK);
+	}
+
+	if (pulse != h->loaded) {
+		error = drv2604l_load(h, pulse);
+		if (error)
+			return error;
+	}
+
+	/* A replacement queued during setup can have the same value. */
+	scoped_guard(spinlock_irq, &h->input_dev->event_lock) {
+		if (command != h->command || work_pending(&h->work))
+			return 0;
+	}
+
+	return regmap_write(h->regmap, DRV260X_GO, DRV260X_GO_BIT);
+}
+
+static void drv260x_queue(struct drv260x_data *h, u16 command)
+{
+	WRITE_ONCE(h->command, command);
+	schedule_work(&h->work);
+}
+
 static void drv260x_worker(struct work_struct *work)
 {
 	struct drv260x_data *haptics = container_of(work, struct drv260x_data, work);
@@ -224,6 +350,25 @@ static void drv260x_worker(struct work_struct *work)
 	/* Data sheet says to wait 250us before trying to communicate */
 	fsleep(250);
 
+	if (haptics->ram) {
+		error = drv2604l_output(haptics, READ_ONCE(haptics->command));
+		if (error) {
+			/* Stop the active mode, including a failed GO clear. */
+			unsigned int stop = haptics->loaded ? DRV260X_GO : DRV260X_RT_PB_IN;
+
+			if (regmap_write(haptics->regmap, stop, 0)) {
+				guard(spinlock_irq)(&haptics->input_dev->event_lock);
+
+				/* One stop if the mixer deadline already passed. */
+				if (haptics->command && !work_pending(work))
+					drv260x_queue(haptics, 0);
+			}
+			dev_err_ratelimited(&haptics->client->dev,
+					    "Playback failed: %d\n", error);
+		}
+		return;
+	}
+
 	error = regmap_write(haptics->regmap,
 			     DRV260X_MODE, DRV260X_RT_PLAYBACK);
 	if (error) {
@@ -231,7 +376,8 @@ static void drv260x_worker(struct work_struct *work)
 			"Failed to write set mode: %d\n", error);
 	} else {
 		error = regmap_write(haptics->regmap,
-				     DRV260X_RT_PB_IN, haptics->magnitude);
+				     DRV260X_RT_PB_IN,
+				     READ_ONCE(haptics->command) >> 8);
 		if (error)
 			dev_err(&haptics->client->dev,
 				"Failed to set magnitude: %d\n", error);
@@ -241,21 +387,71 @@ static void drv260x_worker(struct work_struct *work)
 static int drv260x_haptics_play(struct input_dev *input, void *data,
 				struct ff_effect *effect)
 {
-	struct drv260x_data *haptics = input_get_drvdata(input);
+	struct drv260x_data *h = input_get_drvdata(input);
+	const struct ff_rumble_effect *rumble = &effect->u.rumble;
+	u8 magnitude = (rumble->strong_magnitude ?: rumble->weak_magnitude) >> 8;
 
-	haptics->mode = DRV260X_LRA_NO_CAL_MODE;
+	/* Leave an autonomous pulse alone on expiry or an unchanged remix. */
+	if (!h->duration && (h->command & 0xff) &&
+	    (!magnitude || magnitude == h->command >> 8))
+		return 0;
 
-	/* Scale u16 magnitude into u8 register value */
-	if (effect->u.rumble.strong_magnitude > 0)
-		haptics->magnitude = effect->u.rumble.strong_magnitude >> 8;
-	else if (effect->u.rumble.weak_magnitude > 0)
-		haptics->magnitude = effect->u.rumble.weak_magnitude >> 8;
-	else
-		haptics->magnitude = 0;
-
-	schedule_work(&haptics->work);
-
+	drv260x_queue(h, magnitude ? magnitude << 8 | h->duration : 0);
 	return 0;
+}
+
+static int drv2604l_upload(struct input_dev *input, struct ff_effect *effect,
+			   struct ff_effect *old)
+{
+	struct drv260x_data *h = input_get_drvdata(input);
+
+	if (old) {
+		guard(spinlock_irq)(&input->event_lock);
+
+		if (h->timed_id == effect->id && (h->command & 0xff))
+			drv260x_queue(h, 0);
+	}
+
+	return h->upload(input, effect, old);
+}
+
+/* Memless mixes immediate effects synchronously under input->event_lock. */
+static int drv2604l_play(struct input_dev *input, int id, int value)
+{
+	struct drv260x_data *h = input_get_drvdata(input);
+	struct ff_device *ff = input->ff;
+	const struct ff_effect *effect = &ff->effects[id];
+	unsigned int i;
+	int error;
+
+	if (value == 1 && effect->type == FF_RUMBLE && !effect->replay.delay &&
+	    effect->replay.length <= U8_MAX) {
+		/* Even a delayed second effect can change the mix. */
+		for (i = 0; i < ff->max_effects; i++)
+			if (i != id && ff->effect_owners[i])
+				break;
+
+		if (i == ff->max_effects)
+			h->duration = effect->replay.length;
+	}
+
+	if (h->duration)
+		h->timed_id = id;
+	else if ((value || id == h->timed_id) && (h->command & 0xff))
+		drv260x_queue(h, 0);
+
+	error = h->playback(input, id, value);
+	h->duration = 0;
+	return error;
+}
+
+static void drv2604l_set_gain(struct input_dev *input, u16 gain)
+{
+	struct drv260x_data *h = input_get_drvdata(input);
+
+	if (h->command & 0xff)
+		drv260x_queue(h, 0);
+	h->set_gain(input, gain);
 }
 
 static void drv260x_close(struct input_dev *input)
@@ -263,7 +459,17 @@ static void drv260x_close(struct input_dev *input)
 	struct drv260x_data *haptics = input_get_drvdata(input);
 	int error;
 
+	if (haptics->ram) {
+		guard(spinlock_irq)(&input->event_lock);
+
+		WRITE_ONCE(haptics->command, 0);
+	}
+
+	if (haptics->suspended)
+		return;
+
 	cancel_work_sync(&haptics->work);
+	haptics->loaded = 0;
 
 	error = regmap_write(haptics->regmap, DRV260X_MODE, DRV260X_STANDBY);
 	if (error)
@@ -438,7 +644,8 @@ static void drv260x_power_off(void *data)
 {
 	struct drv260x_data *haptics = data;
 
-	regulator_disable(haptics->regulator);
+	if (!haptics->suspended)
+		regulator_disable(haptics->regulator);
 }
 
 static int drv260x_probe(struct i2c_client *client)
@@ -557,6 +764,30 @@ static int drv260x_probe(struct i2c_client *client)
 		return error;
 	}
 
+	if (ram_playback && haptics->mode == DRV260X_LRA_MODE &&
+	    i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_WRITE_BYTE_DATA |
+						     I2C_FUNC_SMBUS_WRITE_I2C_BLOCK)) {
+		unsigned int status;
+
+		if (!regmap_read(haptics->regmap, DRV260X_STATUS, &status) &&
+		    (status >> 5) == DRV2604L_DEVICE_ID && !(status & DRV2604L_DIAG_FAILED) &&
+		    !regmap_bulk_read(haptics->regmap, DRV260X_RATED_VOLT,
+				      haptics->calibration, sizeof(haptics->calibration)))
+			haptics->ram = haptics->calibration[DRV260X_CTRL2 - DRV260X_RATED_VOLT] &
+				       DRV260X_BIDIR_IN;
+	}
+
+	if (haptics->ram) {
+		struct ff_device *ff = haptics->input_dev->ff;
+
+		haptics->upload = ff->upload;
+		ff->upload = drv2604l_upload;
+		haptics->playback = ff->playback;
+		haptics->set_gain = ff->set_gain;
+		ff->playback = drv2604l_play;
+		ff->set_gain = drv2604l_set_gain;
+	}
+
 	error = input_register_device(haptics->input_dev);
 	if (error) {
 		dev_err(dev, "couldn't register input device: %d\n", error);
@@ -573,29 +804,48 @@ static int drv260x_suspend(struct device *dev)
 
 	guard(mutex)(&haptics->input_dev->mutex);
 
-	if (input_device_enabled(haptics->input_dev)) {
+	if (input_device_enabled(haptics->input_dev) && !haptics->suspended) {
+		if (haptics->ram)
+			disable_work_sync(&haptics->work);
+
 		error = regmap_update_bits(haptics->regmap,
 					   DRV260X_MODE,
 					   DRV260X_STANDBY_MASK,
 					   DRV260X_STANDBY);
 		if (error) {
 			dev_err(dev, "Failed to set standby mode\n");
-			return error;
+			goto restart;
 		}
 
+		haptics->loaded = 0;
 		gpiod_set_value(haptics->enable_gpio, 0);
 
 		error = regulator_disable(haptics->regulator);
 		if (error) {
+			if (haptics->ram) {
+				gpiod_set_value(haptics->enable_gpio, 1);
+				fsleep(250);
+			}
 			dev_err(dev, "Failed to disable regulator\n");
 			regmap_update_bits(haptics->regmap,
 					   DRV260X_MODE,
 					   DRV260X_STANDBY_MASK, 0);
-			return error;
+			goto restart;
 		}
+		haptics->suspended = haptics->ram;
 	}
 
 	return 0;
+
+restart:
+	if (haptics->ram) {
+		/* Standby may have failed with an old RTP level still active. */
+		guard(spinlock_irq)(&haptics->input_dev->event_lock);
+
+		enable_work(&haptics->work);
+		drv260x_queue(haptics, 0);
+	}
+	return error;
 }
 
 static int drv260x_resume(struct device *dev)
@@ -605,11 +855,23 @@ static int drv260x_resume(struct device *dev)
 
 	guard(mutex)(&haptics->input_dev->mutex);
 
-	if (input_device_enabled(haptics->input_dev)) {
+	if (haptics->suspended || input_device_enabled(haptics->input_dev)) {
 		error = regulator_enable(haptics->regulator);
 		if (error) {
 			dev_err(dev, "Failed to enable regulator\n");
 			return error;
+		}
+
+		if (haptics->ram) {
+			haptics->suspended = false;
+			haptics->restore = true;
+			/* Standby may be requested again before the next effect. */
+			if (input_device_enabled(haptics->input_dev)) {
+				gpiod_set_value(haptics->enable_gpio, 1);
+				fsleep(250);
+			}
+			enable_work(&haptics->work);
+			return 0;
 		}
 
 		error = regmap_update_bits(haptics->regmap,
