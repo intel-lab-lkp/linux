@@ -104,7 +104,8 @@ struct twl6030_gpadc_data;
 
 /**
  * struct twl6030_gpadc_platform_data - platform specific data
- * @nchannels:		number of GPADC channels
+ * @nchannels:		number of physical channels in the calibration table
+ * @num_iio_channels:	number of channels exposed to IIO consumers
  * @iio_channels:	iio channels
  * @ideal:		pointer to calibration parameters
  * @start_conversion:	pointer to ADC start conversion function
@@ -114,6 +115,7 @@ struct twl6030_gpadc_data;
  */
 struct twl6030_gpadc_platform_data {
 	const int nchannels;
+	unsigned int num_iio_channels;
 	const struct iio_chan_spec *iio_channels;
 	const struct twl6030_ideal_code *ideal;
 	int (*start_conversion)(int channel);
@@ -841,6 +843,7 @@ static const struct iio_chan_spec twl6032_gpadc_iio_channels[] = {
 	TWL6030_GPADC_CHAN(14, IIO_VOLTAGE, IIO_CHAN_INFO_PROCESSED),
 	TWL6030_GPADC_CHAN(17, IIO_VOLTAGE, IIO_CHAN_INFO_RAW),
 	TWL6030_GPADC_CHAN(18, IIO_VOLTAGE, IIO_CHAN_INFO_PROCESSED),
+	[15] = TWL6030_GPADC_CHAN(4, IIO_VOLTAGE, IIO_CHAN_INFO_PROCESSED),
 };
 
 static const struct iio_info twl6030_gpadc_iio_info = {
@@ -849,6 +852,7 @@ static const struct iio_info twl6030_gpadc_iio_info = {
 
 static const struct twl6030_gpadc_platform_data twl6030_pdata = {
 	.iio_channels = twl6030_gpadc_iio_channels,
+	.num_iio_channels = ARRAY_SIZE(twl6030_gpadc_iio_channels),
 	.nchannels = TWL6030_GPADC_USED_CHANNELS,
 	.ideal = twl6030_ideal,
 	.start_conversion = twl6030_start_conversion,
@@ -858,6 +862,7 @@ static const struct twl6030_gpadc_platform_data twl6030_pdata = {
 
 static const struct twl6030_gpadc_platform_data twl6032_pdata = {
 	.iio_channels = twl6032_gpadc_iio_channels,
+	.num_iio_channels = ARRAY_SIZE(twl6032_gpadc_iio_channels),
 	.nchannels = TWL6032_GPADC_USED_CHANNELS,
 	.ideal = twl6032_ideal,
 	.start_conversion = twl6032_start_conversion,
@@ -961,7 +966,7 @@ static int twl6030_gpadc_probe(struct platform_device *pdev)
 	indio_dev->info = &twl6030_gpadc_iio_info;
 	indio_dev->modes = INDIO_DIRECT_MODE;
 	indio_dev->channels = pdata->iio_channels;
-	indio_dev->num_channels = pdata->nchannels;
+	indio_dev->num_channels = pdata->num_iio_channels;
 
 	return devm_iio_device_register(dev, indio_dev);
 }
