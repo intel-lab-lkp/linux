@@ -16,6 +16,7 @@
 #include <linux/slab.h>
 #include <linux/err.h>
 #include <linux/clk.h>
+#include <linux/completion.h>
 #include <linux/io.h>
 #include <linux/hw_random.h>
 #include <linux/platform_device.h>
@@ -124,6 +125,10 @@ struct atmel_tdes_dev {
 	struct atmel_tdes_caps	caps;
 
 	u32	hw_version;
+	struct completion	quiesce_done;
+	unsigned int		active;
+	bool			stopping;
+	bool			clk_enabled;
 };
 
 struct atmel_tdes_drv {
@@ -197,6 +202,37 @@ static struct atmel_tdes_dev *atmel_tdes_dev_alloc(void)
 	return tdes_dd;
 }
 
+static bool atmel_tdes_is_quiesced(struct atmel_tdes_dev *dd)
+{
+	lockdep_assert_held(&dd->lock);
+
+	return dd->stopping && !dd->active &&
+	       !(dd->flags & TDES_FLAGS_BUSY) &&
+	       !crypto_queue_len(&dd->queue);
+}
+
+static void atmel_tdes_put_active(struct atmel_tdes_dev *dd)
+{
+	unsigned long flags;
+	bool done;
+
+	spin_lock_irqsave(&dd->lock, flags);
+	dd->active--;
+	done = atmel_tdes_is_quiesced(dd);
+	spin_unlock_irqrestore(&dd->lock, flags);
+
+	if (done)
+		complete(&dd->quiesce_done);
+}
+
+static void atmel_tdes_clk_disable(struct atmel_tdes_dev *dd)
+{
+	if (dd->clk_enabled) {
+		dd->clk_enabled = false;
+		clk_disable_unprepare(dd->iclk);
+	}
+}
+
 static int atmel_tdes_hw_init(struct atmel_tdes_dev *dd)
 {
 	int err;
@@ -205,6 +241,7 @@ static int atmel_tdes_hw_init(struct atmel_tdes_dev *dd)
 	if (err)
 		return err;
 
+	dd->clk_enabled = true;
 	if (!(dd->flags & TDES_FLAGS_INIT)) {
 		atmel_tdes_write(dd, TDES_CR, TDES_CR_SWRST);
 		dd->flags |= TDES_FLAGS_INIT;
@@ -231,7 +268,7 @@ static int atmel_tdes_hw_version_init(struct atmel_tdes_dev *dd)
 	dev_info(dd->dev,
 			"version: 0x%x\n", dd->hw_version);
 
-	clk_disable_unprepare(dd->iclk);
+	atmel_tdes_clk_disable(dd);
 
 	return 0;
 }
@@ -242,6 +279,7 @@ static void atmel_tdes_dma_callback(void *data)
 
 	/* dma_lch_out - completed */
 	tasklet_schedule(&dd->done_task);
+	atmel_tdes_put_active(dd);
 }
 
 static int atmel_tdes_write_ctrl(struct atmel_tdes_dev *dd)
@@ -374,6 +412,9 @@ static int atmel_tdes_crypt_dma(struct atmel_tdes_dev *dd,
 {
 	struct scatterlist sg_in, sg_out;
 	struct dma_async_tx_descriptor *in_desc, *out_desc;
+	dma_cookie_t cookie;
+	unsigned long flags;
+	int err;
 
 	dd->dma_lch_in.dma_conf.dst_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
 	dd->dma_lch_out.dma_conf.src_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
@@ -403,10 +444,25 @@ static int atmel_tdes_crypt_dma(struct atmel_tdes_dev *dd,
 
 	dmaengine_desc_set_callback(out_desc, atmel_tdes_dma_callback, NULL, dd);
 
-	dmaengine_submit(out_desc);
+	spin_lock_irqsave(&dd->lock, flags);
+	dd->active++;
+	spin_unlock_irqrestore(&dd->lock, flags);
+
+	cookie = dmaengine_submit(out_desc);
+	err = dma_submit_error(cookie);
+	if (err) {
+		atmel_tdes_put_active(dd);
+		return err;
+	}
 	dma_async_issue_pending(dd->dma_lch_out.chan);
 
-	dmaengine_submit(in_desc);
+	cookie = dmaengine_submit(in_desc);
+	err = dma_submit_error(cookie);
+	if (err) {
+		dmaengine_terminate_async(dd->dma_lch_out.chan);
+		atmel_tdes_put_active(dd);
+		return err;
+	}
 	dma_async_issue_pending(dd->dma_lch_in.chan);
 
 	return 0;
@@ -499,22 +555,27 @@ atmel_tdes_set_iv_as_last_ciphertext_block(struct atmel_tdes_dev *dd)
 
 }
 
-static void atmel_tdes_finish_req(struct atmel_tdes_dev *dd, int err)
+static void atmel_tdes_finish_req(struct atmel_tdes_dev *dd, int err,
+				  bool sched_queue)
 {
 	struct skcipher_request *req = dd->req;
 	struct atmel_tdes_reqctx *rctx = skcipher_request_ctx(req);
 	unsigned long flags;
 
-	clk_disable_unprepare(dd->iclk);
+	atmel_tdes_clk_disable(dd);
 
 	if (!err && (rctx->mode & TDES_FLAGS_OPMODE_MASK) != TDES_FLAGS_ECB)
 		atmel_tdes_set_iv_as_last_ciphertext_block(dd);
 
 	spin_lock_irqsave(&dd->lock, flags);
 	dd->flags &= ~TDES_FLAGS_BUSY;
+	if (sched_queue && crypto_queue_len(&dd->queue))
+		tasklet_schedule(&dd->queue_task);
+	dd->active++;
 	spin_unlock_irqrestore(&dd->lock, flags);
 
 	skcipher_request_complete(req, err);
+	atmel_tdes_put_active(dd);
 }
 
 static int atmel_tdes_handle_queue(struct atmel_tdes_dev *dd,
@@ -527,16 +588,23 @@ static int atmel_tdes_handle_queue(struct atmel_tdes_dev *dd,
 	int err, ret = 0;
 
 	spin_lock_irqsave(&dd->lock, flags);
-	if (req)
+	if (req) {
+		if (dd->stopping) {
+			spin_unlock_irqrestore(&dd->lock, flags);
+			return -ESHUTDOWN;
+		}
 		ret = crypto_enqueue_request(&dd->queue, &req->base);
+	}
 	if (dd->flags & TDES_FLAGS_BUSY) {
 		spin_unlock_irqrestore(&dd->lock, flags);
 		return ret;
 	}
 	backlog = crypto_get_backlog(&dd->queue);
 	async_req = crypto_dequeue_request(&dd->queue);
-	if (async_req)
+	if (async_req) {
 		dd->flags |= TDES_FLAGS_BUSY;
+		dd->active++;
+	}
 	spin_unlock_irqrestore(&dd->lock, flags);
 
 	if (!async_req)
@@ -564,11 +632,11 @@ static int atmel_tdes_handle_queue(struct atmel_tdes_dev *dd,
 	err = atmel_tdes_write_ctrl(dd);
 	if (!err)
 		err = atmel_tdes_crypt_start(dd);
-	if (err) {
+	if (err)
 		/* des_task will not finish it, so do it here */
-		atmel_tdes_finish_req(dd, err);
-		tasklet_schedule(&dd->queue_task);
-	}
+		atmel_tdes_finish_req(dd, err, true);
+
+	atmel_tdes_put_active(dd);
 
 	return ret;
 }
@@ -836,7 +904,7 @@ static void atmel_tdes_done_task(unsigned long data)
 			return; /* DMA started. Not finishing. */
 	}
 
-	atmel_tdes_finish_req(dd, err);
+	atmel_tdes_finish_req(dd, err, false);
 	atmel_tdes_handle_queue(dd, NULL);
 }
 
@@ -856,6 +924,39 @@ static irqreturn_t atmel_tdes_irq(int irq, void *dev_id)
 	}
 
 	return IRQ_NONE;
+}
+
+static void atmel_tdes_quiesce(struct atmel_tdes_dev *tdes_dd)
+{
+	unsigned long flags;
+	bool idle;
+	int clk_err;
+
+	spin_lock_irqsave(&tdes_dd->lock, flags);
+	tdes_dd->stopping = true;
+	idle = atmel_tdes_is_quiesced(tdes_dd);
+	spin_unlock_irqrestore(&tdes_dd->lock, flags);
+
+	if (!idle)
+		wait_for_completion(&tdes_dd->quiesce_done);
+
+	clk_err = clk_prepare_enable(tdes_dd->iclk);
+	if (!clk_err) {
+		atmel_tdes_write(tdes_dd, TDES_IDR, ~0U);
+		if (!tdes_dd->caps.has_dma)
+			atmel_tdes_write(tdes_dd, TDES_PTCR,
+					 TDES_PTCR_TXTDIS | TDES_PTCR_RXTDIS);
+		atmel_tdes_write(tdes_dd, TDES_CR, TDES_CR_SWRST);
+		(void)atmel_tdes_read(tdes_dd, TDES_IMR);
+	}
+
+	free_irq(tdes_dd->irq, tdes_dd);
+
+	if (!clk_err)
+		clk_disable_unprepare(tdes_dd->iclk);
+
+	tasklet_kill(&tdes_dd->done_task);
+	tasklet_kill(&tdes_dd->queue_task);
 }
 
 static int atmel_tdes_register_algs(struct atmel_tdes_dev *dd)
@@ -917,6 +1018,7 @@ static int atmel_tdes_probe(struct platform_device *pdev)
 
 	INIT_LIST_HEAD(&tdes_dd->list);
 	spin_lock_init(&tdes_dd->lock);
+	init_completion(&tdes_dd->quiesce_done);
 
 	tasklet_init(&tdes_dd->done_task, atmel_tdes_done_task,
 					(unsigned long)tdes_dd);
@@ -938,11 +1040,6 @@ static int atmel_tdes_probe(struct platform_device *pdev)
 		err = tdes_dd->irq;
 		goto err_tasklet_kill;
 	}
-
-	err = devm_request_irq(&pdev->dev, tdes_dd->irq, atmel_tdes_irq,
-			       IRQF_SHARED, "atmel-tdes", tdes_dd);
-	if (err)
-		goto err_tasklet_kill;
 
 	/* Initializing the clock */
 	tdes_dd->iclk = devm_clk_get(&pdev->dev, "tdes_clk");
@@ -972,6 +1069,11 @@ static int atmel_tdes_probe(struct platform_device *pdev)
 				dma_chan_name(tdes_dd->dma_lch_out.chan));
 	}
 
+	err = request_irq(tdes_dd->irq, atmel_tdes_irq, IRQF_SHARED,
+			  "atmel-tdes", tdes_dd);
+	if (err)
+		goto err_irq;
+
 	spin_lock(&atmel_tdes.lock);
 	list_add_tail(&tdes_dd->list, &atmel_tdes.dev_list);
 	spin_unlock(&atmel_tdes.lock);
@@ -988,6 +1090,8 @@ err_algs:
 	spin_lock(&atmel_tdes.lock);
 	list_del(&tdes_dd->list);
 	spin_unlock(&atmel_tdes.lock);
+	atmel_tdes_quiesce(tdes_dd);
+err_irq:
 	if (tdes_dd->caps.has_dma)
 		atmel_tdes_dma_cleanup(tdes_dd);
 err_buff_cleanup:
@@ -1008,9 +1112,7 @@ static void atmel_tdes_remove(struct platform_device *pdev)
 	spin_unlock(&atmel_tdes.lock);
 
 	crypto_unregister_skciphers(tdes_algs, ARRAY_SIZE(tdes_algs));
-
-	tasklet_kill(&tdes_dd->done_task);
-	tasklet_kill(&tdes_dd->queue_task);
+	atmel_tdes_quiesce(tdes_dd);
 
 	if (tdes_dd->caps.has_dma)
 		atmel_tdes_dma_cleanup(tdes_dd);

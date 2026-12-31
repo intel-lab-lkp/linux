@@ -16,6 +16,7 @@
 #include <linux/slab.h>
 #include <linux/err.h>
 #include <linux/clk.h>
+#include <linux/completion.h>
 #include <linux/io.h>
 #include <linux/hw_random.h>
 #include <linux/platform_device.h>
@@ -207,6 +208,10 @@ struct atmel_aes_dev {
 	struct atmel_aes_caps	caps;
 
 	u32			hw_version;
+	struct completion	quiesce_done;
+	unsigned int		active;
+	bool			stopping;
+	bool			clk_enabled;
 };
 
 struct atmel_aes_drv {
@@ -419,6 +424,37 @@ static struct atmel_aes_dev *atmel_aes_dev_alloc(struct atmel_aes_base_ctx *ctx)
 	return aes_dd;
 }
 
+static bool atmel_aes_is_quiesced(struct atmel_aes_dev *dd)
+{
+	lockdep_assert_held(&dd->lock);
+
+	return dd->stopping && !dd->active &&
+	       !(dd->flags & AES_FLAGS_BUSY) &&
+	       !crypto_queue_len(&dd->queue);
+}
+
+static void atmel_aes_put_active(struct atmel_aes_dev *dd)
+{
+	unsigned long flags;
+	bool done;
+
+	spin_lock_irqsave(&dd->lock, flags);
+	dd->active--;
+	done = atmel_aes_is_quiesced(dd);
+	spin_unlock_irqrestore(&dd->lock, flags);
+
+	if (done)
+		complete(&dd->quiesce_done);
+}
+
+static void atmel_aes_clk_disable(struct atmel_aes_dev *dd)
+{
+	if (dd->clk_enabled) {
+		dd->clk_enabled = false;
+		clk_disable(dd->iclk);
+	}
+}
+
 static int atmel_aes_hw_init(struct atmel_aes_dev *dd)
 {
 	int err;
@@ -427,6 +463,7 @@ static int atmel_aes_hw_init(struct atmel_aes_dev *dd)
 	if (err)
 		return err;
 
+	dd->clk_enabled = true;
 	atmel_aes_write(dd, AES_CR, AES_CR_SWRST);
 	atmel_aes_write(dd, AES_MR, 0xE << AES_MR_CKEY_OFFSET);
 
@@ -450,7 +487,7 @@ static int atmel_aes_hw_version_init(struct atmel_aes_dev *dd)
 
 	dev_info(dd->dev, "version: 0x%x\n", dd->hw_version);
 
-	clk_disable(dd->iclk);
+	atmel_aes_clk_disable(dd);
 	return 0;
 }
 
@@ -515,16 +552,19 @@ static void atmel_aes_ctr_update_req_iv(struct atmel_aes_dev *dd)
 
 static inline int atmel_aes_complete(struct atmel_aes_dev *dd, int err)
 {
-	struct skcipher_request *req = skcipher_request_cast(dd->areq);
+	struct crypto_async_request *areq = dd->areq;
+	struct skcipher_request *req = skcipher_request_cast(areq);
 	struct atmel_aes_reqctx *rctx = skcipher_request_ctx(req);
+	bool is_async = dd->is_async;
+	bool done = false;
+	unsigned long flags;
 
 #if IS_ENABLED(CONFIG_CRYPTO_DEV_ATMEL_AUTHENC)
 	if (dd->ctx->is_aead)
 		atmel_aes_authenc_complete(dd, err);
 #endif
 
-	clk_disable(dd->iclk);
-	dd->flags &= ~AES_FLAGS_BUSY;
+	atmel_aes_clk_disable(dd);
 
 	if (!err && !dd->ctx->is_aead &&
 	    (rctx->mode & AES_FLAGS_OPMODE_MASK) != AES_FLAGS_ECB) {
@@ -534,10 +574,22 @@ static inline int atmel_aes_complete(struct atmel_aes_dev *dd, int err)
 			atmel_aes_ctr_update_req_iv(dd);
 	}
 
-	if (dd->is_async)
-		crypto_request_complete(dd->areq, err);
+	spin_lock_irqsave(&dd->lock, flags);
+	dd->flags &= ~AES_FLAGS_BUSY;
+	if (crypto_queue_len(&dd->queue))
+		tasklet_schedule(&dd->queue_task);
+	if (is_async)
+		dd->active++;
+	else
+		done = atmel_aes_is_quiesced(dd);
+	spin_unlock_irqrestore(&dd->lock, flags);
 
-	tasklet_schedule(&dd->queue_task);
+	if (is_async) {
+		crypto_request_complete(areq, err);
+		atmel_aes_put_active(dd);
+	} else if (done) {
+		complete(&dd->quiesce_done);
+	}
 
 	return err;
 }
@@ -794,6 +846,8 @@ static int atmel_aes_dma_transfer_start(struct atmel_aes_dev *dd,
 	struct dma_slave_config config;
 	dma_async_tx_callback callback;
 	struct atmel_aes_dma *dma;
+	dma_cookie_t cookie;
+	int err;
 
 	memset(&config, 0, sizeof(config));
 	config.src_addr_width = addr_width;
@@ -825,7 +879,10 @@ static int atmel_aes_dma_transfer_start(struct atmel_aes_dev *dd,
 		return -ENOMEM;
 
 	dmaengine_desc_set_callback(desc, callback, NULL, dd);
-	dmaengine_submit(desc);
+	cookie = dmaengine_submit(desc);
+	err = dma_submit_error(cookie);
+	if (err)
+		return err;
 	dma_async_issue_pending(dma->chan);
 
 	return 0;
@@ -838,6 +895,7 @@ static int atmel_aes_dma_start(struct atmel_aes_dev *dd,
 			       atmel_aes_fn_t resume)
 {
 	enum dma_slave_buswidth addr_width;
+	unsigned long flags;
 	u32 maxburst;
 	int err;
 
@@ -858,11 +916,15 @@ static int atmel_aes_dma_start(struct atmel_aes_dev *dd,
 
 	dd->resume = resume;
 
+	spin_lock_irqsave(&dd->lock, flags);
+	dd->active++;
+	spin_unlock_irqrestore(&dd->lock, flags);
+
 	/* Set output DMA transfer first */
 	err = atmel_aes_dma_transfer_start(dd, addr_width, DMA_DEV_TO_MEM,
 					   maxburst);
 	if (err)
-		goto unmap;
+		goto drop_active;
 
 	/* Then set input DMA transfer */
 	err = atmel_aes_dma_transfer_start(dd, addr_width, DMA_MEM_TO_DEV,
@@ -874,7 +936,8 @@ static int atmel_aes_dma_start(struct atmel_aes_dev *dd,
 
 output_transfer_stop:
 	dmaengine_terminate_sync(dd->dst.chan);
-unmap:
+drop_active:
+	atmel_aes_put_active(dd);
 	atmel_aes_unmap(dd);
 exit:
 	return atmel_aes_complete(dd, err);
@@ -887,6 +950,7 @@ static void atmel_aes_dma_callback(void *data)
 	atmel_aes_unmap(dd);
 	dd->is_async = true;
 	(void)dd->resume(dd);
+	atmel_aes_put_active(dd);
 }
 
 static int atmel_aes_handle_queue(struct atmel_aes_dev *dd,
@@ -899,16 +963,23 @@ static int atmel_aes_handle_queue(struct atmel_aes_dev *dd,
 	int err, ret = 0;
 
 	spin_lock_irqsave(&dd->lock, flags);
-	if (new_areq)
+	if (new_areq) {
+		if (dd->stopping) {
+			spin_unlock_irqrestore(&dd->lock, flags);
+			return -ESHUTDOWN;
+		}
 		ret = crypto_enqueue_request(&dd->queue, new_areq);
+	}
 	if (dd->flags & AES_FLAGS_BUSY) {
 		spin_unlock_irqrestore(&dd->lock, flags);
 		return ret;
 	}
 	backlog = crypto_get_backlog(&dd->queue);
 	areq = crypto_dequeue_request(&dd->queue);
-	if (areq)
+	if (areq) {
 		dd->flags |= AES_FLAGS_BUSY;
+		dd->active++;
+	}
 	spin_unlock_irqrestore(&dd->lock, flags);
 
 	if (!areq)
@@ -926,6 +997,8 @@ static int atmel_aes_handle_queue(struct atmel_aes_dev *dd,
 
 	/* WARNING: ctx->start() MAY change dd->is_async. */
 	err = ctx->start(dd);
+	atmel_aes_put_active(dd);
+
 	return (start_async) ? ret : err;
 }
 
@@ -2195,6 +2268,36 @@ static irqreturn_t atmel_aes_irq(int irq, void *dev_id)
 	return IRQ_NONE;
 }
 
+static void atmel_aes_quiesce(struct atmel_aes_dev *aes_dd)
+{
+	unsigned long flags;
+	bool idle;
+	int clk_err;
+
+	spin_lock_irqsave(&aes_dd->lock, flags);
+	aes_dd->stopping = true;
+	idle = atmel_aes_is_quiesced(aes_dd);
+	spin_unlock_irqrestore(&aes_dd->lock, flags);
+
+	if (!idle)
+		wait_for_completion(&aes_dd->quiesce_done);
+
+	clk_err = clk_enable(aes_dd->iclk);
+	if (!clk_err) {
+		atmel_aes_write(aes_dd, AES_IDR, ~0U);
+		atmel_aes_write(aes_dd, AES_CR, AES_CR_SWRST);
+		(void)atmel_aes_read(aes_dd, AES_IMR);
+	}
+
+	free_irq(aes_dd->irq, aes_dd);
+
+	if (!clk_err)
+		clk_disable(aes_dd->iclk);
+
+	tasklet_kill(&aes_dd->done_task);
+	tasklet_kill(&aes_dd->queue_task);
+}
+
 static void atmel_aes_unregister_algs(struct atmel_aes_dev *dd)
 {
 #if IS_ENABLED(CONFIG_CRYPTO_DEV_ATMEL_AUTHENC)
@@ -2341,6 +2444,7 @@ static int atmel_aes_probe(struct platform_device *pdev)
 
 	INIT_LIST_HEAD(&aes_dd->list);
 	spin_lock_init(&aes_dd->lock);
+	init_completion(&aes_dd->quiesce_done);
 
 	tasklet_init(&aes_dd->done_task, atmel_aes_done_task,
 					(unsigned long)aes_dd);
@@ -2362,11 +2466,6 @@ static int atmel_aes_probe(struct platform_device *pdev)
 		err = aes_dd->irq;
 		goto err_tasklet_kill;
 	}
-
-	err = devm_request_irq(&pdev->dev, aes_dd->irq, atmel_aes_irq,
-			       IRQF_SHARED, "atmel-aes", aes_dd);
-	if (err)
-		goto err_tasklet_kill;
 
 	/* Initializing the clock */
 	aes_dd->iclk = devm_clk_get_prepared(&pdev->dev, "aes_clk");
@@ -2397,6 +2496,11 @@ static int atmel_aes_probe(struct platform_device *pdev)
 	if (err)
 		goto err_buff_cleanup;
 
+	err = request_irq(aes_dd->irq, atmel_aes_irq, IRQF_SHARED,
+			  "atmel-aes", aes_dd);
+	if (err)
+		goto err_irq;
+
 	spin_lock(&atmel_aes.lock);
 	list_add_tail(&aes_dd->list, &atmel_aes.dev_list);
 	spin_unlock(&atmel_aes.lock);
@@ -2415,6 +2519,8 @@ err_algs:
 	spin_lock(&atmel_aes.lock);
 	list_del(&aes_dd->list);
 	spin_unlock(&atmel_aes.lock);
+	atmel_aes_quiesce(aes_dd);
+err_irq:
 	atmel_aes_dma_cleanup(aes_dd);
 err_buff_cleanup:
 	atmel_aes_buff_cleanup(aes_dd);
@@ -2436,9 +2542,7 @@ static void atmel_aes_remove(struct platform_device *pdev)
 	spin_unlock(&atmel_aes.lock);
 
 	atmel_aes_unregister_algs(aes_dd);
-
-	tasklet_kill(&aes_dd->done_task);
-	tasklet_kill(&aes_dd->queue_task);
+	atmel_aes_quiesce(aes_dd);
 
 	atmel_aes_dma_cleanup(aes_dd);
 	atmel_aes_buff_cleanup(aes_dd);
