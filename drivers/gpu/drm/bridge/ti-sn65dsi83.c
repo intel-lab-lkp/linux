@@ -1064,6 +1064,7 @@ static void sn65dsi83_remove(struct i2c_client *client)
 {
 	struct sn65dsi83 *ctx = i2c_get_clientdata(client);
 
+	cancel_work_sync(&ctx->reset_work);
 	drm_bridge_unplug(&ctx->bridge);
 }
 
