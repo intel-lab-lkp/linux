@@ -2586,16 +2586,80 @@ static int i40e_ctrl_vf_rx_rings(struct i40e_vsi *vsi, unsigned long q_map,
 }
 
 /**
+ * i40e_ctrl_vf_rings
+ * @vf: pointer to the VF info
+ * @vqs: virtchnl_queue_select structure with validated bitmaps
+ * @enable: start or stop the queues
+ *
+ * With ADq enabled the queues of a VF are spread over several VSIs, in the
+ * order of the traffic classes.
+ *
+ * Returns 0 if all selected queues changed state, negative on failure.
+ **/
+static int i40e_ctrl_vf_rings(struct i40e_vf *vf,
+			      struct virtchnl_queue_select *vqs, bool enable)
+{
+	unsigned long rx_map = vqs->rx_queues, tx_map = vqs->tx_queues;
+	int num_vsi = vf->adq_enabled ? vf->num_tc : 1;
+	struct i40e_pf *pf = vf->pf;
+	int i, ret = 0;
+
+	for (i = 0; i < num_vsi; i++) {
+		u16 idx = i ? vf->ch[i].vsi_idx : vf->lan_vsi_idx;
+		struct i40e_vsi *vsi = pf->vsi[idx];
+		unsigned long mask;
+		u16 num_q;
+
+		/* index zero is the main VSI of the PF */
+		if (!idx || !vsi)
+			return -ENODEV;
+
+		num_q = vf->adq_enabled ? vf->ch[i].num_qps :
+					  vsi->alloc_queue_pairs;
+		mask = BIT(num_q) - 1;
+
+		if (enable) {
+			if (i40e_ctrl_vf_rx_rings(vsi, rx_map & mask, true) ||
+			    i40e_ctrl_vf_tx_rings(vsi, tx_map & mask, true))
+				return -EIO;
+		} else {
+			/* the VF frees its rings, so try to stop them all */
+			if (i40e_ctrl_vf_tx_rings(vsi, tx_map & mask, false))
+				ret = -EIO;
+			if (i40e_ctrl_vf_rx_rings(vsi, rx_map & mask, false))
+				ret = -EIO;
+		}
+
+		rx_map >>= num_q;
+		tx_map >>= num_q;
+	}
+
+	return ret;
+}
+
+/**
  * i40e_vc_validate_vqs_bitmaps - validate Rx/Tx queue bitmaps from VIRTHCHNL
+ * @vf: pointer to the VF info
  * @vqs: virtchnl_queue_select structure containing bitmaps to validate
  *
  * Returns true if validation was successful, else false.
  */
-static bool i40e_vc_validate_vqs_bitmaps(struct virtchnl_queue_select *vqs)
+static bool i40e_vc_validate_vqs_bitmaps(struct i40e_vf *vf,
+					 struct virtchnl_queue_select *vqs)
 {
+	u16 num_q = 0;
+	int i;
+
+	if (vf->adq_enabled) {
+		for (i = 0; i < vf->num_tc; i++)
+			num_q += vf->ch[i].num_qps;
+	} else {
+		num_q = vf->pf->vsi[vf->lan_vsi_idx]->alloc_queue_pairs;
+	}
+
 	if ((!vqs->rx_queues && !vqs->tx_queues) ||
-	    vqs->rx_queues >= BIT(I40E_MAX_VF_QUEUES) ||
-	    vqs->tx_queues >= BIT(I40E_MAX_VF_QUEUES))
+	    vqs->rx_queues >= BIT(num_q) ||
+	    vqs->tx_queues >= BIT(num_q))
 		return false;
 
 	return true;
@@ -2614,7 +2678,6 @@ static int i40e_vc_enable_queues_msg(struct i40e_vf *vf, u8 *msg)
 	    (struct virtchnl_queue_select *)msg;
 	struct i40e_pf *pf = vf->pf;
 	int aq_ret = 0;
-	int i;
 
 	if (vf->is_disabled_from_host) {
 		aq_ret = -EPERM;
@@ -2634,31 +2697,13 @@ static int i40e_vc_enable_queues_msg(struct i40e_vf *vf, u8 *msg)
 		goto error_param;
 	}
 
-	if (!i40e_vc_validate_vqs_bitmaps(vqs)) {
+	if (!i40e_vc_validate_vqs_bitmaps(vf, vqs)) {
 		aq_ret = -EINVAL;
 		goto error_param;
 	}
 
-	/* Use the queue bit map sent by the VF */
-	if (i40e_ctrl_vf_rx_rings(pf->vsi[vf->lan_vsi_idx], vqs->rx_queues,
-				  true)) {
+	if (i40e_ctrl_vf_rings(vf, vqs, true))
 		aq_ret = -EIO;
-		goto error_param;
-	}
-	if (i40e_ctrl_vf_tx_rings(pf->vsi[vf->lan_vsi_idx], vqs->tx_queues,
-				  true)) {
-		aq_ret = -EIO;
-		goto error_param;
-	}
-
-	/* need to start the rings for additional ADq VSI's as well */
-	if (vf->adq_enabled) {
-		/* zero belongs to LAN VSI */
-		for (i = 1; i < vf->num_tc; i++) {
-			if (i40e_vsi_start_rings(pf->vsi[vf->ch[i].vsi_idx]))
-				aq_ret = -EIO;
-		}
-	}
 
 error_param:
 	/* send the response to the VF */
@@ -2678,7 +2723,6 @@ static int i40e_vc_disable_queues_msg(struct i40e_vf *vf, u8 *msg)
 {
 	struct virtchnl_queue_select *vqs =
 	    (struct virtchnl_queue_select *)msg;
-	struct i40e_pf *pf = vf->pf;
 	int aq_ret = 0;
 
 	if (!i40e_sync_vf_state(vf, I40E_VF_STATE_ACTIVE)) {
@@ -2691,22 +2735,14 @@ static int i40e_vc_disable_queues_msg(struct i40e_vf *vf, u8 *msg)
 		goto error_param;
 	}
 
-	if (!i40e_vc_validate_vqs_bitmaps(vqs)) {
+	if (!i40e_vc_validate_vqs_bitmaps(vf, vqs)) {
 		aq_ret = -EINVAL;
 		goto error_param;
 	}
 
-	/* Use the queue bit map sent by the VF */
-	if (i40e_ctrl_vf_tx_rings(pf->vsi[vf->lan_vsi_idx], vqs->tx_queues,
-				  false)) {
+	if (i40e_ctrl_vf_rings(vf, vqs, false))
 		aq_ret = -EIO;
-		goto error_param;
-	}
-	if (i40e_ctrl_vf_rx_rings(pf->vsi[vf->lan_vsi_idx], vqs->rx_queues,
-				  false)) {
-		aq_ret = -EIO;
-		goto error_param;
-	}
+
 error_param:
 	/* send the response to the VF */
 	return i40e_vc_send_resp_to_vf(vf, VIRTCHNL_OP_DISABLE_QUEUES,
