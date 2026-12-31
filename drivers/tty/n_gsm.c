@@ -3142,22 +3142,25 @@ static void gsm_cleanup_mux(struct gsm_mux *gsm, bool disc)
 		dlci->dead = true;
 	}
 
-	/* Finish outstanding timers, making sure they are done */
-	timer_delete_sync(&gsm->kick_timer);
-	timer_delete_sync(&gsm->t2_timer);
-	timer_delete_sync(&gsm->ka_timer);
-
-	/* Finish writing to ldisc */
-	flush_work(&gsm->tx_work);
+	/* Shut down mux timers; live DLCI timers must not re-arm them. */
+	timer_shutdown_sync(&gsm->kick_timer);
+	timer_shutdown_sync(&gsm->t2_timer);
+	timer_shutdown_sync(&gsm->ka_timer);
 
 	/* Free up any link layer users and finally the control channel */
 	if (gsm->has_devices) {
 		gsm_unregister_devices(gsm_tty_driver, gsm->num);
 		gsm->has_devices = false;
 	}
-	for (i = NUM_DLCI - 1; i >= 0; i--)
-		if (gsm->dlci[i])
+	for (i = NUM_DLCI - 1; i >= 0; i--) {
+		if (gsm->dlci[i]) {
+			timer_shutdown_sync(&gsm->dlci[i]->t1);
 			gsm_dlci_release(gsm->dlci[i]);
+		}
+	}
+
+	/* Finish writing to ldisc after all DLCI timers are quiet. */
+	flush_work(&gsm->tx_work);
 	mutex_unlock(&gsm->mutex);
 	/* Now wipe the queues */
 	tty_ldisc_flush(gsm->tty);
@@ -3193,6 +3196,10 @@ static int gsm_activate_mux(struct gsm_mux *gsm)
 		gsm->receive = gsm0_receive;
 	else
 		gsm->receive = gsm1_receive;
+
+	timer_setup(&gsm->kick_timer, gsm_kick_timer, 0);
+	timer_setup(&gsm->t2_timer, gsm_control_retransmit, 0);
+	timer_setup(&gsm->ka_timer, gsm_control_keep_alive, 0);
 
 	ret = gsm_register_devices(gsm_tty_driver, gsm->num);
 	if (ret)
