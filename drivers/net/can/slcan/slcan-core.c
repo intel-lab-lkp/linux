@@ -547,6 +547,13 @@ static void slcan_encaps(struct slcan *sl, struct can_frame *cf)
 	 */
 	set_bit(TTY_DO_WRITE_WAKEUP, &sl->tty->flags);
 	actual = sl->tty->ops->write(sl->tty, sl->xbuff, pos - sl->xbuff);
+	if (actual < 0) {
+		clear_bit(TTY_DO_WRITE_WAKEUP, &sl->tty->flags);
+		sl->xleft = 0;
+		sl->dev->stats.tx_errors++;
+		netif_wake_queue(sl->dev);
+		return;
+	}
 	sl->xleft = (pos - sl->xbuff) - actual;
 	sl->xhead = sl->xbuff + actual;
 }
@@ -585,6 +592,18 @@ static void slcan_transmit(struct work_struct *work)
 	}
 
 	actual = sl->tty->ops->write(sl->tty, sl->xhead, sl->xleft);
+	if (actual < 0) {
+		clear_bit(TTY_DO_WRITE_WAKEUP, &sl->tty->flags);
+		sl->xleft = 0;
+		if (unlikely(test_bit(SLF_XCMD, &sl->flags))) {
+			spin_unlock_bh(&sl->lock);
+			return;
+		}
+		sl->dev->stats.tx_errors++;
+		spin_unlock_bh(&sl->lock);
+		netif_wake_queue(sl->dev);
+		return;
+	}
 	sl->xleft -= actual;
 	sl->xhead += actual;
 	spin_unlock_bh(&sl->lock);
@@ -648,6 +667,12 @@ static int slcan_transmit_cmd(struct slcan *sl, const unsigned char *cmd)
 	n = scnprintf(sl->xbuff, sizeof(sl->xbuff), "%s", cmd);
 	set_bit(TTY_DO_WRITE_WAKEUP, &sl->tty->flags);
 	actual = sl->tty->ops->write(sl->tty, sl->xbuff, n);
+	if (actual < 0) {
+		clear_bit(TTY_DO_WRITE_WAKEUP, &sl->tty->flags);
+		sl->xleft = 0;
+		spin_unlock(&sl->lock);
+		return actual;
+	}
 	sl->xleft = n - actual;
 	sl->xhead = sl->xbuff + actual;
 	set_bit(SLF_XCMD, &sl->flags);
