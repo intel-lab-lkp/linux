@@ -4938,9 +4938,19 @@ static int snr_uncore_mmio_map(struct intel_uncore_box *box,
 		return -ENODEV;
 
 	pci_read_config_dword(pdev, SNR_IMC_MMIO_BASE_OFFSET, &pci_dword);
+	if (PCI_POSSIBLE_ERROR(pci_dword))
+		goto err;
+
 	addr = ((resource_size_t)pci_dword & SNR_IMC_MMIO_BASE_MASK) << 23;
 
+	/* ioremap() does not reject the reserved memory below 1 MiB */
+	if (addr < SZ_1M)
+		goto err;
+
 	pci_read_config_dword(pdev, mem_offset, &pci_dword);
+	if (PCI_POSSIBLE_ERROR(pci_dword))
+		goto err;
+
 	addr |= (pci_dword & SNR_IMC_MMIO_MEM0_MASK) << 12;
 
 	addr += box_ctl;
@@ -4954,6 +4964,10 @@ static int snr_uncore_mmio_map(struct intel_uncore_box *box,
 	}
 
 	return 0;
+
+err:
+	pci_dev_put(pdev);
+	return -ENODEV;
 }
 
 static int __snr_uncore_mmio_init_box(struct intel_uncore_box *box,
