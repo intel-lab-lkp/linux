@@ -4100,12 +4100,6 @@ static int i40e_vc_add_qch_msg(struct i40e_vf *vf, u8 *msg)
 			vf->vf_id);
 		aq_ret = -EINVAL;
 		goto err;
-	} else {
-		/* we need to allocate max VF queues to enable ADq so as to
-		 * make sure ADq enabled VF always gets back queues when it
-		 * goes through a reset.
-		 */
-		vf->num_queue_pairs = I40E_MAX_VF_QUEUES;
 	}
 
 	/* get link speed in MB to validate rate limit */
@@ -4117,22 +4111,26 @@ static int i40e_vc_add_qch_msg(struct i40e_vf *vf, u8 *msg)
 		goto err;
 	}
 
+	for (i = 0; i < tci->num_tc; i++)
+		if (tci->list[i].max_tx_rate > speed) {
+			dev_err(&pf->pdev->dev,
+				"Invalid max tx rate %llu specified for VF %d.",
+				tci->list[i].max_tx_rate, vf->vf_id);
+			aq_ret = -EINVAL;
+			goto err;
+		}
+
+	/* we need to allocate max VF queues to enable ADq so as to
+	 * make sure ADq enabled VF always gets back queues when it
+	 * goes through a reset.
+	 */
+	vf->num_queue_pairs = I40E_MAX_VF_QUEUES;
+
 	/* parse data from the queue channel info */
 	vf->num_tc = tci->num_tc;
 	for (i = 0; i < vf->num_tc; i++) {
-		if (tci->list[i].max_tx_rate) {
-			if (tci->list[i].max_tx_rate > speed) {
-				dev_err(&pf->pdev->dev,
-					"Invalid max tx rate %llu specified for VF %d.",
-					tci->list[i].max_tx_rate,
-					vf->vf_id);
-				aq_ret = -EINVAL;
-				goto err;
-			} else {
-				vf->ch[i].max_tx_rate =
-					tci->list[i].max_tx_rate;
-			}
-		}
+		if (tci->list[i].max_tx_rate)
+			vf->ch[i].max_tx_rate = tci->list[i].max_tx_rate;
 		vf->ch[i].num_qps = tci->list[i].count;
 	}
 
