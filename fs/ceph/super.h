@@ -364,6 +364,9 @@ struct ceph_dentry_info {
 	unsigned long lease_renew_after, lease_renew_from;
 	unsigned long time;
 	u64 offset;
+	/* for a change of lease_session, lease_gen and time together */
+	seqcount_spinlock_t lease_seqcount;
+	struct rcu_head rcu;
 };
 
 #define CEPH_DENTRY_REFERENCED		(1 << 0)

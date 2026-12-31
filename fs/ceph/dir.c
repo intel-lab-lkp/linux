@@ -48,8 +48,9 @@ static int ceph_d_init(struct dentry *dentry)
 	di->dentry = dentry;
 	di->lease_session = NULL;
 	di->time = jiffies;
-	dentry->d_fsdata = di;
 	INIT_LIST_HEAD(&di->lease_list);
+	seqcount_spinlock_init(&di->lease_seqcount, &dentry->d_lock);
+	dentry->d_fsdata = di;
 
 	percpu_counter_inc(&mdsc->metric.total_dentries);
 
@@ -862,7 +863,8 @@ static struct dentry *ceph_lookup(struct inode *dir, struct dentry *dentry,
 			      ceph_vinop(dir));
 			if (d_unhashed(dentry))
 				d_add(dentry, NULL);
-			di->lease_shared_gen = atomic_read(&ci->i_shared_gen);
+			WRITE_ONCE(di->lease_shared_gen,
+				   atomic_read(&ci->i_shared_gen));
 			return NULL;
 		}
 		spin_unlock(&ci->i_ceph_lock);
@@ -1599,8 +1601,8 @@ static void __dentry_dir_lease_touch(struct ceph_mds_client* mdsc,
 				     struct ceph_dentry_info *di)
 {
 	di->flags &= ~(CEPH_DENTRY_LEASE_LIST | CEPH_DENTRY_REFERENCED);
-	di->lease_gen = 0;
-	di->time = jiffies;
+	WRITE_ONCE(di->lease_gen, 0);
+	WRITE_ONCE(di->time, jiffies);
 	list_move_tail(&di->lease_list, &mdsc->dentry_dir_leases);
 }
 
@@ -1801,7 +1803,7 @@ static enum lease_check_result __dir_lease_check(const struct dentry *dentry,
 		    (di->flags & CEPH_DENTRY_REFERENCED))
 			return TOUCH;
 		/* invalidate dir lease */
-		di->lease_shared_gen = 0;
+		WRITE_ONCE(di->lease_shared_gen, 0);
 	}
 	return DELETE;
 }
@@ -1850,8 +1852,8 @@ void ceph_invalidate_dentry_lease(struct dentry *dentry)
 {
 	struct ceph_dentry_info *di = ceph_dentry(dentry);
 	spin_lock(&dentry->d_lock);
-	di->time = jiffies;
-	di->lease_shared_gen = 0;
+	WRITE_ONCE(di->time, jiffies);
+	WRITE_ONCE(di->lease_shared_gen, 0);
 	di->flags &= ~CEPH_DENTRY_PRIMARY_LINK;
 	__dentry_lease_unlist(di);
 	spin_unlock(&dentry->d_lock);
@@ -1881,8 +1883,44 @@ static bool __dentry_lease_is_valid(struct ceph_dentry_info *di)
 		    time_before(jiffies, di->time))
 			return true;
 	}
-	di->lease_gen = 0;
+	WRITE_ONCE(di->lease_gen, 0);
 	return false;
+}
+
+/*
+ * Check without d_lock if the lease of a dentry is valid.
+ *
+ * False means nothing: the caller has to look with d_lock held.  That is so
+ * as well if the lease has to be renewed.
+ */
+static bool dentry_lease_is_valid_fast(struct dentry *dentry)
+{
+	struct ceph_mds_session *session;
+	struct ceph_dentry_info *di;
+	unsigned long renew_after;
+	unsigned int seq;
+	bool valid = false;
+
+	/* di and the session are not freed before rcu_read_unlock() */
+	rcu_read_lock();
+	di = READ_ONCE(dentry->d_fsdata);
+	if (!di)
+		goto out;
+
+	seq = raw_seqcount_begin(&di->lease_seqcount);
+	session = READ_ONCE(di->lease_session);
+	if (!session)
+		goto out;
+
+	renew_after = READ_ONCE(di->lease_renew_after);
+	valid = READ_ONCE(di->lease_gen) == atomic_read(&session->s_cap_gen) &&
+		time_before(jiffies, READ_ONCE(session->s_cap_ttl)) &&
+		time_before(jiffies, READ_ONCE(di->time)) &&
+		!(renew_after && time_after(jiffies, renew_after)) &&
+		!read_seqcount_retry(&di->lease_seqcount, seq);
+out:
+	rcu_read_unlock();
+	return valid;
 }
 
 static int dentry_lease_is_valid(struct dentry *dentry, unsigned int flags)
@@ -1911,7 +1949,7 @@ static int dentry_lease_is_valid(struct dentry *dentry, unsigned int flags)
 			} else {
 				session = ceph_get_mds_session(di->lease_session);
 				seq = di->lease_seq;
-				di->lease_renew_after = 0;
+				WRITE_ONCE(di->lease_renew_after, 0);
 				di->lease_renew_from = jiffies;
 			}
 		}
@@ -1955,7 +1993,62 @@ static int __dir_lease_try_check(const struct dentry *dentry)
 	}
 
 	if (!valid)
-		di->lease_shared_gen = 0;
+		WRITE_ONCE(di->lease_shared_gen, 0);
+	return valid;
+}
+
+/*
+ * Check without any lock if the directory-wide lease of a dentry is valid.
+ *
+ * False means nothing: the caller has to look with the locks held.  That is
+ * so as well if __ceph_dentry_dir_lease_touch() had something to do.
+ */
+static bool dir_lease_is_valid_fast(struct inode *dir, struct dentry *dentry)
+{
+	struct ceph_inode_info *ci = ceph_inode(dir);
+	const unsigned long mask = CEPH_DENTRY_REFERENCED |
+		CEPH_DENTRY_LEASE_LIST | CEPH_DENTRY_SHRINK_LIST;
+	struct ceph_dentry_info *di;
+	unsigned long renew_after;
+	unsigned int seq;
+	int shared_gen;
+	bool valid = false;
+
+	/* __ceph_touch_fmode() has to put the inode on a delay list */
+	if (list_empty_careful(&ci->i_cap_delay_list))
+		return false;
+
+	rcu_read_lock();
+	seq = raw_seqcount_begin(&dentry->d_seq);
+	di = READ_ONCE(dentry->d_fsdata);
+	if (!di || (READ_ONCE(di->flags) & mask) != CEPH_DENTRY_REFERENCED ||
+	    list_empty(&di->lease_list))
+		goto out;
+
+	/* dentry_lease_is_valid() has to renew the lease of the dentry */
+	renew_after = READ_ONCE(di->lease_renew_after);
+	if (renew_after && time_after(jiffies, renew_after) &&
+	    time_before(jiffies, READ_ONCE(di->time)))
+		goto out;
+
+	/*
+	 * i_shared_gen goes up before FILE_SHARED is published again, so
+	 * if it was lost and is back we see the new value.
+	 */
+	if (!ceph_caps_issued_mask_fast(ci, CEPH_CAP_FILE_SHARED))
+		goto out;
+	smp_rmb();	/* pairs with __ceph_publish_auth_cap() */
+	shared_gen = atomic_read(&ci->i_shared_gen);
+
+	/* a dentry that moves gets the i_shared_gen of its new parent */
+	valid = READ_ONCE(di->lease_shared_gen) == shared_gen &&
+		d_inode_rcu(READ_ONCE(dentry->d_parent)) == dir &&
+		!read_seqcount_retry(&dentry->d_seq, seq);
+out:
+	rcu_read_unlock();
+
+	if (valid && READ_ONCE(ci->i_last_rd) != jiffies)
+		WRITE_ONCE(ci->i_last_rd, jiffies);
 	return valid;
 }
 
@@ -2084,7 +2177,10 @@ static int ceph_d_revalidate(struct inode *dir, const struct qstr *name,
 		/* the .snap dentry itself */
 		valid = 1;
 	} else {
-		valid = dentry_lease_is_valid(dentry, flags);
+		valid = dir_lease_is_valid_fast(dir, dentry) ||
+			dentry_lease_is_valid_fast(dentry);
+		if (!valid)
+			valid = dentry_lease_is_valid(dentry, flags);
 		if (valid == -ECHILD)
 			return valid;
 		if (valid || dir_lease_is_valid(dir, dentry, mdsc)) {
@@ -2192,7 +2288,7 @@ static void ceph_d_release(struct dentry *dentry)
 	spin_unlock(&dentry->d_lock);
 
 	ceph_put_mds_session(di->lease_session);
-	kmem_cache_free(ceph_dentry_cachep, di);
+	kfree_rcu(di, rcu);	/* dir_lease_is_valid_fast() */
 }
 
 /*

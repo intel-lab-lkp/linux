@@ -1522,7 +1522,8 @@ static void __update_dentry_lease(struct inode *dir, struct dentry *dentry,
 	else
 		di->flags &= ~CEPH_DENTRY_PRIMARY_LINK;
 
-	di->lease_shared_gen = atomic_read(&ceph_inode(dir)->i_shared_gen);
+	WRITE_ONCE(di->lease_shared_gen,
+		   atomic_read(&ceph_inode(dir)->i_shared_gen));
 	if (!(mask & CEPH_LEASE_VALID)) {
 		__ceph_dentry_dir_lease_touch(di);
 		return;
@@ -1532,18 +1533,20 @@ static void __update_dentry_lease(struct inode *dir, struct dentry *dentry,
 	    time_before(ttl, di->time))
 		return;  /* we already have a newer lease. */
 
+	write_seqcount_begin(&di->lease_seqcount);
 	if (di->lease_session && di->lease_session != session) {
 		*old_lease_session = di->lease_session;
 		di->lease_session = NULL;
 	}
 
 	if (!di->lease_session)
-		di->lease_session = ceph_get_mds_session(session);
-	di->lease_gen = atomic_read(&session->s_cap_gen);
+		WRITE_ONCE(di->lease_session, ceph_get_mds_session(session));
+	WRITE_ONCE(di->lease_gen, atomic_read(&session->s_cap_gen));
 	di->lease_seq = le32_to_cpu(lease->seq);
-	di->lease_renew_after = half_ttl;
+	WRITE_ONCE(di->lease_renew_after, half_ttl);
 	di->lease_renew_from = 0;
-	di->time = ttl;
+	WRITE_ONCE(di->time, ttl);
+	write_seqcount_end(&di->lease_seqcount);
 
 	__ceph_dentry_lease_touch(di);
 }
@@ -1630,8 +1633,8 @@ static int splice_dentry(struct dentry **pdn, struct inode *in)
 
 			realdn->d_op->d_prune(realdn);
 
-			di->time = jiffies;
-			di->lease_shared_gen = 0;
+			WRITE_ONCE(di->time, jiffies);
+			WRITE_ONCE(di->lease_shared_gen, 0);
 			di->offset = 0;
 
 			spin_unlock(&realdn->d_lock);

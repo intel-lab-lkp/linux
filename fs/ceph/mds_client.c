@@ -6286,7 +6286,7 @@ void __ceph_mdsc_drop_dentry_lease(struct dentry *dentry)
 	struct ceph_dentry_info *di = ceph_dentry(dentry);
 
 	ceph_put_mds_session(di->lease_session);
-	di->lease_session = NULL;
+	WRITE_ONCE(di->lease_session, NULL);
 }
 
 static void handle_lease(struct ceph_mds_client *mdsc,
@@ -6366,9 +6366,9 @@ static void handle_lease(struct ceph_mds_client *mdsc,
 				msecs_to_jiffies(le32_to_cpu(h->duration_ms));
 
 			di->lease_seq = seq;
-			di->time = di->lease_renew_from + duration;
-			di->lease_renew_after = di->lease_renew_from +
-				(duration >> 1);
+			WRITE_ONCE(di->time, di->lease_renew_from + duration);
+			WRITE_ONCE(di->lease_renew_after,
+				   di->lease_renew_from + (duration >> 1));
 			di->lease_renew_from = 0;
 		}
 		break;
