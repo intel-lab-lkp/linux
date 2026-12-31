@@ -2363,8 +2363,11 @@ bool __ceph_should_report_size(struct ceph_inode_info *ci)
  *    further delay.
  *  CHECK_CAPS_FLUSH_FORCE - we should flush any caps immediately, without
  *    further delay.
+ *
+ * Called with i_ceph_lock held, drops it.
  */
-void ceph_check_caps(struct ceph_inode_info *ci, int flags)
+static void __ceph_check_caps(struct ceph_inode_info *ci, int flags)
+	__releases(&ci->i_ceph_lock)
 {
 	struct inode *inode = &ci->netfs.inode;
 	struct ceph_mds_client *mdsc = ceph_sb_to_mdsc(inode->i_sb);
@@ -2381,7 +2384,8 @@ void ceph_check_caps(struct ceph_inode_info *ci, int flags)
 	bool queue_writeback = false;
 	struct ceph_mds_session *session = NULL;
 
-	spin_lock(&ci->i_ceph_lock);
+	lockdep_assert_held(&ci->i_ceph_lock);
+
 	if (ci->i_ceph_flags & CEPH_I_ASYNC_CREATE) {
 		set_bit(CEPH_I_ASYNC_CHECK_CAPS_BIT, &ci->i_ceph_flags);
 
@@ -2665,6 +2669,12 @@ ack:
 		ceph_queue_writeback(inode);
 	if (queue_invalidate)
 		ceph_queue_invalidate(inode);
+}
+
+void ceph_check_caps(struct ceph_inode_info *ci, int flags)
+{
+	spin_lock(&ci->i_ceph_lock);
+	__ceph_check_caps(ci, flags);
 }
 
 /*
@@ -3765,16 +3775,19 @@ static void __ceph_put_cap_refs(struct ceph_inode_info *ci, int had,
 			flushsnaps = 1;
 		wake = 1;
 	}
-	spin_unlock(&ci->i_ceph_lock);
 
 	doutc(cl, "%p %llx.%llx had %s%s%s\n", inode, ceph_vinop(inode),
 	      ceph_cap_string(had), last ? " last" : "", put ? " put" : "");
 
+	/* every read ends here: do not drop the lock just to take it again */
+	if (last && mode == PUT_CAP_REFS_SYNC)
+		__ceph_check_caps(ci, 0);
+	else
+		spin_unlock(&ci->i_ceph_lock);
+
 	switch (mode) {
 	case PUT_CAP_REFS_SYNC:
-		if (last)
-			ceph_check_caps(ci, 0);
-		else if (flushsnaps)
+		if (!last && flushsnaps)
 			ceph_flush_snaps(ci, NULL);
 		break;
 	case PUT_CAP_REFS_ASYNC:
