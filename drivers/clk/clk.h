@@ -5,6 +5,12 @@
  */
 
 struct clk_hw;
+struct device;
+
+#if IS_ENABLED(CONFIG_KUNIT)
+int clk_pm_runtime_resume_and_get(struct device *dev);
+void clk_pm_runtime_put_sync(struct device *dev);
+#endif
 
 #if defined(CONFIG_OF) && defined(CONFIG_COMMON_CLK)
 struct clk_hw *of_clk_get_hw(struct device_node *np,

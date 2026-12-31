@@ -24,6 +24,7 @@
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/stringhash.h>
+#include <kunit/static_stub.h>
 #include <kunit/visibility.h>
 
 #include "clk.h"
@@ -206,12 +207,26 @@ struct clk {
 };
 
 /***           runtime pm          ***/
+VISIBLE_IF_KUNIT int clk_pm_runtime_resume_and_get(struct device *dev)
+{
+	KUNIT_STATIC_STUB_REDIRECT(clk_pm_runtime_resume_and_get, dev);
+	return pm_runtime_resume_and_get(dev);
+}
+EXPORT_SYMBOL_IF_KUNIT(clk_pm_runtime_resume_and_get);
+
+VISIBLE_IF_KUNIT void clk_pm_runtime_put_sync(struct device *dev)
+{
+	KUNIT_STATIC_STUB_REDIRECT(clk_pm_runtime_put_sync, dev);
+	pm_runtime_put_sync(dev);
+}
+EXPORT_SYMBOL_IF_KUNIT(clk_pm_runtime_put_sync);
+
 static int clk_pm_runtime_get(struct clk_core *core)
 {
 	if (!core->rpm_enabled)
 		return 0;
 
-	return pm_runtime_resume_and_get(core->dev);
+	return clk_pm_runtime_resume_and_get(core->dev);
 }
 
 static void clk_pm_runtime_put(struct clk_core *core)
@@ -219,7 +234,7 @@ static void clk_pm_runtime_put(struct clk_core *core)
 	if (!core->rpm_enabled)
 		return;
 
-	pm_runtime_put_sync(core->dev);
+	clk_pm_runtime_put_sync(core->dev);
 }
 
 /**
