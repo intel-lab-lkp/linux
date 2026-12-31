@@ -399,7 +399,7 @@ void key_fsgid_changed(struct cred *new_cred)
  *
  * Returns a pointer to the key with the key usage count incremented if
  * successful, -EAGAIN if we didn't find any matching key or -ENOKEY if we only
- * matched negative keys.
+ * matched negative keys, or -ENOMEM if a search could not be completed.
  *
  * In the case of a successful return, the possession attribute is set on the
  * returned key reference.
@@ -433,6 +433,8 @@ key_ref_t search_cred_keyrings_rcu(struct keyring_search_context *ctx)
 		case -ENOKEY: /* negative key */
 			ret = key_ref;
 			break;
+		case -ENOMEM:
+			goto found;
 		default:
 			err = key_ref;
 			break;
@@ -454,6 +456,8 @@ key_ref_t search_cred_keyrings_rcu(struct keyring_search_context *ctx)
 		case -ENOKEY: /* negative key */
 			ret = key_ref;
 			break;
+		case -ENOMEM:
+			goto found;
 		default:
 			err = key_ref;
 			break;
@@ -476,6 +480,8 @@ key_ref_t search_cred_keyrings_rcu(struct keyring_search_context *ctx)
 		case -ENOKEY: /* negative key */
 			ret = key_ref;
 			break;
+		case -ENOMEM:
+			goto found;
 		default:
 			err = key_ref;
 			break;
@@ -498,6 +504,8 @@ key_ref_t search_cred_keyrings_rcu(struct keyring_search_context *ctx)
 		case -ENOKEY: /* negative key */
 			ret = key_ref;
 			break;
+		case -ENOMEM:
+			goto found;
 		default:
 			err = key_ref;
 			break;
@@ -527,7 +535,7 @@ key_ref_t search_process_keyrings_rcu(struct keyring_search_context *ctx)
 	key_ref_t key_ref, ret = ERR_PTR(-EACCES), err;
 
 	key_ref = search_cred_keyrings_rcu(ctx);
-	if (!IS_ERR(key_ref))
+	if (!IS_ERR(key_ref) || key_ref == ERR_PTR(-ENOMEM))
 		goto found;
 	err = key_ref;
 
@@ -548,7 +556,7 @@ key_ref_t search_process_keyrings_rcu(struct keyring_search_context *ctx)
 			key_ref = search_cred_keyrings_rcu(ctx);
 			ctx->cred = cred;
 
-			if (!IS_ERR(key_ref))
+			if (!IS_ERR(key_ref) || key_ref == ERR_PTR(-ENOMEM))
 				goto found;
 			ret = key_ref;
 		}

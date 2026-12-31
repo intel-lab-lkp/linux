@@ -20,6 +20,7 @@
 #include <linux/rhashtable.h>
 #include <linux/siphash.h>
 #include <linux/workqueue.h>
+#include <linux/xarray.h>
 #include <keys/keyring-type.h>
 #include <linux/uaccess.h>
 #include <net/net_namespace.h>
@@ -624,28 +625,73 @@ static int search_keyring(struct key *keyring, struct keyring_search_context *ct
 	return keyring_iterate(keyring, ctx->iterator, ctx);
 }
 
+/* Number of keyrings to visit before recording completed subtrees. */
+#define KEYRING_SEARCH_UNTRACKED 1024
+
+/* Record the last error (or zero) for each unsuccessful subtree search. */
+struct keyring_subtree_cache {
+	struct xarray done;
+	unsigned int visits;
+};
+
+static unsigned long keyring_cache_index(const struct key *keyring, int depth)
+{
+	BUILD_BUG_ON(sizeof(struct key) <= KEYRING_SEARCH_MAX_DEPTH);
+
+	return (unsigned long)keyring + depth;
+}
+
+static int keyring_cache_store(struct keyring_subtree_cache *cache,
+			       const struct key *keyring, int depth,
+			       key_ref_t result)
+{
+	return xa_err(xa_store(&cache->done, keyring_cache_index(keyring, depth),
+			       xa_mk_value(-PTR_ERR(result)),
+			       GFP_NOWAIT | __GFP_NOWARN));
+}
+
 /*
  * Depth-first search of @keyring and its nested keyrings.
  */
 static int search_keyring_tree(struct key *keyring,
-			       struct keyring_search_context *ctx, int depth)
+			       struct keyring_search_context *ctx,
+			       struct keyring_subtree_cache *cache, int depth)
 {
 	struct keyring_index *links;
 	struct keyring_link *link;
+	key_ref_t prev = NULL;
+	bool tracked = false;
+	bool nested = false;
+	void *entry;
 	int ret;
 
 	if (keyring->flags & ((1 << KEY_FLAG_INVALIDATED) |
 			      (1 << KEY_FLAG_REVOKED)))
 		return 0;
 
+	if (cache->visits < KEYRING_SEARCH_UNTRACKED) {
+		cache->visits++;
+	} else {
+		entry = xa_load(&cache->done, keyring_cache_index(keyring, depth));
+		if (entry) {
+			if (xa_to_value(entry))
+				ctx->result = ERR_PTR(-(long)xa_to_value(entry));
+			return 0;
+		}
+
+		tracked = true;
+		prev = ctx->result;
+		ctx->result = NULL;
+	}
+
 	if (search_keyring(keyring, ctx))
 		goto found;
 
 	if (!(ctx->flags & KEYRING_SEARCH_RECURSE))
-		return 0;
+		goto done;
 	links = rcu_dereference(keyring->index);
 	if (!links)
-		return 0;
+		goto done;
 
 	list_for_each_entry_rcu(link, &links->list, list) {
 		struct key *key = keyring_link_key(link);
@@ -654,23 +700,37 @@ static int search_keyring_tree(struct key *keyring,
 			break;
 		if (depth >= KEYRING_SEARCH_MAX_DEPTH) {
 			if (!(ctx->flags & KEYRING_SEARCH_DETECT_TOO_DEEP))
-				return 0;
+				break;
 			ctx->result = ERR_PTR(-ELOOP);
 			return -ELOOP;
 		}
+		nested = true;
 
 		if (!(ctx->flags & KEYRING_SEARCH_NO_CHECK_PERM) &&
 		    key_task_permission(make_key_ref(key, ctx->possessed),
 					ctx->cred, KEY_NEED_SEARCH) < 0)
 			continue;
 
-		ret = search_keyring_tree(key, ctx, depth + 1);
+		ret = search_keyring_tree(key, ctx, cache, depth + 1);
 		if (ret < 0)
 			return ret;
 		if (ret)
 			goto found;
 	}
 
+	if (tracked &&
+	    (nested ||
+	     ctx->match_data.lookup_type == KEYRING_SEARCH_LOOKUP_ITERATE)) {
+		ret = keyring_cache_store(cache, keyring, depth, ctx->result);
+		if (ret) {
+			ctx->result = ERR_PTR(ret);
+			return ret;
+		}
+	}
+
+done:
+	if (tracked && !ctx->result)
+		ctx->result = prev;
 	return 0;
 
 found:
@@ -686,7 +746,9 @@ found:
 static bool search_nested_keyrings(struct key *keyring,
 				   struct keyring_search_context *ctx)
 {
+	struct keyring_subtree_cache cache;
 	struct key *key;
+	int ret;
 
 	kenter("{%d},{%s,%s}",
 	       keyring->serial,
@@ -718,7 +780,12 @@ static bool search_nested_keyrings(struct key *keyring,
 
 	ctx->skipped_ret = 0;
 
-	if (search_keyring_tree(keyring, ctx, 0) <= 0) {
+	xa_init(&cache.done);
+	cache.visits = 0;
+	ret = search_keyring_tree(keyring, ctx, &cache, 0);
+	if (!xa_empty(&cache.done))
+		xa_destroy(&cache.done);
+	if (ret <= 0) {
 		kleave(" = false");
 		return false;
 	}
@@ -764,7 +831,8 @@ found:
  * Returns a pointer to the found key and increments the key usage count if
  * successful; -EAGAIN if no matching keys were found, or if expired or revoked
  * keys were found; -ENOKEY if only negative keys were found; -ENOTDIR if the
- * specified keyring wasn't a keyring.
+ * specified keyring wasn't a keyring; -ENOMEM if the search could not be
+ * completed for lack of memory.
  *
  * In the case of a successful return, the possession attribute from
  * @keyring_ref is propagated to the returned key reference.
@@ -777,7 +845,7 @@ key_ref_t keyring_search_rcu(key_ref_t keyring_ref,
 
 	ctx->iterator = keyring_search_iterator;
 	ctx->possessed = is_key_possessed(keyring_ref);
-	ctx->result = ERR_PTR(-EAGAIN);
+	ctx->result = NULL;
 
 	keyring = key_ref_to_ptr(keyring_ref);
 	key_check(keyring);
@@ -794,7 +862,7 @@ key_ref_t keyring_search_rcu(key_ref_t keyring_ref,
 	ctx->now = ktime_get_real_seconds();
 	if (search_nested_keyrings(keyring, ctx))
 		__key_get(key_ref_to_ptr(ctx->result));
-	return ctx->result;
+	return ctx->result ?: ERR_PTR(-EAGAIN);
 }
 
 /**
