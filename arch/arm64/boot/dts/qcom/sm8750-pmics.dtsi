@@ -3,8 +3,137 @@
  * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include "qcom-adc5-gen4.h"
+
 / {
 	thermal-zones {
+
+		xo-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN3_AMUX1_THM_100K_PU(0)>;
+
+			trips {
+				trip0 {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				trip1 {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		skin-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN3_AMUX1_THM_100K_PU(1)>;
+
+			trips {
+				trip0 {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				trip1 {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		cam-flash-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN3_AMUX2_THM_100K_PU(1)>;
+
+			trips {
+				trip0 {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				trip1 {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		wlan-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN3_AMUX3_THM_100K_PU(1)>;
+
+			trips {
+				trip0 {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				trip1 {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		pa-1-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN3_AMUX4_THM_100K_PU(1)>;
+
+			trips {
+				trip0 {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				trip1 {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		tof-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN3_AMUX5_THM_100K_PU(1)>;
+
+			trips {
+				trip0 {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				trip1 {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		usb-thermal {
+			thermal-sensors = <&pmk8550_vadc ADC5_GEN4_AMUX4_THM_100K_PU(0, 7)>;
+
+			trips {
+				trip0 {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				trip1 {
+					temperature = <90000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
 		pm8550ve-d-thermal {
 			polling-delay-passive = <100>;
 
@@ -87,6 +216,223 @@
 	};
 };
 
+&pmk8550_vadc {
+	/* PM8550 Channel nodes */
+	channel@100 {
+		reg = <ADC5_GEN3_REF_GND(1)>;
+		label = "pm8550_offset_ref";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@101 {
+		reg = <ADC5_GEN3_1P25VREF(1)>;
+		label = "pm8550_vref_1p25";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@103 {
+		reg = <ADC5_GEN3_DIE_TEMP(1)>;
+		label = "pm8550_die_temp";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@18e {
+		reg = <ADC5_GEN3_VPH_PWR(1)>;
+		label = "pm8550_vph_pwr";
+		qcom,pre-scaling = <1 3>;
+	};
+
+	channel@144 {
+		reg = <ADC5_GEN3_AMUX1_THM_100K_PU(1)>;
+		label = "pm8550_skin_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+	};
+
+	channel@145 {
+		reg = <ADC5_GEN3_AMUX2_THM_100K_PU(1)>;
+		label = "pm8550_cam_flash_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+	};
+
+	channel@146 {
+		reg = <ADC5_GEN3_AMUX3_THM_100K_PU(1)>;
+		label = "pm8550_wlan_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+	};
+
+	channel@147 {
+		reg = <ADC5_GEN3_AMUX4_THM_100K_PU(1)>;
+		label = "pm8550_pa_therm_1";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+	};
+
+	channel@44 {
+		reg = <ADC5_GEN3_AMUX1_THM_100K_PU(0)>;
+		label = "pmk8550_xo_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+	};
+
+	channel@148 {
+		reg = <ADC5_GEN3_AMUX5_THM_100K_PU(1)>;
+		label = "pm8550_rear_tof_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+	};
+
+	channel@700 {
+		reg = <ADC5_GEN4_OFFSET_REF(0, 7)>;
+		label = "pmih0108_offset_ref";
+		qcom,pre-scaling = <1 1>;
+		qcom,adc5-gen4;
+	};
+
+	channel@701 {
+		reg = <ADC5_GEN4_1P25VREF(0, 7)>;
+		label = "pmih0108_vref_1p25";
+		qcom,pre-scaling = <1 1>;
+		qcom,adc5-gen4;
+	};
+
+	channel@747 {
+		reg = <ADC5_GEN4_AMUX4_THM_100K_PU(0, 7)>;
+		label = "pmih0108_usb_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		qcom,adc-tm;
+		qcom,adc5-gen4;
+	};
+
+	channel@703 {
+		reg = <ADC5_GEN4_DIE_TEMP(0, 7)>;
+		label = "pmih0108_die_temp";
+		qcom,pre-scaling = <1 1>;
+		qcom,adc5-gen4;
+	};
+
+	channel@500 {
+		reg = <ADC5_GEN3_REF_GND(5)>;
+		label = "pm8550vs_f_offset_ref";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@501 {
+		reg = <ADC5_GEN3_1P25VREF(5)>;
+		label = "pm8550vs_f_vref_1p25";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@503 {
+		reg = <ADC5_GEN3_DIE_TEMP(5)>;
+		label = "pm8550vs_f_die_temp";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@900 {
+		reg = <ADC5_GEN3_REF_GND(9)>;
+		label = "pm8550vs_j_offset_ref";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@901 {
+		reg = <ADC5_GEN3_1P25VREF(9)>;
+		label = "pm8550vs_j_vref_1p25";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@903 {
+		reg = <ADC5_GEN3_DIE_TEMP(9)>;
+		label = "pm8550vs_j_die_temp";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@300 {
+		reg = <ADC5_GEN3_REF_GND(3)>;
+		label = "pm8550ve_d_offset_ref";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@301 {
+		reg = <ADC5_GEN3_1P25VREF(3)>;
+		label = "pm8550ve_d_vref_1p25";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@303 {
+		reg = <ADC5_GEN3_DIE_TEMP(3)>;
+		label = "pm8550ve_d_die_temp";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@600 {
+		reg = <ADC5_GEN3_REF_GND(6)>;
+		label = "pm8550ve_g_offset_ref";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@601 {
+		reg = <ADC5_GEN3_1P25VREF(6)>;
+		label = "pm8550ve_g_vref_1p25";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@603 {
+		reg = <ADC5_GEN3_DIE_TEMP(6)>;
+		label = "pm8550ve_g_die_temp";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@800 {
+		reg = <ADC5_GEN3_REF_GND(8)>;
+		label = "pm8550ve_i_offset_ref";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@801 {
+		reg = <ADC5_GEN3_1P25VREF(8)>;
+		label = "pm8550ve_i_vref_1p25";
+		qcom,pre-scaling = <1 1>;
+	};
+
+	channel@803 {
+		reg = <ADC5_GEN3_DIE_TEMP(8)>;
+		label = "pm8550ve_i_die_temp";
+		qcom,pre-scaling = <1 1>;
+	};
+};
+
+&pm8550_temp_alarm {
+	io-channels = <&pmk8550_vadc ADC5_GEN3_DIE_TEMP(1)>;
+	io-channel-names = "thermal";
+};
+
+&pm8550ve_temp_alarm {
+	io-channels = <&pmk8550_vadc ADC5_GEN3_DIE_TEMP(8)>;
+	io-channel-names = "thermal";
+};
+
+&pmih0108_temp_alarm {
+	io-channels = <&pmk8550_vadc ADC5_GEN4_DIE_TEMP(0, 7)>;
+	io-channel-names = "thermal";
+};
+
 &spmi_bus {
 	/* PM8550VE */
 	pm8550ve_d: pmic@3 {
@@ -99,6 +445,8 @@
 			compatible = "qcom,spmi-temp-alarm";
 			reg = <0xa00>;
 			interrupts = <0x3 0xa 0x0 IRQ_TYPE_EDGE_BOTH>;
+			io-channels = <&pmk8550_vadc ADC5_GEN3_DIE_TEMP(3)>;
+			io-channel-names = "thermal";
 			#thermal-sensor-cells = <0>;
 		};
 
@@ -123,6 +471,8 @@
 			compatible = "qcom,spmi-temp-alarm";
 			reg = <0xa00>;
 			interrupts = <0x5 0xa 0x0 IRQ_TYPE_EDGE_BOTH>;
+			io-channels = <&pmk8550_vadc ADC5_GEN3_DIE_TEMP(5)>;
+			io-channel-names = "thermal";
 			#thermal-sensor-cells = <0>;
 		};
 
@@ -147,6 +497,8 @@
 			compatible = "qcom,spmi-temp-alarm";
 			reg = <0xa00>;
 			interrupts = <0x6 0xa 0x0 IRQ_TYPE_EDGE_BOTH>;
+			io-channels = <&pmk8550_vadc ADC5_GEN3_DIE_TEMP(6)>;
+			io-channel-names = "thermal";
 			#thermal-sensor-cells = <0>;
 		};
 
@@ -172,6 +524,8 @@
 			compatible = "qcom,spmi-temp-alarm";
 			reg = <0xa00>;
 			interrupts = <0x9 0xa 0x0 IRQ_TYPE_EDGE_BOTH>;
+			io-channels = <&pmk8550_vadc ADC5_GEN3_DIE_TEMP(9)>;
+			io-channel-names = "thermal";
 			#thermal-sensor-cells = <0>;
 		};
 
