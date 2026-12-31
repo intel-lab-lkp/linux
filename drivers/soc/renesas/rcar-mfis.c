@@ -7,13 +7,17 @@
  * Wolfram Sang <wsa+renesas@sang-engineering.com>
  */
 #include <dt-bindings/soc/renesas,r8a78000-mfis.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/hwspinlock.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/mailbox_controller.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
@@ -31,6 +35,9 @@
 #define MFIS_X5H_IICR(i) ((i) * 0x1000 + 0x00)
 #define MFIS_X5H_EICR(i) ((i) * 0x1000 + 0x04)
 
+#define MFIS_V4H_LOCK_TIMEOUT_MS	2
+#define MFIS_V4H_TX_TIMEOUT_US		100000
+
 #define MFIS_NUM_LOCKS 64
 #define MFIS_UNPROTECT_KEY 0xACCE0000
 
@@ -39,6 +46,7 @@ struct mfis_priv;
 struct mfis_reg {
 	void __iomem *base;
 	resource_size_t start;
+	resource_size_t size;
 	struct mfis_priv *priv;
 };
 
@@ -58,6 +66,10 @@ struct mfis_chan_priv {
 };
 
 struct mfis_priv {
+	struct mutex tx_lock; /* One outstanding protected doorbell. */
+	struct mutex writer; /* Serialize local users of the shared authorizer. */
+	u32 wp_lock; /* MFISLCKR offset, or zero for local serialization. */
+	bool failed;
 	raw_spinlock_t unprotect_lock; /* guards access to unprotection reg */
 	struct device *dev;
 	struct mfis_reg common_reg;
@@ -103,13 +115,18 @@ static void mfis_write(struct mfis_reg *mreg, u32 reg, u32 val)
 
 #define MFISLCKR8_CH_OFS (MFISLCKR8 - 8 * sizeof(u32))
 
+static u32 mfis_lock_reg(unsigned int id)
+{
+	return id * sizeof(u32) + (id < 8 ? MFISLCKR0 : MFISLCKR8_CH_OFS);
+}
+
 static int rcar_mfis_hwsp_trylock(struct hwspinlock *lock)
 {
 	struct mfis_priv *priv = lock->priv;
 	int id = hwlock_to_id(lock) - lock->bank->base_id;
 	u32 val, reg;
 
-	reg = id * sizeof(u32) + (id < 8 ? MFISLCKR0 : MFISLCKR8_CH_OFS);
+	reg = mfis_lock_reg(id);
 	val = mfis_read(&priv->common_reg, reg);
 	return !val;
 }
@@ -120,7 +137,7 @@ static void rcar_mfis_hwsp_unlock(struct hwspinlock *lock)
 	int id = hwlock_to_id(lock) - lock->bank->base_id;
 	u32 reg;
 
-	reg = id * sizeof(u32) + (id < 8 ? MFISLCKR0 : MFISLCKR8_CH_OFS);
+	reg = mfis_lock_reg(id);
 	mfis_write(&priv->common_reg, reg, 0);
 }
 
@@ -135,11 +152,171 @@ static const struct hwspinlock_ops rcar_mfis_hwsp_ops = {
 
 #define mfis_mb_mbox_to_priv(_m) container_of((_m), struct mfis_priv, mbox)
 
+static bool mfis_writer_ready(struct mfis_priv *priv)
+{
+	return !READ_ONCE(priv->failed) &&
+	       !(mfis_read(&priv->common_reg, MFISWPCNTR) & BIT(0));
+}
+
+/*
+ * Read-to-acquire. Only a busy result permits another read. Never probe
+ * MFISLCKR for availability at startup or for completion after release.
+ */
+static int mfis_try_doorbell(struct mfis_priv *priv, u32 reg, u32 value)
+{
+	struct mfis_reg *common = &priv->common_reg;
+	u32 expected = value ^ BIT(0);
+	int ret = 0;
+	u32 lock;
+
+	if (!mfis_writer_ready(priv))
+		return -EIO;
+
+	/* The peers use bit 0 only. Never discard an IIC or EIC source. */
+	if (mfis_read(&priv->mbox_reg, reg) != expected)
+		return -EPROTO;
+
+	/* Keep the read-to-acquire through unlock sequence short. */
+	guard(irqsave)();
+	lock = mfis_read(common, priv->wp_lock);
+	if (lock == 1)
+		return -EAGAIN;
+	if (lock || !mfis_writer_ready(priv))
+		return -EIO;
+
+	if (mfis_read(&priv->mbox_reg, reg) != expected) {
+		/* The state changed before acquisition. Only unlock below. */
+		ret = -EPROTO;
+	} else {
+		mfis_write(&priv->mbox_reg, reg, value);
+		/* A disputed store must retain the lock for recovery. */
+		if (mfis_read(&priv->mbox_reg, reg) != value)
+			return -EIO;
+	}
+
+	/* Unlock is itself a protected write. Never read the lock back. */
+	if (!mfis_writer_ready(priv))
+		return -EIO;
+
+	mfis_write(common, priv->wp_lock, 0);
+	return ret;
+}
+
+static int mfis_doorbell(struct mfis_priv *priv, struct mfis_chan_priv *cp, u32 value)
+{
+	ktime_t deadline;
+	int ret;
+
+	guard(mutex)(&priv->writer);
+	deadline = ktime_add_ms(ktime_get(), MFIS_V4H_LOCK_TIMEOUT_MS);
+	do {
+		ret = mfis_try_doorbell(priv, cp->reg, value);
+		if (ret != -EAGAIN)
+			break;
+		usleep_range(10, 20);
+	} while (ktime_compare(ktime_get(), deadline) < 0);
+
+	if (ret == -EAGAIN) {
+		/* TX posted nothing. RX still owes the peer an ACK. */
+		if (value)
+			return -ETIMEDOUT;
+		ret = -ETIMEDOUT;
+	}
+
+	if (ret) {
+		WRITE_ONCE(priv->failed, true);
+		dev_err(priv->dev, "MFIS protected write failed at %#x (%d)\n",
+			cp->reg, ret);
+	}
+	return ret;
+}
+
+/*
+ * Direct calls have no mailbox queue or completion timer. A second sender
+ * must not mistake the first sender's acknowledgment for its own.
+ */
+static int mfis_mb_send_sync_sleepable(struct mbox_chan *chan, void *data)
+{
+	struct mfis_priv *priv = mfis_mb_mbox_to_priv(chan->mbox);
+	struct mfis_chan_priv *cp = chan->con_priv;
+	u32 val;
+	int ret;
+
+	if (!priv->wp_lock || cp->irq)
+		return -EOPNOTSUPP;
+
+	scoped_guard(mutex_try, &priv->tx_lock) {
+		if (!mfis_writer_ready(priv))
+			return -EIO;
+		if (mfis_read(&priv->mbox_reg, cp->reg) & BIT(0))
+			return -EBUSY;
+
+		ret = mfis_doorbell(priv, cp, BIT(0));
+		if (ret)
+			return ret;
+
+		/*
+		 * Only the peer clears IIR. Leave both writer locks available
+		 * to the RX thread and the peer while waiting for that clear.
+		 * A timeout must never withdraw an already posted doorbell.
+		 */
+		ret = read_poll_timeout(mfis_read, val,
+					!(val & BIT(0)) || !mfis_writer_ready(priv),
+					1000, MFIS_V4H_TX_TIMEOUT_US, false,
+					&priv->mbox_reg, cp->reg);
+		if (!mfis_writer_ready(priv))
+			return -EIO;
+
+		return ret ? -ETIME : 0;
+	}
+
+	return -EBUSY;
+}
+
+static int mfis_wp_lock_init(struct mfis_priv *priv)
+{
+	struct device_node *np = priv->dev->of_node;
+	u32 id;
+
+	if (!of_device_is_compatible(np, "renesas,r8a779g0-mfis") ||
+	    of_property_present(np, "#hwlock-cells") ||
+	    priv->mbox_reg.base != priv->common_reg.base ||
+	    priv->common_reg.size < priv->info->mb_calc_reg(0, false, true) + sizeof(u32))
+		return -EOPNOTSUPP;
+
+	if (of_property_count_u32_elems(np, "renesas,write-protect-lock") != 1 ||
+	    of_property_read_u32(np, "renesas,write-protect-lock", &id) ||
+	    id >= MFIS_NUM_LOCKS)
+		return -EINVAL;
+
+	mutex_init(&priv->tx_lock);
+	mutex_init(&priv->writer);
+	priv->wp_lock = mfis_lock_reg(id);
+	return mfis_writer_ready(priv) ? 0 : -EBUSY;
+}
+
 static irqreturn_t mfis_mb_iicr_interrupt(int irq, void *data)
 {
 	struct mbox_chan *chan = data;
 	struct mfis_priv *priv = mfis_mb_mbox_to_priv(chan->mbox);
 	struct mfis_chan_priv *chan_priv = chan->con_priv;
+
+	if (priv->wp_lock) {
+		if (!(mfis_read(&priv->mbox_reg, chan_priv->reg) & BIT(0)))
+			return IRQ_NONE;
+		if (mfis_doorbell(priv, chan_priv, 0)) {
+			/* Keep the uncleared level masked until a fenced recovery. */
+			disable_irq_nosync(irq);
+		} else {
+			/*
+			 * EIR carries no payload. Only the client can grant
+			 * the next reply. Verify the clear before waking it
+			 * so a failed ACK cannot signal a completed turn.
+			 */
+			mbox_chan_received_data(chan, NULL);
+		}
+		return IRQ_HANDLED;
+	}
 
 	mbox_chan_received_data(chan, NULL);
 	/* Stop remote(!) doorbell */
@@ -151,7 +328,17 @@ static irqreturn_t mfis_mb_iicr_interrupt(int irq, void *data)
 static int mfis_mb_startup(struct mbox_chan *chan)
 {
 	struct mfis_chan_priv *chan_priv = chan->con_priv;
+	struct mfis_priv *priv = mfis_mb_mbox_to_priv(chan->mbox);
 
+	if (priv->wp_lock) {
+		if (!mfis_writer_ready(priv) ||
+		    mfis_read(&priv->mbox_reg, chan_priv->reg))
+			return -EBUSY;
+		if (chan_priv->irq)
+			return request_threaded_irq(chan_priv->irq, NULL,
+						    mfis_mb_iicr_interrupt, IRQF_ONESHOT,
+						    dev_name(chan->mbox->dev), chan);
+	}
 	if (!chan_priv->irq)
 		return 0;
 
@@ -171,6 +358,10 @@ static int mfis_mb_iicr_send_data(struct mbox_chan *chan, void *data)
 {
 	struct mfis_priv *priv = mfis_mb_mbox_to_priv(chan->mbox);
 	struct mfis_chan_priv *chan_priv = chan->con_priv;
+
+	/* The protected TX channel only accepts direct sends. */
+	if (priv->wp_lock)
+		return -EOPNOTSUPP;
 
 	/* Our doorbell still active? */
 	if (mfis_read(&priv->mbox_reg, chan_priv->reg) & BIT(0))
@@ -197,6 +388,7 @@ static const struct mbox_chan_ops mfis_iicr_ops = {
 	.shutdown = mfis_mb_shutdown,
 	.send_data = mfis_mb_iicr_send_data,
 	.last_tx_done = mfis_mb_iicr_last_tx_done,
+	.send_data_sync_sleepable = mfis_mb_send_sync_sleepable,
 };
 
 static u32 mfis_mb_r8a779g0_calc_reg(u32 chan_num, bool tx_uses_eicr, bool is_only_rx)
@@ -243,6 +435,8 @@ static struct mbox_chan *mfis_mb_of_xlate(struct mbox_controller *mbox,
 	chan_num = sp->args[0];
 	chan_flags = sp->args[1];
 
+	if (priv->wp_lock && (chan_num || chan_flags > MFIS_CHANNEL_RX))
+		return ERR_PTR(-EINVAL);
 	if (chan_num >= priv->info->mb_num_channels)
 		return ERR_PTR(-EINVAL);
 
@@ -313,9 +507,13 @@ static int mfis_mb_probe(struct mfis_priv *priv)
 	for (unsigned int i = 0; i < num_chan; i++)
 		chan[i].con_priv = &priv->chan_privs[i];
 
+	/* Protected mode admits only AP0 to RT0 TX and its RX partner. */
+	if (priv->wp_lock)
+		chan[0].sync_caps = MBOX_CHAN_CAP_SYNC_SLEEPABLE;
+
 	mbox->chans = chan;
 	mbox->num_chans = num_chan;
-	mbox->txdone_poll = true;
+	mbox->txdone_poll = !priv->wp_lock;
 	mbox->ops = &mfis_iicr_ops;
 	mbox->dev = dev;
 	mbox->of_xlate = mfis_mb_of_xlate;
@@ -344,6 +542,7 @@ static int mfis_reg_probe(struct platform_device *pdev, struct mfis_priv *priv,
 
 		mreg->base = base;
 		mreg->start = res->start;
+		mreg->size = resource_size(res);
 		mreg->priv = priv;
 	}
 
@@ -374,6 +573,14 @@ static int mfis_probe(struct platform_device *pdev)
 	ret = mfis_reg_probe(pdev, priv, &priv->mbox_reg, "mboxes", false);
 	if (ret)
 		return ret;
+
+	if (of_property_present(dev->of_node, "renesas,write-protect-lock")) {
+		ret = mfis_wp_lock_init(priv);
+		if (ret)
+			return ret;
+		/* Generic unlock would be a second, uncoordinated writer. */
+		return mfis_mb_probe(priv);
+	}
 
 	for (unsigned int ch = 0; ch < MFIS_NUM_LOCKS; ch++)
 		priv->bank.lock[ch].priv = priv;
