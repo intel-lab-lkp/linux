@@ -298,10 +298,11 @@ static void c3_isp_cap_stop(struct c3_isp_capture *cap)
 
 static void c3_isp_cap_done(struct c3_isp_capture *cap)
 {
-	struct c3_isp_cap_buffer *buff = cap->buff;
+	struct c3_isp_cap_buffer *buff;
 
 	guard(spinlock_irqsave)(&cap->buff_lock);
 
+	buff = cap->buff;
 	if (buff) {
 		buff->vb.sequence = cap->isp->frm_sequence;
 		buff->vb.vb2_buf.timestamp = ktime_get();
