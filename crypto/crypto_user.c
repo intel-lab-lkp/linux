@@ -406,6 +406,19 @@ static const struct crypto_link {
 	[CRYPTO_MSG_GETSTAT	- CRYPTO_MSG_BASE] = { .doit = crypto_reportstat},
 };
 
+/*
+ * Maximum size of one algorithm record in a dump. This includes the netlink
+ * message header with its crypto_user_alg payload, the priority attribute
+ * and largest report attribute. CRYPTO_REPORT_MAXSIZE counts the payload
+ * structs only and omits the netlink framing, so it cannot be used here.
+ */
+static unsigned long crypto_dump_recsize(void)
+{
+	return NLMSG_SPACE(sizeof(struct crypto_user_alg)) +
+		nla_total_size(sizeof(u32)) +
+		nla_total_size(sizeof(struct crypto_report_blkcipher));
+}
+
 static int crypto_user_rcv_msg(struct sk_buff *skb, struct nlmsghdr *nlh,
 			       struct netlink_ext_ack *extack)
 {
@@ -431,7 +444,7 @@ static int crypto_user_rcv_msg(struct sk_buff *skb, struct nlmsghdr *nlh,
 
 		down_read(&crypto_alg_sem);
 		list_for_each_entry(alg, &crypto_alg_list, cra_list)
-			dump_alloc += CRYPTO_REPORT_MAXSIZE;
+			dump_alloc += crypto_dump_recsize();
 		up_read(&crypto_alg_sem);
 
 		{
