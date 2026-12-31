@@ -2091,6 +2091,8 @@ static void hdmi_remove(struct platform_device *pdev)
 {
 	struct hdmi_context *hdata = platform_get_drvdata(pdev);
 
+	if (hdata->irq > 0)
+		devm_free_irq(&pdev->dev, hdata->irq, hdata);
 	cancel_delayed_work_sync(&hdata->hotplug_work);
 
 	component_del(&pdev->dev, &hdmi_component_ops);
