@@ -376,8 +376,11 @@ static int yoga_c630_psy_register_bat_psy(struct yoga_c630_psy *ecbat)
 					       &yoga_c630_psy_bat_psy_desc_mWh,
 					       &bat_cfg);
 	if (IS_ERR(ecbat->bat_psy)) {
+		int ret = PTR_ERR(ecbat->bat_psy);
+
 		dev_err(ecbat->dev, "failed to register battery supply\n");
-		return PTR_ERR(ecbat->bat_psy);
+		ecbat->bat_psy = NULL;
+		return ret;
 	}
 
 	return 0;
@@ -392,7 +395,8 @@ static void yoga_c630_ec_refresh_bat_info(struct yoga_c630_psy *ecbat)
 
 		yoga_c630_psy_update_bat_info(ecbat);
 
-		if (current_unit == ecbat->unit_mA)
+		/* No supply: the last registration failed, try again. */
+		if (ecbat->bat_psy && current_unit == ecbat->unit_mA)
 			return;
 	}
 
@@ -400,7 +404,8 @@ static void yoga_c630_ec_refresh_bat_info(struct yoga_c630_psy *ecbat)
 	 * Not with the lock held: power_supply_unregister() waits for the
 	 * readers of the properties, and they take the lock.
 	 */
-	power_supply_unregister(ecbat->bat_psy);
+	if (ecbat->bat_psy)
+		power_supply_unregister(ecbat->bat_psy);
 	yoga_c630_psy_register_bat_psy(ecbat);
 }
 
@@ -417,7 +422,8 @@ static int yoga_c630_psy_notify(struct notifier_block *nb,
 		power_supply_changed(ecbat->adp_psy);
 		fallthrough;
 	case LENOVO_EC_EVENT_BAT_STATUS:
-		power_supply_changed(ecbat->bat_psy);
+		if (ecbat->bat_psy)
+			power_supply_changed(ecbat->bat_psy);
 		break;
 	}
 
@@ -482,7 +488,8 @@ static void yoga_c630_psy_remove(struct auxiliary_device *adev)
 	struct yoga_c630_psy *ecbat = auxiliary_get_drvdata(adev);
 
 	yoga_c630_ec_unregister_notify(ecbat->ec, &ecbat->nb);
-	power_supply_unregister(ecbat->bat_psy);
+	if (ecbat->bat_psy)
+		power_supply_unregister(ecbat->bat_psy);
 }
 
 static const struct auxiliary_device_id yoga_c630_psy_id_table[] = {
