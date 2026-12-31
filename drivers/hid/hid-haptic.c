@@ -383,6 +383,9 @@ static void hid_haptic_destroy(struct ff_device *ff)
 	struct hid_device *hdev = haptic->hdev;
 	int r;
 
+	destroy_workqueue(haptic->wq);
+	haptic->wq = NULL;
+
 	if (hdev)
 		put_device(&hdev->dev);
 
@@ -395,9 +398,6 @@ static void hid_haptic_destroy(struct ff_device *ff)
 		kfree(haptic->effect);
 	}
 	haptic->effect = NULL;
-
-	destroy_workqueue(haptic->wq);
-	haptic->wq = NULL;
 
 	kfree(haptic->duration_map);
 	haptic->duration_map = NULL;
