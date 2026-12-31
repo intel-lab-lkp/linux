@@ -195,7 +195,8 @@ static int spi_nor_controller_ops_erase(struct spi_nor *nor, loff_t offs)
  * data.nbytes.
  *
  * Return: a spi_mem_op with the command, address format, dummy cycles,
- * and data buswidth configured for @nor.
+ * and data buswidth configured for @nor, and the tuned max_freq if it
+ * matches nor->max_read_op.
  */
 static struct spi_mem_op spi_nor_spimem_get_read_op(struct spi_nor *nor)
 {
@@ -215,6 +216,24 @@ static struct spi_mem_op spi_nor_spimem_get_read_op(struct spi_nor *nor)
 	op.dummy.nbytes = (nor->read_dummy * op.dummy.buswidth) / 8;
 	if (spi_nor_protocol_is_dtr(nor->read_proto))
 		op.dummy.nbytes *= 2;
+
+	/*
+	 * Propagate the validated frequency only if this op is still the one
+	 * that was actually tuned. Code such as spi_nor_otp_read_secr()
+	 * temporarily overrides read_opcode/read_proto/read_dummy;
+	 * applying the calibrated frequency to that op would run it too fast
+	 * for its own (uncalibrated) timing.
+	 */
+	if (op.cmd.opcode == nor->max_read_op.cmd.opcode &&
+	    op.cmd.buswidth == nor->max_read_op.cmd.buswidth &&
+	    op.cmd.dtr == nor->max_read_op.cmd.dtr &&
+	    op.addr.nbytes == nor->max_read_op.addr.nbytes &&
+	    op.addr.buswidth == nor->max_read_op.addr.buswidth &&
+	    op.addr.dtr == nor->max_read_op.addr.dtr &&
+	    op.dummy.nbytes == nor->max_read_op.dummy.nbytes &&
+	    op.data.buswidth == nor->max_read_op.data.buswidth &&
+	    op.data.dtr == nor->max_read_op.data.dtr)
+		op.max_freq = nor->max_read_op.max_freq;
 
 	return op;
 }
@@ -3691,6 +3710,17 @@ static int spi_nor_probe(struct spi_mem *spimem)
 		if (!nor->bouncebuf)
 			return -ENOMEM;
 	}
+
+	/*
+	 * Populate the persistent template and run controller tuning before
+	 * dirmap creation so the validated frequency feeds into the dirmap op.
+	 * Tuning failure is non-fatal; the device operates at base speed.
+	 */
+	nor->max_read_op = spi_nor_spimem_get_read_op(nor);
+
+	ret = spi_mem_execute_tuning(spimem, &nor->max_read_op, NULL);
+	if (ret && ret != -EOPNOTSUPP)
+		dev_dbg(dev, "Controller optimization failed: %d\n", ret);
 
 	ret = spi_nor_create_read_dirmap(nor);
 	if (ret)
