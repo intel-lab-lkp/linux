@@ -13,6 +13,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mii.h>
@@ -684,8 +685,53 @@ int smsc_phy_probe(struct phy_device *phydev)
 }
 EXPORT_SYMBOL_GPL(smsc_phy_probe);
 
+static int lan83c183_resume(struct phy_device *phydev)
+{
+	int ret, err;
+
+	ret = phy_modify_changed(phydev, MII_BMCR, BMCR_PDOWN, 0);
+	if (ret < 0) {
+		/* A timed-out write may still have cleared BMCR_PDOWN. */
+		if (phydev->suspended) {
+			err = genphy_suspend(phydev);
+			if (err)
+				phydev_warn(phydev, "failed to restore power-down: %d\n",
+					    err);
+		}
+		return ret;
+	}
+
+	/* Recovery takes up to 500 ms, even after a timed-out write. */
+	if (ret || phydev->suspended)
+		msleep(500);
+
+	return 0;
+}
+
+static int lan83c183_config_init(struct phy_device *phydev)
+{
+	/* Leave suspended PHYs to the resume callback. Otherwise, check
+	 * for a late power-down write after a suspend timeout.
+	 */
+	if (phydev->suspended)
+		return 0;
+
+	return lan83c183_resume(phydev);
+}
+
 static struct phy_driver smsc_phy_driver[] = {
 {
+	/* LSI/SEEQ OUI 00:a0:7d, model 4; shared with L80227. */
+	.phy_id		= 0x0016f840,
+	.phy_id_mask	= 0xfffffff0,
+	.name		= "SMSC LAN83C183",
+
+	.config_init	= lan83c183_config_init,
+	.get_features	= genphy_read_abilities,
+	.suspend	= genphy_suspend,
+	.resume		= lan83c183_resume,
+	.set_loopback	= genphy_loopback,
+}, {
 	.phy_id		= 0x0007c0a0, /* OUI=0x00800f, Model#=0x0a */
 	.phy_id_mask	= 0xfffffff0,
 	.name		= "SMSC LAN83C185",
@@ -887,6 +933,7 @@ MODULE_AUTHOR("Herbert Valerio Riedel");
 MODULE_LICENSE("GPL");
 
 static const struct mdio_device_id __maybe_unused smsc_tbl[] = {
+	{ 0x0016f840, 0xfffffff0 },
 	{ 0x0007c0a0, 0xfffffff0 },
 	{ 0x0007c0b0, 0xfffffff0 },
 	{ 0x0007c0c0, 0xfffffff0 },
