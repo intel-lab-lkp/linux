@@ -6135,7 +6135,7 @@ static int ocfs2_xattr_set_entry_bucket(struct inode *inode,
 		xs->here = loc.xl_entry;
 		goto out;
 	}
-	if (ret != -ENOSPC) {
+	if ((ret != -ENOSPC) || ctxt->set_abort) {
 		mlog_errno(ret);
 		goto out;
 	}
@@ -6213,7 +6213,7 @@ static int ocfs2_xattr_set_entry_index_block(struct inode *inode,
 	ret = ocfs2_xattr_set_entry_bucket(inode, xi, xs, ctxt);
 	if (!ret)
 		goto out;
-	if (ret != -ENOSPC) {
+	if ((ret != -ENOSPC) || ctxt->set_abort) {
 		mlog_errno(ret);
 		goto out;
 	}
