@@ -8,6 +8,7 @@
  */
 
 #include <linux/extcon.h>
+#include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
@@ -501,10 +502,18 @@ static enum usb_role dwc3_usb_role_switch_get(struct usb_role_switch *sw)
 	return role;
 }
 
+static void dwc3_connector_destroy(void *data)
+{
+	struct platform_device *pdev = data;
+
+	of_platform_device_destroy(&pdev->dev, NULL);
+}
+
 static int dwc3_setup_role_switch(struct dwc3 *dwc)
 {
 	struct usb_role_switch_desc dwc3_role_switch = {NULL};
 	u32 mode;
+	int ret;
 
 	dwc->role_switch_default_mode = usb_get_role_switch_default_mode(dwc->dev);
 	if (dwc->role_switch_default_mode == USB_DR_MODE_HOST) {
@@ -525,18 +534,36 @@ static int dwc3_setup_role_switch(struct dwc3 *dwc)
 		return PTR_ERR(dwc->role_sw);
 
 	if (dwc->dev->of_node) {
-		/* populate connector entry */
-		int ret = devm_of_platform_populate(dwc->dev);
+		struct device_node *connector __free(device_node) =
+			of_get_child_by_name(dwc->dev->of_node, "connector");
 
-		if (ret) {
-			usb_role_switch_unregister(dwc->role_sw);
-			dwc->role_sw = NULL;
-			dev_err(dwc->dev, "DWC3 platform devices creation failed: %i\n", ret);
-			return ret;
+		/* Populate connector child only; USB core owns bus children */
+		if (connector && of_device_is_available(connector) &&
+		    of_property_present(connector, "compatible") &&
+		    !of_node_check_flag(connector, OF_POPULATED)) {
+			struct platform_device *pdev;
+
+			pdev = of_platform_device_create(connector, NULL, dwc->dev);
+			if (!pdev) {
+				dev_err(dwc->dev, "failed to create connector device\n");
+				ret = -ENODEV;
+				goto err_unregister_role_sw;
+			}
+
+			ret = devm_add_action_or_reset(dwc->dev,
+						       dwc3_connector_destroy,
+						       pdev);
+			if (ret)
+				goto err_unregister_role_sw;
 		}
 	}
 
 	return 0;
+
+err_unregister_role_sw:
+	usb_role_switch_unregister(dwc->role_sw);
+	dwc->role_sw = NULL;
+	return ret;
 }
 #else
 #define ROLE_SWITCH 0
