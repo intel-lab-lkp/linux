@@ -5,6 +5,7 @@
 
 #include <linux/mm.h>
 #include <linux/rbtree.h>
+#include <linux/sort.h>
 #include <trace/events/btrfs.h>
 #include "ctree.h"
 #include "disk-io.h"
@@ -455,6 +456,113 @@ static bool is_shared_data_backref(const struct preftrees *preftrees, u64 bytenr
 	return rb_find(&target, &preftrees->direct.root.rb_root, prelim_ref_find_cmp);
 }
 
+/*
+ * A backref stores file offset minus data offset, so it is a lower bound on
+ * the file offset unless the subtraction wrapped. The tree is ordered by
+ * descending offset: wrapped refs come first, the smallest offset last.
+ */
+static u64 data_ref_search_offset(const struct preftree *refs)
+{
+	const struct prelim_ref *ref;
+
+	ASSERT(refs->count > 0, "refs->count=%u", refs->count);
+	ref = rb_entry(rb_first_cached(&refs->root), struct prelim_ref, rbnode);
+
+	/*
+	 * We can often find data backrefs with an offset that is too large
+	 * (>= LLONG_MAX, maximum allowed file offset) due to underflows when
+	 * subtracting a file's offset with the data offset of its
+	 * corresponding extent data item. This can happen for example in the
+	 * clone ioctl.
+	 *
+	 * So if we detect such case we set the search key's offset to zero to
+	 * make sure we will find the matching file extent item at
+	 * add_all_parents(), otherwise we will miss it because the offset
+	 * taken form the backref is much larger then the offset of the file
+	 * extent item. This can make us scan a very large number of file
+	 * extent items, but at least it will not make us miss any.
+	 *
+	 * This is an ugly workaround for a behaviour that should have never
+	 * existed, but it does and a fix for the clone ioctl would touch a lot
+	 * of places, cause backwards incompatibility and would not fix the
+	 * problem for extents cloned with older kernels.
+	 */
+	if (ref->key_for_search.offset >= LLONG_MAX)
+		return 0;
+
+	ref = rb_entry(rb_last(&refs->root.rb_root), struct prelim_ref, rbnode);
+	return ref->key_for_search.offset;
+}
+
+/*
+ * All refs in this tree have the same root and inode and distinct offsets.
+ * Ignore the parent, which changes as we find matching leaves.
+ */
+static int data_ref_cmp(const void *key, const struct rb_node *node)
+{
+	const struct prelim_ref *ref = rb_entry(node, struct prelim_ref, rbnode);
+	const u64 offset = *(const u64 *)key;
+
+	return cmp_int(ref->key_for_search.offset, offset);
+}
+
+static void move_ref(struct preftree *src, struct preftree *dst,
+		     struct prelim_ref *ref)
+{
+	struct rb_node *exist;
+
+	rb_erase_cached(&ref->rbnode, &src->root);
+	src->count--;
+	exist = rb_find_add_cached(&ref->rbnode, &dst->root, prelim_ref_rb_add_cmp);
+	ASSERT(!exist, "root_id=%llu objectid=%llu offset=%llu",
+	       ref->root_id, ref->key_for_search.objectid,
+	       ref->key_for_search.offset);
+	dst->count++;
+}
+
+/* Data refs for the same root and inode are contiguous in the indirect tree. */
+static void collect_refs(struct preftree *indirect, struct preftree *refs,
+			 struct prelim_ref *first)
+{
+	struct rb_node *node = rb_next(&first->rbnode);
+
+	move_ref(indirect, refs, first);
+	/* Resolve metadata and delayed drops individually. */
+	if (first->level || first->count < 0 ||
+	    first->key_for_search.type != BTRFS_EXTENT_DATA_KEY)
+		return;
+
+	while (node) {
+		struct prelim_ref *ref = rb_entry(node, struct prelim_ref, rbnode);
+
+		if (ref->level || ref->root_id != first->root_id ||
+		    ref->key_for_search.type != BTRFS_EXTENT_DATA_KEY ||
+		    ref->key_for_search.objectid != first->key_for_search.objectid)
+			break;
+
+		cond_resched();
+		node = rb_next(node);
+		if (ref->count > 0 && !ref->parent)
+			move_ref(indirect, refs, ref);
+	}
+}
+
+static void drain_ref_tree(const struct btrfs_fs_info *fs_info,
+			   struct preftree *src, struct preftree *dst)
+{
+	struct rb_node *rnode;
+
+	while ((rnode = rb_first_cached(&src->root))) {
+		struct prelim_ref *ref = rb_entry(rnode, struct prelim_ref,
+						  rbnode);
+
+		rb_erase_cached(rnode, &src->root);
+		src->count--;
+		prelim_ref_insert(fs_info, dst, ref, NULL);
+		cond_resched();
+	}
+}
+
 /* Split a ref only when its file extent items span multiple leaves. */
 static int record_data_ref(struct btrfs_backref_walk_ctx *ctx,
 			   struct preftree *direct, struct prelim_ref *ref,
@@ -498,9 +606,11 @@ static int record_data_ref(struct btrfs_backref_walk_ctx *ctx,
 	return 0;
 }
 
+/* Return 1 if the next possible match requires a new tree search. */
 static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
 			   struct btrfs_root *root, struct btrfs_path *path,
-			   struct preftrees *preftrees, struct prelim_ref *ref)
+			   struct preftrees *preftrees, struct preftree *refs,
+			   struct btrfs_key *search_key)
 {
 	const u64 time_seq = ctx->time_seq == BTRFS_SEQ_LAST ? 0 : ctx->time_seq;
 	const u64 root_id = btrfs_root_id(root);
@@ -515,10 +625,12 @@ static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
 		cond_resched();
 		while (slot < nritems) {
 			struct btrfs_file_extent_item *fi;
+			struct prelim_ref *ref;
+			struct rb_node *node;
 			u64 offset;
 
 			btrfs_item_key_to_cpu(eb, &key, slot);
-			if (key.objectid != ref->key_for_search.objectid ||
+			if (key.objectid != search_key->objectid ||
 			    key.type != BTRFS_EXTENT_DATA_KEY)
 				return 0;
 
@@ -539,16 +651,38 @@ static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
 				continue;
 
 			offset = key.offset - btrfs_file_extent_offset(eb, fi);
-			if (offset != ref->key_for_search.offset)
+			node = rb_find(&offset, &refs->root.rb_root, data_ref_cmp);
+			if (!node)
 				continue;
-
+			ref = rb_entry(node, struct prelim_ref, rbnode);
 			ret = record_data_ref(ctx, &preftrees->direct, ref, eb, &key, fi);
 			if (ret)
 				return ret;
 
 			/* Count filtered items too, but never consume a delayed drop. */
-			if (ref->count > 0 && !--ref->count)
+			if (ref->count < 0 || --ref->count)
+				continue;
+
+			rb_erase_cached(node, &refs->root);
+			refs->count--;
+			if (ref->parent) {
+				ref->count = 1;
+				prelim_ref_insert(ctx->fs_info, &preftrees->direct, ref, NULL);
+			} else {
+				free_pref(ref);
+			}
+			if (!refs->count)
 				return 0;
+
+			search_key->offset = data_ref_search_offset(refs);
+			if (search_key->offset <= key.offset)
+				continue;
+			btrfs_item_key_to_cpu(eb, &key, nritems - 1);
+			if (btrfs_comp_cpu_keys(&key, search_key) < 0)
+				return 1;
+			ret = btrfs_bin_search(eb, slot, search_key, &slot);
+			if (unlikely(ret < 0))
+				return ret;
 		}
 
 		ret = btrfs_next_old_leaf(root, path, time_seq);
@@ -564,14 +698,15 @@ static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
 static int resolve_indirect_ref(struct btrfs_backref_walk_ctx *ctx,
 				struct btrfs_path *path,
 				struct preftrees *preftrees,
-				struct prelim_ref *ref)
+				struct preftree *refs)
 {
+	struct prelim_ref *ref = rb_entry(rb_first_cached(&refs->root),
+					  struct prelim_ref, rbnode);
 	struct btrfs_root *root;
 	struct extent_buffer *eb;
 	int ret = 0;
 	int root_level;
 	const int level = ref->level;
-	int parent_level = level;
 	struct btrfs_key search_key = ref->key_for_search;
 
 	/*
@@ -612,58 +747,48 @@ static int resolve_indirect_ref(struct btrfs_backref_walk_ctx *ctx,
 	if (root_level + 1 == level)
 		goto out;
 
-	/*
-	 * We can often find data backrefs with an offset that is too large
-	 * (>= LLONG_MAX, maximum allowed file offset) due to underflows when
-	 * subtracting a file's offset with the data offset of its
-	 * corresponding extent data item. This can happen for example in the
-	 * clone ioctl.
-	 *
-	 * So if we detect such case we set the search key's offset to zero to
-	 * make sure we will find the matching file extent item at
-	 * add_all_parents(), otherwise we will miss it because the offset
-	 * taken form the backref is much larger then the offset of the file
-	 * extent item. This can make us scan a very large number of file
-	 * extent items, but at least it will not make us miss any.
-	 *
-	 * This is an ugly workaround for a behaviour that should have never
-	 * existed, but it does and a fix for the clone ioctl would touch a lot
-	 * of places, cause backwards incompatibility and would not fix the
-	 * problem for extents cloned with older kernels.
-	 */
-	if (search_key.type == BTRFS_EXTENT_DATA_KEY &&
-	    search_key.offset >= LLONG_MAX)
-		search_key.offset = 0;
-	path->lowest_level = level;
-	if (ctx->time_seq == BTRFS_SEQ_LAST)
-		ret = btrfs_search_slot(NULL, root, &search_key, path, 0, 0);
-	else
-		ret = btrfs_search_old_slot(root, &search_key, path, ctx->time_seq);
+	if (!level)
+		search_key.offset = data_ref_search_offset(refs);
 
-	btrfs_debug(ctx->fs_info,
-"search slot in root %llu (level %d, ref count %d) returned %d for key " BTRFS_KEY_FMT,
-		    ref->root_id, level, ref->count, ret,
-		    BTRFS_KEY_FMT_VALUE(&ref->key_for_search));
-	if (ret < 0)
-		goto out;
+	while (1) {
+		int parent_level = level;
 
-	eb = path->nodes[parent_level];
-	while (!eb) {
-		if (WARN_ON(!parent_level)) {
-			ret = 1;
+		path->lowest_level = level;
+		if (ctx->time_seq == BTRFS_SEQ_LAST)
+			ret = btrfs_search_slot(NULL, root, &search_key, path, 0, 0);
+		else
+			ret = btrfs_search_old_slot(root, &search_key, path,
+						    ctx->time_seq);
+
+		btrfs_debug(ctx->fs_info,
+			    "search slot in root %llu (level %d) returned %d for key "
+			    BTRFS_KEY_FMT,
+			    btrfs_root_id(root), level, ret, BTRFS_KEY_FMT_VALUE(&search_key));
+		if (ret < 0)
 			goto out;
+
+		eb = path->nodes[parent_level];
+		while (!eb) {
+			if (WARN_ON(!parent_level)) {
+				ret = 1;
+				goto out;
+			}
+			eb = path->nodes[--parent_level];
 		}
-		eb = path->nodes[--parent_level];
-	}
 
-	if (level) {
-		if (parent_level)
-			ref->parent = eb->start;
-		ret = 0;
-		goto out;
-	}
+		if (level) {
+			if (parent_level)
+				ref->parent = eb->start;
+			ret = 0;
+			break;
+		}
 
-	ret = add_all_parents(ctx, root, path, preftrees, ref);
+		ret = add_all_parents(ctx, root, path, preftrees, refs, &search_key);
+		if (ret != 1)
+			break;
+		btrfs_release_path(path);
+		cond_resched();
+	}
 out:
 	btrfs_put_root(root);
 out_free:
@@ -723,45 +848,29 @@ static int resolve_indirect_refs(struct btrfs_backref_walk_ctx *ctx,
 	 */
 	while ((rnode = rb_first_cached(&preftrees->indirect.root))) {
 		struct prelim_ref *ref = rb_entry(rnode, struct prelim_ref, rbnode);
+		struct preftree refs = PREFTREE_INIT;
 		int ret;
 
 		cond_resched();
 		if (WARN(ref->parent, "BUG: direct ref found in indirect tree"))
 			return -EINVAL;
-
-		rb_erase_cached(rnode, &preftrees->indirect.root);
-		preftrees->indirect.count--;
-
 		if (!ref->count) {
+			rb_erase_cached(rnode, &preftrees->indirect.root);
+			preftrees->indirect.count--;
 			free_pref(ref);
 			continue;
 		}
 
-		if (sc && ref->root_id != btrfs_root_id(sc->root)) {
-			free_pref(ref);
+		if (sc && ref->root_id != btrfs_root_id(sc->root))
 			return BACKREF_FOUND_SHARED;
-		}
 
-		ret = resolve_indirect_ref(ctx, path, preftrees, ref);
+		collect_refs(&preftrees->indirect, &refs, ref);
+		ret = resolve_indirect_ref(ctx, path, preftrees, &refs);
 		if (ret && ret != -ENOENT) {
-			free_inode_elem_list(ref->inode_list);
-			free_pref(ref);
+			prelim_release(&refs);
 			return ret;
 		}
-
-		if (!ref->count) {
-			if (!ref->parent) {
-				free_pref(ref);
-				continue;
-			}
-			ref->count = 1;
-		}
-
-		/*
-		 * Now it's a direct ref, put it in the direct tree. We must
-		 * do this last because the ref could be merged/freed here.
-		 */
-		prelim_ref_insert(ctx->fs_info, &preftrees->direct, ref, NULL);
+		drain_ref_tree(ctx->fs_info, &refs, &preftrees->direct);
 	}
 	return 0;
 }
