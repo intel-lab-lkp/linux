@@ -920,12 +920,14 @@ nfqnl_build_packet_message(struct net *net, struct nfqnl_instance *queue,
 	if (indev && entskb->dev &&
 	    skb_mac_header_was_set(entskb) &&
 	    skb_mac_header_len(entskb) != 0) {
+		unsigned char haddr[MAX_ADDR_LEN];
 		struct nfqnl_msg_packet_hw phw;
 		int len;
 
-		memset(&phw, 0, sizeof(phw));
-		len = dev_parse_header(entskb, phw.hw_addr);
-		if (len) {
+		len = dev_parse_header(entskb, haddr);
+		if (len > 0 && len <= sizeof(phw.hw_addr)) {
+			memset(&phw, 0, sizeof(phw));
+			memcpy(phw.hw_addr, haddr, len);
 			phw.hw_addrlen = htons(len);
 			if (nla_put(skb, NFQA_HWADDR, sizeof(phw), &phw))
 				goto nla_put_failure;

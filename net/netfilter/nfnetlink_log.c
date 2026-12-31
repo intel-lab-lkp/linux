@@ -590,12 +590,14 @@ __build_packet_message(struct nfnl_log_net *log,
 	if (indev && skb->dev &&
 	    skb_mac_header_was_set(skb) &&
 	    skb_mac_header_len(skb) != 0) {
+		unsigned char haddr[MAX_ADDR_LEN];
 		struct nfulnl_msg_packet_hw phw;
 		int len;
 
-		memset(&phw, 0, sizeof(phw));
-		len = dev_parse_header(skb, phw.hw_addr);
-		if (len > 0) {
+		len = dev_parse_header(skb, haddr);
+		if (len > 0 && len <= sizeof(phw.hw_addr)) {
+			memset(&phw, 0, sizeof(phw));
+			memcpy(phw.hw_addr, haddr, len);
 			phw.hw_addrlen = htons(len);
 			if (nla_put(inst->skb, NFULA_HWADDR, sizeof(phw), &phw))
 				goto nla_put_failure;
