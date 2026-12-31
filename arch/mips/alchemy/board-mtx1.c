@@ -315,6 +315,8 @@ static struct platform_device *mtx1_devs[] __initdata = {
 };
 
 static struct au1000_eth_platform_data mtx1_au1000_eth0_pdata = {
+	/* Only address 31 is wired. Ignore the spurious reply at 0. */
+	.phy_mask			= BIT(0),
 	.phy_search_highest_addr	= 1,
 	.phy1_search_mac0		= 1,
 };

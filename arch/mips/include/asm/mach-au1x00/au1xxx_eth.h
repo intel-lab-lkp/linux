@@ -11,6 +11,7 @@ struct au1000_eth_platform_data {
 	int phy_busid;
 	int phy_irq;
 	char mac[6];
+	unsigned int phy_mask;	/* MDIO addresses to skip when probing */
 };
 
 void __init au1xxx_override_eth_cfg(unsigned port,

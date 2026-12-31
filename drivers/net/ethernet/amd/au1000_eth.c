@@ -32,6 +32,7 @@
 #include <linux/interrupt.h>
 #include <linux/netdevice.h>
 #include <linux/mutex.h>
+#include <linux/rtnetlink.h>
 #include <linux/etherdevice.h>
 #include <linux/ethtool.h>
 #include <linux/mii.h>
@@ -40,6 +41,7 @@
 #include <linux/crc32.h>
 #include <linux/phy.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/cpu.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -581,6 +583,7 @@ static int au1000_mii_probe(struct net_device *dev)
 	}
 
 	phy_set_max_speed(phydev, SPEED_100);
+	phydev->mac_managed_pm = true;
 
 	aup->old_link = 0;
 	aup->old_speed = 0;
@@ -1032,11 +1035,12 @@ static int au1000_open(struct net_device *dev)
 }
 
 /* The IRQ and TX queue must be quiescent before resetting the rings. */
-static void au1000_stop(struct net_device *dev)
+static int au1000_stop(struct net_device *dev, bool for_pm)
 {
 	struct au1000_private *aup = netdev_priv(dev);
 	struct phy_device *phydev = dev->phydev;
 	unsigned long flags;
+	int ret = 0;
 	bool wait;
 
 	if (phydev) {
@@ -1053,9 +1057,14 @@ static void au1000_stop(struct net_device *dev)
 			usleep_range(10000, 11000);
 		mutex_unlock(&phydev->lock);
 
-		phy_stop(phydev);
+		if (for_pm)
+			ret = phy_stop_for_pm(phydev);
+		else
+			phy_stop(phydev);
 	}
 	au1000_reset_mac(dev);
+
+	return ret;
 }
 
 static int au1000_close(struct net_device *dev)
@@ -1066,11 +1075,125 @@ static int au1000_close(struct net_device *dev)
 
 	netdev_work_cancel(dev, AU1000_WORK_TX_TIMEOUT);
 	free_irq(dev->irq, dev);
-	netif_stop_queue(dev);
-	au1000_stop(dev);
+	if (!aup->irq_suspended) {
+		netif_stop_queue(dev);
+		au1000_stop(dev, false);
+	} else {
+		/* Stay detached during sleep, but allow ifup after a failed resume. */
+		aup->irq_suspended = false;
+		if (!aup->pm_suspended)
+			netif_device_attach(dev);
+	}
 
 	return 0;
 }
+
+static void au1000_multicast_list(struct net_device *dev);
+
+/* Restart a running interface on wakeup or after an aborted suspend. */
+static int au1000_restart(struct net_device *dev)
+{
+	struct au1000_private *aup = netdev_priv(dev);
+	int ret;
+
+	ret = au1000_start(dev);
+	if (ret)
+		return ret;
+
+	enable_irq(dev->irq);
+	aup->irq_suspended = false;
+	netif_device_attach(dev);
+
+	/* Replay changes made while detached after au1000_init(). */
+	netif_addr_lock_bh(dev);
+	au1000_multicast_list(dev);
+	netif_addr_unlock_bh(dev);
+
+	if (dev->phydev)
+		phy_start_resumed(dev->phydev);
+
+	return 0;
+}
+
+static int au1000_suspend(struct device *device)
+{
+	struct net_device *dev = dev_get_drvdata(device);
+	struct au1000_private *aup = netdev_priv(dev);
+	int ret = 0;
+
+	rtnl_lock();
+	if (netif_running(dev) && !aup->irq_suspended) {
+		netif_device_detach(dev);
+		/* Drain TX after the last IRQ that could wake the queue. */
+		disable_irq(dev->irq);
+		aup->irq_suspended = true;
+		netif_tx_disable(dev);
+		netdev_work_cancel(dev, AU1000_WORK_TX_TIMEOUT);
+		ret = au1000_stop(dev, true);
+		if (ret) {
+			int err;
+
+			/* The PM core will not resume a failed suspend. */
+			err = au1000_restart(dev);
+			if (err)
+				netdev_err(dev, "restart after suspend failure: %d\n",
+					   err);
+			goto out;
+		}
+	} else {
+		/* Down or still stopped after a failed resume. */
+		if (dev->phydev)
+			ret = phy_suspend_for_pm(dev->phydev);
+		au1000_reset_mac(dev);
+		if (ret)
+			goto out;
+
+		/* Block opens until resume, including on a PHY-less MAC. */
+		netif_device_detach(dev);
+	}
+	aup->pm_suspended = true;
+out:
+	rtnl_unlock();
+	return ret;
+}
+
+static int au1000_resume(struct device *device)
+{
+	struct net_device *dev = dev_get_drvdata(device);
+	struct au1000_private *aup = netdev_priv(dev);
+	int ret = 0;
+
+	rtnl_lock();
+	aup->pm_suspended = false;
+
+	/* A close during sleep may have freed the IRQ. */
+	if (aup->irq_suspended)
+		ret = au1000_restart(dev);
+	else
+		netif_device_attach(dev);
+
+	rtnl_unlock();
+	return ret;
+}
+
+static void au1000_complete(struct device *device)
+{
+	struct net_device *dev = dev_get_drvdata(device);
+	struct au1000_private *aup = netdev_priv(dev);
+
+	/* An independent PHY may have enabled the MAC clock for MDIO
+	 * after our resume callback, including during suspend rollback.
+	 */
+	rtnl_lock();
+	if (!netif_running(dev) || aup->irq_suspended)
+		au1000_reset_mac(dev);
+	rtnl_unlock();
+}
+
+static const struct dev_pm_ops au1000_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(au1000_suspend, au1000_resume)
+	.complete = au1000_complete,
+};
 
 /*
  * Au1000 transmit routine.
@@ -1369,6 +1492,9 @@ static int au1000_probe(struct platform_device *pdev)
 		goto err_mdiobus_alloc;
 	}
 
+	aup->mii_bus->parent = &pdev->dev;
+	if (pd)
+		aup->mii_bus->phy_mask = pd->phy_mask;
 	aup->mii_bus->priv = dev;
 	aup->mii_bus->read = au1000_mdiobus_read;
 	aup->mii_bus->write = au1000_mdiobus_write;
@@ -1538,6 +1664,7 @@ static struct platform_driver au1000_eth_driver = {
 	.remove = au1000_remove,
 	.driver = {
 		.name   = "au1000-eth",
+		.pm = pm_sleep_ptr(&au1000_pm_ops),
 	},
 };
 
