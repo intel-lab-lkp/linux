@@ -6848,7 +6848,8 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
 	wiphy_work_cancel(wiphy, &btc->arp_notify_work);
 	wiphy_work_cancel(wiphy, &btc->dhcp_notify_work);
 	wiphy_work_cancel(wiphy, &btc->icmp_notify_work);
-	cancel_delayed_work_sync(&rtwdev->txq_reinvoke_work);
+	disable_delayed_work_sync(&rtwdev->txq_reinvoke_work);
+	cancel_work_sync(&rtwdev->txq_work);
 	wiphy_delayed_work_cancel(wiphy, &rtwdev->tx_wait_work);
 	wiphy_delayed_work_cancel(wiphy, &rtwdev->track_work);
 	wiphy_delayed_work_cancel(wiphy, &rtwdev->track_ps_work);
@@ -6868,6 +6869,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
 	rtw89_hci_deinit(rtwdev);
 	rtw89_mac_pwr_off(rtwdev);
 	rtw89_hci_reset(rtwdev);
+	enable_delayed_work(&rtwdev->txq_reinvoke_work);
 }
 
 u8 rtw89_acquire_mac_id(struct rtw89_dev *rtwdev)
