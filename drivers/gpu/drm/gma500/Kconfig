@@ -16,3 +16,15 @@ config DRM_GMA500
 	  Say yes for an experimental 2D KMS framebuffer driver for the
 	  Intel GMA500 (Poulsbo), Intel GMA600 (Moorestown/Oak Trail) and
 	  Intel GMA3600/3650 (Cedar Trail).
+
+config DRM_GMA500_MTX
+	bool "Poulsbo hardware video decoder resource identification"
+	depends on DRM_GMA500
+	select AUXILIARY_BUS
+	default n
+	help
+	  Identify the internal video decoder aperture on supported Poulsbo
+	  devices and register a passive auxiliary device for review.
+	  No firmware, interrupt handler, DMA or video node is enabled.
+	  The graphics driver remains responsible for PCI and display resources.
+	  Say N unless developing or reviewing the video decoder infrastructure.

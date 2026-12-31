@@ -35,6 +35,7 @@
 #include "psb_drv.h"
 #include "psb_intel_reg.h"
 #include "psb_irq.h"
+#include "msvdx.h"
 #include "psb_reg.h"
 
 static const struct drm_driver driver;
@@ -476,6 +477,10 @@ static int psb_pci_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (ret)
 		return ret;
 
+	ret = gma500_msvdx_init(dev);
+	if (ret)
+		drm_warn(dev, "MSVDX resource unavailable: %d\n", ret);
+
 	drm_client_setup(dev, NULL);
 
 	return 0;
@@ -485,6 +490,7 @@ static void psb_pci_remove(struct pci_dev *pdev)
 {
 	struct drm_device *dev = pci_get_drvdata(pdev);
 
+	gma500_msvdx_fini(dev);
 	drm_dev_unregister(dev);
 }
 

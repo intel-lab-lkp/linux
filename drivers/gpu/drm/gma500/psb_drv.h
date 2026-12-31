@@ -371,6 +371,7 @@ struct psb_save_area {
 };
 
 struct psb_ops;
+struct auxiliary_device;
 
 #define PSB_NUM_PIPE		3
 
@@ -378,6 +379,9 @@ struct intel_scu_ipc_dev;
 
 struct drm_psb_private {
 	struct drm_device dev;
+#if IS_ENABLED(CONFIG_DRM_GMA500_MTX)
+	struct auxiliary_device *msvdx_auxdev;
+#endif
 
 	struct pci_dev *aux_pdev; /* Currently only used by mrst */
 	struct pci_dev *lpc_pdev; /* Currently only used by mrst */
