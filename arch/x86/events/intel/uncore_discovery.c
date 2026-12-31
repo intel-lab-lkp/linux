@@ -648,8 +648,8 @@ struct intel_uncore_ops intel_generic_uncore_pci_ops = {
 
 int intel_generic_uncore_mmio_init_box(struct intel_uncore_box *box)
 {
-	static struct intel_uncore_discovery_unit *unit;
 	struct intel_uncore_type *type = box->pmu->type;
+	struct intel_uncore_discovery_unit *unit;
 	resource_size_t addr;
 
 	unit = intel_uncore_find_discovery_unit(type->boxes, box->dieid, box->pmu->pmu_idx);
