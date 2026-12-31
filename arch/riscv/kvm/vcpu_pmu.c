@@ -715,7 +715,9 @@ int kvm_riscv_vcpu_pmu_ctr_stop(struct kvm_vcpu *vcpu, unsigned long ctr_base,
 			 * which indicates the absolute counter index.
 			 */
 			if (test_bit(pmc_index, kvpmu->pmc_overflown))
-				kvpmu->sdata->ctr_overflow_mask |= BIT(i);
+				kvpmu->sdata->ctr_overflow_mask |= BIT_ULL(i);
+			else
+				kvpmu->sdata->ctr_overflow_mask &= ~BIT_ULL(i);
 			kvpmu->sdata->ctr_values[i] = pmc->counter_val;
 			shmem_needs_update = true;
 		}
@@ -724,14 +726,6 @@ int kvm_riscv_vcpu_pmu_ctr_stop(struct kvm_vcpu *vcpu, unsigned long ctr_base,
 			pmc->event_idx = SBI_PMU_EVENT_IDX_INVALID;
 			clear_bit(pmc_index, kvpmu->pmc_in_use);
 			clear_bit(pmc_index, kvpmu->pmc_overflown);
-			if (snap_flag_set) {
-				/*
-				 * Only clear the given counter as the caller is responsible to
-				 * validate both the overflow mask and configured counters.
-				 */
-				kvpmu->sdata->ctr_overflow_mask &= ~BIT(i);
-				shmem_needs_update = true;
-			}
 		}
 	}
 
