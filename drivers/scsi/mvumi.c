@@ -1748,12 +1748,12 @@ static void mvumi_launch_events(struct mvumi_hba *mhba, u32 isr_status)
 			continue;
 		}
 
+		isr_status &= ~(DRBL_EVENT_NOTIFY);
 		mu_ev = kzalloc_obj(*mu_ev, GFP_ATOMIC);
 		if (mu_ev) {
 			INIT_WORK(&mu_ev->work_q, mvumi_scan_events);
 			mu_ev->mhba = mhba;
 			mu_ev->event = APICDB1_EVENT_GETEVENT;
-			isr_status &= ~(DRBL_EVENT_NOTIFY);
 			mu_ev->param = NULL;
 			schedule_work(&mu_ev->work_q);
 		}
