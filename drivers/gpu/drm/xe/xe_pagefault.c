@@ -506,6 +506,31 @@ static bool xe_pagefault_queue_empty(struct xe_pagefault_queue *pf_queue)
 	return pf_queue->head == pf_queue->tail;
 }
 
+/*
+ * Workers share the queue, but a wakeup is addressed to a single worker, and
+ * queueing the work of a worker which is servicing a fault does not run it
+ * until that fault is done. So skip workers whose cache is valid, they are
+ * servicing a fault. If that is true for all of them, no wakeup is needed,
+ * since each worker looks at the queue again after its fault.
+ */
+static void xe_pagefault_wake_worker(struct xe_device *xe)
+{
+	int i;
+
+	lockdep_assert_held(&xe->usm.pf_queue.lock);
+
+	for (i = 0; i < xe->info.num_pf_work; ++i) {
+		struct xe_pagefault_work *pf_work = xe->usm.pf_workers +
+			xe->usm.current_pf_work++ % xe->info.num_pf_work;
+
+		if (pf_work->cache.start != XE_PAGEFAULT_CACHE_START_INVALID)
+			continue;
+
+		queue_work(xe->usm.pagefault_wq, &pf_work->work);
+		break;
+	}
+}
+
 static bool xe_pagefault_queue_pop(struct xe_pagefault_queue *pf_queue,
 				   struct xe_pagefault **pf, int id)
 {
@@ -579,8 +604,11 @@ static bool xe_pagefault_queue_pop(struct xe_pagefault_queue *pf_queue,
 			continue;
 		}
 
-		if (!xe_pagefault_try_chain(pf_queue, lpf))
+		if (!xe_pagefault_try_chain(pf_queue, lpf)) {
+			/* More to do than this worker can service at once */
+			xe_pagefault_wake_worker(xe);
 			break;
+		}
 
 		xe_pagefault_queue_advance(pf_queue);
 	}
@@ -927,23 +955,12 @@ void xe_pagefault_reset(struct xe_device *xe, struct xe_gt *gt)
 	xe_pagefault_queue_reset(xe, gt, &xe->usm.pf_queue);
 }
 
-/*
- * This function can race with multiple page fault producers, but worst case we
- * stick a page fault on the same queue for consumption.
- */
-static int xe_pagefault_work_index(struct xe_device *xe)
-{
-	lockdep_assert_held(&xe->usm.pf_queue.lock);
-
-	return xe->usm.current_pf_work++ % xe->info.num_pf_work;
-}
-
 /**
  * xe_pagefault_handler() - Page fault handler
  * @xe: xe device instance
  * @pf: Page fault
  *
- * Sink the page fault to a queue (i.e., a memory buffer) and queue a worker to
+ * Sink the page fault to a queue (i.e., a memory buffer) and wake a worker to
  * service it. Safe to be called from IRQ or process context. Reclaim safe.
  *
  * Return: 0 on success, errno on failure
@@ -970,10 +987,7 @@ int xe_pagefault_handler(struct xe_device *xe, struct xe_pagefault *pf)
 			xe_pagefault_queue_advance(pf_queue);
 		}
 	} else {
-		int work_index = xe_pagefault_work_index(xe);
-
-		queue_work(xe->usm.pagefault_wq,
-			   &xe->usm.pf_workers[work_index].work);
+		xe_pagefault_wake_worker(xe);
 	}
 
 	return 0;
