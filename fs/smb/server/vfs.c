@@ -597,8 +597,15 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
 
 	if (ksmbd_stream_fd(fp)) {
 		err = ksmbd_vfs_stream_write(fp, buf, pos, count);
-		if (!err)
-			*written = count;
+		if (err)
+			goto out;
+		*written = count;
+		/*
+		 * A stream is an xattr, so only sync the metadata of the file.
+		 * The range of the data is empty, as its end is before its start.
+		 */
+		if (sync && count)
+			err = vfs_fsync_range(filp, LLONG_MAX, 0, 0);
 		goto out;
 	}
 
