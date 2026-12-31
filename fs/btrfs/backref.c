@@ -458,120 +458,78 @@ static bool is_shared_data_backref(const struct preftrees *preftrees, u64 bytenr
 static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
 			   struct btrfs_root *root, struct btrfs_path *path,
 			   struct ulist *parents,
-			   struct preftrees *preftrees, struct prelim_ref *ref,
-			   int level)
+			   struct preftrees *preftrees, struct prelim_ref *ref)
 {
-	int ret = 0;
-	int slot;
-	struct extent_buffer *eb;
-	struct btrfs_key key;
-	struct btrfs_key *key_for_search = &ref->key_for_search;
-	struct btrfs_file_extent_item *fi;
-	struct extent_inode_elem *eie = NULL, *old = NULL;
-	u64 disk_byte;
-	u64 wanted_disk_byte = ref->wanted_disk_byte;
+	const u64 time_seq = ctx->time_seq == BTRFS_SEQ_LAST ? 0 : ctx->time_seq;
+	const u64 root_id = btrfs_root_id(root);
 	u64 count = 0;
-	u64 data_offset;
-	u8 type;
+	int ret;
 
-	if (level != 0) {
-		eb = path->nodes[level];
-		ret = ulist_add(parents, eb->start, 0, GFP_NOFS);
-		if (ret < 0)
-			return ret;
-		return 0;
-	}
+	for (;;) {
+		const struct extent_buffer *eb = path->nodes[0];
+		const int nritems = btrfs_header_nritems(eb);
+		struct btrfs_key key;
+		int slot = path->slots[0];
 
-	/*
-	 * 1. We normally enter this function with the path already pointing to
-	 *    the first item to check. But sometimes, we may enter it with
-	 *    slot == nritems.
-	 * 2. We are searching for normal backref but bytenr of this leaf
-	 *    matches shared data backref
-	 * 3. The leaf owner is not equal to the root we are searching
-	 *
-	 * For these cases, go to the next leaf before we continue.
-	 */
-	eb = path->nodes[0];
-	if (path->slots[0] >= btrfs_header_nritems(eb) ||
-	    is_shared_data_backref(preftrees, eb->start) ||
-	    ref->root_id != btrfs_header_owner(eb)) {
-		if (ctx->time_seq == BTRFS_SEQ_LAST)
-			ret = btrfs_next_leaf(root, path);
-		else
-			ret = btrfs_next_old_leaf(root, path, ctx->time_seq);
-	}
+		cond_resched();
+		while (slot < nritems) {
+			struct extent_inode_elem *eie = NULL, *old = NULL;
+			struct btrfs_file_extent_item *fi;
+			u64 offset;
 
-	while (!ret && count < ref->count) {
-		eb = path->nodes[0];
-		slot = path->slots[0];
+			btrfs_item_key_to_cpu(eb, &key, slot);
+			if (key.objectid != ref->key_for_search.objectid ||
+			    key.type != BTRFS_EXTENT_DATA_KEY)
+				return 0;
 
-		btrfs_item_key_to_cpu(eb, &key, slot);
+			/*
+			 * Skip the leaf if a shared data backref already covers
+			 * it or if it is owned by another root. Check once per
+			 * leaf, even when starting mid-leaf.
+			 */
+			if (slot == path->slots[0] &&
+			    (root_id != btrfs_header_owner(eb) ||
+			     is_shared_data_backref(preftrees, eb->start)))
+				break;
 
-		if (key.objectid != key_for_search->objectid ||
-		    key.type != BTRFS_EXTENT_DATA_KEY)
-			break;
+			fi = btrfs_item_ptr(eb, slot, struct btrfs_file_extent_item);
+			slot++;
+			if (btrfs_file_extent_type(eb, fi) == BTRFS_FILE_EXTENT_INLINE ||
+			    btrfs_file_extent_disk_bytenr(eb, fi) != ctx->bytenr)
+				continue;
 
-		/*
-		 * We are searching for normal backref but bytenr of this leaf
-		 * matches shared data backref, OR
-		 * the leaf owner is not equal to the root we are searching for
-		 */
-		if (slot == 0 &&
-		    (is_shared_data_backref(preftrees, eb->start) ||
-		     ref->root_id != btrfs_header_owner(eb))) {
-			if (ctx->time_seq == BTRFS_SEQ_LAST)
-				ret = btrfs_next_leaf(root, path);
-			else
-				ret = btrfs_next_old_leaf(root, path, ctx->time_seq);
-			continue;
-		}
-		fi = btrfs_item_ptr(eb, slot, struct btrfs_file_extent_item);
-		type = btrfs_file_extent_type(eb, fi);
-		if (type == BTRFS_FILE_EXTENT_INLINE)
-			goto next;
-		disk_byte = btrfs_file_extent_disk_bytenr(eb, fi);
-		data_offset = btrfs_file_extent_offset(eb, fi);
+			offset = key.offset - btrfs_file_extent_offset(eb, fi);
+			if (offset != ref->key_for_search.offset)
+				continue;
 
-		if (disk_byte == wanted_disk_byte) {
-			eie = NULL;
-			old = NULL;
-			if (ref->key_for_search.offset == key.offset - data_offset)
-				count++;
-			else
-				goto next;
+			ret = 0;
 			if (!ctx->skip_inode_ref_list) {
 				ret = check_extent_in_eb(ctx, &key, eb, fi, &eie);
-				if (ret == BTRFS_ITERATE_EXTENT_INODES_STOP ||
-				    ret < 0)
-					break;
+				if (ret == BTRFS_ITERATE_EXTENT_INODES_STOP || ret < 0)
+					return ret;
 			}
-			if (ret > 0)
-				goto next;
-			ret = ulist_add_merge_ptr(parents, eb->start,
-						  eie, (void **)&old, GFP_NOFS);
-			if (ret < 0)
-				break;
-			if (!ret && !ctx->skip_inode_ref_list) {
-				while (old->next)
-					old = old->next;
-				old->next = eie;
+			if (!ret) {
+				ret = ulist_add_merge_ptr(parents, eb->start, eie,
+							  (void **)&old, GFP_NOFS);
+				if (ret < 0) {
+					free_inode_elem_list(eie);
+					return ret;
+				}
+				if (!ret && !ctx->skip_inode_ref_list) {
+					while (old->next)
+						old = old->next;
+					old->next = eie;
+				}
 			}
-			eie = NULL;
+
+			if (++count >= ref->count)
+				return 0;
 		}
-next:
-		if (ctx->time_seq == BTRFS_SEQ_LAST)
-			ret = btrfs_next_item(root, path);
-		else
-			ret = btrfs_next_old_item(root, path, ctx->time_seq);
+
+		ret = btrfs_next_old_leaf(root, path, time_seq);
+		if (ret)
+			return ret < 0 ? ret : 0;
 	}
-
-	if (ret == BTRFS_ITERATE_EXTENT_INODES_STOP || ret < 0)
-		free_inode_elem_list(eie);
-	else if (ret > 0)
-		ret = 0;
-
-	return ret;
 }
 
 /*
@@ -587,7 +545,8 @@ static int resolve_indirect_ref(struct btrfs_backref_walk_ctx *ctx,
 	struct extent_buffer *eb;
 	int ret = 0;
 	int root_level;
-	int level = ref->level;
+	const int level = ref->level;
+	int parent_level = level;
 	struct btrfs_key search_key = ref->key_for_search;
 
 	/*
@@ -663,17 +622,25 @@ static int resolve_indirect_ref(struct btrfs_backref_walk_ctx *ctx,
 	if (ret < 0)
 		goto out;
 
-	eb = path->nodes[level];
+	eb = path->nodes[parent_level];
 	while (!eb) {
-		if (WARN_ON(!level)) {
+		if (WARN_ON(!parent_level)) {
 			ret = 1;
 			goto out;
 		}
-		level--;
-		eb = path->nodes[level];
+		eb = path->nodes[--parent_level];
 	}
 
-	ret = add_all_parents(ctx, root, path, parents, preftrees, ref, level);
+	if (level) {
+		ret = 0;
+		if (parent_level)
+			ret = ulist_add(parents, eb->start, 0, GFP_NOFS);
+		if (ret > 0)
+			ret = 0;
+		goto out;
+	}
+
+	ret = add_all_parents(ctx, root, path, parents, preftrees, ref);
 out:
 	btrfs_put_root(root);
 out_free:
