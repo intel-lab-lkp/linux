@@ -94,6 +94,8 @@ enum ntfs_inode_mutex_lock_class {
  *   record. For fake inodes, the real (base) inode to which the attribute
  *   belongs.
  * @i_dealloc_clusters: delayed allocated clusters.
+ * @cb_zeroed_from: while this is the initialized size, the rest of its
+ *   compression block is zero on disk.
  * @target: symlink buffer.
  * @linuxflags: Linux-specific file attributes loaded from the $LINUXFLAGS EA.
  */
@@ -146,6 +148,7 @@ struct ntfs_inode {
 	unsigned int i_dealloc_clusters;
 	__le32 reparse_tag;
 	__le32 reparse_flags;
+	loff_t cb_zeroed_from;
 	char *target;
 	u32 linuxflags;
 };
