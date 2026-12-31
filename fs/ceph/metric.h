@@ -201,6 +201,11 @@ struct ceph_metric {
 	ktime_t latency_max;
 };
 
+/* One CPU's share of the I/O metrics, see ceph_metric_sum() */
+struct ceph_metric_pcpu {
+	struct ceph_metric metric[METRIC_MAX];
+} ____cacheline_aligned_in_smp;
+
 /* This is the global metrics */
 struct ceph_client_metric {
 	struct percpu_counter total_dentries;
@@ -211,7 +216,7 @@ struct ceph_client_metric {
 	struct percpu_counter i_caps_hit;
 	struct percpu_counter i_caps_mis;
 
-	struct ceph_metric metric[METRIC_MAX];
+	struct ceph_metric_pcpu __percpu *io;
 
 	/* The total number of directories and files that are opened */
 	struct percpu_counter opened_files;
@@ -246,7 +251,10 @@ static inline void ceph_update_cap_mis(struct ceph_client_metric *m)
 	percpu_counter_inc(&m->i_caps_mis);
 }
 
-extern void ceph_update_metrics(struct ceph_metric *m,
+extern void ceph_metric_sum(struct ceph_client_metric *m, int type,
+			    struct ceph_metric *sum);
+
+extern void ceph_update_metrics(struct ceph_client_metric *m, int type,
 				ktime_t r_start, ktime_t r_end,
 				unsigned int size, int rc);
 
@@ -254,28 +262,28 @@ static inline void ceph_update_read_metrics(struct ceph_client_metric *m,
 					    ktime_t r_start, ktime_t r_end,
 					    unsigned int size, int rc)
 {
-	ceph_update_metrics(&m->metric[METRIC_READ],
+	ceph_update_metrics(m, METRIC_READ,
 			    r_start, r_end, size, rc);
 }
 static inline void ceph_update_write_metrics(struct ceph_client_metric *m,
 					     ktime_t r_start, ktime_t r_end,
 					     unsigned int size, int rc)
 {
-	ceph_update_metrics(&m->metric[METRIC_WRITE],
+	ceph_update_metrics(m, METRIC_WRITE,
 			    r_start, r_end, size, rc);
 }
 static inline void ceph_update_metadata_metrics(struct ceph_client_metric *m,
 						ktime_t r_start, ktime_t r_end,
 						int rc)
 {
-	ceph_update_metrics(&m->metric[METRIC_METADATA],
+	ceph_update_metrics(m, METRIC_METADATA,
 			    r_start, r_end, 0, rc);
 }
 static inline void ceph_update_copyfrom_metrics(struct ceph_client_metric *m,
 						ktime_t r_start, ktime_t r_end,
 						unsigned int size, int rc)
 {
-	ceph_update_metrics(&m->metric[METRIC_COPYFROM],
+	ceph_update_metrics(m, METRIC_COPYFROM,
 			    r_start, r_end, size, rc);
 }
 #endif /* _FS_CEPH_MDS_METRIC_H */

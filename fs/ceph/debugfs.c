@@ -215,7 +215,7 @@ static int metrics_latency_show(struct seq_file *s, void *p)
 {
 	struct ceph_fs_client *fsc = s->private;
 	struct ceph_client_metric *cm = &fsc->mdsc->metric;
-	struct ceph_metric *m;
+	struct ceph_metric m;
 	s64 total, avg, min, max, sq;
 	int i;
 
@@ -223,14 +223,12 @@ static int metrics_latency_show(struct seq_file *s, void *p)
 	seq_printf(s, "-----------------------------------------------------------------------------------\n");
 
 	for (i = 0; i < METRIC_MAX; i++) {
-		m = &cm->metric[i];
-		spin_lock(&m->lock);
-		total = m->total;
-		avg = m->latency_avg;
-		min = m->latency_min;
-		max = m->latency_max;
-		sq = m->latency_sq_sum;
-		spin_unlock(&m->lock);
+		ceph_metric_sum(cm, i, &m);
+		total = m.total;
+		avg = m.latency_avg;
+		min = m.latency_min;
+		max = m.latency_max;
+		sq = m.latency_sq_sum;
 		CEPH_LAT_METRIC_SHOW(metric_str[i], total, avg, min, max, sq);
 	}
 
@@ -241,7 +239,7 @@ static int metrics_size_show(struct seq_file *s, void *p)
 {
 	struct ceph_fs_client *fsc = s->private;
 	struct ceph_client_metric *cm = &fsc->mdsc->metric;
-	struct ceph_metric *m;
+	struct ceph_metric m;
 	s64 total;
 	u64 sum, avg, min, max;
 	int i;
@@ -253,14 +251,12 @@ static int metrics_size_show(struct seq_file *s, void *p)
 		/* skip 'metadata' as it doesn't use the size metric */
 		if (i == METRIC_METADATA)
 			continue;
-		m = &cm->metric[i];
-		spin_lock(&m->lock);
-		total = m->total;
-		sum = m->size_sum;
+		ceph_metric_sum(cm, i, &m);
+		total = m.total;
+		sum = m.size_sum;
 		avg = total > 0 ? DIV64_U64_ROUND_CLOSEST(sum, total) : 0;
-		min = m->size_min;
-		max = m->size_max;
-		spin_unlock(&m->lock);
+		min = m.size_min;
+		max = m.size_max;
 		CEPH_SZ_METRIC_SHOW(metric_str[i], total, avg, min, max, sum);
 	}
 
