@@ -41,6 +41,7 @@ static struct ice_vsi_vlan_ops ops_unsupported = {
 	.ena_tx_filtering = op_unsupported,
 	.dis_tx_filtering = op_unsupported,
 	.set_port_vlan = op_unsupported_vlan_arg,
+	.clear_port_vlan = op_unsupported,
 };
 
 /**
