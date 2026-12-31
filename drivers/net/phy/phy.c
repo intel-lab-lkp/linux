@@ -1655,21 +1655,18 @@ void phy_state_machine(struct work_struct *work)
 	_phy_state_machine_post_work(phydev, state_work);
 }
 
-/**
- * phy_stop - Bring down the PHY link, and stop checking the status
- * @phydev: target phy_device struct
- */
-void phy_stop(struct phy_device *phydev)
+static int phy_stop_internal(struct phy_device *phydev, bool for_pm)
 {
 	struct net_device *dev = phydev->attached_dev;
 	enum phy_state_work state_work;
 	enum phy_state old_state;
+	int ret = 0;
 
 	if (!phy_is_started(phydev) && phydev->state != PHY_DOWN &&
 	    phydev->state != PHY_ERROR) {
 		WARN(1, "called from state %s\n",
 		     phy_state_to_str(phydev->state));
-		return;
+		return -EINVAL;
 	}
 
 	mutex_lock(&phydev->lock);
@@ -1689,15 +1686,76 @@ void phy_stop(struct phy_device *phydev)
 	state_work = _phy_state_machine(phydev);
 	mutex_unlock(&phydev->lock);
 
-	_phy_state_machine_post_work(phydev, state_work);
+	if (for_pm)
+		ret = phy_suspend_for_pm(phydev);
+	else
+		_phy_state_machine_post_work(phydev, state_work);
 	phy_stop_machine(phydev);
 
 	/* Cannot call flush_scheduled_work() here as desired because
 	 * of rtnl_lock(), but PHY_HALTED shall guarantee irq handler
 	 * will not reenable interrupts.
 	 */
+
+	return ret;
+}
+
+/**
+ * phy_stop - Bring down the PHY link, and stop checking the status
+ * @phydev: target phy_device struct
+ */
+void phy_stop(struct phy_device *phydev)
+{
+	phy_stop_internal(phydev, false);
 }
 EXPORT_SYMBOL(phy_stop);
+
+/**
+ * phy_stop_for_pm - stop a polled PHY and report suspend errors
+ * @phydev: started PHY device
+ *
+ * Like phy_stop(), but return the result of phy_suspend_for_pm().
+ * The caller must serialize PHY state changes and prevent new work
+ * from being queued. The PHY remains halted on a suspend error.
+ *
+ * Return: Zero on success, including when keeping the PHY awake for
+ * WoL, or a negative error code.
+ */
+int phy_stop_for_pm(struct phy_device *phydev)
+{
+	if (phydev->irq != PHY_POLL)
+		return -EOPNOTSUPP;
+
+	/* Drain the poll before entering PHY_HALTED so a queued worker
+	 * cannot run the suspend callback and discard its result.
+	 */
+	cancel_delayed_work_sync(&phydev->state_queue);
+	return phy_stop_internal(phydev, true);
+}
+EXPORT_SYMBOL_GPL(phy_stop_for_pm);
+
+static void phy_start_internal(struct phy_device *phydev, bool resume)
+{
+	mutex_lock(&phydev->lock);
+
+	if (phydev->state != PHY_READY && phydev->state != PHY_HALTED) {
+		WARN(1, "called from state %s\n",
+		     phy_state_to_str(phydev->state));
+		goto out;
+	}
+
+	if (phydev->sfp_bus)
+		sfp_upstream_start(phydev->sfp_bus);
+
+	if (resume)
+		__phy_resume(phydev);
+
+	phydev->state = PHY_UP;
+
+	phy_start_machine(phydev);
+out:
+	mutex_unlock(&phydev->lock);
+}
 
 /**
  * phy_start - start or restart a PHY device
@@ -1711,27 +1769,24 @@ EXPORT_SYMBOL(phy_stop);
  */
 void phy_start(struct phy_device *phydev)
 {
-	mutex_lock(&phydev->lock);
-
-	if (phydev->state != PHY_READY && phydev->state != PHY_HALTED) {
-		WARN(1, "called from state %s\n",
-		     phy_state_to_str(phydev->state));
-		goto out;
-	}
-
-	if (phydev->sfp_bus)
-		sfp_upstream_start(phydev->sfp_bus);
-
-	/* if phy was suspended, bring the physical link up again */
-	__phy_resume(phydev);
-
-	phydev->state = PHY_UP;
-
-	phy_start_machine(phydev);
-out:
-	mutex_unlock(&phydev->lock);
+	phy_start_internal(phydev, true);
 }
 EXPORT_SYMBOL(phy_start);
+
+/**
+ * phy_start_resumed - start a PHY that is already awake
+ * @phydev: target PHY device
+ *
+ * Like phy_start(), but skip the driver's resume callback. Use this
+ * when the MAC needs the PHY clocks before it can handle link changes.
+ * The caller must keep the state machine stopped from resume until
+ * this call, including preventing PHY interrupts from queuing work.
+ */
+void phy_start_resumed(struct phy_device *phydev)
+{
+	phy_start_internal(phydev, false);
+}
+EXPORT_SYMBOL_GPL(phy_start_resumed);
 
 /**
  * phy_mac_interrupt - MAC says the link has changed
