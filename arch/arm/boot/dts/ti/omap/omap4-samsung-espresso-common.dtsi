@@ -205,7 +205,7 @@
 
 	gp2a_shunt: current-sense-shunt {
 		compatible = "current-sense-shunt";
-		io-channels = <&gpadc 4>;
+		io-channels = <&gpadc 15>;
 		shunt-resistor-micro-ohms = <24000000>; /* 24 ohms */
 		#io-channel-cells = <0>;
 	};
