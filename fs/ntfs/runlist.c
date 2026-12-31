@@ -1866,7 +1866,8 @@ int ntfs_rl_insert_hole(struct runlist *runlist, s64 vcn, s64 len)
 	return 0;
 }
 
-struct runlist_element *ntfs_rl_punch_hole(struct runlist_element *dst_rl, int dst_cnt,
+/* The caller frees @dst_rl, which stays as it is, so that it can go back to it. */
+struct runlist_element *ntfs_rl_punch_hole_keep_dst(struct runlist_element *dst_rl, int dst_cnt,
 				    s64 start_vcn, s64 len,
 				    struct runlist_element **punch_rl,
 				    size_t *new_rl_cnt)
@@ -2013,7 +2014,6 @@ struct runlist_element *ntfs_rl_punch_hole(struct runlist_element *dst_rl, int d
 	/* punch_cnt elements of dst are replaced with one hole */
 	*new_rl_cnt = dst_cnt - (punch_cnt - (int)begin_split - (int)end_split) +
 		1 - merge_cnt;
-	kvfree(dst_rl);
 	return new_rl;
 }
 
