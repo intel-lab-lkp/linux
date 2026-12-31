@@ -1358,7 +1358,11 @@ mt7996_mcu_bss_basic_tlv(struct sk_buff *skb,
 		return 0;
 	}
 
-	memcpy(bss->bssid, link_conf->bssid, ETH_ALEN);
+	/* a mesh has no BSSID, but the TX address translation copies it to A3 */
+	if (vif->type == NL80211_IFTYPE_MESH_POINT)
+		memcpy(bss->bssid, link_conf->addr, ETH_ALEN);
+	else
+		memcpy(bss->bssid, link_conf->bssid, ETH_ALEN);
 	bss->bcn_interval = cpu_to_le16(link_conf->beacon_int);
 	bss->dtim_period = link_conf->dtim_period;
 	bss->phymode = mt76_connac_get_phy_mode(phy, vif,
