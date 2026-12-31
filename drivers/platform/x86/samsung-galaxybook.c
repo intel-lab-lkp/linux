@@ -1321,6 +1321,19 @@ static void galaxybook_acpi_remove_notify_handler(void *data)
 				   galaxybook_acpi_notify);
 }
 
+static int galaxybook_acpi_install_notify_handler(struct samsung_galaxybook *galaxybook)
+{
+	acpi_status status;
+
+	status = acpi_install_notify_handler(galaxybook->acpi->handle, ACPI_ALL_NOTIFY,
+					     galaxybook_acpi_notify, galaxybook);
+	if (ACPI_FAILURE(status))
+		return -EIO;
+
+	return devm_add_action_or_reset(&galaxybook->platform->dev,
+					galaxybook_acpi_remove_notify_handler, galaxybook);
+}
+
 static void galaxybook_acpi_disable(void *data)
 {
 	struct samsung_galaxybook *galaxybook = data;
@@ -1340,15 +1353,6 @@ static int galaxybook_acpi_init(struct samsung_galaxybook *galaxybook)
 		return -EIO;
 	err = devm_add_action_or_reset(&galaxybook->platform->dev,
 				       galaxybook_acpi_disable, galaxybook);
-	if (err)
-		return err;
-
-	status = acpi_install_notify_handler(galaxybook->acpi->handle, ACPI_ALL_NOTIFY,
-					     galaxybook_acpi_notify, galaxybook);
-	if (ACPI_FAILURE(status))
-		return -EIO;
-	err = devm_add_action_or_reset(&galaxybook->platform->dev,
-				       galaxybook_acpi_remove_notify_handler, galaxybook);
 	if (err)
 		return err;
 
@@ -1433,6 +1437,16 @@ static int galaxybook_probe(struct platform_device *pdev)
 	if (err)
 		return dev_err_probe(&galaxybook->platform->dev, err,
 				     "failed to initialize i8042_filter\n");
+
+	/*
+	 * The notify handler uses the input device and the hotkey work items, so
+	 * it must be installed after they are set up and removed before they go
+	 * away.
+	 */
+	err = galaxybook_acpi_install_notify_handler(galaxybook);
+	if (err)
+		return dev_err_probe(&galaxybook->platform->dev, err,
+				     "failed to install ACPI notify handler\n");
 
 	return 0;
 }
