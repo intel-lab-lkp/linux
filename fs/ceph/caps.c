@@ -1066,6 +1066,31 @@ int __ceph_caps_issued_mask_metric(struct ceph_inode_info *ci, int mask,
 	return r;
 }
 
+int ceph_caps_issued_mask_metric(struct ceph_inode_info *ci, int mask,
+				 int touch)
+{
+	int r;
+
+	spin_lock(&ci->i_ceph_lock);
+	r = __ceph_caps_issued_mask_metric(ci, mask, touch);
+	spin_unlock(&ci->i_ceph_lock);
+	return r;
+}
+
+/* Like the above with touch set, but only count a hit, not a miss. */
+bool ceph_caps_issued_mask_hit(struct ceph_inode_info *ci, int mask)
+{
+	struct ceph_fs_client *fsc = ceph_inode_to_fs_client(&ci->netfs.inode);
+	bool hit;
+
+	spin_lock(&ci->i_ceph_lock);
+	hit = __ceph_caps_issued_mask(ci, mask, 1);
+	spin_unlock(&ci->i_ceph_lock);
+	if (hit)
+		ceph_update_cap_hit(&fsc->mdsc->metric);
+	return hit;
+}
+
 /*
  * Return true if mask caps are currently being revoked by an MDS.
  */

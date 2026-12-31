@@ -3223,8 +3223,19 @@ int ceph_permission(const struct mnt_idmap *idmap, struct inode *inode,
 {
 	int err;
 
-	if (mask & MAY_NOT_BLOCK)
-		return -ECHILD;
+	if (mask & MAY_NOT_BLOCK) {
+		/*
+		 * RCU path walk: the inode may be going away, but it and
+		 * the mds client stay until the end of the grace period.
+		 * Without the cap the walk starts over in ref mode, which
+		 * then counts the miss.
+		 */
+		if (ceph_snap(inode) != CEPH_SNAPDIR &&
+		    !ceph_caps_issued_mask_hit(ceph_inode(inode),
+					       CEPH_CAP_AUTH_SHARED))
+			return -ECHILD;
+		return generic_permission(idmap, inode, mask);
+	}
 
 	err = ceph_do_getattr(inode, CEPH_CAP_AUTH_SHARED, false);
 
