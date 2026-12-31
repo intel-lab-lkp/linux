@@ -75,7 +75,7 @@ static int ecdsa_verify(struct crypto_sig *tfm,
 	if (unlikely(!ctx->pub_key_set))
 		return -EINVAL;
 
-	if (slen != sizeof(*sig))
+	if (slen != sizeof(*sig) || !digest || !dlen)
 		return -EINVAL;
 
 	if (bufsize > dlen)
