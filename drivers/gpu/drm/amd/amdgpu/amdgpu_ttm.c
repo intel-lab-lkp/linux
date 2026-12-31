@@ -1609,7 +1609,7 @@ static int amdgpu_ttm_access_memory_sdma(struct ttm_buffer_object *bo,
 	struct amdgpu_res_cursor src_mm;
 	struct amdgpu_job *job;
 	struct dma_fence *fence;
-	uint64_t src_addr, dst_addr;
+	uint64_t vram_addr, gart_addr;
 	unsigned int num_dw;
 	int r, idx;
 
@@ -1625,7 +1625,8 @@ static int amdgpu_ttm_access_memory_sdma(struct ttm_buffer_object *bo,
 	if (write)
 		memcpy(adev->mman.sdma_access_ptr, buf, len);
 
-	num_dw = ALIGN(adev->mman.buffer_funcs->copy_num_dw, 8);
+	/* A page can be in two blocks of VRAM, if offset is unaligned. */
+	num_dw = ALIGN(adev->mman.buffer_funcs->copy_num_dw * 2, 8);
 	r = amdgpu_job_alloc_with_ib(adev, &adev->mman.default_entity.base,
 				     AMDGPU_FENCE_OWNER_UNDEFINED,
 				     num_dw * 4, AMDGPU_IB_POOL_DELAYED,
@@ -1635,15 +1636,20 @@ static int amdgpu_ttm_access_memory_sdma(struct ttm_buffer_object *bo,
 		goto out;
 
 	mutex_lock(&adev->mman.default_entity.lock);
+	gart_addr = amdgpu_bo_gpu_offset(adev->mman.sdma_access_bo);
 	amdgpu_res_first(abo->tbo.resource, offset, len, &src_mm);
-	src_addr = amdgpu_ttm_domain_start(adev, bo->resource->mem_type) +
-		src_mm.start;
-	dst_addr = amdgpu_bo_gpu_offset(adev->mman.sdma_access_bo);
-	if (write)
-		swap(src_addr, dst_addr);
-
-	amdgpu_emit_copy_buffer(adev, &job->ibs[0], src_addr, dst_addr,
-				PAGE_SIZE, 0);
+	while (src_mm.remaining) {
+		vram_addr = amdgpu_ttm_domain_start(adev, bo->resource->mem_type) +
+			src_mm.start;
+		if (write)
+			amdgpu_emit_copy_buffer(adev, &job->ibs[0], gart_addr,
+						vram_addr, src_mm.size, 0);
+		else
+			amdgpu_emit_copy_buffer(adev, &job->ibs[0], vram_addr,
+						gart_addr, src_mm.size, 0);
+		gart_addr += src_mm.size;
+		amdgpu_res_next(&src_mm, src_mm.size);
+	}
 
 	fence = amdgpu_ttm_job_submit(adev, &adev->mman.default_entity, job, num_dw);
 	mutex_unlock(&adev->mman.default_entity.lock);
