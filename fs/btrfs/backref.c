@@ -455,14 +455,55 @@ static bool is_shared_data_backref(const struct preftrees *preftrees, u64 bytenr
 	return rb_find(&target, &preftrees->direct.root.rb_root, prelim_ref_find_cmp);
 }
 
+/* Split a ref only when its file extent items span multiple leaves. */
+static int record_data_ref(struct btrfs_backref_walk_ctx *ctx,
+			   struct preftree *direct, struct prelim_ref *ref,
+			   const struct extent_buffer *eb, const struct btrfs_key *key,
+			   const struct btrfs_file_extent_item *fi)
+{
+	struct extent_inode_elem *eie = NULL;
+	int ret;
+
+	if (!ctx->skip_inode_ref_list) {
+		ret = check_extent_in_eb(ctx, key, eb, fi, &eie);
+		if (ret == BTRFS_ITERATE_EXTENT_INODES_STOP || ret < 0)
+			return ret;
+		if (ret > 0)
+			return 0;
+	}
+
+	if (ref->parent && ref->parent != eb->start) {
+		struct prelim_ref *copy;
+
+		copy = kmem_cache_alloc(btrfs_prelim_ref_cache, GFP_NOFS);
+		if (!copy) {
+			free_inode_elem_list(eie);
+			return -ENOMEM;
+		}
+		*copy = *ref;
+		if (copy->count > 0)
+			copy->count = 1;
+		ref->inode_list = NULL;
+		prelim_ref_insert(ctx->fs_info, direct, copy, NULL);
+	}
+
+	ref->parent = eb->start;
+	if (eie) {
+		struct extent_inode_elem **tail = &ref->inode_list;
+
+		while (*tail)
+			tail = &(*tail)->next;
+		*tail = eie;
+	}
+	return 0;
+}
+
 static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
 			   struct btrfs_root *root, struct btrfs_path *path,
-			   struct ulist *parents,
 			   struct preftrees *preftrees, struct prelim_ref *ref)
 {
 	const u64 time_seq = ctx->time_seq == BTRFS_SEQ_LAST ? 0 : ctx->time_seq;
 	const u64 root_id = btrfs_root_id(root);
-	u64 count = 0;
 	int ret;
 
 	for (;;) {
@@ -473,7 +514,6 @@ static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
 
 		cond_resched();
 		while (slot < nritems) {
-			struct extent_inode_elem *eie = NULL, *old = NULL;
 			struct btrfs_file_extent_item *fi;
 			u64 offset;
 
@@ -502,27 +542,12 @@ static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
 			if (offset != ref->key_for_search.offset)
 				continue;
 
-			ret = 0;
-			if (!ctx->skip_inode_ref_list) {
-				ret = check_extent_in_eb(ctx, &key, eb, fi, &eie);
-				if (ret == BTRFS_ITERATE_EXTENT_INODES_STOP || ret < 0)
-					return ret;
-			}
-			if (!ret) {
-				ret = ulist_add_merge_ptr(parents, eb->start, eie,
-							  (void **)&old, GFP_NOFS);
-				if (ret < 0) {
-					free_inode_elem_list(eie);
-					return ret;
-				}
-				if (!ret && !ctx->skip_inode_ref_list) {
-					while (old->next)
-						old = old->next;
-					old->next = eie;
-				}
-			}
+			ret = record_data_ref(ctx, &preftrees->direct, ref, eb, &key, fi);
+			if (ret)
+				return ret;
 
-			if (++count >= ref->count)
+			/* Count filtered items too, but never consume a delayed drop. */
+			if (ref->count > 0 && !--ref->count)
 				return 0;
 		}
 
@@ -539,7 +564,7 @@ static int add_all_parents(struct btrfs_backref_walk_ctx *ctx,
 static int resolve_indirect_ref(struct btrfs_backref_walk_ctx *ctx,
 				struct btrfs_path *path,
 				struct preftrees *preftrees,
-				struct prelim_ref *ref, struct ulist *parents)
+				struct prelim_ref *ref)
 {
 	struct btrfs_root *root;
 	struct extent_buffer *eb;
@@ -632,15 +657,13 @@ static int resolve_indirect_ref(struct btrfs_backref_walk_ctx *ctx,
 	}
 
 	if (level) {
-		ret = 0;
 		if (parent_level)
-			ret = ulist_add(parents, eb->start, 0, GFP_NOFS);
-		if (ret > 0)
-			ret = 0;
+			ref->parent = eb->start;
+		ret = 0;
 		goto out;
 	}
 
-	ret = add_all_parents(ctx, root, path, parents, preftrees, ref);
+	ret = add_all_parents(ctx, root, path, preftrees, ref);
 out:
 	btrfs_put_root(root);
 out_free:
@@ -690,15 +713,7 @@ static int resolve_indirect_refs(struct btrfs_backref_walk_ctx *ctx,
 				 struct preftrees *preftrees,
 				 struct share_check *sc)
 {
-	int ret = 0;
-	struct ulist *parents;
-	struct ulist_node *node;
-	struct ulist_iterator uiter;
 	struct rb_node *rnode;
-
-	parents = ulist_alloc(GFP_NOFS);
-	if (!parents)
-		return -ENOMEM;
 
 	/*
 	 * We could trade memory usage for performance here by iterating
@@ -707,66 +722,39 @@ static int resolve_indirect_refs(struct btrfs_backref_walk_ctx *ctx,
 	 * cases, the tree can grow quite large (~200k objects).
 	 */
 	while ((rnode = rb_first_cached(&preftrees->indirect.root))) {
-		struct prelim_ref *ref;
-		int ret2;
+		struct prelim_ref *ref = rb_entry(rnode, struct prelim_ref, rbnode);
+		int ret;
 
-		ref = rb_entry(rnode, struct prelim_ref, rbnode);
-		if (WARN(ref->parent,
-			 "BUG: direct ref found in indirect tree")) {
-			ret = -EINVAL;
-			goto out;
-		}
+		cond_resched();
+		if (WARN(ref->parent, "BUG: direct ref found in indirect tree"))
+			return -EINVAL;
 
-		rb_erase_cached(&ref->rbnode, &preftrees->indirect.root);
+		rb_erase_cached(rnode, &preftrees->indirect.root);
 		preftrees->indirect.count--;
 
-		if (ref->count == 0) {
+		if (!ref->count) {
 			free_pref(ref);
 			continue;
 		}
 
 		if (sc && ref->root_id != btrfs_root_id(sc->root)) {
 			free_pref(ref);
-			ret = BACKREF_FOUND_SHARED;
-			goto out;
+			return BACKREF_FOUND_SHARED;
 		}
-		ret2 = resolve_indirect_ref(ctx, path, preftrees, ref, parents);
-		/*
-		 * we can only tolerate ENOENT,otherwise,we should catch error
-		 * and return directly.
-		 */
-		if (ret2 == -ENOENT) {
-			prelim_ref_insert(ctx->fs_info, &preftrees->direct, ref,
-					  NULL);
-			continue;
-		} else if (ret2) {
+
+		ret = resolve_indirect_ref(ctx, path, preftrees, ref);
+		if (ret && ret != -ENOENT) {
+			free_inode_elem_list(ref->inode_list);
 			free_pref(ref);
-			ret = ret2;
-			goto out;
+			return ret;
 		}
 
-		/* we put the first parent into the ref at hand */
-		ULIST_ITER_INIT(&uiter);
-		node = ulist_next(parents, &uiter);
-		ref->parent = node ? node->val : 0;
-		ref->inode_list = unode_aux_to_inode_list(node);
-
-		/* Add a prelim_ref(s) for any other parent(s). */
-		while ((node = ulist_next(parents, &uiter))) {
-			struct prelim_ref *new_ref;
-
-			new_ref = kmem_cache_alloc(btrfs_prelim_ref_cache,
-						   GFP_NOFS);
-			if (!new_ref) {
+		if (!ref->count) {
+			if (!ref->parent) {
 				free_pref(ref);
-				ret = -ENOMEM;
-				goto out;
+				continue;
 			}
-			memcpy(new_ref, ref, sizeof(*ref));
-			new_ref->parent = node->val;
-			new_ref->inode_list = unode_aux_to_inode_list(node);
-			prelim_ref_insert(ctx->fs_info, &preftrees->direct,
-					  new_ref, NULL);
+			ref->count = 1;
 		}
 
 		/*
@@ -774,17 +762,8 @@ static int resolve_indirect_refs(struct btrfs_backref_walk_ctx *ctx,
 		 * do this last because the ref could be merged/freed here.
 		 */
 		prelim_ref_insert(ctx->fs_info, &preftrees->direct, ref, NULL);
-
-		ulist_reinit(parents);
-		cond_resched();
 	}
-out:
-	/*
-	 * We may have inode lists attached to refs in the parents ulist, so we
-	 * must free them before freeing the ulist and its refs.
-	 */
-	free_leaf_list(parents);
-	return ret;
+	return 0;
 }
 
 /*
