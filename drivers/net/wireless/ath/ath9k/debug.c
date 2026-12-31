@@ -195,14 +195,8 @@ static ssize_t write_file_ani(struct file *file,
 	if (ani > 1)
 		return -EINVAL;
 
-	common->disable_ani = !ani;
-
-	if (common->disable_ani) {
-		clear_bit(ATH_OP_ANI_RUN, &common->op_flags);
-		ath_stop_ani(sc);
-	} else {
-		ath_check_ani(sc);
-	}
+	/* the timer keeps running for the calibrations */
+	WRITE_ONCE(common->disable_ani, !ani);
 
 	return count;
 }

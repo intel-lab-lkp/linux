@@ -338,6 +338,7 @@ void ath_ani_calibrate(struct timer_list *t)
 	bool longcal = false;
 	bool shortcal = false;
 	bool aniflag = false;
+	bool ani_enabled = !READ_ONCE(common->disable_ani);
 	unsigned int timestamp = jiffies_to_msecs(jiffies);
 	u32 cal_interval, short_cal_interval, long_cal_interval;
 	unsigned long flags;
@@ -397,8 +398,11 @@ void ath_ani_calibrate(struct timer_list *t)
 	/* Call ANI routine if necessary */
 	if (aniflag) {
 		spin_lock_irqsave(&common->cc_lock, flags);
-		ath9k_hw_ani_monitor(ah, ah->curchan);
+		if (ani_enabled)
+			ath9k_hw_ani_monitor(ah, ah->curchan);
 		ath_update_survey_stats(sc);
+		if (!ani_enabled)
+			ath9k_hw_ani_skip(ah);
 		spin_unlock_irqrestore(&common->cc_lock, flags);
 	}
 
@@ -453,8 +457,8 @@ void ath_start_ani(struct ath_softc *sc)
 	struct ath_common *common = ath9k_hw_common(ah);
 	unsigned long timestamp = jiffies_to_msecs(jiffies);
 
-	if (common->disable_ani ||
-	    !test_bit(ATH_OP_ANI_RUN, &common->op_flags) ||
+	/* The timer also runs the calibrations, so it ignores disable_ani. */
+	if (!test_bit(ATH_OP_ANI_RUN, &common->op_flags) ||
 	    sc->cur_chan->offchannel)
 		return;
 

@@ -440,6 +440,14 @@ void ath9k_hw_ani_monitor(struct ath_hw *ah, struct ath9k_channel *chan)
 }
 EXPORT_SYMBOL(ath9k_hw_ani_monitor);
 
+/* Drop what was counted for ANI since the last poll. */
+void ath9k_hw_ani_skip(struct ath_hw *ah)
+{
+	ath_hw_get_listen_time(ath9k_hw_common(ah));
+	ath9k_ani_restart(ah);
+}
+EXPORT_SYMBOL(ath9k_hw_ani_skip);
+
 void ath9k_enable_mib_counters(struct ath_hw *ah)
 {
 	struct ath_common *common = ath9k_hw_common(ah);
