@@ -106,7 +106,7 @@ static inline int route4_hash_from(u32 id)
 
 static inline int route4_hash_iif(int iif)
 {
-	return 16 + ((iif >> 16) & 0xF);
+	return 16 + (iif & 0xF);
 }
 
 static inline int route4_hash_wild(void)
