@@ -8664,6 +8664,13 @@ Kernel parameters
 			disables both lockup detectors. Default is 10
 			seconds.
 
+	watchdog_nohz_thresh=
+			[KNL]
+			Format: <uint>
+			Stall threshold in seconds for the nohz_full heartbeat
+			monitor (0..600, default 0). Setting 0 disables the
+			monitor.
+
 	watchdog_touch_budget=
 			[KNL]
 			Format: <uint>
