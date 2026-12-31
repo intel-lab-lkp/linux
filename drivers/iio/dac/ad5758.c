@@ -96,10 +96,14 @@
  * struct ad5758_chip_info - chip specific information
  * @name:		device name
  * @realbits:		DAC resolution in bits
+ * @has_dcdc:		the device has a dc-to-dc converter
+ * @has_crc:		the SPI frames carry a CRC
  */
 struct ad5758_chip_info {
 	const char *name;
 	u8 realbits;
+	bool has_dcdc;
+	bool has_crc;
 };
 
 struct ad5758_range {
@@ -794,9 +798,11 @@ static int ad5758_init(struct ad5758_state *st)
 		return PTR_ERR(st->gpio_reset);
 
 	/* Disable CRC checks */
-	ret = ad5758_crc_disable(st);
-	if (ret < 0)
-		return ret;
+	if (!st->chip->has_crc) {
+		ret = ad5758_crc_disable(st);
+		if (ret < 0)
+			return ret;
+	}
 
 	/* Perform a reset */
 	ret = ad5758_reset(st);
@@ -804,9 +810,11 @@ static int ad5758_init(struct ad5758_state *st)
 		return ret;
 
 	/* Disable CRC checks */
-	ret = ad5758_crc_disable(st);
-	if (ret < 0)
-		return ret;
+	if (!st->chip->has_crc) {
+		ret = ad5758_crc_disable(st);
+		if (ret < 0)
+			return ret;
+	}
 
 	/* Perform a calibration memory refresh */
 	ret = ad5758_calib_mem_refresh(st);
@@ -822,15 +830,17 @@ static int ad5758_init(struct ad5758_state *st)
 	if (ret < 0)
 		return ret;
 
-	/* Set the dc-to-dc current limit */
-	ret = ad5758_set_dc_dc_ilim(st, st->dc_dc_ilim);
-	if (ret < 0)
-		return ret;
+	if (st->chip->has_dcdc) {
+		/* Set the dc-to-dc current limit */
+		ret = ad5758_set_dc_dc_ilim(st, st->dc_dc_ilim);
+		if (ret < 0)
+			return ret;
 
-	/* Configure the dc-to-dc controller mode */
-	ret = ad5758_set_dc_dc_conv_mode(st, st->dc_dc_mode);
-	if (ret < 0)
-		return ret;
+		/* Configure the dc-to-dc controller mode */
+		ret = ad5758_set_dc_dc_conv_mode(st, st->dc_dc_mode);
+		if (ret < 0)
+			return ret;
+	}
 
 	/* Configure the output range */
 	ret = ad5758_set_out_range(st, st->out_range.reg);
@@ -904,6 +914,8 @@ static int ad5758_probe(struct spi_device *spi)
 static const struct ad5758_chip_info ad5758_chip_info = {
 	.name = "ad5758",
 	.realbits = 16,
+	.has_dcdc = true,
+	.has_crc = false,
 };
 
 static const struct spi_device_id ad5758_id[] = {
