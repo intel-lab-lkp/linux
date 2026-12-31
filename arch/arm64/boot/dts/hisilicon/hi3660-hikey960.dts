@@ -177,6 +177,62 @@
 		};
 	};
 
+	typec_vbus: regulator-typec-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "typec-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		/* GPIO_202_VBUS_TYPEC */
+		gpio = <&gpio25 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	usb_hub_vdd: regulator-usb-hub-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-hub-vdd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		/* GPIO_046_HUB_VDD33_EN */
+		gpio = <&gpio5 6 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	usb_hub_vdd12: regulator-usb-hub-vdd12 {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-hub-vdd12";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		regulator-always-on;
+	};
+
+	usb-hs-switch {
+		compatible = "onnn,fsusb30", "gpio-usb-hs-switch";
+		/* GPIO_206_USBSW_SEL: 0 = Type-C (HSD1), 1 = USB5734 hub (HSD2) */
+		select-gpios = <&gpio25 6 GPIO_ACTIVE_HIGH>;
+		usb-role-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				usb_hs_sw_common: endpoint {
+					remote-endpoint = <&dwc3_role_switch>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				usb_hs_sw_typec: endpoint {
+					remote-endpoint = <&usb_con_hs>;
+				};
+			};
+		};
+	};
+
 	wlan_en: wlan-en-1-8v {
 		compatible = "regulator-fixed";
 		regulator-name = "wlan-en-regulator";
@@ -535,6 +591,7 @@
 		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&usb_cfg_func>;
+		vbus-supply = <&typec_vbus>;
 
 		usb_con: connector {
 			compatible = "usb-c-connector";
@@ -550,16 +607,12 @@
 			ports {
 				#address-cells = <1>;
 				#size-cells = <0>;
+
 				port@0 {
 					reg = <0>;
+
 					usb_con_hs: endpoint {
-						remote-endpoint = <&dwc3_role_switch>;
-					};
-				};
-				port@1 {
-					reg = <1>;
-					usb_con_ss: endpoint {
-						remote-endpoint = <&dwc3_ss>;
+						remote-endpoint = <&usb_hs_sw_typec>;
 					};
 				};
 			};
@@ -665,6 +718,8 @@
 };
 
 &dwc3 { /* USB */
+	#address-cells = <1>;
+	#size-cells = <0>;
 	dr_mode = "otg";
 	maximum-speed = "super-speed";
 	phy_type = "utmi";
@@ -675,17 +730,26 @@
 	snps,dis_enblslpm_quirk;
 	usb-role-switch;
 	role-switch-default-mode = "host";
-	port {
-		#address-cells = <1>;
-		#size-cells = <0>;
-		dwc3_role_switch: endpoint@0 {
-			reg = <0>;
-			remote-endpoint = <&usb_con_hs>;
-		};
 
-		dwc3_ss: endpoint@1 {
-			reg = <1>;
-			remote-endpoint = <&usb_con_ss>;
+	hub_2_0: hub@1 {
+		compatible = "usb424,2734";
+		reg = <1>;
+		peer-hub = <&hub_3_0>;
+		vdd-supply = <&usb_hub_vdd>;
+		vdd2-supply = <&usb_hub_vdd12>;
+	};
+
+	hub_3_0: hub@2 {
+		compatible = "usb424,5734";
+		reg = <2>;
+		peer-hub = <&hub_2_0>;
+		vdd-supply = <&usb_hub_vdd>;
+		vdd2-supply = <&usb_hub_vdd12>;
+	};
+
+	port {
+		dwc3_role_switch: endpoint {
+			remote-endpoint = <&usb_hs_sw_common>;
 		};
 	};
 };
