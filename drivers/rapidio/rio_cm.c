@@ -1642,7 +1642,8 @@ static int cm_mport_get_list(void __user *arg)
 	up_read(&rdev_sem);
 
 	*((u32 *)buf) = count; /* report a real number of entries */
-	if (copy_to_user(arg, buf, sizeof(u32) * (count + 1)))
+	if (copy_to_user(arg, buf,
+			 sizeof(u32) * (min_t(u32, count, entries) + 1)))
 		ret = -EFAULT;
 
 	kfree(buf);
