@@ -305,6 +305,8 @@ struct mtk_flow_entry {
 	};
 	struct rhash_head node;
 	unsigned long cookie;
+	const void *owner;
+	struct hlist_node purge_node;
 };
 
 struct mtk_mib_entry {

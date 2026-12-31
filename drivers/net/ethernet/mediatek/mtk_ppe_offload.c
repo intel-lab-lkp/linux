@@ -274,7 +274,7 @@ mtk_flow_is_valid_idev(const struct mtk_eth *eth, const struct net_device *idev)
 
 static int
 mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
-			 int ppe_index)
+			 int ppe_index, const void *owner)
 {
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	struct net_device *idev = NULL, *odev = NULL;
@@ -505,6 +505,7 @@ mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
 	memcpy(&entry->data, &foe, sizeof(entry->data));
 	entry->wed_index = wed_index;
 	entry->ppe_index = ppe_index;
+	entry->owner = owner;
 
 	err = mtk_foe_entry_commit(eth->ppe[entry->ppe_index], entry);
 	if (err < 0)
@@ -583,15 +584,32 @@ mtk_flow_offload_stats(struct mtk_eth *eth, struct flow_cls_offload *f)
 
 static DEFINE_MUTEX(mtk_flow_offload_mutex);
 
-int mtk_flow_offload_cmd(struct mtk_eth *eth, struct flow_cls_offload *cls,
-			 int ppe_index)
+/* One per flow block callback, so that the flows a block installed can be
+ * found when the block goes away. @dead is protected by
+ * mtk_flow_offload_mutex.
+ */
+struct mtk_flow_block_priv {
+	struct net_device *dev;
+	bool dead;
+};
+
+static int __mtk_flow_offload_cmd(struct mtk_eth *eth,
+				  struct flow_cls_offload *cls, int ppe_index,
+				  const struct mtk_flow_block_priv *owner)
 {
 	int err;
 
 	mutex_lock(&mtk_flow_offload_mutex);
 	switch (cls->command) {
 	case FLOW_CLS_REPLACE:
-		err = mtk_flow_offload_replace(eth, cls, ppe_index);
+		/* The callback stays on the block's list for a moment after
+		 * its flows were purged. Do not let it add new ones.
+		 */
+		if (owner && owner->dead) {
+			err = -ENODEV;
+			break;
+		}
+		err = mtk_flow_offload_replace(eth, cls, ppe_index, owner);
 		break;
 	case FLOW_CLS_DESTROY:
 		err = mtk_flow_offload_destroy(eth, cls);
@@ -608,11 +626,80 @@ int mtk_flow_offload_cmd(struct mtk_eth *eth, struct flow_cls_offload *cls,
 	return err;
 }
 
+int mtk_flow_offload_cmd(struct mtk_eth *eth, struct flow_cls_offload *cls,
+			 int ppe_index)
+{
+	return __mtk_flow_offload_cmd(eth, cls, ppe_index, NULL);
+}
+
+static void mtk_flow_block_release(void *cb_priv)
+{
+	kfree(cb_priv);
+}
+
+/* The core stops calling a block callback when it is unbound. Flows that are
+ * still offloaded at that point never get a FLOW_CLS_DESTROY, so remove them
+ * here. Otherwise the hardware keeps forwarding them and a new flow that
+ * reuses the cookie is rejected.
+ */
+static void mtk_flow_block_purge(struct mtk_eth *eth,
+				 struct mtk_flow_block_priv *owner)
+{
+	struct mtk_flow_entry *entry;
+	struct rhashtable_iter iter;
+	struct hlist_node *tmp;
+	HLIST_HEAD(purge);
+	bool removed;
+
+	mutex_lock(&mtk_flow_offload_mutex);
+	owner->dead = true;
+
+	/* Unlink the flows in an uninterrupted walk. Stopping the walk after
+	 * a removal makes it skip entries of the same bucket. Dropping the
+	 * WED reference can sleep, so free them after the walk. A walk can
+	 * miss entries while the table is being resized, so repeat it until
+	 * it finds nothing. Nothing is added meanwhile: the mutex is held.
+	 */
+	do {
+		removed = false;
+		rhashtable_walk_enter(&eth->flow_table, &iter);
+		rhashtable_walk_start(&iter);
+		while ((entry = rhashtable_walk_next(&iter))) {
+			if (IS_ERR(entry)) {
+				if (PTR_ERR(entry) == -EAGAIN)
+					continue;
+				break;
+			}
+			if (entry->owner != owner)
+				continue;
+
+			if (rhashtable_remove_fast(&eth->flow_table,
+						   &entry->node,
+						   mtk_flow_ht_params))
+				continue;
+
+			hlist_add_head(&entry->purge_node, &purge);
+			removed = true;
+		}
+		rhashtable_walk_stop(&iter);
+		rhashtable_walk_exit(&iter);
+	} while (removed);
+
+	hlist_for_each_entry_safe(entry, tmp, &purge, purge_node) {
+		mtk_foe_entry_clear(eth->ppe[entry->ppe_index], entry);
+		if (entry->wed_index >= 0)
+			mtk_wed_flow_remove(entry->wed_index);
+		kfree(entry);
+	}
+	mutex_unlock(&mtk_flow_offload_mutex);
+}
+
 static int
 mtk_eth_setup_tc_block_cb(enum tc_setup_type type, void *type_data, void *cb_priv)
 {
+	struct mtk_flow_block_priv *priv = cb_priv;
 	struct flow_cls_offload *cls = type_data;
-	struct net_device *dev = cb_priv;
+	struct net_device *dev = priv->dev;
 	struct mtk_mac *mac;
 	struct mtk_eth *eth;
 
@@ -625,7 +712,7 @@ mtk_eth_setup_tc_block_cb(enum tc_setup_type type, void *type_data, void *cb_pri
 	if (type != TC_SETUP_CLSFLOWER)
 		return -EOPNOTSUPP;
 
-	return mtk_flow_offload_cmd(eth, cls, 0);
+	return __mtk_flow_offload_cmd(eth, cls, 0, priv);
 }
 
 static int
@@ -634,6 +721,7 @@ mtk_eth_setup_tc_block(struct net_device *dev, struct flow_block_offload *f)
 	struct mtk_mac *mac = netdev_priv(dev);
 	struct mtk_eth *eth = mac->hw;
 	static LIST_HEAD(block_cb_list);
+	struct mtk_flow_block_priv *priv;
 	struct flow_block_cb *block_cb;
 	flow_setup_cb_t *cb;
 
@@ -653,9 +741,17 @@ mtk_eth_setup_tc_block(struct net_device *dev, struct flow_block_offload *f)
 			flow_block_cb_incref(block_cb);
 			return 0;
 		}
-		block_cb = flow_block_cb_alloc(cb, dev, dev, NULL);
-		if (IS_ERR(block_cb))
+		priv = kzalloc_obj(*priv);
+		if (!priv)
+			return -ENOMEM;
+
+		priv->dev = dev;
+		block_cb = flow_block_cb_alloc(cb, dev, priv,
+					       mtk_flow_block_release);
+		if (IS_ERR(block_cb)) {
+			kfree(priv);
 			return PTR_ERR(block_cb);
+		}
 
 		flow_block_cb_incref(block_cb);
 		flow_block_cb_add(block_cb, f);
@@ -667,6 +763,7 @@ mtk_eth_setup_tc_block(struct net_device *dev, struct flow_block_offload *f)
 			return -ENOENT;
 
 		if (!flow_block_cb_decref(block_cb)) {
+			mtk_flow_block_purge(eth, block_cb->cb_priv);
 			flow_block_cb_remove(block_cb, f);
 			list_del(&block_cb->driver_list);
 		}
