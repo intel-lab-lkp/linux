@@ -1517,6 +1517,11 @@ ice_lag_set_swid(u16 primary_swid, struct ice_lag *local_lag,
 	cmd = libie_aq_raw(&desc);
 	ice_fill_dflt_direct_cmd_desc(&desc, ice_aqc_opc_set_port_params);
 
+	/* Set Port Parameters rewrites all port flags; preserve VLAN mode */
+	if (ice_is_dvm_ena(&local_lag->pf->hw))
+		cmd->cmd_flags =
+			cpu_to_le16(ICE_AQC_SET_P_PARAMS_DOUBLE_VLAN_ENA);
+
 	cmd->swid = cpu_to_le16(ICE_AQC_PORT_SWID_VALID | swid);
 	/* If this is happening in reset context, it is possible that the
 	 * primary interface has not finished setting its SWID to SHARED
