@@ -611,6 +611,13 @@ ice_eswitch_br_clear_pvid(struct ice_esw_br_port *port)
 {
 	struct ice_vlan port_vlan = ICE_VLAN(ETH_P_8021Q, port->pvid, 0);
 	struct ice_vsi_vlan_ops *vlan_ops;
+	struct ice_vf *vf = NULL;
+
+	if (port->vsi->type == ICE_VSI_VF)
+		vf = port->vsi->vf;
+
+	if (vf)
+		mutex_lock(&vf->cfg_lock);
 
 	vlan_ops = ice_get_compat_vsi_vlan_ops(port->vsi);
 
@@ -618,6 +625,11 @@ ice_eswitch_br_clear_pvid(struct ice_esw_br_port *port)
 	vlan_ops->clear_port_vlan(port->vsi);
 
 	ice_vf_vsi_disable_port_vlan(port->vsi);
+
+	if (vf) {
+		vf->port_vlan_info = ICE_VLAN(0, 0, 0);
+		mutex_unlock(&vf->cfg_lock);
+	}
 
 	port->pvid = 0;
 }
@@ -658,6 +670,7 @@ ice_eswitch_br_set_pvid(struct ice_esw_br_port *port,
 	struct ice_vlan port_vlan = ICE_VLAN(ETH_P_8021Q, vlan->vid, 0);
 	struct device *dev = ice_pf_to_dev(port->vsi->back);
 	struct ice_vsi_vlan_ops *vlan_ops;
+	struct ice_vf *vf = NULL;
 	int err;
 
 	if (port->pvid == vlan->vid || vlan->vid == 1)
@@ -674,21 +687,38 @@ ice_eswitch_br_set_pvid(struct ice_esw_br_port *port,
 		return -EEXIST;
 	}
 
+	if (port->vsi->type == ICE_VSI_VF)
+		vf = port->vsi->vf;
+
+	if (vf)
+		mutex_lock(&vf->cfg_lock);
+
 	ice_vf_vsi_enable_port_vlan(port->vsi);
 
 	vlan_ops = ice_get_compat_vsi_vlan_ops(port->vsi);
 	err = vlan_ops->set_port_vlan(port->vsi, &port_vlan);
 	if (err)
-		return err;
+		goto err_unlock;
 
 	err = vlan_ops->add_vlan(port->vsi, &port_vlan);
 	if (err)
-		return err;
+		goto err_unlock;
+
+	if (vf) {
+		vf->port_vlan_info = port_vlan;
+		mutex_unlock(&vf->cfg_lock);
+	}
 
 	ice_eswitch_br_port_vlans_flush(port);
 	port->pvid = vlan->vid;
 
 	return 0;
+
+err_unlock:
+	if (vf)
+		mutex_unlock(&vf->cfg_lock);
+
+	return err;
 }
 
 static struct ice_esw_br_vlan *
