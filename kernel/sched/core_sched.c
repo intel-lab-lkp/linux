@@ -160,20 +160,25 @@ int sched_core_share_pid(unsigned int cmd, pid_t pid, enum pid_type type,
 	get_task_struct(task);
 	rcu_read_unlock();
 
+	if (down_read_killable(&task->signal->exec_update_lock)) {
+		err = -EINTR;
+		goto out;
+	}
+
 	/*
 	 * Check if this process has the right to modify the specified
 	 * process. Use the regular "ptrace_may_access()" checks.
 	 */
 	if (!ptrace_may_access(task, PTRACE_MODE_READ_REALCREDS)) {
 		err = -EPERM;
-		goto out;
+		goto out_unlock;
 	}
 
 	switch (cmd) {
 	case PR_SCHED_CORE_GET:
 		if (type != PIDTYPE_PID || uaddr & 7) {
 			err = -EINVAL;
-			goto out;
+			goto out_unlock;
 		}
 		cookie = sched_core_clone_cookie(task);
 		if (cookie) {
@@ -181,13 +186,13 @@ int sched_core_share_pid(unsigned int cmd, pid_t pid, enum pid_type type,
 			ptr_to_hashval((void *)cookie, &id);
 		}
 		err = put_user(id, (u64 __user *)uaddr);
-		goto out;
+		goto out_unlock;
 
 	case PR_SCHED_CORE_CREATE:
 		cookie = sched_core_alloc_cookie();
 		if (!cookie) {
 			err = -ENOMEM;
-			goto out;
+			goto out_unlock;
 		}
 		break;
 
@@ -198,20 +203,20 @@ int sched_core_share_pid(unsigned int cmd, pid_t pid, enum pid_type type,
 	case PR_SCHED_CORE_SHARE_FROM:
 		if (type != PIDTYPE_PID) {
 			err = -EINVAL;
-			goto out;
+			goto out_unlock;
 		}
 		cookie = sched_core_clone_cookie(task);
 		__sched_core_set(current, cookie);
-		goto out;
+		goto out_unlock;
 
 	default:
 		err = -EINVAL;
-		goto out;
+		goto out_unlock;
 	}
 
 	if (type == PIDTYPE_PID) {
 		__sched_core_set(task, cookie);
-		goto out;
+		goto out_unlock;
 	}
 
 	read_lock(&tasklist_lock);
@@ -229,6 +234,9 @@ int sched_core_share_pid(unsigned int cmd, pid_t pid, enum pid_type type,
 	} while_each_pid_thread(grp, type, p);
 out_tasklist:
 	read_unlock(&tasklist_lock);
+
+out_unlock:
+	up_read(&task->signal->exec_update_lock);
 
 out:
 	sched_core_put_cookie(cookie);
