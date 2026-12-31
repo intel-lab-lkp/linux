@@ -263,6 +263,15 @@ static void ast_vhub_remove(struct platform_device *pdev)
 	if (!vhub || !vhub->regs)
 		return;
 
+	/* Mask & ack all interrupts before tearing down devices and clocks */
+	spin_lock_irqsave(&vhub->lock, flags);
+	writel(0, vhub->regs + AST_VHUB_IER);
+	writel(VHUB_IRQ_ACK_ALL, vhub->regs + AST_VHUB_ISR);
+	spin_unlock_irqrestore(&vhub->lock, flags);
+
+	if (vhub->irq > 0)
+		free_irq(vhub->irq, vhub);
+
 	/* Remove devices */
 	for (i = 0; i < vhub->max_ports; i++)
 		ast_vhub_del_dev(&vhub->ports[i].dev);
@@ -270,23 +279,17 @@ static void ast_vhub_remove(struct platform_device *pdev)
 	/* Final drain; the worker takes vhub->lock, so stay outside of it */
 	cancel_work_sync(&vhub->wake_work);
 
-	spin_lock_irqsave(&vhub->lock, flags);
-
-	/* Mask & ack all interrupts  */
-	writel(0, vhub->regs + AST_VHUB_IER);
-	writel(VHUB_IRQ_ACK_ALL, vhub->regs + AST_VHUB_ISR);
-
 	/* Pull device, leave PHY enabled */
+	spin_lock_irqsave(&vhub->lock, flags);
 	writel(VHUB_CTRL_PHY_CLK |
 	       VHUB_CTRL_PHY_RESET_DIS,
 	       vhub->regs + AST_VHUB_CTRL);
+	spin_unlock_irqrestore(&vhub->lock, flags);
 
 	if (vhub->clk)
 		clk_disable_unprepare(vhub->clk);
 
 	reset_control_assert(vhub->rst);
-
-	spin_unlock_irqrestore(&vhub->lock, flags);
 
 	if (vhub->ep0_bufs)
 		dma_free_coherent(&pdev->dev,
@@ -345,25 +348,24 @@ static int ast_vhub_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, vhub);
 
 	vhub->clk = devm_clk_get(&pdev->dev, NULL);
-	if (IS_ERR(vhub->clk)) {
-		rc = PTR_ERR(vhub->clk);
-		goto err;
-	}
+	if (IS_ERR(vhub->clk))
+		return PTR_ERR(vhub->clk);
+
 	rc = clk_prepare_enable(vhub->clk);
 	if (rc) {
 		dev_err(&pdev->dev, "Error couldn't enable clock (%d)\n", rc);
-		goto err;
+		return rc;
 	}
 
 	vhub->rst = devm_reset_control_get_optional_shared(&pdev->dev, NULL);
 	if (IS_ERR(vhub->rst)) {
 		rc = PTR_ERR(vhub->rst);
-		goto err;
+		goto err_clk;
 	}
 
 	rc = reset_control_deassert(vhub->rst);
 	if (rc)
-		goto err;
+		goto err_clk;
 
 	/* Check if we need to limit the HW to USB1 */
 	max_speed = usb_get_maximum_speed(&pdev->dev);
@@ -378,18 +380,17 @@ static int ast_vhub_probe(struct platform_device *pdev)
 	vhub->irq = platform_get_irq(pdev, 0);
 	if (vhub->irq < 0) {
 		rc = vhub->irq;
-		goto err;
+		goto err_rst;
 	}
-	rc = devm_request_irq(&pdev->dev, vhub->irq, ast_vhub_irq, 0,
-			      KBUILD_MODNAME, vhub);
+	rc = request_irq(vhub->irq, ast_vhub_irq, 0, KBUILD_MODNAME, vhub);
 	if (rc)
-		goto err;
+		goto err_rst;
 
 	dma_mask_ptr = (u64 *)of_device_get_match_data(&pdev->dev);
 	if (dma_mask_ptr) {
 		rc = dma_coerce_mask_and_coherent(&pdev->dev, *dma_mask_ptr);
 		if (rc)
-			goto err;
+			goto err_irq;
 	}
 	/*
 	 * Allocate DMA buffers for all EP0s in one chunk,
@@ -402,7 +403,7 @@ static int ast_vhub_probe(struct platform_device *pdev)
 	if (!vhub->ep0_bufs) {
 		dev_err(&pdev->dev, "Failed to allocate EP0 DMA buffers\n");
 		rc = -ENOMEM;
-		goto err;
+		goto err_irq;
 	}
 	UDCVDBG(vhub, "EP0 DMA buffers @%p (DMA 0x%08x)\n",
 		vhub->ep0_bufs, (u32)vhub->ep0_bufs_dma);
@@ -428,8 +429,15 @@ static int ast_vhub_probe(struct platform_device *pdev)
 		 vhub->force_usb1 ? 1 : 2);
 
 	return 0;
- err:
+err:
 	ast_vhub_remove(pdev);
+	return rc;
+err_irq:
+	free_irq(vhub->irq, vhub);
+err_rst:
+	reset_control_assert(vhub->rst);
+err_clk:
+	clk_disable_unprepare(vhub->clk);
 	return rc;
 }
 
