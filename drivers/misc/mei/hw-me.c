@@ -230,6 +230,9 @@ static bool mei_csc_pg_blocked(struct mei_device *dev)
 	struct mei_me_hw *hw = to_me_hw(dev);
 	u32 reg = 0;
 
+	if (!kind_is_gscfi(dev) || hw->d0i3_supported)
+		return false;
+
 	hw->read_fws(dev, PCI_CFG_HFS_2, "PCI_CFG_HFS_2", &reg);
 	return (reg & PCI_CFG_HFS_2_D3_BLOCK) == PCI_CFG_HFS_2_D3_BLOCK;
 }
