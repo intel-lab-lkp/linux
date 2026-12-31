@@ -82,6 +82,54 @@ Additionally, a tasks syscall user dispatch configuration can be peeked
 and poked via the PTRACE_(GET|SET)_SYSCALL_USER_DISPATCH_CONFIG ptrace
 requests. This is useful for checkpoint/restart software.
 
+Zero-SIGSYS Trampoline Dispatch (PR_SYS_DISPATCH_TRAMPOLINE_ON)
+---------------------------------------------------------------
+
+On supported architectures (currently x86-64), a thread can opt into
+zero-SIGSYS trampoline dispatch by passing ``PR_SYS_DISPATCH_TRAMPOLINE_ON``
+(3) as ``<op>`` and a pointer to a per-thread
+``struct syscall_user_dispatch_trampoline`` control block as ``[selector]``::
+
+  struct syscall_user_dispatch_trampoline {
+      __u64 flags;           /* PR_SYS_DISPATCH_EXCLUSIVE_ON or INCLUSIVE_ON */
+      __u64 selector_ptr;    /* Userspace per-thread selector byte */
+      __u64 saved_rip;       /* Written by kernel: return PC (syscall + 2) */
+      __u64 saved_rflags;    /* Written by kernel: saved RFLAGS */
+      __u64 trampoline_rip;  /* Canonical userspace trampoline address */
+      __u64 reserved;        /* Must be 0 */
+  };
+
+``flags`` selects whether ``[<offset>, <offset>+<length>)`` is evaluated as an
+exclusive or inclusive memory region.  ``reserved`` must be zero.  On
+architectures without trampoline support, or on x86-64 when Intel CET User
+Shadow Stack (SHSTK) is active, registration returns ``-EOPNOTSUPP``.
+
+When a blocked native 64-bit syscall traps on x86-64 with ``TF`` and ``RF``
+clear and standard 64-bit user ``CS``/``SS`` segments:
+
+- The kernel rolls back ``orig_ax`` into ``RAX`` and clears ``orig_ax`` to
+  ``-1`` so pending asynchronous signals cannot trigger Linux syscall restart
+  rewinding on ``trampoline_rip``.
+- The kernel writes the exact return ``RIP`` (``syscall + 2``) and ``RFLAGS``
+  into ``saved_rip`` and ``saved_rflags``, and sets
+  ``*selector_ptr = SYSCALL_DISPATCH_FILTER_ALLOW``.
+- The kernel redirects ``RIP`` and ``RCX`` to ``trampoline_rip`` with
+  ``R11 = saved_rflags`` and returns directly via hardware ``SYSRETQ`` without
+  constructing a ``SIGSYS`` frame or clearing FPU/AVX/AVX-512 register state.
+
+If any hardware ``SYSRETQ`` precondition is not met (for example single-step
+``TF``/``RF``, 32-bit compat syscalls, or CET SHSTK enabled after
+registration), the kernel transparently falls back to standard ``SIGSYS``
+delivery.
+
+Legacy 32-byte ``PTRACE_SET_SYSCALL_USER_DISPATCH_CONFIG`` rejects
+``PR_SYS_DISPATCH_TRAMPOLINE_ON`` with ``-EINVAL``, and 32-byte
+``PTRACE_GET_SYSCALL_USER_DISPATCH_CONFIG`` returns ``-EOPNOTSUPP`` while
+trampoline mode is active on the tracee.  Checkpoint/restore tools such as
+CRIU may pass ``sizeof(struct ptrace_sud_config_v2)`` (48 bytes, adding
+``trampoline_tls`` and ``trampoline_rip``) to both ptrace requests to inspect
+and restore ``PR_SYS_DISPATCH_TRAMPOLINE_ON`` state directly.
+
 Security Notes
 --------------
 
@@ -96,4 +144,4 @@ address and modify the selector value.  If the use case requires any
 kind of security sandboxing, Seccomp should be used instead.
 
 Any fork or exec of the existing process resets the mechanism to
-PR_SYS_DISPATCH_OFF.
+PR_SYS_DISPATCH_OFF and clears any registered trampoline control block.
