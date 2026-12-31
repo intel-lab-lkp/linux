@@ -251,7 +251,7 @@ static int crypto_update_alg(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if (!null_terminated(p->cru_name) || !null_terminated(p->cru_driver_name))
 		return -EINVAL;
 
-	if (priority && !strlen(p->cru_driver_name))
+	if (!priority || !strlen(p->cru_driver_name))
 		return -EINVAL;
 
 	alg = crypto_alg_match(p, 1);
@@ -262,8 +262,7 @@ static int crypto_update_alg(struct sk_buff *skb, struct nlmsghdr *nlh,
 
 	crypto_remove_spawns(alg, &list, NULL);
 
-	if (priority)
-		alg->cra_priority = nla_get_u32(priority);
+	alg->cra_priority = nla_get_u32(priority);
 
 	up_write(&crypto_alg_sem);
 
