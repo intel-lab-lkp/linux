@@ -890,6 +890,9 @@ static int uncore_read_mmio_bar(struct pci_dev *pdev, int bar_offset,
 	u32 bar;
 
 	pci_read_config_dword(pdev, bar_offset, &bar);
+	if (PCI_POSSIBLE_ERROR(bar))
+		return -ENODEV;
+
 	if (!(bar & BIT(0))) {
 		pr_warn("perf uncore: BAR 0x%x is disabled. Failed to map %s counters.\n",
 			bar_offset, name);
@@ -900,10 +903,19 @@ static int uncore_read_mmio_bar(struct pci_dev *pdev, int bar_offset,
 
 #ifdef CONFIG_PHYS_ADDR_T_64BIT
 	pci_read_config_dword(pdev, bar_offset + 4, &bar);
+	if (PCI_POSSIBLE_ERROR(bar))
+		return -ENODEV;
+
 	addr |= ((resource_size_t)bar << 32);
 #endif
 
-	*base = PAGE_ALIGN_DOWN(addr);
+	addr = PAGE_ALIGN_DOWN(addr);
+
+	/* ioremap() does not reject the reserved memory below 1 MiB */
+	if (addr < SZ_1M)
+		return -ENODEV;
+
+	*base = addr;
 	return 0;
 }
 
