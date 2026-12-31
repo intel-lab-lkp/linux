@@ -13,6 +13,13 @@ struct pt_regs;
 
 #ifdef CONFIG_SYSCALL_USER_DISPATCH
 
+int arch_validate_sud_trampoline(struct task_struct *task,
+				 unsigned long rip,
+				 unsigned long untagged_tls,
+				 unsigned long untagged_sel);
+bool arch_syscall_user_dispatch_trampoline(struct syscall_user_dispatch *sd,
+					   struct pt_regs *regs);
+
 bool syscall_user_dispatch(struct pt_regs *regs);
 
 static __always_inline bool syscall_user_dispatch_clear_on_dispatch(void)
@@ -27,8 +34,16 @@ static __always_inline bool syscall_user_dispatch_clear_on_dispatch(void)
 int set_syscall_user_dispatch(unsigned long mode, unsigned long offset,
 			      unsigned long len, char __user *selector);
 
-#define clear_syscall_work_syscall_user_dispatch(tsk) \
-	clear_task_syscall_work(tsk, SYSCALL_USER_DISPATCH)
+static inline void clear_syscall_work_syscall_user_dispatch(struct task_struct *tsk)
+{
+	tsk->syscall_dispatch.selector = NULL;
+	tsk->syscall_dispatch.offset = 0;
+	tsk->syscall_dispatch.len = 0;
+	tsk->syscall_dispatch.trampoline_tls = NULL;
+	tsk->syscall_dispatch.trampoline_rip = 0;
+	tsk->syscall_dispatch.on_dispatch = false;
+	clear_task_syscall_work(tsk, SYSCALL_USER_DISPATCH);
+}
 
 int syscall_user_dispatch_get_config(struct task_struct *task, unsigned long size,
 				     void __user *data);

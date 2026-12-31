@@ -145,6 +145,31 @@ struct ptrace_sud_config {
 	__u64 len;
 };
 
+/*
+ * struct ptrace_sud_config_v2 - Extended per-task SUD configuration
+ * @mode:		PR_SYS_DISPATCH_OFF, PR_SYS_DISPATCH_ON, or
+ *			PR_SYS_DISPATCH_TRAMPOLINE_ON
+ * @selector:		Tracee user virtual address of SUD selector
+ * @offset:		Normalized SUD exclusion area start (virtual address)
+ * @len:		Normalized SUD exclusion area length
+ * @trampoline_tls:	Tracee user virtual address of
+ *			struct syscall_user_dispatch_trampoline (0 if inactive)
+ * @trampoline_rip:	Tracee trampoline entry address (0 if inactive)
+ *
+ * Passed to PTRACE_(GET|SET)_SYSCALL_USER_DISPATCH_CONFIG with
+ * size == sizeof(struct ptrace_sud_config_v2) so checkpoint/restore tools
+ * can inspect and restore PR_SYS_DISPATCH_TRAMPOLINE_ON state while keeping
+ * sizeof(struct ptrace_sud_config) unchanged for existing callers.
+ */
+struct ptrace_sud_config_v2 {
+	__u64 mode;
+	__u64 selector;
+	__u64 offset;
+	__u64 len;
+	__u64 trampoline_tls;
+	__u64 trampoline_rip;
+};
+
 /* 0x4212 is PTRACE_SET_SYSCALL_INFO */
 
 /*

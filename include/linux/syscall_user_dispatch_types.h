@@ -6,10 +6,14 @@
 
 #ifdef CONFIG_SYSCALL_USER_DISPATCH
 
+struct syscall_user_dispatch_trampoline;
+
 struct syscall_user_dispatch {
 	char __user	*selector;
 	unsigned long	offset;
 	unsigned long	len;
+	struct syscall_user_dispatch_trampoline __user *trampoline_tls;
+	unsigned long	trampoline_rip;
 	bool		on_dispatch;
 };
 

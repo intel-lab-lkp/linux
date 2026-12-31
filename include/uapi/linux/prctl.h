@@ -271,6 +271,18 @@ struct prctl_mm_map {
 # define PR_SYS_DISPATCH_EXCLUSIVE_ON	1
 /* Enable dispatch for the specified range */
 # define PR_SYS_DISPATCH_INCLUSIVE_ON	2
+/* Enable zero-SIGSYS trampoline dispatch (selector arg = trampoline TLS ptr) */
+# define PR_SYS_DISPATCH_TRAMPOLINE_ON	3
+
+struct syscall_user_dispatch_trampoline {
+	__u64 flags;
+	__u64 selector_ptr;
+	__u64 saved_rip;
+	__u64 saved_rflags;
+	__u64 trampoline_rip;
+	__u64 reserved;
+};
+
 /* Legacy name for backwards compatibility */
 # define PR_SYS_DISPATCH_ON		PR_SYS_DISPATCH_EXCLUSIVE_ON
 /* The control values for the user space selector when dispatch is enabled */
