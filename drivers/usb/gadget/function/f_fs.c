@@ -2380,22 +2380,80 @@ static void ffs_data_reset(struct ffs_data *ffs)
 }
 
 
+/*
+ * Mark @ffs as bound and pin it together with the gadget it is bound to.
+ *
+ * Configfs gadgets call this with ffs_lock held. ffs_closed() takes the
+ * same lock, so it either runs first and clears desc_ready, which makes
+ * the bind fail, or it finds FFS_FL_BOUND set and waits for the bind to
+ * finish in unregister_gadget_item().
+ *
+ * Legacy g_ffs does not hold ffs_lock when it binds to a UDC that shows
+ * up late. Its teardown is synchronized through ffs_closed_callback()
+ * instead, which unregisters the driver.
+ */
+static int functionfs_claim(struct f_fs_opts *opts, struct ffs_data *ffs)
+{
+	struct config_item *parent, *gadget_ci = NULL;
+	int ret = -EBADFD;
+
+	if (!opts->no_configfs) {
+		/*
+		 * rmdir of the function can clear ci_parent under us while
+		 * symlink() is between allow_link() and create_link(). The
+		 * parent is part of the gadget, which stays around while it
+		 * is being bound.
+		 */
+		parent = READ_ONCE(opts->func_inst.group.cg_item.ci_parent);
+		if (!parent || !parent->ci_parent)
+			return -ENODEV;
+		gadget_ci = parent->ci_parent;
+	}
+
+	spin_lock_irq(&ffs->eps_lock);
+	if (ffs->state == FFS_ACTIVE &&
+	    !test_and_set_bit(FFS_FL_BOUND, &ffs->flags)) {
+		ffs->gadget_ci = config_item_get(gadget_ci);
+		ffs_data_get(ffs);
+		ret = 0;
+	}
+	spin_unlock_irq(&ffs->eps_lock);
+
+	return ret;
+}
+
+/* Undo functionfs_claim(). This may drop the last reference to @ffs. */
+static void functionfs_release(struct ffs_data *ffs)
+{
+	struct config_item *ci;
+
+	spin_lock_irq(&ffs->eps_lock);
+	clear_bit(FFS_FL_BOUND, &ffs->flags);
+	ci = ffs->gadget_ci;
+	ffs->gadget_ci = NULL;
+	spin_unlock_irq(&ffs->eps_lock);
+
+	config_item_put(ci);
+	ffs_data_put(ffs);
+}
+
+/* Called after functionfs_claim(); releases @ffs on failure. */
 static int functionfs_bind(struct ffs_data *ffs, struct usb_composite_dev *cdev)
 {
 	struct usb_gadget_strings **lang;
 	int first_id;
 
-	if ((ffs->state != FFS_ACTIVE
-		 || test_and_set_bit(FFS_FL_BOUND, &ffs->flags)))
-		return -EBADFD;
-
 	first_id = usb_string_ids_n(cdev, ffs->strings_count);
-	if (first_id < 0)
+	if (first_id < 0) {
+		functionfs_release(ffs);
 		return first_id;
+	}
 
 	ffs->ep0req = usb_ep_alloc_request(cdev->gadget->ep0, GFP_KERNEL);
-	if (!ffs->ep0req)
+	if (!ffs->ep0req) {
+		functionfs_release(ffs);
 		return -ENOMEM;
+	}
 	ffs->ep0req->complete = ffs_ep0_complete;
 	ffs->ep0req->context = ffs;
 
@@ -2410,7 +2468,6 @@ static int functionfs_bind(struct ffs_data *ffs, struct usb_composite_dev *cdev)
 	}
 
 	ffs->gadget = cdev->gadget;
-	ffs_data_get(ffs);
 	return 0;
 }
 
@@ -2423,9 +2480,8 @@ static void functionfs_unbind(struct ffs_data *ffs)
 		usb_ep_free_request(ffs->gadget->ep0, ffs->ep0req);
 		ffs->ep0req = NULL;
 		ffs->gadget = NULL;
-		clear_bit(FFS_FL_BOUND, &ffs->flags);
 		mutex_unlock(&ffs->mutex);
-		ffs_data_put(ffs);
+		functionfs_release(ffs);
 	}
 }
 
@@ -3662,6 +3718,8 @@ static inline struct f_fs_opts *ffs_do_functionfs_bind(struct usb_function *f,
 		ffs_dev_lock();
 	ret = ffs_opts->dev->desc_ready ? 0 : -ENODEV;
 	ffs_data = ffs_opts->dev->ffs_data;
+	if (!ret && !ffs_opts->refcnt)
+		ret = functionfs_claim(ffs_opts, ffs_data);
 	if (!ffs_opts->no_configfs)
 		ffs_dev_unlock();
 	if (ret)
@@ -4436,7 +4494,7 @@ static void ffs_closed(struct ffs_data *ffs)
 {
 	struct ffs_dev *ffs_obj;
 	struct f_fs_opts *opts;
-	struct config_item *ci;
+	struct config_item *ci = NULL;
 
 	ffs_dev_lock();
 
@@ -4455,18 +4513,21 @@ static void ffs_closed(struct ffs_data *ffs)
 	else
 		goto done;
 
-	if (opts->no_configfs || !opts->func_inst.group.cg_item.ci_parent
-	    || !kref_read(&opts->func_inst.group.cg_item.ci_kref))
+	if (opts->no_configfs)
 		goto done;
 
-	ci = opts->func_inst.group.cg_item.ci_parent->ci_parent;
-	ffs_dev_unlock();
-
+	/* The gadget can be removed as soon as it is unbound. */
+	spin_lock_irq(&ffs->eps_lock);
 	if (test_bit(FFS_FL_BOUND, &ffs->flags))
-		unregister_gadget_item(ci);
-	return;
+		ci = config_item_get(ffs->gadget_ci);
+	spin_unlock_irq(&ffs->eps_lock);
 done:
 	ffs_dev_unlock();
+
+	if (ci) {
+		unregister_gadget_item(ci);
+		config_item_put(ci);
+	}
 }
 
 /* Misc helper functions ****************************************************/

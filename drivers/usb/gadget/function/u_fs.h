@@ -211,6 +211,12 @@ struct ffs_data {
 #define FFS_FL_CALL_CLOSED_CALLBACK 0
 #define FFS_FL_BOUND                1
 
+	/*
+	 * The configfs gadget we are bound to, NULL for legacy gadgets.
+	 * Holds a reference, set and cleared together with FFS_FL_BOUND.
+	 */
+	struct config_item		*gadget_ci;	/* P: eps_lock */
+
 	/* For waking up blocked threads when function is enabled. */
 	wait_queue_head_t		wait;
 
