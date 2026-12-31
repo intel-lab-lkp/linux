@@ -189,6 +189,7 @@ extern struct rtc_device *devm_rtc_device_register(struct device *dev,
 struct rtc_device *devm_rtc_allocate_device(struct device *dev);
 int __devm_rtc_register_device(struct module *owner, struct rtc_device *rtc);
 
+time64_t rtc_time64_add_offset(struct rtc_device *rtc, time64_t secs);
 extern int rtc_read_time(struct rtc_device *rtc, struct rtc_time *tm);
 extern int rtc_set_time(struct rtc_device *rtc, struct rtc_time *tm);
 int __rtc_read_alarm(struct rtc_device *rtc, struct rtc_wkalrm *alarm);

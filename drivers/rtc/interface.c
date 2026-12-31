@@ -20,27 +20,42 @@
 static int rtc_timer_enqueue(struct rtc_device *rtc, struct rtc_timer *timer);
 static void rtc_timer_remove(struct rtc_device *rtc, struct rtc_timer *timer);
 
+/**
+ * rtc_time64_add_offset - Map a hardware timestamp into the RTC's date range
+ * @rtc: Registered RTC device
+ * @secs: Timestamp in the original hardware range
+ *
+ * Return: Seconds since the epoch after applying the start-year mapping.
+ */
+time64_t rtc_time64_add_offset(struct rtc_device *rtc, time64_t secs)
+{
+	if (!rtc->offset_secs)
+		return secs;
+
+	/*
+	 * Leave overlapping dates unchanged. Compare non-negative distances
+	 * to avoid promoting a negative range endpoint to an unsigned time.
+	 */
+	if ((rtc->start_secs > rtc->range_min && secs >= rtc->start_secs) ||
+	    (rtc->start_secs < rtc->range_min && secs >= rtc->start_secs &&
+	     (timeu64_t)secs - rtc->start_secs <= rtc->range_max - rtc->range_min))
+		return secs;
+
+	return secs + rtc->offset_secs;
+}
+EXPORT_SYMBOL_GPL(rtc_time64_add_offset);
+
 static void rtc_add_offset(struct rtc_device *rtc, struct rtc_time *tm)
 {
-	time64_t secs;
+	time64_t secs, adjusted;
 
 	if (!rtc->offset_secs)
 		return;
 
 	secs = rtc_tm_to_time64(tm);
-
-	/*
-	 * Since the reading time values from RTC device are always in the RTC
-	 * original valid range, but we need to skip the overlapped region
-	 * between expanded range and original range, which is no need to add
-	 * the offset.
-	 */
-	if ((rtc->start_secs > rtc->range_min && secs >= rtc->start_secs) ||
-	    (rtc->start_secs < rtc->range_min &&
-	     secs <= (rtc->start_secs + rtc->range_max - rtc->range_min)))
-		return;
-
-	rtc_time64_to_tm(secs + rtc->offset_secs, tm);
+	adjusted = rtc_time64_add_offset(rtc, secs);
+	if (adjusted != secs)
+		rtc_time64_to_tm(adjusted, tm);
 }
 
 static void rtc_subtract_offset(struct rtc_device *rtc, struct rtc_time *tm)
