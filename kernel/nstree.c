@@ -235,10 +235,10 @@ void __ns_tree_remove(struct ns_common *ns, struct ns_tree_root *ns_tree)
 	const struct proc_ns_operations *ops = ns->ops;
 	struct user_namespace *user_ns;
 
+	write_seqlock(&ns_tree_lock);
+
 	VFS_WARN_ON_ONCE(ns_tree_node_empty(&ns->ns_tree_node));
 	VFS_WARN_ON_ONCE(list_empty(&ns->ns_tree_node.ns_list_entry));
-
-	write_seqlock(&ns_tree_lock);
 
 	/* Remove from per-type tree and list */
 	ns_tree_node_del(&ns->ns_tree_node, ns_tree);
