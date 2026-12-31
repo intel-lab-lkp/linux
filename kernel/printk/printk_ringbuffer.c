@@ -444,7 +444,9 @@ static enum desc_state get_desc_state(unsigned long id,
  * Optionally, a copy of the descriptor, sequence number and/or caller ID can
  * be retrieved. However, (with the exception of @desc_out->state_var) all
  * retrieved values are invalid if the descriptor is in an inconsistent state
- * (miss or reserved).
+ * (miss or reserved). If @desc_out is not NULL, values are also not
+ * retrieved for the committed state because a committed descriptor can still
+ * be reopened with the same ID and have its @text_blk_lpos modified.
  */
 static enum desc_state desc_read(struct prb_desc_ring *desc_ring,
 				 unsigned long id, struct prb_desc *desc_out,
@@ -459,11 +461,13 @@ static enum desc_state desc_read(struct prb_desc_ring *desc_ring,
 	/* Check the descriptor state. */
 	state_val = atomic_long_read(state_var); /* LMM(desc_read:A) */
 	d_state = get_desc_state(id, state_val);
-	if (d_state == desc_miss || d_state == desc_reserved) {
+	if (d_state == desc_miss || d_state == desc_reserved ||
+	    (desc_out && d_state == desc_committed)) {
 		/*
-		 * The descriptor is in an inconsistent state. Set at least
-		 * @state_var so that the caller can see the details of
-		 * the inconsistent state.
+		 * The descriptor is in an inconsistent state, or may still be
+		 * reopened with the same ID to modify @text_blk_lpos while
+		 * committed. Set at least @state_var so that the caller can
+		 * see the details of the state.
 		 */
 		goto out;
 	}
