@@ -784,6 +784,31 @@ static void exfat_free(struct fs_context *fc)
 		exfat_free_sbi(sbi);
 }
 
+/* Settings cached in inodes or dentries cannot change on remount. */
+static const char *exfat_changed_fixed_option(const struct exfat_mount_options *old,
+					      const struct exfat_mount_options *new)
+{
+	if (new->iocharset && strcmp(new->iocharset, old->iocharset))
+		return "iocharset";
+	if (new->keep_last_dots != old->keep_last_dots)
+		return "keep_last_dots";
+	if (new->sys_tz != old->sys_tz)
+		return "sys_tz";
+	if (new->time_offset != old->time_offset)
+		return "time_offset";
+	if (!uid_eq(new->fs_uid, old->fs_uid))
+		return "uid";
+	if (!gid_eq(new->fs_gid, old->fs_gid))
+		return "gid";
+	if (new->fs_fmask != old->fs_fmask)
+		return "fmask";
+	if (new->fs_dmask != old->fs_dmask)
+		return "dmask";
+	if (new->allow_utime != old->allow_utime)
+		return "allow_utime";
+	return NULL;
+}
+
 static int exfat_reconfigure(struct fs_context *fc)
 {
 	struct super_block *sb = fc->root->d_sb;
@@ -791,6 +816,7 @@ static int exfat_reconfigure(struct fs_context *fc)
 	struct exfat_sb_info *sbi = EXFAT_SB(sb);
 	struct exfat_mount_options *new_opts = &remount_sbi->options;
 	struct exfat_mount_options *cur_opts = &sbi->options;
+	const char *opt;
 
 	fc->sb_flags |= SB_NODIRATIME;
 
@@ -803,21 +829,9 @@ static int exfat_reconfigure(struct fs_context *fc)
 		mutex_unlock(&sbi->s_lock);
 	}
 
-	/*
-	 * Since the old settings of these mount options are cached in
-	 * inodes or dentries, they cannot be modified dynamically.
-	 */
-	if ((new_opts->iocharset &&
-	     strcmp(new_opts->iocharset, cur_opts->iocharset)) ||
-	    new_opts->keep_last_dots != cur_opts->keep_last_dots ||
-	    new_opts->sys_tz != cur_opts->sys_tz ||
-	    new_opts->time_offset != cur_opts->time_offset ||
-	    !uid_eq(new_opts->fs_uid, cur_opts->fs_uid) ||
-	    !gid_eq(new_opts->fs_gid, cur_opts->fs_gid) ||
-	    new_opts->fs_fmask != cur_opts->fs_fmask ||
-	    new_opts->fs_dmask != cur_opts->fs_dmask ||
-	    new_opts->allow_utime != cur_opts->allow_utime)
-		return -EINVAL;
+	opt = exfat_changed_fixed_option(cur_opts, new_opts);
+	if (opt)
+		return invalfc(fc, "Cannot change %s on remount", opt);
 
 	/* A shutdown turned discard off for good. */
 	if (exfat_forced_shutdown(sb))
