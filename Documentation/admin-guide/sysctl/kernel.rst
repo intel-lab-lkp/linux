@@ -1263,9 +1263,28 @@ task_delayacct
 ===============
 
 Enables/disables task delay accounting (see
-Documentation/accounting/delay-accounting.rst. Enabling this feature incurs
-a small amount of overhead in the scheduler but is useful for debugging
-and performance tuning. It is required by some tools such as iotop.
+Documentation/accounting/delay-accounting.rst). The value is a bitmap
+selecting which delay types are accounted:
+
+======  ================  ==========================================
+Bit     Value             Delay type
+======  ================  ==========================================
+0       0x01              Legacy ``all``: expands to bits 1-7 (0xfe)
+1       0x02              wait for synchronous block I/O completion
+2       0x04              swapping in pages
+3       0x08              memory reclaim
+4       0x10              thrashing
+5       0x20              direct compact
+6       0x40              write-protect copy
+7       0x80              IRQ/SOFTIRQ
+======  ================  ==========================================
+
+Valid values are 0 to 255 (0xff). Writing 1 retains the original behavior
+of enabling all delay types; reading back returns the expanded mask (0xfe).
+Bit 0 cannot be combined with other bits, so values such as 3 or 255 are
+rejected with ``-EINVAL``. Enabling this feature incurs a small amount
+of overhead in the scheduler but is useful for debugging and performance
+tuning. It is required by some tools such as iotop.
 
 sched_schedstats
 ================

@@ -14,6 +14,26 @@
 #include <linux/delayacct.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+
+/*
+ * Bitmap of delay accounting types, used by /proc/sys/kernel/task_delayacct.
+ *
+ * Bit 0 (DELAYACCT_ALL) is the legacy "enable everything" bit. Writing 1 is
+ * equivalent to enabling all delay types (DELAYACCT_MASK_ALL), preserving
+ * the original 0/1 sysctl semantics.
+ */
+#define DELAYACCT_ALL		BIT(0)	/* legacy: enable all delay types */
+#define DELAYACCT_BLKIO		BIT(1)
+#define DELAYACCT_SWAPIN	BIT(2)
+#define DELAYACCT_FREEPAGES	BIT(3)
+#define DELAYACCT_THRASHING	BIT(4)
+#define DELAYACCT_COMPACT	BIT(5)
+#define DELAYACCT_WPCOPY	BIT(6)
+#define DELAYACCT_IRQ		BIT(7)
+
+#define DELAYACCT_MASK_ALL	GENMASK(7, 1)
+#define DELAYACCT_MAX		(DELAYACCT_MASK_ALL | DELAYACCT_ALL)
 
 #define UPDATE_DELAY(type) \
 do { \
@@ -29,24 +49,80 @@ do { \
 	d->type##_count += tsk->delays->type##_count; \
 } while (0)
 
-DEFINE_STATIC_KEY_FALSE(delayacct_key);
-int delayacct_on __read_mostly;	/* Delay accounting turned on/off */
+static DEFINE_MUTEX(delayacct_sysctl_mutex);
+
+DEFINE_STATIC_KEY_FALSE(delayacct_blkio_key);
+DEFINE_STATIC_KEY_FALSE(delayacct_swapin_key);
+DEFINE_STATIC_KEY_FALSE(delayacct_freepages_key);
+DEFINE_STATIC_KEY_FALSE(delayacct_thrashing_key);
+DEFINE_STATIC_KEY_FALSE(delayacct_compact_key);
+DEFINE_STATIC_KEY_FALSE(delayacct_wpcopy_key);
+DEFINE_STATIC_KEY_FALSE(delayacct_irq_key);
+unsigned int delayacct_enabled_mask __read_mostly;	/* Enabled delay types */
 struct kmem_cache *delayacct_cache;
 
-static void set_delayacct(bool enabled)
+struct delayacct_key_map {
+	unsigned int bit;
+	struct static_key_false *key;
+};
+
+static const struct delayacct_key_map delayacct_keys[] = {
+	{ DELAYACCT_BLKIO,     &delayacct_blkio_key },
+	{ DELAYACCT_SWAPIN,    &delayacct_swapin_key },
+	{ DELAYACCT_FREEPAGES, &delayacct_freepages_key },
+	{ DELAYACCT_THRASHING, &delayacct_thrashing_key },
+	{ DELAYACCT_COMPACT,   &delayacct_compact_key },
+	{ DELAYACCT_WPCOPY,    &delayacct_wpcopy_key },
+	{ DELAYACCT_IRQ,       &delayacct_irq_key },
+};
+
+static void set_delayacct(unsigned int state)
 {
-	if (enabled) {
-		static_branch_enable(&delayacct_key);
-		delayacct_on = 1;
-	} else {
-		delayacct_on = 0;
-		static_branch_disable(&delayacct_key);
+	unsigned int new_mask, diff;
+	int i;
+
+	if (state & DELAYACCT_ALL)
+		new_mask = DELAYACCT_MASK_ALL;
+	else
+		new_mask = state & DELAYACCT_MASK_ALL;
+
+	mutex_lock(&delayacct_sysctl_mutex);
+	if (new_mask == delayacct_enabled_mask)
+		goto unlock;
+
+	/*
+	 * Publish the new mask before enabling keys so that tasks forked from
+	 * now on get a task_delay_info to account into.  When disabling, clear
+	 * it only after the keys are off.
+	 */
+	diff = new_mask ^ delayacct_enabled_mask;
+	if (new_mask)
+		delayacct_enabled_mask = new_mask;
+
+	/* Only flip the static keys whose bit actually changed. */
+	for (i = 0; i < ARRAY_SIZE(delayacct_keys); i++) {
+		unsigned int bit = delayacct_keys[i].bit;
+
+		if (!(diff & bit))
+			continue;
+
+		if (new_mask & bit)
+			static_branch_enable(delayacct_keys[i].key);
+		else
+			static_branch_disable(delayacct_keys[i].key);
 	}
+
+	if (!new_mask)
+		delayacct_enabled_mask = 0;
+unlock:
+	mutex_unlock(&delayacct_sysctl_mutex);
 }
+
+static bool delayacct_boot_enable;
 
 static int __init delayacct_setup_enable(char *str)
 {
-	delayacct_on = 1;
+	delayacct_boot_enable = true;
 	return 1;
 }
 __setup("delayacct", delayacct_setup_enable);
@@ -54,15 +130,18 @@ __setup("delayacct", delayacct_setup_enable);
 void delayacct_init(void)
 {
 	delayacct_cache = KMEM_CACHE(task_delay_info, SLAB_PANIC|SLAB_ACCOUNT);
+	if (delayacct_boot_enable)
+		set_delayacct(DELAYACCT_ALL);
 	delayacct_tsk_init(&init_task);
-	set_delayacct(delayacct_on);
 }
 
 #ifdef CONFIG_SYSCTL
+static const int delayacct_max = DELAYACCT_MAX;
+
 static int sysctl_delayacct(const struct ctl_table *table, int write, void *buffer,
 		     size_t *lenp, loff_t *ppos)
 {
-	int state = delayacct_on;
+	int state = delayacct_enabled_mask;
 	struct ctl_table t;
 	int err;
 
@@ -74,8 +153,12 @@ static int sysctl_delayacct(const struct ctl_table *table, int write, void *buff
 	err = proc_dointvec_minmax(&t, write, buffer, lenp, ppos);
 	if (err < 0)
 		return err;
-	if (write)
+	if (write) {
+		/* BIT(0) is the legacy "all" value and cannot be combined. */
+		if ((state & DELAYACCT_ALL) && state != DELAYACCT_ALL)
+			return -EINVAL;
 		set_delayacct(state);
+	}
 	return err;
 }
 
@@ -87,7 +170,7 @@ static const struct ctl_table kern_delayacct_table[] = {
 		.mode           = 0644,
 		.proc_handler   = sysctl_delayacct,
 		.extra1         = SYSCTL_ZERO,
-		.extra2         = SYSCTL_ONE,
+		.extra2         = (void *)&delayacct_max,
 	},
 };
 

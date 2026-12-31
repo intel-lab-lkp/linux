@@ -85,8 +85,14 @@ struct task_delay_info {
 #include <linux/jump_label.h>
 
 #ifdef CONFIG_TASK_DELAY_ACCT
-DECLARE_STATIC_KEY_FALSE(delayacct_key);
-extern int delayacct_on;	/* Delay accounting turned on/off */
+DECLARE_STATIC_KEY_FALSE(delayacct_blkio_key);
+DECLARE_STATIC_KEY_FALSE(delayacct_swapin_key);
+DECLARE_STATIC_KEY_FALSE(delayacct_freepages_key);
+DECLARE_STATIC_KEY_FALSE(delayacct_thrashing_key);
+DECLARE_STATIC_KEY_FALSE(delayacct_compact_key);
+DECLARE_STATIC_KEY_FALSE(delayacct_wpcopy_key);
+DECLARE_STATIC_KEY_FALSE(delayacct_irq_key);
+extern unsigned int delayacct_enabled_mask;	/* Enabled delay accounting types */
 extern struct kmem_cache *delayacct_cache;
 extern void delayacct_init(void);
 
@@ -112,7 +118,7 @@ static inline void delayacct_tsk_init(struct task_struct *tsk)
 {
 	/* reinitialize in case parent's non-null pointer was dup'ed*/
 	tsk->delays = NULL;
-	if (delayacct_on)
+	if (delayacct_enabled_mask)
 		__delayacct_tsk_init(tsk);
 }
 
@@ -128,7 +134,7 @@ static inline void delayacct_tsk_free(struct task_struct *tsk)
 
 static inline void delayacct_blkio_start(void)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_blkio_key))
 		return;
 
 	if (current->delays)
@@ -137,7 +143,7 @@ static inline void delayacct_blkio_start(void)
 
 static inline void delayacct_blkio_end(struct task_struct *p)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_blkio_key))
 		return;
 
 	if (p->delays)
@@ -153,7 +159,7 @@ static inline __u64 delayacct_blkio_ticks(struct task_struct *tsk)
 
 static inline void delayacct_freepages_start(void)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_freepages_key))
 		return;
 
 	if (current->delays)
@@ -162,7 +168,7 @@ static inline void delayacct_freepages_start(void)
 
 static inline void delayacct_freepages_end(void)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_freepages_key))
 		return;
 
 	if (current->delays)
@@ -171,7 +177,7 @@ static inline void delayacct_freepages_end(void)
 
 static inline void delayacct_thrashing_start(bool *in_thrashing)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_thrashing_key))
 		return;
 
 	if (current->delays)
@@ -180,7 +186,7 @@ static inline void delayacct_thrashing_start(bool *in_thrashing)
 
 static inline void delayacct_thrashing_end(bool *in_thrashing)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_thrashing_key))
 		return;
 
 	if (current->delays)
@@ -189,7 +195,7 @@ static inline void delayacct_thrashing_end(bool *in_thrashing)
 
 static inline void delayacct_swapin_start(void)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_swapin_key))
 		return;
 
 	if (current->delays)
@@ -198,7 +204,7 @@ static inline void delayacct_swapin_start(void)
 
 static inline void delayacct_swapin_end(void)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_swapin_key))
 		return;
 
 	if (current->delays)
@@ -207,7 +213,7 @@ static inline void delayacct_swapin_end(void)
 
 static inline void delayacct_compact_start(void)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_compact_key))
 		return;
 
 	if (current->delays)
@@ -216,7 +222,7 @@ static inline void delayacct_compact_start(void)
 
 static inline void delayacct_compact_end(void)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_compact_key))
 		return;
 
 	if (current->delays)
@@ -225,7 +231,7 @@ static inline void delayacct_compact_end(void)
 
 static inline void delayacct_wpcopy_start(void)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_wpcopy_key))
 		return;
 
 	if (current->delays)
@@ -234,7 +240,7 @@ static inline void delayacct_wpcopy_start(void)
 
 static inline void delayacct_wpcopy_end(void)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_wpcopy_key))
 		return;
 
 	if (current->delays)
@@ -243,7 +249,7 @@ static inline void delayacct_wpcopy_end(void)
 
 static inline void delayacct_irq(struct task_struct *task, u32 delta)
 {
-	if (!static_branch_unlikely(&delayacct_key))
+	if (!static_branch_unlikely(&delayacct_irq_key))
 		return;
 
 	if (task->delays)
