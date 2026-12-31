@@ -276,7 +276,7 @@ static void evsel__copy_res_stats(struct evsel *evsel)
 
 	/*
 	 * For GLOBAL aggregation mode, it updates the counts for each run
-	 * in the evsel->stats.res_stats.  See perf_stat_process_counter().
+	 * in the evsel->stats.res_stats.  See evsel__merge_stats().
 	 */
 	*ps->aggr[0].counts.values = avg_stats(&ps->res_stats);
 }
@@ -496,8 +496,11 @@ int perf_stat_process_counter(struct perf_stat_config *config,
 		evsel__zero_per_pkg(counter);
 
 	ret = process_counter_maps(config, counter);
-	if (ret)
+	if (ret) {
+		if (config->aggr_mode == AGGR_GLOBAL && ps->aggr)
+			ps->aggr[0].failed = true;
 		return ret;
+	}
 
 	if (config->aggr_mode != AGGR_GLOBAL)
 		return 0;
@@ -507,7 +510,6 @@ int perf_stat_process_counter(struct perf_stat_config *config,
 	 * so we can use ps->aggr[0] as the actual output.
 	 */
 	count = ps->aggr[0].counts.values;
-	update_stats(&ps->res_stats, *count);
 
 	if (verbose > 0) {
 		fprintf(config->output, "%s: %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
@@ -567,8 +569,15 @@ static bool evsel__should_merge_hybrid(const struct evsel *evsel,
 
 static void evsel__merge_stats(struct evsel *evsel, struct perf_stat_config *config)
 {
+	struct perf_stat_evsel *ps = evsel->stats;
+
 	if (!evsel->pmu || !evsel->pmu->is_core || evsel__should_merge_hybrid(evsel, config))
 		evsel__merge_aliases(evsel);
+
+	/* For -r, compute the mean and variance of the merged value per run. */
+	if (config->aggr_mode == AGGR_GLOBAL && ps->aggr &&
+	    ps->aggr[0].nr && !ps->aggr[0].failed)
+		update_stats(&ps->res_stats, ps->aggr[0].counts.val);
 }
 
 /* merge the same uncore and hybrid events if requested */
