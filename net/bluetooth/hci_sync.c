@@ -28,9 +28,6 @@ static void hci_cmd_sync_complete(struct hci_dev *hdev, u8 result, u16 opcode,
 	if (READ_ONCE(hdev->req_status) != HCI_REQ_PEND)
 		return;
 
-	hdev->req_result = result;
-	WRITE_ONCE(hdev->req_status, HCI_REQ_DONE);
-
 	/* Free the request command so it is not used as response */
 	hci_dev_lock(hdev);
 	kfree_skb(hdev->req_skb);
@@ -46,6 +43,10 @@ static void hci_cmd_sync_complete(struct hci_dev *hdev, u8 result, u16 opcode,
 
 		hdev->req_rsp = skb_get(skb);
 	}
+
+	hdev->req_result = result;
+	/* Order req_rsp and req_result before publishing HCI_REQ_DONE. */
+	smp_store_release(&hdev->req_status, HCI_REQ_DONE);
 
 	wake_up_interruptible(&hdev->req_wait_q);
 }
@@ -182,7 +183,8 @@ struct sk_buff *__hci_cmd_sync_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
 	if (err == -ERESTARTSYS)
 		return ERR_PTR(-EINTR);
 
-	switch (READ_ONCE(hdev->req_status)) {
+	/* Pairs with smp_store_release() in complete and cancel paths. */
+	switch (smp_load_acquire(&hdev->req_status)) {
 	case HCI_REQ_DONE:
 		err = -bt_to_errno(hdev->req_result);
 		break;
@@ -691,7 +693,8 @@ void hci_cmd_sync_cancel(struct hci_dev *hdev, int err)
 
 	if (READ_ONCE(hdev->req_status) == HCI_REQ_PEND) {
 		hdev->req_result = err;
-		WRITE_ONCE(hdev->req_status, HCI_REQ_CANCELED);
+		/* Order req_result before publishing HCI_REQ_CANCELED. */
+		smp_store_release(&hdev->req_status, HCI_REQ_CANCELED);
 
 		queue_work(hdev->workqueue, &hdev->cmd_sync_cancel_work);
 	}
@@ -712,7 +715,8 @@ void hci_cmd_sync_cancel_sync(struct hci_dev *hdev, int err)
 		 * propagated.
 		 */
 		hdev->req_result = err < 0 ? -err : err;
-		WRITE_ONCE(hdev->req_status, HCI_REQ_CANCELED);
+		/* Order req_result before publishing HCI_REQ_CANCELED. */
+		smp_store_release(&hdev->req_status, HCI_REQ_CANCELED);
 
 		wake_up_interruptible(&hdev->req_wait_q);
 	}
