@@ -5560,6 +5560,12 @@ static int receive_rcom_lock_args(struct dlm_ls *ls, struct dlm_lkb *lkb,
 	    rl->rl_grmode < DLM_LOCK_IV || rl->rl_grmode > DLM_LOCK_EX)
 		return -EINVAL;
 
+	/* add_lkb() panics on a status that has no queue */
+	if (rl->rl_status != DLM_LKSTS_WAITING &&
+	    rl->rl_status != DLM_LKSTS_GRANTED &&
+	    rl->rl_status != DLM_LKSTS_CONVERT)
+		return -EINVAL;
+
 	lkb->lkb_nodeid = le32_to_cpu(rc->rc_header.h_nodeid);
 	lkb->lkb_ownpid = le32_to_cpu(rl->rl_ownpid);
 	lkb->lkb_remid = le32_to_cpu(rl->rl_lkid);
