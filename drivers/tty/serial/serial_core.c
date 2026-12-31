@@ -184,6 +184,7 @@ uart_update_mctrl(struct uart_port *port, unsigned int set, unsigned int clear)
 {
 	unsigned int old;
 
+	guard(pm_runtime_active_auto)(port->dev);
 	guard(uart_port_lock_irqsave)(port);
 	old = port->mctrl;
 	port->mctrl = (old & ~clear) | set;
@@ -223,6 +224,7 @@ static void uart_change_line_settings(struct tty_struct *tty, struct uart_state 
 	/*
 	 * Set modem status enables based on termios cflag
 	 */
+	guard(pm_runtime_active_auto)(uport->dev);
 	guard(uart_port_lock_irq)(uport);
 	if (termios->c_cflag & CRTSCTS)
 		uport->status |= UPSTAT_CTS_ENABLE;
@@ -1120,6 +1122,7 @@ static int uart_tiocmget(struct tty_struct *tty)
 	    state->pm_state != UART_PM_STATE_ON)
 		return -EIO;
 
+	guard(pm_runtime_active_auto)(uport->dev);
 	guard(uart_port_lock_irq)(uport);
 
 	return uport->mctrl | uport->ops->get_mctrl(uport);
@@ -1255,10 +1258,12 @@ static int uart_wait_modem_status(struct tty_struct *tty, struct uart_state *sta
 		goto out_deref;
 	}
 
+	pm_runtime_get_sync(uport->dev);
 	uart_port_lock_irq(uport);
 	memcpy(&cprev, &uport->icount, sizeof(struct uart_icount));
 	uart_enable_ms(uport);
 	uart_port_unlock_irq(uport);
+	pm_runtime_put_autosuspend(uport->dev);
 
 	mutex_unlock(&port->mutex);
 
@@ -1521,6 +1526,7 @@ static int uart_set_rs485_config(struct tty_struct *tty, struct uart_port *port,
 	uart_set_rs485_termination(port, &rs485);
 	uart_set_rs485_rx_during_tx(port, &rs485);
 
+	guard(pm_runtime_active_auto)(port->dev);
 	scoped_guard(uart_port_lock_irqsave, port) {
 		ret = port->rs485_config(port, &tty->termios, &rs485);
 		if (!ret) {
@@ -1680,6 +1686,7 @@ static void uart_set_ldisc(struct tty_struct *tty)
 	if (!uport || tty_io_error(tty))
 		return;
 
+	guard(pm_runtime_active_auto)(uport->dev);
 	if (uport->ops->set_ldisc)
 		uport->ops->set_ldisc(uport, &tty->termios);
 }
@@ -1777,6 +1784,7 @@ static void uart_tty_port_shutdown(struct tty_port *port)
 	if (WARN(!uport, "detached port still initialized!\n"))
 		return;
 
+	guard(pm_runtime_active_auto)(uport->dev);
 	scoped_guard(uart_port_lock_irq, uport)
 		uport->ops->stop_rx(uport);
 
@@ -2078,6 +2086,7 @@ static void uart_line_info(struct seq_file *m, struct uart_state *state)
 		pm_state = state->pm_state;
 		if (pm_state != UART_PM_STATE_ON)
 			uart_change_pm(state, UART_PM_STATE_ON);
+		guard(pm_runtime_active_auto)(uport->dev);
 		scoped_guard(uart_port_lock_irq, uport)
 			status = uport->ops->get_mctrl(uport);
 		if (pm_state != UART_PM_STATE_ON)
@@ -2422,6 +2431,7 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 		tty_port_set_suspended(port, true);
 		tty_port_set_initialized(port, false);
 
+		guard(pm_runtime_active_auto)(uport->dev);
 		scoped_guard(uart_port_lock_irq, uport) {
 			ops->stop_tx(uport);
 			if (!(uport->rs485.flags & SER_RS485_ENABLED))
