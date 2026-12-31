@@ -11,7 +11,9 @@ maintainers:
 
 properties:
   compatible:
-    const: cavium,octeon-3860-gpio
+    enum:
+      - cavium,octeon-3860-gpio
+      - cavium,octeon-7890-gpio
 
   reg:
     maxItems: 1
