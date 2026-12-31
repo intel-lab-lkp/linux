@@ -6228,6 +6228,48 @@ ext4_mb_new_blocks_simple(struct ext4_allocation_request *ar, int *errp)
 }
 
 /*
+ * s_freeclusters_counter includes s_mb_free_pending blocks that remain busy
+ * in the buddy bitmaps until the freeing transaction commits.  Keep
+ * non-reserved allocations from draining buddy free space below
+ * s_resv_clusters while frees are pending, so EXT4_MB_USE_RESERVED
+ * allocations (e.g. end-IO extent splits) still have physical blocks.
+ */
+static int ext4_mb_limit_alloc_for_resv(struct ext4_sb_info *sbi,
+					struct ext4_allocation_request *ar)
+{
+	struct percpu_counter *fcc = &sbi->s_freeclusters_counter;
+	s64 pending, resv, free, avail;
+
+	if (ar->flags & EXT4_MB_USE_RESERVED)
+		return 0;
+
+	pending = atomic_read(&sbi->s_mb_free_pending);
+	if (pending <= 0)
+		return 0;
+
+	resv = atomic64_read(&sbi->s_resv_clusters);
+	free = percpu_counter_read_positive(fcc);
+	if (free - pending - (resv + (s64)ar->len) >=
+	    EXT4_FREECLUSTERS_WATERMARK)
+		return 0;
+
+	free = percpu_counter_sum_positive(fcc);
+	pending = atomic_read(&sbi->s_mb_free_pending);
+	if (pending <= 0)
+		return 0;
+
+	avail = free - pending - resv;
+	if (avail <= 0) {
+		ar->len = 0;
+		return -ENOSPC;
+	}
+	if (avail < (s64)ar->len)
+		ar->len = avail;
+	ar->flags |= EXT4_MB_HINT_NOPREALLOC;
+	return 0;
+}
+
+/*
  * Main entry point into mballoc to allocate blocks
  * it tries to use preallocation first, then falls back
  * to usual allocation
@@ -6257,6 +6299,10 @@ ext4_fsblk_t ext4_mb_new_blocks(handle_t *handle,
 	/* Allow to use superuser reservation for quota file */
 	if (ext4_is_quota_file(ar->inode))
 		ar->flags |= EXT4_MB_USE_ROOT_BLOCKS;
+
+	*errp = ext4_mb_limit_alloc_for_resv(sbi, ar);
+	if (*errp)
+		return 0;
 
 	if ((ar->flags & EXT4_MB_DELALLOC_RESERVED) == 0) {
 		/* Without delayed allocation we need to verify
