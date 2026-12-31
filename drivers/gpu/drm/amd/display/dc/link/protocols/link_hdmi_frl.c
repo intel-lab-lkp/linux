@@ -798,7 +798,6 @@ void hdmi_frl_cycle_link_on_no_timeout_rate_change(struct dc_link *link)
 enum link_result hdmi_frl_perform_link_training_with_retries(
 	struct dc_link *link)
 {
-	enum link_result status = LINK_RESULT_UNKNOWN;
 	unsigned int retry_count = 0;
 	unsigned int max_retries = 3;
 
@@ -808,27 +807,36 @@ enum link_result hdmi_frl_perform_link_training_with_retries(
 		max_retries = link->preferred_hdmi_frl_settings.max_retries;
 
 	/* FRL Link Training */
-	while (status != LINK_RESULT_FALLBACK) {
-		if (status == LINK_RESULT_SUCCESS || status == LINK_RESULT_NO_TIMEOUT) {
-			break;
-		} else if (status == LINK_RESULT_LOWER_LINKRATE) {
+	do {
+		enum link_result status;
+
+		if (retry_count > 0)
+			msleep(200);
+
+		status = hdmi_frl_perform_link_training(link->ddc,
+							&link->frl_link_settings);
+
+		switch (status) {
+		case LINK_RESULT_LOWER_LINKRATE:
 			FRL_INFO("FRL LINK TRAINING:  Sink requested lower link rate during link enable. \n");
-			break;
-		} else {
-			if (retry_count > 0)
-				msleep(200);
-			status = hdmi_frl_perform_link_training(link->ddc,
-					&link->frl_link_settings);
-		};
-		retry_count++;
-		FRL_INFO("FRL LINK TRAINING: Retry count = %u out of %u\n", retry_count, max_retries);
-		if (retry_count > max_retries) {
-			status = LINK_RESULT_FALLBACK;
+			return status;
+
+		case LINK_RESULT_SUCCESS:
+		case LINK_RESULT_NO_TIMEOUT:
+		case LINK_RESULT_FALLBACK:
+			return status;
+
+		case LINK_RESULT_TIMEOUT:
+		case LINK_RESULT_UNKNOWN:
 			break;
 		}
-	}
 
-	return status;
+		retry_count++;
+		FRL_INFO("FRL LINK TRAINING: Retry count = %u out of %u\n",
+			 retry_count, max_retries);
+	} while (retry_count <= max_retries);
+
+	return LINK_RESULT_FALLBACK;
 }
 
 enum link_result hdmi_frl_perform_link_training_with_fallback(
