@@ -933,6 +933,7 @@ static int cma_resolve_ib_dev(struct rdma_id_private *id_priv)
 {
 	struct cma_device *cma_dev, *cur_dev;
 	struct sockaddr_ib *addr;
+	struct net *net = id_priv->id.route.addr.dev_addr.net;
 	union ib_gid gid, sgid, *dgid;
 	unsigned int p;
 	u16 pkey, index;
@@ -947,6 +948,8 @@ static int cma_resolve_ib_dev(struct rdma_id_private *id_priv)
 
 	mutex_lock(&lock);
 	list_for_each_entry(cur_dev, &dev_list, list) {
+		if (!rdma_dev_access_netns(cur_dev->device, net))
+			continue;
 		rdma_for_each_port (cur_dev->device, p) {
 			if (!rdma_cap_af_ib(cur_dev->device, p))
 				continue;
@@ -2725,6 +2728,8 @@ static int cma_listen_on_dev(struct rdma_id_private *id_priv,
 	lockdep_assert_held(&lock);
 
 	*to_destroy = NULL;
+	if (!rdma_dev_access_netns(cma_dev->device, net))
+		return 0;
 	if (cma_family(id_priv) == AF_IB && !rdma_cap_ib_cm(cma_dev->device, 1))
 		return 0;
 	if (id_priv->restricted_node_type != RDMA_NODE_UNSPECIFIED &&
@@ -3447,6 +3452,7 @@ static void cma_set_loopback(struct sockaddr *addr)
 static int cma_bind_loopback(struct rdma_id_private *id_priv)
 {
 	struct cma_device *cma_dev, *cur_dev;
+	struct net *net = id_priv->id.route.addr.dev_addr.net;
 	union ib_gid gid;
 	enum ib_port_state port_state;
 	unsigned int p;
@@ -3456,6 +3462,8 @@ static int cma_bind_loopback(struct rdma_id_private *id_priv)
 	cma_dev = NULL;
 	mutex_lock(&lock);
 	list_for_each_entry(cur_dev, &dev_list, list) {
+		if (!rdma_dev_access_netns(cur_dev->device, net))
+			continue;
 		if (cma_family(id_priv) == AF_IB &&
 		    !rdma_cap_ib_cm(cur_dev->device, 1))
 			continue;
