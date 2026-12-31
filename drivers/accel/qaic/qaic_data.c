@@ -17,11 +17,13 @@
 #include <linux/moduleparam.h>
 #include <linux/overflow.h>
 #include <linux/scatterlist.h>
+#include <linux/sizes.h>
 #include <linux/spinlock.h>
 #include <linux/srcu.h>
 #include <linux/string.h>
 #include <linux/types.h>
 #include <linux/uaccess.h>
+#include <linux/vmalloc.h>
 #include <linux/wait.h>
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
@@ -990,6 +992,14 @@ static int qaic_attach_slicing_bo(struct qaic_device *qdev, struct qaic_bo *bo,
 	return 0;
 }
 
+/*
+ * Upper bound on the number of entries a single count-based ioctl
+ * (attach slice, execute, perf stats) may carry. Matches the 1M cap
+ * drm/syncobj applies to its user handle arrays; keeps the copied
+ * array allocation and the signed-int loops over it bounded.
+ */
+#define QAIC_MAX_IOCTL_ENTRIES	SZ_1M
+
 int qaic_attach_slice_bo_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
 	struct qaic_attach_slice_entry *slice_ent;
@@ -1004,7 +1014,8 @@ int qaic_attach_slice_bo_ioctl(struct drm_device *dev, void *data, struct drm_fi
 	struct qaic_bo *bo;
 	int ret;
 
-	if (args->hdr.count == 0)
+	if (args->hdr.count == 0 ||
+	    args->hdr.count > QAIC_MAX_IOCTL_ENTRIES)
 		return -EINVAL;
 
 	if (check_mul_overflow((unsigned long)args->hdr.count,
@@ -1039,10 +1050,15 @@ int qaic_attach_slice_bo_ioctl(struct drm_device *dev, void *data, struct drm_fi
 
 	user_data = u64_to_user_ptr(args->data);
 
-	slice_ent = memdup_user(user_data, arg_size);
-	if (IS_ERR(slice_ent)) {
-		ret = PTR_ERR(slice_ent);
+	slice_ent = kvmalloc(arg_size, GFP_KERNEL);
+	if (!slice_ent) {
+		ret = -ENOMEM;
 		goto unlock_dev_srcu;
+	}
+
+	if (copy_from_user(slice_ent, user_data, arg_size)) {
+		ret = -EFAULT;
+		goto free_slice_ent;
 	}
 
 	obj = drm_gem_object_lookup(file_priv, args->hdr.handle);
@@ -1092,7 +1108,7 @@ int qaic_attach_slice_bo_ioctl(struct drm_device *dev, void *data, struct drm_fi
 	list_add_tail(&bo->bo_list, &bo->dbc->bo_lists);
 	srcu_read_unlock(&dbc->ch_lock, rcu_id);
 	mutex_unlock(&bo->lock);
-	kfree(slice_ent);
+	kvfree(slice_ent);
 	srcu_read_unlock(&qdev->dev_lock, qdev_rcu_id);
 	srcu_read_unlock(&usr->qddev_lock, usr_rcu_id);
 
@@ -1107,7 +1123,7 @@ unlock_bo:
 put_bo:
 	drm_gem_object_put(obj);
 free_slice_ent:
-	kfree(slice_ent);
+	kvfree(slice_ent);
 unlock_dev_srcu:
 	srcu_read_unlock(&qdev->dev_lock, qdev_rcu_id);
 unlock_usr_srcu:
@@ -1366,12 +1382,19 @@ static int __qaic_execute_bo_ioctl(struct drm_device *dev, void *data, struct dr
 	received_ts = ktime_get_ns();
 
 	size = is_partial ? sizeof(struct qaic_partial_execute_entry) : sizeof(*exec);
-	if (args->hdr.count == 0)
+	if (args->hdr.count == 0 ||
+	    args->hdr.count > QAIC_MAX_IOCTL_ENTRIES)
 		return -EINVAL;
 
-	exec = memdup_array_user(u64_to_user_ptr(args->data), args->hdr.count, size);
-	if (IS_ERR(exec))
-		return PTR_ERR(exec);
+	exec = kvmalloc_array(args->hdr.count, size, GFP_KERNEL);
+	if (!exec)
+		return -ENOMEM;
+
+	if (copy_from_user(exec, u64_to_user_ptr(args->data),
+			   args->hdr.count * size)) {
+		kvfree(exec);
+		return -EFAULT;
+	}
 
 	usr = file_priv->driver_priv;
 	usr_rcu_id = srcu_read_lock(&usr->qddev_lock);
@@ -1445,7 +1468,7 @@ unlock_dev_srcu:
 	srcu_read_unlock(&qdev->dev_lock, qdev_rcu_id);
 unlock_usr_srcu:
 	srcu_read_unlock(&usr->qddev_lock, usr_rcu_id);
-	kfree(exec);
+	kvfree(exec);
 	return ret;
 }
 
@@ -1827,10 +1850,21 @@ int qaic_perf_stats_bo_ioctl(struct drm_device *dev, void *data, struct drm_file
 		goto unlock_dev_srcu;
 	}
 
-	ent = memdup_array_user(u64_to_user_ptr(args->data), args->hdr.count, sizeof(*ent));
-	if (IS_ERR(ent)) {
-		ret = PTR_ERR(ent);
+	if (args->hdr.count > QAIC_MAX_IOCTL_ENTRIES) {
+		ret = -EINVAL;
 		goto unlock_dev_srcu;
+	}
+
+	ent = kvmalloc_objs(*ent, args->hdr.count, GFP_KERNEL);
+	if (!ent) {
+		ret = -ENOMEM;
+		goto unlock_dev_srcu;
+	}
+
+	if (copy_from_user(ent, u64_to_user_ptr(args->data),
+			   args->hdr.count * sizeof(*ent))) {
+		ret = -EFAULT;
+		goto free_ent;
 	}
 
 	for (i = 0; i < args->hdr.count; i++) {
@@ -1877,7 +1911,7 @@ put_obj:
 		ret = -EFAULT;
 
 free_ent:
-	kfree(ent);
+	kvfree(ent);
 unlock_dev_srcu:
 	srcu_read_unlock(&qdev->dev_lock, qdev_rcu_id);
 unlock_usr_srcu:
