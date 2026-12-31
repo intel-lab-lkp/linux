@@ -494,7 +494,7 @@ static long i2cdev_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if (arg > INT_MAX / 10)
 			return -EINVAL;
 
-		client->adapter->timeout = msecs_to_jiffies(arg * 10);
+		WRITE_ONCE(client->adapter->timeout, msecs_to_jiffies(arg * 10));
 #ifdef CONFIG_I2C_DYNAMIC_TIMEOUT
 		client->adapter->user_timeout = client->adapter->timeout;
 #endif
