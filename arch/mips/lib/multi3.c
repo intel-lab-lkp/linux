@@ -29,6 +29,9 @@ static inline long long notrace dmuhu(long long a, long long b)
 	return res;
 }
 
+/* To silence -Wmissing-prototypes. */
+ti_type notrace __multi3(ti_type a, ti_type b);
+
 /* multiply 128-bit values, low 128-bits returned */
 ti_type notrace __multi3(ti_type a, ti_type b)
 {
