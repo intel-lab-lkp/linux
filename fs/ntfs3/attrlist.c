@@ -217,21 +217,15 @@ struct ATTR_LIST_ENTRY *al_find_ex(struct ntfs_inode *ni,
 		if (le->name_len != name_len)
 			continue;
 
+		/*
+		 * Compare the name of every entry. Do not stop at a greater
+		 * name: a list from an older version can have a name between
+		 * two entries of another one.
+		 */
+		if (memcmp(le_name(le), name, name_len * sizeof(short)))
+			continue;
+
 		le_vcn = le64_to_cpu(le->vcn);
-		if (!le_vcn) {
-			/*
-			 * Compare entry names only for entry with vcn == 0.
-			 */
-			diff = ntfs_cmp_names(le_name(le), name_len, name,
-					      name_len, ni->mi.sbi->upcase,
-					      true);
-			if (diff < 0)
-				continue;
-
-			if (diff > 0)
-				return ret;
-		}
-
 		if (!vcn)
 			return le;
 
@@ -250,14 +244,19 @@ struct ATTR_LIST_ENTRY *al_find_ex(struct ntfs_inode *ni,
 /*
  * al_find_le_to_insert
  *
- * Find the first list entry which matches type, name and VCN.
+ * Find the place for a new list entry: before the first entry that is not
+ * smaller in type, name and VCN.
+ *
+ * A list from an older version can have a name between two entries of another
+ * one. Keep the entries of each name in the order of their VCNs even then,
+ * al_find_ex() relies on it.
  */
 static struct ATTR_LIST_ENTRY *al_find_le_to_insert(struct ntfs_inode *ni,
 						    enum ATTR_TYPE type,
 						    const __le16 *name,
 						    u8 name_len, CLST vcn)
 {
-	struct ATTR_LIST_ENTRY *le = NULL, *prev;
+	struct ATTR_LIST_ENTRY *le = NULL, *prev, *pos = NULL;
 	u32 type_in = le32_to_cpu(type);
 
 	ni = ni->base;
@@ -269,25 +268,23 @@ static struct ATTR_LIST_ENTRY *al_find_le_to_insert(struct ntfs_inode *ni,
 			continue;
 
 		if (diff > 0)
-			return le;
+			return pos ? pos : le;
 
-		if (!le->vcn) {
-			/*
-			 * Compare entry names only for entry with vcn == 0.
-			 */
-			diff = ntfs_cmp_names(le_name(le), le->name_len, name,
-					      name_len, ni->mi.sbi->upcase,
-					      true);
-			if (diff < 0)
-				continue;
-
-			if (diff > 0)
+		diff = ntfs_cmp_names(le_name(le), le->name_len, name, name_len,
+				      ni->mi.sbi->upcase, true);
+		if (!diff) {
+			if (le64_to_cpu(le->vcn) >= vcn)
 				return le;
-		}
 
-		if (le64_to_cpu(le->vcn) >= vcn)
-			return le;
+			/* Right after the last smaller VCN of this name. */
+			pos = Add2Ptr(le, le16_to_cpu(le->size));
+		} else if (diff > 0 && !pos) {
+			pos = le;
+		}
 	}
+
+	if (pos)
+		return pos;
 
 	return prev ? Add2Ptr(prev, le16_to_cpu(prev->size)) : ni->attr_list.le;
 }
