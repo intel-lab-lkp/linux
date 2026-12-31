@@ -2,7 +2,7 @@
 /*
  * arch/alpha/lib/memmove.S
  *
- * Barely optimized memmove routine for Alpha EV5.
+ * Alpha memmove with forward and backward overlap handling.
  *
  * This is hand-massaged output from the original memcpy.c.  We defer to
  * memcpy whenever possible; the backwards copy loops are not unrolled.
@@ -83,10 +83,10 @@ $skip_aligned_word_loop_dn:
 
 	.align 4
 $misaligned_dn:
-	nop
+	cmpult $18,8,$2
 	fnop
 	unop
-	beq $18,$egress
+	beq $2,$unaligned_dn
 
 $byte_loop_tail_dn:
 	ldq_u $3,-1($5)
@@ -152,10 +152,10 @@ $skip_aligned_word_loop_up:
 
 	.align 4
 $misaligned_up:
-	nop
+	cmpult $18,8,$2
 	fnop
 	unop
-	beq $18,$egress
+	beq $2,$unaligned_up
 
 $byte_loop_tail_up:
 	ldq_u $3,0($5)
@@ -178,6 +178,102 @@ $egress:
 	nop
 	nop
 	nop
+
+/*
+ * Differently aligned overlap of at least eight bytes.  $3 is nonzero for
+ * a forward copy.  $16/$17 point to the start and $4/$5 to the end.
+ */
+$unaligned_up:
+	addq $16,$18,$4
+	addq $17,$18,$5
+	beq $1,$forward
+
+	/* The insert drops source bytes that earlier stores overwrote. */
+$partial_low:
+	ldq_u $1,0($17)
+	ldq_u $2,7($17)
+	ldq_u $6,0($16)
+	extql $1,$17,$1
+	extqh $2,$17,$2
+	mskql $6,$16,$6
+	bis $1,$2,$1
+	insql $1,$16,$1
+	bis $1,$6,$1
+	stq_u $1,0($16)
+	beq $3,$egress
+
+$forward:
+	negq $16,$1
+	and $1,7,$1
+	addq $16,$1,$6
+	addq $17,$1,$7
+	subq $18,$1,$18
+	lda $18,-8($18)
+	blt $18,$forward_tail
+	ldq_u $1,0($7)
+
+	/* Carry the high source quadword into the next iteration. */
+	.align 4
+$forward_loop:
+	ldq_u $2,7($7)
+	extql $1,$7,$1
+	lda $18,-8($18)
+	extqh $2,$7,$19
+	lda $7,8($7)
+	bis $1,$19,$19
+	mov $2,$1
+	stq $19,0($6)
+	lda $6,8($6)
+	bge $18,$forward_loop
+
+$forward_tail:
+	and $4,7,$1
+	bne $1,$partial_high
+	ret $31,($26),1
+
+$unaligned_dn:
+	beq $1,$backward
+
+$partial_high:
+	ldq_u $1,-8($5)
+	ldq_u $2,-1($5)
+	ldq_u $6,-1($4)
+	extql $1,$5,$1
+	extqh $2,$5,$2
+	mskqh $6,$4,$6
+	bis $1,$2,$1
+	insqh $1,$4,$1
+	bis $1,$6,$1
+	stq_u $1,-1($4)
+	bne $3,$egress
+
+$backward:
+	and $4,7,$1
+	subq $4,$1,$6
+	subq $5,$1,$7
+	subq $18,$1,$18
+	lda $18,-8($18)
+	blt $18,$backward_tail
+	ldq_u $1,-1($7)
+
+	/* Carry the low source quadword into the next iteration. */
+	.align 4
+$backward_loop:
+	ldq_u $2,-8($7)
+	extqh $1,$7,$1
+	lda $18,-8($18)
+	extql $2,$7,$19
+	lda $7,-8($7)
+	bis $1,$19,$19
+	mov $2,$1
+	stq $19,-8($6)
+	lda $6,-8($6)
+	bge $18,$backward_loop
+
+$backward_tail:
+	and $16,7,$1
+	bne $1,$partial_low
+	ret $31,($26),1
 
 	.end memmove
 	EXPORT_SYMBOL(memmove)
