@@ -2962,7 +2962,7 @@ loff_t ni_seek_data_or_hole(struct ntfs_inode *ni, loff_t offset, bool data)
 /*
  * ni_write_parents
  *
- * Helper function for ntfs_file_fsync.
+ * Helper function for ntfs_file_fsync. The caller must not hold any ni_lock.
  */
 int ni_write_parents(struct ntfs_inode *ni, int sync)
 {
@@ -2971,11 +2971,36 @@ int ni_write_parents(struct ntfs_inode *ni, int sync)
 	struct ATTR_LIST_ENTRY *le = NULL;
 	struct ntfs_sb_info *sbi = ni->mi.sbi;
 	struct super_block *sb = sbi->sb;
+	struct inode **dirs = NULL;
+	u32 count = 0, n = 0, i;
 
 	if (!is_ni_base(ni))
 		return 0;
 
+	/*
+	 * ntfs_rename() changes the names, and locks a directory before the
+	 * file. Get the directories under the lock, write them without it.
+	 */
+	ni_lock(ni);
+
 	while ((attr = ni_find_attr(ni, attr, &le, ATTR_NAME, NULL, 0, NULL,
+				    NULL)))
+		count++;
+
+	if (count) {
+		dirs = kmalloc_array(count, sizeof(*dirs), GFP_NOFS);
+		if (!dirs) {
+			ni_unlock(ni);
+			return -ENOMEM;
+		}
+	}
+
+	attr = NULL;
+	le = NULL;
+
+	/* Never store more than the array can hold. */
+	while (n < count &&
+	       (attr = ni_find_attr(ni, attr, &le, ATTR_NAME, NULL, 0, NULL,
 				    NULL))) {
 		struct inode *dir;
 		struct ATTR_FILE_NAME *fname;
@@ -3002,14 +3027,22 @@ int ni_write_parents(struct ntfs_inode *ni, int sync)
 			continue;
 		}
 
-		if (!is_bad_inode(dir)) {
-			int err2 = write_inode_now(dir, sync);
+		dirs[n++] = dir;
+	}
+
+	ni_unlock(ni);
+
+	for (i = 0; i < n; i++) {
+		if (!is_bad_inode(dirs[i])) {
+			int err2 = write_inode_now(dirs[i], sync);
+
 			if (!err)
 				err = err2;
 		}
-		iput(dir);
+		iput(dirs[i]);
 	}
 
+	kfree(dirs);
 	return err;
 }
 
