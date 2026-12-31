@@ -4247,36 +4247,110 @@ void btrfs_clear_buffer_dirty(struct btrfs_trans_handle *trans,
 /*
  * On a zoned filesystem a freed tree block is kept dirty and flagged as
  * EXTENT_BUFFER_ZONED_ZEROOUT so a later writeback zeroes it out and advances
- * the zone write pointer. Such buffers still dirty when the filesystem is torn
- * down can no longer be written back and are stale; if left dirty they hang the
- * final iput() of the btree inode. Drop their dirty state, and the deferred
- * zero-out along with it.
+ * the zone write pointer. Drop the dirty state of the freed blocks in a range
+ * of the buffer tree, and the deferred zero-out along with it.
  */
-void btrfs_zoned_release_dirty_metadata(struct btrfs_fs_info *fs_info)
+static void drop_freed_metadata_range(struct btrfs_fs_info *fs_info,
+				      unsigned long index, unsigned long end)
 {
 	struct eb_batch batch;
-	unsigned long index = 0;
 
-	if (!btrfs_is_zoned(fs_info))
-		return;
+	lockdep_assert_held(&fs_info->zoned_meta_io_lock);
 
-	btrfs_zoned_meta_io_lock(fs_info);
 	eb_batch_init(&batch);
-	while (buffer_tree_get_ebs_tag(fs_info, &index, ULONG_MAX,
-				       PAGECACHE_TAG_DIRTY, &batch)) {
+	while (buffer_tree_get_ebs_tag(fs_info, &index, end, PAGECACHE_TAG_DIRTY, &batch)) {
 		struct extent_buffer *eb;
 
 		while ((eb = eb_batch_next(&batch)) != NULL) {
 			btrfs_tree_lock(eb);
 			if (test_and_clear_bit(EXTENT_BUFFER_ZONED_ZEROOUT,
-					       &eb->bflags))
+					       &eb->bflags)) {
 				clear_extent_buffer_dirty(eb);
+				/* Set by a writer that stopped before this block. */
+				buffer_tree_clear_mark(eb, PAGECACHE_TAG_TOWRITE);
+			}
 			btrfs_tree_unlock(eb);
 		}
 		eb_batch_release(&batch);
 		cond_resched();
 	}
+}
+
+/*
+ * Freed blocks that are still dirty when the filesystem is torn down can no
+ * longer be written back and are stale; if left dirty they hang the final iput()
+ * of the btree inode. Drop them.
+ */
+void btrfs_zoned_release_dirty_metadata(struct btrfs_fs_info *fs_info)
+{
+	if (!btrfs_is_zoned(fs_info))
+		return;
+
+	btrfs_zoned_meta_io_lock(fs_info);
+	drop_freed_metadata_range(fs_info, 0, ULONG_MAX);
 	btrfs_zoned_meta_io_unlock(fs_info);
+}
+
+/*
+ * Drop the freed tree blocks of a block group before its zones are reset.
+ *
+ * A transaction commit does not write the freed blocks of log trees. If they
+ * outlive the content of the zones, they are written over what is allocated
+ * there next, and move the write pointer past blocks that were not written.
+ *
+ * Nothing in the block group may be in use and nobody may allocate from it any
+ * more. So a block that is dirty but was not freed can not exist. If there is
+ * one, return an error and leave all blocks alone, because the zones must not
+ * be reset then.
+ *
+ * The caller holds fs_info->zoned_meta_io_lock, so that nobody starts to write
+ * one of the blocks.
+ */
+int btrfs_zoned_drop_freed_metadata(struct btrfs_block_group *bg)
+{
+	struct btrfs_fs_info *fs_info = bg->fs_info;
+	const u64 last = btrfs_block_group_end(bg) - 1;
+	const unsigned long end = last >> fs_info->nodesize_bits;
+	unsigned long index = bg->start >> fs_info->nodesize_bits;
+	struct eb_batch batch;
+	int ret = 0;
+
+	if (!btrfs_is_zoned(fs_info) || (bg->flags & BTRFS_BLOCK_GROUP_DATA))
+		return 0;
+
+	lockdep_assert_held(&fs_info->zoned_meta_io_lock);
+
+	/* Look at all of them first, so that nothing has changed on error. */
+	eb_batch_init(&batch);
+	while (!ret && buffer_tree_get_ebs_tag(fs_info, &index, end,
+					       PAGECACHE_TAG_DIRTY, &batch)) {
+		struct extent_buffer *eb;
+
+		while ((eb = eb_batch_next(&batch)) != NULL) {
+			if (likely(test_bit(EXTENT_BUFFER_ZONED_ZEROOUT, &eb->bflags)))
+				continue;
+			btrfs_err_rl(fs_info,
+	"zoned: tree block %llu in unused block group %llu is dirty but not freed",
+				     eb->start, bg->start);
+			ret = -EUCLEAN;
+			break;
+		}
+		eb_batch_release(&batch);
+		cond_resched();
+	}
+	if (unlikely(ret))
+		return ret;
+
+	drop_freed_metadata_range(fs_info, bg->start >> fs_info->nodesize_bits, end);
+
+	/* Nothing is left to write. The write pointer never moves back. */
+	spin_lock(&bg->lock);
+	bg->meta_write_pointer = max(bg->meta_write_pointer, bg->start + bg->alloc_offset);
+	spin_unlock(&bg->lock);
+
+	/* Wait for the writes that were started before. */
+	btrfs_btree_wait_writeback_range(fs_info, bg->start, last);
+	return 0;
 }
 
 void set_extent_buffer_dirty(struct extent_buffer *eb)

@@ -2221,6 +2221,9 @@ static bool check_bg_is_active(struct btrfs_eb_write_context *ctx,
 			ret_fin = btrfs_zone_finish_one_bg(fs_info);
 			btrfs_zoned_meta_io_lock(fs_info);
 
+			/* Without the lock, a relocation can drop the block. */
+			if (block_group->meta_write_pointer != ctx->eb->start)
+				return false;
 			if (ret_fin != 1 || !btrfs_zone_activate(block_group))
 				return false;
 		}
@@ -2250,6 +2253,9 @@ static bool check_bg_is_active(struct btrfs_eb_write_context *ctx,
 				btrfs_put_block_group(tgt);
 				*active_bg = NULL;
 			}
+			/* As above, do not activate zones that are not ours any more. */
+			if (block_group->meta_write_pointer != ctx->eb->start)
+				return false;
 		}
 		if (!btrfs_zone_activate(block_group))
 			return false;
@@ -2281,8 +2287,14 @@ int btrfs_check_meta_write_pointer(struct btrfs_fs_info *fs_info,
 	if (!btrfs_is_zoned(fs_info))
 		return 0;
 
+	/*
+	 * check_bg_is_active() may have released fs_info->zoned_meta_io_lock for
+	 * an earlier block. If the block group was removed in that time, a new one
+	 * can have the same address.
+	 */
 	if (block_group) {
-		if (block_group->start > eb->start ||
+		if (test_bit(BLOCK_GROUP_FLAG_REMOVED, &block_group->runtime_flags) ||
+		    block_group->start > eb->start ||
 		    btrfs_block_group_end(block_group) <= eb->start) {
 			btrfs_put_block_group(block_group);
 			block_group = NULL;
