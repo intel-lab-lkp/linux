@@ -961,6 +961,9 @@ static void ath9k_stop(struct ieee80211_hw *hw, bool suspend)
 
 	set_bit(ATH_OP_INVALID, &common->op_flags);
 
+	/* let the next start arm the timer of a passive monitor again */
+	clear_bit(ATH_OP_ANI_RUN, &common->op_flags);
+
 	ath9k_hw_phy_disable(ah);
 
 	ath9k_hw_configpcipowersave(ah, true);
@@ -1434,6 +1437,10 @@ static void ath9k_remove_interface(struct ieee80211_hw *hw,
 
 	ath9k_calculate_summary_state(sc, avp->chanctx);
 
+	/* this may leave only a passive monitor */
+	if (sc->sc_ah->is_monitoring)
+		ath_check_ani(sc);
+
 	ath9k_set_txpower(sc, NULL);
 
 	mutex_unlock(&sc->mutex);
@@ -1527,11 +1534,13 @@ static int ath9k_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	if (changed & IEEE80211_CONF_CHANGE_MONITOR) {
 		if (conf->flags & IEEE80211_CONF_MONITOR) {
 			ath_dbg(common, CONFIG, "Monitor mode is enabled\n");
-			sc->sc_ah->is_monitoring = true;
+			WRITE_ONCE(sc->sc_ah->is_monitoring, true);
 		} else {
 			ath_dbg(common, CONFIG, "Monitor mode is disabled\n");
-			sc->sc_ah->is_monitoring = false;
+			WRITE_ONCE(sc->sc_ah->is_monitoring, false);
 		}
+		/* a passive monitor has no interface, so check here */
+		ath_check_ani(sc);
 	}
 
 	if (!ath9k_is_chanctx_enabled() && (changed & IEEE80211_CONF_CHANGE_CHANNEL)) {
@@ -2666,6 +2675,9 @@ static void ath9k_unassign_vif_chanctx(struct ieee80211_hw *hw,
 	ctx->nvifs_assigned--;
 	list_del(&avp->list);
 	ath9k_calculate_summary_state(sc, ctx);
+	/* as in ath9k_remove_interface() */
+	if (sc->sc_ah->is_monitoring)
+		ath_check_ani(sc);
 	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
 		vif->hw_queue[ac] = IEEE80211_INVAL_HW_QUEUE;
 

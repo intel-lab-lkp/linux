@@ -323,6 +323,16 @@ fail_paprd:
 	ath9k_ps_restore(sc);
 }
 
+/* A radio that only monitors is calibrated, but does not run ANI. */
+static bool ath_ani_monitor_only(struct ath_softc *sc)
+{
+	struct ath_hw *ah = sc->sc_ah;
+
+	return READ_ONCE(ah->is_monitoring) &&
+	       ah->opmode == NL80211_IFTYPE_STATION &&
+	       !test_bit(ATH_OP_PRIM_STA_VIF, &ath9k_hw_common(ah)->op_flags);
+}
+
 /*
  *  ANI performs periodic noise floor calibration
  *  that is used to adjust and optimize the chip performance.  This
@@ -338,7 +348,8 @@ void ath_ani_calibrate(struct timer_list *t)
 	bool longcal = false;
 	bool shortcal = false;
 	bool aniflag = false;
-	bool ani_enabled = !READ_ONCE(common->disable_ani);
+	bool ani_enabled = !READ_ONCE(common->disable_ani) &&
+			   !ath_ani_monitor_only(sc);
 	unsigned int timestamp = jiffies_to_msecs(jiffies);
 	u32 cal_interval, short_cal_interval, long_cal_interval;
 	unsigned long flags;
@@ -504,7 +515,9 @@ void ath_check_ani(struct ath_softc *sc)
 				goto stop_ani;
 		}
 	} else if (ah->opmode == NL80211_IFTYPE_STATION) {
-		if (!test_bit(ATH_OP_PRIM_STA_VIF, &common->op_flags))
+		/* a radio that only monitors needs the calibrations too */
+		if (!test_bit(ATH_OP_PRIM_STA_VIF, &common->op_flags) &&
+		    !ah->is_monitoring)
 			goto stop_ani;
 	}
 
