@@ -374,6 +374,7 @@ int
 drm_hdmi_forum_vendor_infoframe_from_display_mode(struct hdmi_forum_vendor_infoframe *frame,
 						  const struct drm_connector *connector,
 						  const struct drm_display_mode *mode);
+u8 drm_hdmi_cta_vic_from_h14b_4k_mode(const struct drm_display_mode *mode);
 
 void
 drm_hdmi_avi_infoframe_quant_range(struct hdmi_avi_infoframe *frame,

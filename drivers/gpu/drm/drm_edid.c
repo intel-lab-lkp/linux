@@ -4550,6 +4550,36 @@ static bool drm_valid_hdmi_vic(u8 vic)
 	return vic > 0 && vic < ARRAY_SIZE(edid_4k_modes);
 }
 
+/* CTA-861-G VICs of the HDMI 1.4b 4Kx2K modes, indexed by HDMI VIC */
+static const u8 hdmi_4k_to_cta_vic[ARRAY_SIZE(edid_4k_modes)] = {
+	[1] = 95, [2] = 94, [3] = 93, [4] = 98,
+};
+
+/**
+ * drm_hdmi_cta_vic_from_h14b_4k_mode() - look up the CTA-861-G VIC
+ *	equivalent of an HDMI 1.4b 4Kx2K mode
+ * @mode: display mode to match
+ *
+ * The four HDMI 1.4b 4Kx2K modes are normally signalled to the sink by their
+ * HDMI VIC carried in the legacy HDMI VSIF. The HDMI VIC cannot be used when
+ * the HDMI Forum VSIF is transmitted instead of the legacy HDMI VSIF, or when
+ * 3D video is active. In those cases the sink must identify the mode through
+ * the equivalent CTA-861-G VIC carried by the AVI infoframe.
+ *
+ * Return: the equivalent CTA-861-G VIC (95, 94, 93 or 98) when @mode matches
+ * one of the four HDMI 1.4b 4Kx2K modes, 0 otherwise.
+ */
+u8 drm_hdmi_cta_vic_from_h14b_4k_mode(const struct drm_display_mode *mode)
+{
+	u8 hdmi_vic = drm_match_hdmi_mode(mode);
+
+	if (!drm_valid_hdmi_vic(hdmi_vic))
+		return 0;
+
+	return hdmi_4k_to_cta_vic[hdmi_vic];
+}
+EXPORT_SYMBOL(drm_hdmi_cta_vic_from_h14b_4k_mode);
+
 static int add_alternate_cea_modes(struct drm_connector *connector,
 				   const struct drm_edid *drm_edid)
 {
