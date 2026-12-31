@@ -83,6 +83,15 @@ patternProperties:
           This property indicates ADC_TM monitoring is done on this channel.
         type: boolean
 
+      qcom,adc5-gen4:
+        description:
+          Indicates channel is of type ADC5 Gen4. This is needed in cases where
+          the master PMIC has a Gen3 ADC peripheral, but some of the other PMICs
+          it communicates with have Gen4 ADC peripherals, so channels of those
+          PMICs need to be marked as Gen4 to ensure their conversions are
+          handled correctly.
+        type: boolean
+
 required:
   - compatible
   - reg
