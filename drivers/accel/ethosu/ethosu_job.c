@@ -8,6 +8,7 @@
 #include <linux/iopoll.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/sizes.h>
 
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
@@ -19,6 +20,13 @@
 #include "ethosu_drv.h"
 #include "ethosu_gem.h"
 #include "ethosu_job.h"
+
+/*
+ * Upper bound on the number of jobs a single submit ioctl may carry.
+ * Matches the 1M cap drm/syncobj applies to its user handle arrays;
+ * keeps the copied job array allocation bounded.
+ */
+#define ETHOSU_MAX_JOBS_PER_SUBMIT	SZ_1M
 
 #define JOB_TIMEOUT_MS 500
 
@@ -515,6 +523,9 @@ int ethosu_ioctl_submit(struct drm_device *dev, void *data, struct drm_file *fil
 	struct drm_ethosu_submit *args = data;
 	int ret = 0;
 	unsigned int i = 0;
+
+	if (args->job_count > ETHOSU_MAX_JOBS_PER_SUBMIT)
+		return -EINVAL;
 
 	struct drm_ethosu_job __free(kvfree) *jobs =
 		kvmalloc_objs(*jobs, args->job_count);
