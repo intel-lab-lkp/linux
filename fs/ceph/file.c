@@ -368,8 +368,6 @@ int ceph_open(struct inode *inode, struct file *file)
 	struct ceph_file_info *fi = file->private_data;
 	int err;
 	int flags, fmode, wanted;
-	struct dentry *dentry;
-	char *path;
 	bool do_sync = false;
 	int mask = MAY_READ;
 
@@ -408,28 +406,12 @@ int ceph_open(struct inode *inode, struct file *file)
 
 	if (fmode & CEPH_FILE_MODE_WR)
 		mask |= MAY_WRITE;
-	dentry = d_find_alias(inode);
-	if (!dentry) {
+	err = ceph_mds_check_inode_access(mdsc, inode, mask);
+	if (err < 0)
+		return err;
+	if (err) {
 		do_sync = true;
-	} else {
-		struct ceph_path_info path_info = {0};
-		path = ceph_mdsc_build_path(mdsc, dentry, &path_info, 0);
-		if (IS_ERR(path)) {
-			do_sync = true;
-			err = 0;
-		} else {
-			err = ceph_mds_check_access(mdsc, path, mask);
-		}
-		ceph_mdsc_free_path_info(&path_info);
-		dput(dentry);
-
-		/* For none EACCES cases will let the MDS do the mds auth check */
-		if (err == -EACCES) {
-			return err;
-		} else if (err < 0) {
-			do_sync = true;
-			err = 0;
-		}
+		err = 0;
 	}
 
 	/* snapped files are read-only */
@@ -803,9 +785,8 @@ int ceph_atomic_open(struct inode *dir, struct dentry *dentry,
 	struct dentry *dn;
 	struct ceph_acl_sec_ctx as_ctx = {};
 	bool try_async = ceph_test_mount_opt(fsc, ASYNC_DIROPS);
-	int mask;
+	int fmode, mask;
 	int err;
-	char *path;
 
 	doutc(cl, "%p %llx.%llx dentry %p '%pd' %s flags %d mode 0%o\n",
 	      dir, ceph_vinop(dir), dentry, dentry,
@@ -823,36 +804,16 @@ int ceph_atomic_open(struct inode *dir, struct dentry *dentry,
 	 */
 	flags &= ~O_TRUNC;
 
-	dn = d_find_alias(dir);
-	if (!dn) {
+	fmode = ceph_flags_to_mode(flags);
+	mask = MAY_READ;
+	if (fmode & CEPH_FILE_MODE_WR)
+		mask |= MAY_WRITE;
+	err = ceph_mds_check_inode_access(mdsc, dir, mask);
+	if (err < 0)
+		return err;
+	if (err) {
 		try_async = false;
-	} else {
-		struct ceph_path_info path_info = {0};
-		path = ceph_mdsc_build_path(mdsc, dn, &path_info, 0);
-		if (IS_ERR(path)) {
-			try_async = false;
-			err = 0;
-		} else {
-			int fmode = ceph_flags_to_mode(flags);
-
-			if (fsc->mount_options->flags & CEPH_MOUNT_OPT_LAZYIO)
-				fmode |= CEPH_FILE_MODE_LAZY;
-
-			mask = MAY_READ;
-			if (fmode & CEPH_FILE_MODE_WR)
-				mask |= MAY_WRITE;
-			err = ceph_mds_check_access(mdsc, path, mask);
-		}
-		ceph_mdsc_free_path_info(&path_info);
-		dput(dn);
-
-		/* For none EACCES cases will let the MDS do the mds auth check */
-		if (err == -EACCES) {
-			return err;
-		} else if (err < 0) {
-			try_async = false;
-			err = 0;
-		}
+		err = 0;
 	}
 
 retry:

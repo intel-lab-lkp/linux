@@ -4578,6 +4578,7 @@ static void handle_session(struct ceph_mds_session *session,
 	void *end = p + msg->front.iov_len;
 	struct ceph_mds_session_head *h;
 	struct ceph_mds_cap_auth *cap_auths = NULL;
+	bool deny = false;
 	u32 op, cap_auths_num = 0;
 	u64 seq, features = 0;
 	int wake = 0;
@@ -4704,6 +4705,9 @@ static void handle_session(struct ceph_mds_session *session,
 			ceph_decode_8_safe(&p, end, cap_auths[i].match.root_squash, bad);
 			ceph_decode_8_safe(&p, end, cap_auths[i].readable, bad);
 			ceph_decode_8_safe(&p, end, cap_auths[i].writeable, bad);
+			if (cap_auths[i].match.root_squash ||
+			    !cap_auths[i].readable || !cap_auths[i].writeable)
+				deny = true;
 			doutc(cl, "uid %lld, num_gids %u, path %s, fs_name %s, root_squash %d, readable %d, writeable %d\n",
 			      cap_auths[i].match.uid, cap_auths[i].match.num_gids,
 			      cap_auths[i].match.path, cap_auths[i].match.fs_name,
@@ -4725,6 +4729,7 @@ skip_cap_auths:
 		}
 		mdsc->s_cap_auths_num = cap_auths_num;
 		mdsc->s_cap_auths = cap_auths;
+		WRITE_ONCE(mdsc->s_cap_auths_deny, deny);
 
 		session->s_features = features;
 		if (test_bit(CEPHFS_FEATURE_METRIC_COLLECT,
@@ -6856,7 +6861,8 @@ static int ceph_mds_auth_match(struct ceph_mds_client *mdsc,
 	return 1;
 }
 
-int ceph_mds_check_access(struct ceph_mds_client *mdsc, char *tpath, int mask)
+static int ceph_mds_check_access(struct ceph_mds_client *mdsc, char *tpath,
+				 int mask)
 {
 	const struct cred *cred = get_current_cred();
 	u32 caller_uid = from_kuid(&init_user_ns, cred->fsuid);
@@ -6914,6 +6920,50 @@ int ceph_mds_check_access(struct ceph_mds_client *mdsc, char *tpath, int mask)
 	doutc(cl, "access denied\n");
 	mutex_unlock(&mdsc->mutex);
 	return -EACCES;
+}
+
+/*
+ * Check the MDS auth caps for an access to an inode.
+ *
+ * Returns 0 if they allow it, -EACCES if they do not, and 1 if we cannot
+ * tell and have to leave it to the MDS.
+ */
+int ceph_mds_check_inode_access(struct ceph_mds_client *mdsc,
+				struct inode *inode, int mask)
+{
+	bool deny = READ_ONCE(mdsc->s_cap_auths_deny);
+	struct ceph_path_info path_info = {0};
+	struct dentry *dentry;
+	char *path;
+	int err;
+
+	/* a directory that has a dentry always has an alias */
+	if (!deny && S_ISDIR(inode->i_mode) && !hlist_empty(&inode->i_dentry))
+		return 0;
+
+	/* leave a file without a name, e.g. an unlinked one, to the MDS */
+	dentry = d_find_alias(inode);
+	if (!dentry)
+		return 1;
+
+	/* no need for the path if no match can deny anything */
+	if (!deny) {
+		dput(dentry);
+		return 0;
+	}
+
+	path = ceph_mdsc_build_path(mdsc, dentry, &path_info, 0);
+	if (IS_ERR(path))
+		err = PTR_ERR(path);
+	else
+		err = ceph_mds_check_access(mdsc, path, mask);
+	ceph_mdsc_free_path_info(&path_info);
+	dput(dentry);
+
+	/* for none EACCES cases will let the MDS do the mds auth check */
+	if (IS_ERR(path) || (err && err != -EACCES))
+		return 1;
+	return err;
 }
 
 /*
