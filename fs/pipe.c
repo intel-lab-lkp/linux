@@ -501,8 +501,17 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 	if (unlikely(total_len == 0))
 		return 0;
 
+	/* Skip pages we'd trim on exit. A full ring still allows merging. */
+	if (total_len > PIPE_PREALLOC_KEEP * PAGE_SIZE &&
+	    ((READ_ONCE(filp->f_flags) & O_NONBLOCK) ||
+	     (iocb->ki_flags & IOCB_NOWAIT)) && !pipe_writable(pipe)) {
+		mutex_lock(&pipe->mutex);
+		if (pipe_is_full(pipe))
+			goto locked;
+		mutex_unlock(&pipe->mutex);
+	}
 	anon_pipe_prefill_and_lock(pipe, total_len);
-
+locked:
 	if (!pipe->readers) {
 		if ((iocb->ki_flags & IOCB_NOSIGNAL) == 0)
 			send_sig(SIGPIPE, current, 0);
