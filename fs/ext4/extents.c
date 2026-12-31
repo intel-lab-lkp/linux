@@ -6159,6 +6159,10 @@ ext4_swap_extents(handle_t *handle, struct inode *inode1,
 	}
 
 errout:
+	if (replaced_count) {
+		ext4_update_inode_fsync_trans(handle, inode1, 1);
+		ext4_update_inode_fsync_trans(handle, inode2, 1);
+	}
 	ext4_free_ext_path(path1);
 	ext4_free_ext_path(path2);
 	return replaced_count;
