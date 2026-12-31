@@ -46,6 +46,7 @@
 
 #include <linux/device.h>
 #include <linux/devm-helpers.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/param.h>
@@ -2373,6 +2374,15 @@ static int bq27xxx_battery_suspend(struct device *dev)
 static int bq27xxx_battery_resume(struct device *dev)
 {
 	struct bq27xxx_device_info *di = dev_get_drvdata(dev);
+	bool single_flags = di->opts & BQ27XXX_O_ZERO;
+	int flags;
+
+	/*
+	 * The gauge can NAK the first read after resume. Wait until it answers,
+	 * otherwise the update below reports the battery as missing.
+	 */
+	read_poll_timeout(bq27xxx_read, flags, flags >= 0, 10000, 50000, false,
+			  di, BQ27XXX_REG_FLAGS, single_flags);
 
 	schedule_delayed_work(&di->work, 0);
 	return 0;
