@@ -52,6 +52,12 @@ void *phy_package_get_priv(struct phy_device *phydev)
 }
 EXPORT_SYMBOL_GPL(phy_package_get_priv);
 
+u8 phy_package_get_base_addr(struct phy_device *phydev)
+{
+	return phydev->shared->base_addr;
+}
+EXPORT_SYMBOL_GPL(phy_package_get_base_addr);
+
 /**
  * phy_package_lock - acquire the PHY package lock
  * @phydev: PHY device that has joined the package
