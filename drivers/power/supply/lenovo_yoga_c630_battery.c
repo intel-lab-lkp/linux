@@ -22,10 +22,11 @@ struct yoga_c630_psy {
 	struct fwnode_handle *fwnode;
 	struct notifier_block nb;
 
-	/* guards all battery properties and registration of power supplies */
+	/* serializes the EC reads and the updates of the values below */
 	struct mutex lock;
 
 	struct power_supply *adp_psy;
+	/* no lock: after the probe only the EC notifier uses it */
 	struct power_supply *bat_psy;
 
 	unsigned long last_status_update;
@@ -386,16 +387,21 @@ static void yoga_c630_ec_refresh_bat_info(struct yoga_c630_psy *ecbat)
 {
 	bool current_unit;
 
-	guard(mutex)(&ecbat->lock);
+	scoped_guard(mutex, &ecbat->lock) {
+		current_unit = ecbat->unit_mA;
 
-	current_unit = ecbat->unit_mA;
+		yoga_c630_psy_update_bat_info(ecbat);
 
-	yoga_c630_psy_update_bat_info(ecbat);
-
-	if (current_unit != ecbat->unit_mA) {
-		power_supply_unregister(ecbat->bat_psy);
-		yoga_c630_psy_register_bat_psy(ecbat);
+		if (current_unit == ecbat->unit_mA)
+			return;
 	}
+
+	/*
+	 * Not with the lock held: power_supply_unregister() waits for the
+	 * readers of the properties, and they take the lock.
+	 */
+	power_supply_unregister(ecbat->bat_psy);
+	yoga_c630_psy_register_bat_psy(ecbat);
 }
 
 static int yoga_c630_psy_notify(struct notifier_block *nb,
@@ -454,11 +460,11 @@ static int yoga_c630_psy_probe(struct auxiliary_device *adev,
 		ret = yoga_c630_psy_update_bat_info(ecbat);
 		if (ret)
 			goto err_unreg_bat;
-
-		ret = yoga_c630_psy_register_bat_psy(ecbat);
-		if (ret)
-			goto err_unreg_bat;
 	}
+
+	ret = yoga_c630_psy_register_bat_psy(ecbat);
+	if (ret)
+		goto err_unreg_bat;
 
 	ret = yoga_c630_ec_register_notify(ecbat->ec, &ecbat->nb);
 	if (ret)
