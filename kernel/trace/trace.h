@@ -1218,12 +1218,15 @@ static inline bool
 ftrace_graph_ignore_func(struct fgraph_ops *gops, struct ftrace_graph_ent *trace)
 {
 	unsigned long *task_var = fgraph_get_task_var(gops);
+	unsigned int max_depth = READ_ONCE(fgraph_max_depth);
+
+	/* A depth-rejected entry has no return to clear TRACE_GRAPH_FL. */
+	if (trace->depth < 0 || (max_depth && trace->depth >= max_depth))
+		return true;
 
 	/* trace it when it is-nested-in or is a function enabled. */
 	return !((*task_var & TRACE_GRAPH_FL) ||
-		 ftrace_graph_addr(task_var, trace)) ||
-		(trace->depth < 0) ||
-		(fgraph_max_depth && trace->depth >= fgraph_max_depth);
+		 ftrace_graph_addr(task_var, trace));
 }
 
 void fgraph_init_ops(struct ftrace_ops *dst_ops,
