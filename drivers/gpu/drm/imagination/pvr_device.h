@@ -315,6 +315,9 @@ struct pvr_device {
 	 */
 	bool lost;
 
+	/** @removing: Skip the firmware idle check during device removal. */
+	bool removing;
+
 	/**
 	 * @reset_sem: Reset semaphore.
 	 *
