@@ -3961,7 +3961,10 @@ bool is_module_address(unsigned long addr)
  * @addr: the address.
  *
  * Must be called within RCU read section or module mutex held so that
- * module doesn't get freed during this.
+ * module doesn't get freed during this. RCU alone does not keep the init
+ * ranges of the module in place: do_init_module() clears them without
+ * waiting for readers, so an init address can be outside of the module
+ * returned for it.
  */
 struct module *__module_address(unsigned long addr)
 {
@@ -3979,11 +3982,8 @@ struct module *__module_address(unsigned long addr)
 
 lookup:
 	mod = mod_find(addr, &mod_tree);
-	if (mod) {
-		BUG_ON(!within_module(addr, mod));
-		if (mod->state == MODULE_STATE_UNFORMED)
-			mod = NULL;
-	}
+	if (mod && mod->state == MODULE_STATE_UNFORMED)
+		mod = NULL;
 	return mod;
 }
 
