@@ -224,6 +224,7 @@ Hardware Monitoring Kernel Drivers
    occ
    pc87360
    pc87427
+   pcf8525
    pcf8591
    pim4328
    pli1209bc

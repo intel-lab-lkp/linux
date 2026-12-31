@@ -2,6 +2,7 @@
 /* NXP PCF8525 RTC driver */
 /* Datasheet: https://www.nxp.com/docs/en/data-sheet/PCF8525.pdf */
 
+#include <linux/auxiliary_bus.h>
 #include <linux/bcd.h>
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
@@ -19,6 +20,7 @@
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/platform_data/pcf8525.h>
 #include <linux/pm.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
@@ -34,15 +36,12 @@
 #define PCF8525_REG_CTRL2		0x01
 #define PCF8525_REG_CTRL3		0x02
 #define PCF8525_REG_CTRL4		0x03
-#define PCF8525_REG_CTRL5		0x04
 #define PCF8525_REG_RESET		0x05
 
 #define PCF8525_REG_100THS		0x06
 #define PCF8525_REG_SECONDS		0x07
 
 #define PCF8525_REG_ALM_SEC		0x0E
-
-#define PCF8525_REG_CLKOUT		0x15
 
 #define PCF8525_REG_TS_CTL1		0x16
 #define PCF8525_REG_TS1_SEC		0x17
@@ -57,7 +56,6 @@
 
 #define PCF8525_REG_WD_CTL		0x2C
 #define PCF8525_REG_WD_VAL		0x2D
-#define PCF8525_REG_TEMP		0x2E
 
 #define PCF8525_CTRL1_STOP		BIT(5)
 #define PCF8525_CTRL1_12_24		BIT(2)
@@ -136,6 +134,7 @@ struct pcf8525 {
 	int irq_intb;
 	bool wdt_rearm_pending;
 	bool clkout_enabled;
+	struct pcf8525_hwmon_data hwmon_data;
 };
 
 static const struct regmap_config pcf8525_regmap_cfg = {
@@ -1179,6 +1178,23 @@ static int pcf8525_watchdog_init(struct device *dev, struct pcf8525 *pcf8525)
 	return 0;
 }
 
+static void pcf8525_hwmon_register(struct device *dev, struct pcf8525 *pcf8525)
+{
+	struct auxiliary_device *auxdev;
+
+	if (!IS_ENABLED(CONFIG_SENSORS_PCF8525))
+		return;
+
+	pcf8525->hwmon_data.regmap = pcf8525->regmap;
+	pcf8525->hwmon_data.io_lock = &pcf8525->io_lock;
+
+	auxdev = __devm_auxiliary_device_create(dev, KBUILD_MODNAME, "hwmon",
+						&pcf8525->hwmon_data,
+						pcf8525->rtc->id);
+	if (!auxdev)
+		dev_warn(dev, "failed to create hwmon auxiliary device\n");
+}
+
 static int pcf8525_get_inta_irq(struct i2c_client *client)
 {
 	struct fwnode_handle *fwnode = dev_fwnode(&client->dev);
@@ -1551,6 +1567,8 @@ static int pcf8525_probe(struct i2c_client *client)
 	ret = pcf8525_watchdog_init(dev, pcf8525);
 	if (ret)
 		return ret;
+
+	pcf8525_hwmon_register(dev, pcf8525);
 
 	return 0;
 }

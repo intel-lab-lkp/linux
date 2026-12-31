@@ -20250,7 +20250,10 @@ L:	linux-rtc@vger.kernel.org
 S:	Maintained
 F:	Documentation/ABI/testing/sysfs-class-rtc-pcf8525
 F:	Documentation/devicetree/bindings/rtc/nxp,pcf8525.yaml
+F:	Documentation/hwmon/pcf8525.rst
+F:	drivers/hwmon/pcf8525.c
 F:	drivers/rtc/rtc-pcf8525.c
+F:	include/linux/platform_data/pcf8525.h
 
 NXP PF5300/PF5301/PF5302 PMIC REGULATOR DEVICE DRIVER
 M:	Woodrow Douglass <wdouglass@carnegierobotics.com>

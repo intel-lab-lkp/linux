@@ -1961,6 +1961,18 @@ config SENSORS_NZXT_SMART2
 
 source "drivers/hwmon/occ/Kconfig"
 
+config SENSORS_PCF8525
+	tristate "NXP PCF8525 temperature sensor"
+	depends on RTC_DRV_PCF8525
+	select AUXILIARY_BUS
+	help
+	  Expose chip temperature and update_interval for the NXP PCF8525
+	  RTC. The sensor resolution is one degree Celsius and the
+	  measurement interval ranges from 1 to 32 minutes.
+
+	  To build this driver as a module, choose M here. The module
+	  will be called pcf8525.
+
 config SENSORS_PCF8591
 	tristate "Philips PCF8591 ADC/DAC"
 	depends on I2C

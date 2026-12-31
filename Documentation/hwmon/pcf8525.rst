@@ -1,0 +1,27 @@
+.. SPDX-License-Identifier: GPL-2.0-only
+
+Kernel driver pcf8525
+=====================
+
+Supported chips
+
+  * NXP PCF8525
+
+    Datasheet https://www.nxp.com/docs/en/data-sheet/PCF8525.pdf
+
+Description
+-----------
+
+The rtc-pcf8525 driver creates an auxiliary device for the temperature
+sensor. Enable CONFIG_RTC_DRV_PCF8525 and CONFIG_SENSORS_PCF8525 to
+expose the measurements through hwmon.
+
+Sysfs entries
+-------------
+
+================  =========================================================
+temp1_input       Chip temperature in millidegrees Celsius, 1 degree steps.
+update_interval   Measurement interval in milliseconds. Writes select the
+                  nearest of 60000, 120000, 240000, 480000, 960000 and
+                  1920000. This also sets the compensation interval.
+================  =========================================================
