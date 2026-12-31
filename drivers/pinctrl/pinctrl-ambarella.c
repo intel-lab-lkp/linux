@@ -41,6 +41,8 @@
 struct amb_pinctrl {
 	struct pinctrl_desc desc;
 	void __iomem *iomux_base;
+	void __iomem *sdio_iomux_base;
+	u32 sdio_iomux_shadow[AMBA_MAX_BANKS][3];
 	struct regmap *ds_regmap;
 	struct regmap *pull_regmap;
 	const struct amb_pinctrl_data *data;
@@ -60,25 +62,68 @@ static const struct pinctrl_ops amb_pctrl_ops = {
 	.dt_free_map		= pinconf_generic_dt_free_map,
 };
 
-static void amb_iomux_commit(struct amb_pinctrl *ipc)
+static void amb_iomux_commit(void __iomem *base)
 {
-	writel(0x1, ipc->iomux_base + IOMUX_CTRL_SET);
-	writel(0x0, ipc->iomux_base + IOMUX_CTRL_SET);
+	writel(0x1, base + IOMUX_CTRL_SET);
+	writel(0x0, base + IOMUX_CTRL_SET);
 }
 
-static void amb_pinmux_set_altfunc(struct amb_pinctrl *ipc, u32 bank,
-				   u32 offset, u32 altfunc)
+static bool amb_sdio_iomux_pin(const struct amb_pinctrl *ipc, unsigned int pin)
 {
+	const struct amb_pinctrl_data *data = ipc->data;
+
+	if (!ipc->sdio_iomux_base)
+		return false;
+
+	for (unsigned int i = 0; i < data->sdio_iomux_nranges; i++) {
+		const struct amb_pin_range *range = &data->sdio_iomux_ranges[i];
+
+		if (pin >= range->start && pin <= range->end)
+			return true;
+	}
+
+	return false;
+}
+
+/*
+ * Returns true when the pin lives in the SDIO IOMUX block, so the caller
+ * knows which block to commit.
+ */
+static bool amb_pinmux_set_altfunc(struct amb_pinctrl *ipc, unsigned int pin,
+				   u32 altfunc)
+{
+	unsigned int bank = PINID_TO_BANK(pin);
+	unsigned int offset = PINID_TO_OFFSET(pin);
+	void __iomem *base;
+	bool sdio;
+
 	if (bank >= ipc->data->nr_banks)
-		return;
+		return false;
+
+	sdio = amb_sdio_iomux_pin(ipc, pin);
+	base = sdio ? ipc->sdio_iomux_base : ipc->iomux_base;
 
 	for (unsigned int i = 0; i < 3; i++) {
 		unsigned long data;
 
-		data = readl_relaxed(ipc->iomux_base + IOMUX_REG(bank, i));
+		/*
+		 * The SDIO IOMUX block is write-only, so its content is
+		 * tracked in a shadow. The main block can be read back.
+		 */
+		if (sdio)
+			data = ipc->sdio_iomux_shadow[bank][i];
+		else
+			data = readl_relaxed(base + IOMUX_REG(bank, i));
+
 		__assign_bit(offset, &data, altfunc & BIT(i));
-		writel_relaxed(data, ipc->iomux_base + IOMUX_REG(bank, i));
+
+		if (sdio)
+			ipc->sdio_iomux_shadow[bank][i] = (u32)data;
+
+		writel_relaxed(data, base + IOMUX_REG(bank, i));
 	}
+
+	return sdio;
 }
 
 static int amb_pinmux_set_mux(struct pinctrl_dev *pctldev,
@@ -86,8 +131,10 @@ static int amb_pinmux_set_mux(struct pinctrl_dev *pctldev,
 {
 	struct amb_pinctrl *ipc = pinctrl_dev_get_drvdata(pctldev);
 	struct group_desc *grp;
-	const u8 *alts;
+	bool need_main = false;
+	bool need_sdio = false;
 	unsigned long flags;
+	const u8 *alts;
 
 	(void)selector;
 
@@ -101,10 +148,15 @@ static int amb_pinmux_set_mux(struct pinctrl_dev *pctldev,
 	for (unsigned int i = 0; i < grp->grp.npins; i++) {
 		unsigned int pin = grp->grp.pins[i];
 
-		amb_pinmux_set_altfunc(ipc, PINID_TO_BANK(pin),
-				       PINID_TO_OFFSET(pin), alts[i]);
+		if (amb_pinmux_set_altfunc(ipc, pin, alts[i]))
+			need_sdio = true;
+		else
+			need_main = true;
 	}
-	amb_iomux_commit(ipc);
+	if (need_main)
+		amb_iomux_commit(ipc->iomux_base);
+	if (need_sdio)
+		amb_iomux_commit(ipc->sdio_iomux_base);
 	spin_unlock_irqrestore(&ipc->lock, flags);
 
 	return 0;
@@ -124,8 +176,10 @@ static int amb_pinmux_gpio_request_enable(struct pinctrl_dev *pctldev,
 		return -EINVAL;
 
 	spin_lock_irqsave(&ipc->lock, flags);
-	amb_pinmux_set_altfunc(ipc, PINID_TO_BANK(pin), PINID_TO_OFFSET(pin), 0);
-	amb_iomux_commit(ipc);
+	if (amb_pinmux_set_altfunc(ipc, pin, 0))
+		amb_iomux_commit(ipc->sdio_iomux_base);
+	else
+		amb_iomux_commit(ipc->iomux_base);
 	spin_unlock_irqrestore(&ipc->lock, flags);
 
 	return 0;
@@ -480,6 +534,12 @@ static int amb_pinctrl_probe(struct platform_device *pdev)
 	ipc->iomux_base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(ipc->iomux_base))
 		return PTR_ERR(ipc->iomux_base);
+
+	if (platform_get_resource(pdev, IORESOURCE_MEM, 1)) {
+		ipc->sdio_iomux_base = devm_platform_ioremap_resource(pdev, 1);
+		if (IS_ERR(ipc->sdio_iomux_base))
+			return PTR_ERR(ipc->sdio_iomux_base);
+	}
 
 	ipc->ds_regmap = syscon_regmap_lookup_by_phandle(dev_of_node(dev),
 					"ambarella,drive-strength-syscon");

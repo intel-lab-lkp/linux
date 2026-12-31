@@ -20,13 +20,20 @@ struct amb_pinmux_group {
 	const u8 *alts;
 };
 
+struct amb_pin_range {
+	unsigned int start;
+	unsigned int end;
+};
+
 struct amb_pinctrl_data {
 	const struct amb_pinmux_group *groups;
 	const struct pinfunction *functions;
+	const struct amb_pin_range *sdio_iomux_ranges;
 	unsigned int ngroups;
 	unsigned int nfunctions;
 	unsigned int nr_banks;
 	unsigned int npins;
+	unsigned int sdio_iomux_nranges;
 	unsigned int ds0[AMBA_MAX_BANKS];
 	unsigned int ds1[AMBA_MAX_BANKS];
 	unsigned int ds2[AMBA_MAX_BANKS];

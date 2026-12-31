@@ -561,6 +561,10 @@ static const struct pinfunction cv75_pin_functions[] = {
 	CV75_FUNCTION(hsync1),
 };
 
+static const struct amb_pin_range cv75_sdio_iomux_ranges[] = {
+	{ .start = 0, .end = 17 },
+};
+
 const struct amb_pinctrl_data ambarella_cv75_pinctrl_data = {
 	.groups = cv75_pin_groups,
 	.functions = cv75_pin_functions,
@@ -568,6 +572,8 @@ const struct amb_pinctrl_data ambarella_cv75_pinctrl_data = {
 	.nfunctions = ARRAY_SIZE(cv75_pin_functions),
 	.nr_banks = 3,
 	.npins = 96,
+	.sdio_iomux_ranges = cv75_sdio_iomux_ranges,
+	.sdio_iomux_nranges = ARRAY_SIZE(cv75_sdio_iomux_ranges),
 	.ds0 = {
 		0x314, 0x320, 0x32c,
 	},
