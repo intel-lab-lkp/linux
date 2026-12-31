@@ -158,6 +158,13 @@ static int process_rdma(struct rnbd_srv_session *srv_sess,
 		 * For special requests like DISCARD and WRITE_ZEROES, the datalen is zero.
 		 */
 		bio->bi_iter.bi_size = le32_to_cpu(msg->bi_size);
+		if (bio_has_data(bio)) {
+			rnbd_srv_err_rl(sess_dev,
+					"No data for request: rw (%#x), bi_size (%u)\n",
+					le32_to_cpu(msg->rw), le32_to_cpu(msg->bi_size));
+			err = -EINVAL;
+			goto bio_put;
+		}
 	} else {
 		bio_add_virt_nofail(bio, data, datalen);
 		bio->bi_opf = rnbd_to_bio_flags(le32_to_cpu(msg->rw));
