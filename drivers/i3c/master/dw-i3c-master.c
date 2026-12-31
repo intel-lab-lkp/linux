@@ -491,7 +491,7 @@ static void dw_i3c_master_end_xfer_locked(struct dw_i3c_master *master, u32 isr)
 					    "response tid=%u, ncmds=%u\n",
 					    tid, xfer->ncmds);
 			ret = -EIO;
-			continue;
+			break;
 		}
 
 		cmd = &xfer->cmds[tid];
