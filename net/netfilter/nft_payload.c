@@ -838,7 +838,8 @@ static bool nft_nh_write_ok_ip4(const struct nft_pktinfo *pkt,
 				const struct nft_payload_set *priv,
 				const u32 *src)
 {
-	unsigned int offset = priv->offset + skb_network_offset(pkt->skb);
+	unsigned int offset = priv->offset + skb_network_offset(pkt->skb) +
+			      pkt->nhoff;
 	const u8 *new_octets = (const u8 *)src;
 	u8 old_octet;
 
@@ -1137,7 +1138,7 @@ static void nft_payload_set_eval(const struct nft_expr *expr,
 	case NFT_PAYLOAD_NETWORK_HEADER:
 		if (!nft_nh_write_ok(pkt, priv, src))
 			goto err;
-		offset = skb_network_offset(skb);
+		offset = skb_network_offset(skb) + pkt->nhoff;
 		break;
 	case NFT_PAYLOAD_TRANSPORT_HEADER:
 		if (!(pkt->flags & NFT_PKTINFO_L4PROTO) || pkt->fragoff)
