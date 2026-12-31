@@ -1495,7 +1495,10 @@ static int init_kfd_vm(struct amdgpu_vm *vm, void **process_info,
 	mutex_lock(&vm->process_info->lock);
 	list_add_tail(&vm->vm_list_node,
 			&(vm->process_info->vm_list_head));
-	vm->process_info->n_vms++;
+	if (info)
+		refcount_set(&info->n_vms, 1);
+	else
+		refcount_inc(&vm->process_info->n_vms);
 	if (ef)
 		*ef = dma_fence_get(&vm->process_info->eviction_fence->base);
 	mutex_unlock(&vm->process_info->lock);
@@ -1625,14 +1628,13 @@ void amdgpu_amdkfd_gpuvm_destroy_cb(struct amdgpu_device *adev,
 
 	/* Update process info */
 	mutex_lock(&process_info->lock);
-	process_info->n_vms--;
 	list_del(&vm->vm_list_node);
 	mutex_unlock(&process_info->lock);
 
 	vm->process_info = NULL;
 
 	/* Release per-process resources when last compute VM is destroyed */
-	if (!process_info->n_vms) {
+	if (refcount_dec_and_test(&process_info->n_vms)) {
 		WARN_ON(!list_empty(&process_info->kfd_bo_list));
 		WARN_ON(!list_empty(&process_info->userptr_valid_list));
 		WARN_ON(!list_empty(&process_info->userptr_inval_list));

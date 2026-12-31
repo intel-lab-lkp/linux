@@ -32,6 +32,7 @@
 #include <linux/workqueue.h>
 #include <linux/mmu_notifier.h>
 #include <linux/memremap.h>
+#include <linux/refcount.h>
 #include <kgd_kfd_interface.h>
 #include <drm/drm_client.h>
 #include "amdgpu_sync.h"
@@ -152,8 +153,8 @@ struct amdkfd_process_info {
 	/* Lock to protect kfd_bo_list */
 	struct mutex lock;
 
-	/* Number of VMs */
-	unsigned int n_vms;
+	/* Reference count of attached VMs */
+	refcount_t n_vms;
 	/* Eviction Fence */
 	struct amdgpu_amdkfd_fence *eviction_fence;
 
