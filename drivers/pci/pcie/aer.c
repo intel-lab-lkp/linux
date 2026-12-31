@@ -30,6 +30,7 @@
 #include <linux/kfifo.h>
 #include <linux/ratelimit.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/vmcore_info.h>
 #include <acpi/apei.h>
 #include <acpi/ghes.h>
@@ -56,7 +57,11 @@ struct aer_rpc {
 	DECLARE_KFIFO(aer_fifo, struct aer_err_source, AER_ERROR_SOURCES_MAX);
 };
 
-/* AER info for the device */
+/*
+ * AER info for the device.  pci_aer_init() allocates it before setting
+ * dev->aer_cap, and it is only freed when the pci_dev is released, so it is
+ * always valid when dev->aer_cap is set.
+ */
 struct aer_info {
 
 	/*
@@ -94,6 +99,13 @@ struct aer_info {
 	/* Ratelimits for errors */
 	struct ratelimit_state correctable_ratelimit;
 	struct ratelimit_state nonfatal_ratelimit;
+
+	/*
+	 * Serializes AER register RMWs with the saved AER capability state.
+	 * pci_restore_state() may run in softirq context, so use
+	 * spin_lock_irqsave().  Lock order: pci_cfg_access_lock -> lock.
+	 */
+	spinlock_t lock;
 };
 
 #define AER_ANFE			(PCI_ERR_UNC_UNX_COMP |		\
@@ -359,6 +371,7 @@ void pci_save_aer_state(struct pci_dev *dev)
 {
 	int aer = dev->aer_cap;
 	struct pci_cap_saved_state *save_state;
+	unsigned long flags;
 	u32 *cap;
 
 	if (!aer)
@@ -369,18 +382,21 @@ void pci_save_aer_state(struct pci_dev *dev)
 		return;
 
 	cap = &save_state->cap.data[0];
+	spin_lock_irqsave(&dev->aer_info->lock, flags);
 	pci_read_config_dword(dev, aer + PCI_ERR_UNCOR_MASK, cap++);
 	pci_read_config_dword(dev, aer + PCI_ERR_UNCOR_SEVER, cap++);
 	pci_read_config_dword(dev, aer + PCI_ERR_COR_MASK, cap++);
 	pci_read_config_dword(dev, aer + PCI_ERR_CAP, cap++);
 	if (pcie_cap_has_rtctl(dev))
 		pci_read_config_dword(dev, aer + PCI_ERR_ROOT_COMMAND, cap++);
+	spin_unlock_irqrestore(&dev->aer_info->lock, flags);
 }
 
 void pci_restore_aer_state(struct pci_dev *dev)
 {
 	int aer = dev->aer_cap;
 	struct pci_cap_saved_state *save_state;
+	unsigned long flags;
 	u32 *cap;
 
 	if (!aer)
@@ -391,12 +407,41 @@ void pci_restore_aer_state(struct pci_dev *dev)
 		return;
 
 	cap = &save_state->cap.data[0];
+	spin_lock_irqsave(&dev->aer_info->lock, flags);
 	pci_write_config_dword(dev, aer + PCI_ERR_UNCOR_MASK, *cap++);
 	pci_write_config_dword(dev, aer + PCI_ERR_UNCOR_SEVER, *cap++);
 	pci_write_config_dword(dev, aer + PCI_ERR_COR_MASK, *cap++);
 	pci_write_config_dword(dev, aer + PCI_ERR_CAP, *cap++);
 	if (pcie_cap_has_rtctl(dev))
 		pci_write_config_dword(dev, aer + PCI_ERR_ROOT_COMMAND, *cap++);
+	spin_unlock_irqrestore(&dev->aer_info->lock, flags);
+}
+
+/*
+ * The AER saved-state buffer is only allocated by pci_aer_init() after
+ * dev->aer_info, so dev->aer_info is valid here.
+ */
+void pci_aer_store_saved_state(struct pci_dev *dev,
+			       struct pci_cap_saved_data *dst,
+			       const struct pci_cap_saved_data *src)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&dev->aer_info->lock, flags);
+	memcpy(dst, src, sizeof(*src) + src->size);
+	spin_unlock_irqrestore(&dev->aer_info->lock, flags);
+}
+
+void pci_aer_load_saved_state(struct pci_dev *dev,
+			      struct pci_cap_saved_data *dst,
+			      const struct pci_cap_saved_data *src)
+{
+	struct aer_info *info = dev->aer_info;
+	unsigned long flags;
+
+	spin_lock_irqsave(&info->lock, flags);
+	memcpy(dst->data, src->data, dst->size);
+	spin_unlock_irqrestore(&info->lock, flags);
 }
 
 void pci_aer_init(struct pci_dev *dev)
@@ -410,6 +455,7 @@ void pci_aer_init(struct pci_dev *dev)
 	if (!dev->aer_info)
 		return;
 
+	spin_lock_init(&dev->aer_info->lock);
 	ratelimit_state_init(&dev->aer_info->correctable_ratelimit,
 			     DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
 	ratelimit_state_init(&dev->aer_info->nonfatal_ratelimit,
