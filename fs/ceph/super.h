@@ -166,9 +166,6 @@ struct ceph_fs_client {
 
 	struct ceph_mds_client *mdsc;
 
-	atomic_long_t writeback_count;
-	bool write_congested;
-
 	struct workqueue_struct *inode_wq;
 	struct workqueue_struct *cap_wq;
 
@@ -193,6 +190,13 @@ struct ceph_fs_client {
 #ifdef CONFIG_FS_ENCRYPTION
 	struct fscrypt_dummy_policy fsc_dummy_enc_policy;
 #endif
+
+	/*
+	 * Changed for every folio or request under writeback: keep them
+	 * off the lines of the members above, which every call reads.
+	 */
+	atomic_long_t writeback_count ____cacheline_aligned_in_smp;
+	bool write_congested;
 };
 
 /*

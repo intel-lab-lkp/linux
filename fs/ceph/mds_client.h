@@ -509,10 +509,12 @@ struct ceph_mds_client {
 	atomic_t                stopping_blockers;
 	struct completion	stopping_waiter;
 
-	atomic64_t		dirty_folios;
+	/* changed for every folio that gets dirty or clean */
+	atomic64_t		dirty_folios ____cacheline_aligned_in_smp;
 	wait_queue_head_t	flush_end_wq;
 
-	atomic64_t		quotarealms_count; /* # realms with quota */
+	/* read by every write */
+	atomic64_t		quotarealms_count ____cacheline_aligned_in_smp;
 	/*
 	 * We keep a list of inodes we don't see in the mountpoint but that we
 	 * need to track quota realms.
