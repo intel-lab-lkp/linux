@@ -88,6 +88,7 @@ struct au1000_private {
 	int old_link;          /* used by au1000_adjust_link */
 	int old_speed;
 	int old_duplex;
+	bool stopping;
 
 	struct mii_bus *mii_bus;
 

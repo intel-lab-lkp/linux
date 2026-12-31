@@ -375,7 +375,7 @@ static int au1000_mdiobus_reset(struct mii_bus *bus)
 	return 0;
 }
 
-static void au1000_hard_stop(struct net_device *dev)
+static bool au1000_disable_rx_tx(struct net_device *dev)
 {
 	struct au1000_private *aup = netdev_priv(dev);
 	u32 reg;
@@ -383,9 +383,18 @@ static void au1000_hard_stop(struct net_device *dev)
 	netif_dbg(aup, drv, dev, "hard stop\n");
 
 	reg = readl(&aup->mac->control);
+	if (!(reg & (MAC_RX_ENABLE | MAC_TX_ENABLE)))
+		return false;
+
 	reg &= ~(MAC_RX_ENABLE | MAC_TX_ENABLE);
 	writel(reg, &aup->mac->control);
 	wmb(); /* drain writebuffer */
+	return true;
+}
+
+static void au1000_hard_stop(struct net_device *dev)
+{
+	au1000_disable_rx_tx(dev);
 	mdelay(10);
 }
 
@@ -412,10 +421,17 @@ au1000_adjust_link(struct net_device *dev)
 	u32 reg;
 
 	int status_change = 0;
+	bool wait_for_stop = false;
 
 	BUG_ON(!phydev);
 
 	spin_lock_irqsave(&aup->lock, flags);
+
+	/* A final poll can run between the stop wait and phy_stop(). */
+	if (aup->stopping && phydev->link) {
+		spin_unlock_irqrestore(&aup->lock, flags);
+		return;
+	}
 
 	if (phydev->link && (aup->old_speed != phydev->speed)) {
 		/* speed changed */
@@ -463,7 +479,8 @@ au1000_adjust_link(struct net_device *dev)
 		/* link state changed */
 
 		if (!phydev->link) {
-			/* link went down */
+			/* Stop the MAC before the PHY can remove its clocks. */
+			wait_for_stop = au1000_disable_rx_tx(dev);
 			aup->old_speed = 0;
 			aup->old_duplex = -1;
 		}
@@ -473,6 +490,10 @@ au1000_adjust_link(struct net_device *dev)
 	}
 
 	spin_unlock_irqrestore(&aup->lock, flags);
+
+	/* phylib holds its PHY lock until this callback returns. */
+	if (wait_for_stop)
+		usleep_range(10000, 11000);
 
 	if (status_change) {
 		if (phydev->link)
@@ -694,7 +715,13 @@ static const struct ethtool_ops au1000_ethtool_ops = {
 
 static u32 au1000_rx_mode(struct net_device *dev, u32 reg);
 
-/* MDIO may already have enabled the MAC. Force a reset on every start. */
+/*
+ * Reset and initialize the interface.
+ *
+ * The PHY must be resumed before initializing the MAC. MDIO accesses
+ * during PHY resume may have already enabled the MAC clocks and released
+ * reset. Force a reset regardless of that state.
+ */
 static void au1000_init(struct net_device *dev, bool restart)
 {
 	struct au1000_private *aup = netdev_priv(dev);
@@ -732,12 +759,12 @@ static void au1000_init(struct net_device *dev, bool restart)
 
 	wmb(); /* drain writebuffer */
 
-	control = MAC_RX_ENABLE | MAC_TX_ENABLE;
+	control = 0;
 #ifndef CONFIG_CPU_LITTLE_ENDIAN
 	control |= MAC_BIG_ENDIAN;
 #endif
 	if (dev->phydev) {
-		if (dev->phydev->link && (DUPLEX_FULL == dev->phydev->duplex))
+		if (aup->old_link && aup->old_duplex == DUPLEX_FULL)
 			control |= MAC_FULL_DUPLEX;
 		else
 			control |= MAC_DISABLE_RX_OWN;
@@ -746,6 +773,10 @@ static void au1000_init(struct net_device *dev, bool restart)
 	}
 
 	control = au1000_rx_mode(dev, control);
+
+	/* Only use link state acknowledged by au1000_adjust_link(). */
+	if (!dev->phydev || aup->old_link)
+		control |= MAC_RX_ENABLE | MAC_TX_ENABLE;
 
 	writel(control, &aup->mac->control);
 	writel(0x8100, &aup->mac->vlan1_tag); /* activate vlan support */
@@ -918,31 +949,113 @@ static irqreturn_t au1000_interrupt(int irq, void *dev_id)
 	return IRQ_RETVAL(1);
 }
 
+static int au1000_prepare_phy(struct phy_device *phydev)
+{
+	int ret, err;
+
+	/* An IRQ could queue PHY_HALTED work before phy_start_resumed(). */
+	if (phydev->irq != PHY_POLL)
+		return -EOPNOTSUPP;
+
+	/* Restore driver resources before a reset can clear suspended. */
+	if (phydev->suspended) {
+		ret = phy_resume(phydev);
+		if (ret)
+			return ret;
+	}
+
+	ret = phy_init_hw(phydev);
+	if (ret) {
+		err = phy_suspend_for_pm(phydev);
+		if (err)
+			phydev_warn(phydev, "failed to suspend after setup error: %d\n",
+				    err);
+	}
+
+	return ret;
+}
+
+static int au1000_start(struct net_device *dev)
+{
+	struct au1000_private *aup = netdev_priv(dev);
+	unsigned long flags;
+	int ret;
+
+	spin_lock_irqsave(&aup->lock, flags);
+	aup->stopping = false;
+	aup->old_link = 0;
+	aup->old_speed = 0;
+	aup->old_duplex = -1;
+	spin_unlock_irqrestore(&aup->lock, flags);
+
+	/* Restore the MII clocks before starting the MAC or PHY worker. */
+	if (dev->phydev) {
+		ret = au1000_prepare_phy(dev->phydev);
+		if (ret) {
+			au1000_reset_mac(dev);
+			return ret;
+		}
+	}
+
+	guard(mutex)(&aup->mii_bus->mdio_lock);
+	au1000_init(dev, false);
+	return 0;
+}
+
 static int au1000_open(struct net_device *dev)
 {
-	int retval;
 	struct au1000_private *aup = netdev_priv(dev);
+	int ret;
 
 	netif_dbg(aup, drv, dev, "open: dev=%p\n", dev);
 
-	retval = request_irq(dev->irq, au1000_interrupt, 0,
-					dev->name, dev);
-	if (retval) {
+	ret = request_irq(dev->irq, au1000_interrupt, 0, dev->name, dev);
+	if (ret) {
 		netdev_err(dev, "unable to get IRQ %d\n", dev->irq);
-		return retval;
+		return ret;
 	}
 
-	scoped_guard(mutex, &aup->mii_bus->mdio_lock)
-		au1000_init(dev, false);
+	ret = au1000_start(dev);
+	if (ret) {
+		free_irq(dev->irq, dev);
+		return ret;
+	}
 
 	if (dev->phydev)
-		phy_start(dev->phydev);
+		phy_start_resumed(dev->phydev);
 
 	netif_start_queue(dev);
 
 	netif_dbg(aup, drv, dev, "open: Initialization done.\n");
 
 	return 0;
+}
+
+/* The IRQ and TX queue must be quiescent before resetting the rings. */
+static void au1000_stop(struct net_device *dev)
+{
+	struct au1000_private *aup = netdev_priv(dev);
+	struct phy_device *phydev = dev->phydev;
+	unsigned long flags;
+	bool wait;
+
+	if (phydev) {
+		/* phy_stop() need not deliver a link-down callback. Serialize
+		 * the whole stop with adjust_link() so PHY_ERROR cannot
+		 * suspend the PHY while the MAC is still stopping.
+		 */
+		mutex_lock(&phydev->lock);
+		spin_lock_irqsave(&aup->lock, flags);
+		aup->stopping = true;
+		wait = aup->mac_enabled && au1000_disable_rx_tx(dev);
+		spin_unlock_irqrestore(&aup->lock, flags);
+		if (wait)
+			usleep_range(10000, 11000);
+		mutex_unlock(&phydev->lock);
+
+		phy_stop(phydev);
+	}
+	au1000_reset_mac(dev);
 }
 
 static int au1000_close(struct net_device *dev)
@@ -954,9 +1067,7 @@ static int au1000_close(struct net_device *dev)
 	netdev_work_cancel(dev, AU1000_WORK_TX_TIMEOUT);
 	free_irq(dev->irq, dev);
 	netif_stop_queue(dev);
-	if (dev->phydev)
-		phy_stop(dev->phydev);
-	au1000_reset_mac(dev);
+	au1000_stop(dev);
 
 	return 0;
 }
