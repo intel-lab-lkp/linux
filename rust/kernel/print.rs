@@ -18,8 +18,13 @@ use crate::{
     },
 };
 
-// Called from `vsprintf` with format specifier `%pA`.
-#[expect(clippy::missing_safety_doc)]
+/// Called from `vsprintf` with format specifier `%pA`.
+///
+/// # Safety
+///
+/// - If `buf < end`, `buf` must be valid for writes up to `end`.
+/// - `ptr` must be non-null, properly aligned, and point to a valid
+///   `fmt::Arguments<'_>` that remains valid for the duration of this call.
 #[export]
 unsafe extern "C" fn rust_fmt_argument(
     buf: *mut c_char,
@@ -29,7 +34,8 @@ unsafe extern "C" fn rust_fmt_argument(
     use fmt::Write;
     // SAFETY: The C contract guarantees that `buf` is valid if it's less than `end`.
     let mut w = unsafe { RawFormatter::from_ptrs(buf.cast(), end.cast()) };
-    // SAFETY: TODO.
+    // SAFETY: By the function's safety contract, `ptr` points to a valid,
+    // aligned `fmt::Arguments<'_>` for the duration of this call.
     let _ = w.write_fmt(unsafe { *ptr.cast::<fmt::Arguments<'_>>() });
     w.pos().cast()
 }
@@ -96,8 +102,8 @@ pub mod format_strings {
 ///
 /// # Safety
 ///
-/// The format string must be one of the ones in [`format_strings`], and
-/// the module name must be null-terminated.
+/// The format string must be one of the ones in [`format_strings`] other than
+/// [`format_strings::CONT`], and the module name must be null-terminated.
 ///
 /// [`_printk`]: srctree/include/linux/printk.h
 #[doc(hidden)]
@@ -109,7 +115,12 @@ pub unsafe fn call_printk(
 ) {
     // `_printk` does not seem to fail in any path.
     #[cfg(CONFIG_PRINTK)]
-    // SAFETY: TODO.
+    // SAFETY: By the function's safety contract, `format_string` is one of the
+    // valid, null-terminated strings in `format_strings` other than `CONT`
+    // (expecting a null-terminated module name and a `%pA` argument), and
+    // `module_name` is null-terminated. `args` is a valid, aligned
+    // `fmt::Arguments<'_>` that remains alive for the synchronous duration of
+    // `_printk`.
     unsafe {
         bindings::_printk(
             format_string.as_ptr(),
