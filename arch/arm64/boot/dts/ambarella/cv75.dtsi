@@ -87,7 +87,8 @@
 
 			pinctrl: pinctrl@e4010000 {
 				compatible = "ambarella,cv75-pinctrl";
-				reg = <0xe4010000 0x1000>;
+				reg = <0xe4010000 0x1000>, <0xe4011000 0x1000>;
+				reg-names = "iomux", "sdio-iomux";
 				ambarella,drive-strength-syscon = <&rct>;
 				ambarella,pull-syscon = <&s_scratchpad_syscon>;
 
