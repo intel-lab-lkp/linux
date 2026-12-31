@@ -641,7 +641,7 @@ add_to_fw:
 		RCU_INIT_POINTER(mld->fw_id_to_link_sta[fw_id], NULL);
 		RCU_INIT_POINTER(mld_sta->link[link_sta->link_id], NULL);
 		if (link_sta != &link_sta->sta->deflink)
-			kfree(mld_link_sta);
+			kfree_rcu(mld_link_sta, rcu_head);
 		return ret;
 	}
 	mld_link_sta->in_fw = true;
