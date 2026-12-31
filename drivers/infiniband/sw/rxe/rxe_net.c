@@ -778,7 +778,8 @@ static int rxe_notify(struct notifier_block *not_blk,
 	switch (event) {
 	case NETDEV_GOING_DOWN:
 		/* Start draining TX queues before the netdev disappears. */
-		rxe_flush_qps(rxe);
+		if (ndev->dismantle)
+			rxe_flush_qps(rxe);
 		break;
 	case NETDEV_UNREGISTER:
 		rxe_flush_qps(rxe);
