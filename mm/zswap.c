@@ -1430,6 +1430,9 @@ static int shrink_memcg(struct mem_cgroup *memcg)
 		shrunk += list_lru_walk_one(&zswap_list_lru, nid, memcg,
 					    &shrink_memcg_cb, &ctl, &nr_to_walk);
 		scanned += SWAP_CLUSTER_MAX - nr_to_walk;
+
+		if (ctl.stop_writeback_err == -ENOMEM)
+			break;
 	}
 
 	swap_write_submit(&ctl.io_ctx);
