@@ -731,7 +731,9 @@ void change_auth_cap_ses(struct ceph_inode_info *ci,
 /*
  * Add a capability under the given MDS session.
  *
- * Caller should hold session snap_rwsem (read) and ci->i_ceph_lock
+ * Caller should hold session snap_rwsem (read) and ci->i_ceph_lock, and has
+ * to call __ceph_publish_auth_cap() once the inode has the attributes that
+ * came with the cap.
  *
  * @fmode is the open file mode, if we are opening a file, otherwise
  * it is < 0.  (This is so we can atomically add the cap and add an
@@ -1066,10 +1068,84 @@ int __ceph_caps_issued_mask_metric(struct ceph_inode_info *ci, int mask,
 	return r;
 }
 
+static void __set_published_auth_cap(struct ceph_inode_info *ci,
+				     struct ceph_mds_session *session,
+				     int issued, u32 gen)
+{
+	lockdep_assert_held(&ci->i_ceph_lock);
+
+	if (ci->i_auth_session == session && ci->i_auth_issued == issued &&
+	    ci->i_auth_gen == gen)
+		return;
+
+	write_seqcount_begin(&ci->i_auth_seq);
+	WRITE_ONCE(ci->i_auth_session, session);
+	WRITE_ONCE(ci->i_auth_issued, issued);
+	WRITE_ONCE(ci->i_auth_gen, gen);
+	write_seqcount_end(&ci->i_auth_seq);
+}
+
+/*
+ * Publish the state of the auth cap for ceph_caps_issued_mask_fast().
+ *
+ * To be called before i_ceph_lock is dropped by everybody who changed
+ * i_auth_cap, or issued, cap_gen or session of a cap.  If caps are given
+ * back, that is also before the message that tells the MDS so.
+ */
+void __ceph_publish_auth_cap(struct ceph_inode_info *ci)
+{
+	struct ceph_cap *cap = ci->i_auth_cap;
+	struct ceph_mds_session *session = cap ? cap->session : NULL;
+	int issued = cap ? cap->issued : 0;
+	u32 gen = cap ? cap->cap_gen : 0;
+
+	__set_published_auth_cap(ci, session, issued, gen);
+}
+
+/*
+ * Check without i_ceph_lock if the auth cap alone covers mask.
+ *
+ * True means that __ceph_caps_issued_mask() would have said so as well.
+ * False means nothing: the caller has to ask that one.
+ */
+bool ceph_caps_issued_mask_fast(struct ceph_inode_info *ci, int mask)
+{
+	struct ceph_mds_session *session;
+	unsigned int seq;
+	bool ret = false;
+
+	/* have __touch_cap() move the cap in the LRU now and then */
+	if (this_cpu_read(ceph_touch_skip) == U8_MAX)
+		return false;
+
+	rcu_read_lock();
+	seq = read_seqcount_begin(&ci->i_auth_seq);
+	session = READ_ONCE(ci->i_auth_session);
+	if (session && (READ_ONCE(ci->i_auth_issued) & mask) == mask) {
+		u32 gen = READ_ONCE(ci->i_auth_gen);
+
+		/* the session is not freed before rcu_read_unlock() */
+		if (!read_seqcount_retry(&ci->i_auth_seq, seq))
+			ret = gen >= atomic_read(&session->s_cap_gen) &&
+			      time_before(jiffies,
+					  READ_ONCE(session->s_cap_ttl));
+	}
+	rcu_read_unlock();
+
+	if (ret)
+		this_cpu_inc(ceph_touch_skip);
+	return ret;
+}
+
 int ceph_caps_issued_mask_metric(struct ceph_inode_info *ci, int mask,
 				 int touch)
 {
 	int r;
+
+	if (ceph_caps_issued_mask_fast(ci, mask)) {
+		ceph_update_cap_hit(&ceph_inode_to_fs_client(&ci->netfs.inode)->mdsc->metric);
+		return 1;
+	}
 
 	spin_lock(&ci->i_ceph_lock);
 	r = __ceph_caps_issued_mask_metric(ci, mask, touch);
@@ -1081,11 +1157,13 @@ int ceph_caps_issued_mask_metric(struct ceph_inode_info *ci, int mask,
 bool ceph_caps_issued_mask_hit(struct ceph_inode_info *ci, int mask)
 {
 	struct ceph_fs_client *fsc = ceph_inode_to_fs_client(&ci->netfs.inode);
-	bool hit;
+	bool hit = ceph_caps_issued_mask_fast(ci, mask);
 
-	spin_lock(&ci->i_ceph_lock);
-	hit = __ceph_caps_issued_mask(ci, mask, 1);
-	spin_unlock(&ci->i_ceph_lock);
+	if (!hit) {
+		spin_lock(&ci->i_ceph_lock);
+		hit = __ceph_caps_issued_mask(ci, mask, 1);
+		spin_unlock(&ci->i_ceph_lock);
+	}
 	if (hit)
 		ceph_update_cap_hit(&fsc->mdsc->metric);
 	return hit;
@@ -1338,14 +1416,8 @@ int __ceph_caps_mds_wanted(struct ceph_inode_info *ci, bool check)
 
 int ceph_is_any_caps(struct inode *inode)
 {
-	struct ceph_inode_info *ci = ceph_inode(inode);
-	int ret;
-
-	spin_lock(&ci->i_ceph_lock);
-	ret = __ceph_is_any_real_caps(ci);
-	spin_unlock(&ci->i_ceph_lock);
-
-	return ret;
+	/* only a snapshot, with or without i_ceph_lock */
+	return !!READ_ONCE(ceph_inode(inode)->i_caps.rb_node);
 }
 
 /*
@@ -1377,8 +1449,10 @@ static void __ceph_remove_cap(struct ceph_inode_info *ci, struct ceph_cap *cap, 
 
 	/* remove from inode's cap rbtree, and clear auth cap */
 	rb_erase(&cap->ci_node, &ci->i_caps);
-	if (ci->i_auth_cap == cap)
+	if (ci->i_auth_cap == cap) {
 		ci->i_auth_cap = NULL;
+		__ceph_publish_auth_cap(ci);
+	}
 
 	/* remove from session list */
 	spin_lock(&session->s_cap_lock);
@@ -1649,6 +1723,7 @@ static void __prep_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci,
 	clear_bit(CEPH_I_FLUSH_BIT, &ci->i_ceph_flags);
 
 	cap->issued &= retain;  /* drop bits we don't want */
+	__ceph_publish_auth_cap(ci);
 	/*
 	 * Wake up any waiters on wanted -> needed transition. This is due to
 	 * the weird transition from buffered to sync IO... we need to flush
@@ -4224,6 +4299,7 @@ static void handle_cap_grant(struct inode *inode,
 		wake = true;
 	}
 	BUG_ON(cap->issued & ~cap->implemented);
+	__ceph_publish_auth_cap(ci);
 
 	/* don't let check_caps skip sending a response to MDS for revoke msgs */
 	if (le32_to_cpu(grant->op) == CEPH_CAP_OP_REVOKE) {
@@ -4643,6 +4719,7 @@ retry:
 				ci->i_auth_cap = tcap;
 				change_auth_cap_ses(ci, tcap->session);
 			}
+			__ceph_publish_auth_cap(ci);
 		}
 		ceph_remove_cap(mdsc, cap, ci, false);
 		goto out_unlock;
@@ -4652,6 +4729,7 @@ retry:
 		tcap = new_cap;
 		ceph_add_cap(inode, tsession, t_cap_id, issued, 0,
 			     t_issue_seq - 1, t_mseq, (u64)-1, flag, &new_cap);
+		__ceph_publish_auth_cap(ci);
 
 		if (!list_empty(&ci->i_cap_flush_list) &&
 		    ci->i_auth_cap == tcap) {
@@ -4808,6 +4886,11 @@ retry:
 
 	ceph_add_cap(inode, session, cap_id, caps, wanted, seq, mseq,
 		     realmino, CEPH_CAP_FLAG_AUTH, &new_cap);
+	/*
+	 * The inode does not have the attributes that came with these caps
+	 * yet.  handle_cap_grant() sets them, and then publishes the caps.
+	 */
+	__set_published_auth_cap(ci, NULL, 0, 0);
 
 	ocap = peer >= 0 ? __get_cap_for_mds(ci, peer) : NULL;
 	if (ocap && ocap->cap_id == p_cap_id) {
@@ -5561,6 +5644,7 @@ int ceph_encode_inode_release(void **p, struct inode *inode,
 
 				cap->issued &= ~drop;
 				cap->implemented &= ~drop;
+				__ceph_publish_auth_cap(ci);
 				cap->mds_wanted = wanted;
 				if (cap == ci->i_auth_cap &&
 				    !(wanted & CEPH_CAP_ANY_FILE_WR))

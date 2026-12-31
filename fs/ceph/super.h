@@ -455,6 +455,16 @@ struct ceph_inode_info {
 	 * s_mutex. */
 	struct rb_root i_caps;           /* cap list */
 	struct ceph_cap *i_auth_cap;     /* authoritative cap, if any */
+
+	/*
+	 * What ceph_caps_issued_mask_fast() needs to know of i_auth_cap.
+	 * Changed by __ceph_publish_auth_cap() under i_ceph_lock.
+	 */
+	seqcount_spinlock_t i_auth_seq;
+	int i_auth_issued;
+	u32 i_auth_gen;
+	struct ceph_mds_session *i_auth_session;	/* RCU, no reference */
+
 	unsigned i_dirty_caps, i_flushing_caps;     /* mask of dirtied fields */
 
 	/*
@@ -907,6 +917,8 @@ struct ceph_file_info;
 extern void ceph_stride_readahead(struct file *filp, struct ceph_file_info *fi,
 				  loff_t pos, size_t len);
 extern int __ceph_caps_issued_mask(struct ceph_inode_info *ci, int mask, int t);
+bool ceph_caps_issued_mask_fast(struct ceph_inode_info *ci, int mask);
+void __ceph_publish_auth_cap(struct ceph_inode_info *ci);
 extern int __ceph_caps_issued_mask_metric(struct ceph_inode_info *ci, int mask,
 					  int t);
 extern int __ceph_caps_issued_other(struct ceph_inode_info *ci,

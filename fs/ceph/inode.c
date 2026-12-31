@@ -673,6 +673,10 @@ struct inode *ceph_alloc_inode(struct super_block *sb)
 
 	ci->i_caps = RB_ROOT;
 	ci->i_auth_cap = NULL;
+	seqcount_spinlock_init(&ci->i_auth_seq, &ci->i_ceph_lock);
+	ci->i_auth_issued = 0;
+	ci->i_auth_gen = 0;
+	ci->i_auth_session = NULL;
 	ci->i_dirty_caps = 0;
 	ci->i_flushing_caps = 0;
 	INIT_LIST_HEAD(&ci->i_dirty_item);
@@ -1433,6 +1437,7 @@ int ceph_fill_inode(struct inode *inode, struct folio *locked_folio,
 					atomic64_read(&ci->i_ordered_count));
 			}
 
+			__ceph_publish_auth_cap(ci);
 			wake = true;
 		} else {
 			doutc(cl, " %p got snap_caps %s\n", inode,

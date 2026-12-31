@@ -276,8 +276,11 @@ struct ceph_mds_session {
 	atomic_t          s_cap_gen;  /* inc each time we get mds stale msg */
 	unsigned long     s_cap_ttl;  /* when session caps expire. protected by s_mutex */
 
-	/* protected by s_cap_lock */
-	spinlock_t        s_cap_lock;
+	/*
+	 * Protected by s_cap_lock.  On another line than s_cap_gen and
+	 * s_cap_ttl, which every check of a cap reads.
+	 */
+	spinlock_t        s_cap_lock ____cacheline_aligned_in_smp;
 	refcount_t        s_ref;
 	struct list_head  s_caps;     /* all caps issued by this session */
 	struct ceph_cap  *s_cap_iterator;
@@ -301,6 +304,7 @@ struct ceph_mds_session {
 	struct list_head  s_unsafe;   /* unsafe requests */
 	struct xarray	  s_delegated_inos;
 	atomic_t	  s_num_deleg_inos;
+	struct rcu_head	  s_rcu;
 };
 
 /*

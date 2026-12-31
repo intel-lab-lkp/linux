@@ -1067,7 +1067,7 @@ void ceph_put_mds_session(struct ceph_mds_session *s)
 			ceph_auth_destroy_authorizer(s->s_auth.authorizer);
 		WARN_ON(mutex_is_locked(&s->s_mutex));
 		xa_destroy(&s->s_delegated_inos);
-		kfree(s);
+		kfree_rcu(s, s_rcu);	/* i_auth_session */
 	}
 }
 
@@ -2138,8 +2138,10 @@ static int wake_up_session_cb(struct inode *inode, int mds, void *arg)
 		spin_lock(&ci->i_ceph_lock);
 		cap = __get_cap_for_mds(ci, mds);
 		/* mds did not re-issue stale cap */
-		if (cap && cap->cap_gen < atomic_read(&cap->session->s_cap_gen))
+		if (cap && cap->cap_gen < atomic_read(&cap->session->s_cap_gen)) {
 			cap->issued = cap->implemented = CEPH_CAP_PIN;
+			__ceph_publish_auth_cap(ci);
+		}
 		/*
 		 * A revocation that ceph_check_caps() put off while the cap
 		 * was stale (its cache was not invalidated then) is not
@@ -3921,6 +3923,7 @@ static void __do_request(struct ceph_mds_client *mdsc,
 			spin_unlock(&session->s_cap_lock);
 
 			change_auth_cap_ses(ci, session);
+			__ceph_publish_auth_cap(ci);
 		}
 		spin_unlock(&ci->i_ceph_lock);
 	}
@@ -5139,6 +5142,7 @@ static int reconnect_caps_cb(struct inode *inode, int mds, void *arg)
 		}
 		cap->issued &= ~CEPH_CAP_ANY_DIR_OPS;
 	}
+	__ceph_publish_auth_cap(ci);
 
 	if (recon_state->msg_version >= 2) {
 		rec.v2.cap_id = cpu_to_le64(cap->cap_id);
