@@ -1199,6 +1199,14 @@ static void bdi_split_work_to_wbs(struct backing_dev_info *bdi,
 	might_sleep();
 restart:
 	rcu_read_lock();
+	/*
+	 * bdi_unregister() takes even pinned wbs off @bdi->wb_list.  The next
+	 * pointer of @last_wb is stale then and the next wb might be freed
+	 * already.  All wbs are getting shut down, so there is nothing left to
+	 * do.
+	 */
+	if (last_wb && !test_bit(WB_registered, &last_wb->state))
+		goto out_unlock;
 	list_for_each_entry_continue_rcu(wb, &bdi->wb_list, bdi_node) {
 		DEFINE_WB_COMPLETION(fallback_work_done, bdi);
 		struct wb_writeback_work fallback_work;
@@ -1232,9 +1240,9 @@ restart:
 		/*
 		 * If wb_tryget fails, the wb has been shutdown, skip it.
 		 *
-		 * Pin @wb so that it stays on @bdi->wb_list.  This allows
-		 * continuing iteration from @wb after dropping and
-		 * regrabbing rcu read lock.
+		 * Pin @wb so that it stays on @bdi->wb_list unless the bdi gets
+		 * unregistered.  This allows continuing iteration from @wb
+		 * after dropping and regrabbing rcu read lock.
 		 */
 		if (!wb_tryget(wb))
 			continue;
@@ -1253,6 +1261,7 @@ restart:
 		wb_wait_for_completion(&fallback_work_done, bdi);
 		goto restart;
 	}
+out_unlock:
 	rcu_read_unlock();
 
 	if (last_wb)
