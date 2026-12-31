@@ -1618,8 +1618,10 @@ static bool
 nv50_sor_dp_watermark_sst(struct nouveau_encoder *outp,
 			  struct nv50_head *head, struct nv50_head_atom *asyh)
 {
+	const u32 link_bw = outp->dp.lt.bw;
+	const u32 link_nr = outp->dp.lt.nr;
 	bool enhancedFraming = outp->dp.dpcd[DP_MAX_LANE_COUNT] & DP_ENHANCED_FRAME_CAP;
-	u64 minRate = outp->dp.link_bw * 1000;
+	u64 minRate = (u64)link_bw * 1000;
 	unsigned tuSize = 64;
 	unsigned waterMark;
 	unsigned hBlankSym;
@@ -1637,7 +1639,7 @@ nv50_sor_dp_watermark_sst(struct nouveau_encoder *outp,
 	unsigned DSC_FACTOR = bEnableDsc ? 16 : 1;
 	u64 pixelClockHz = asyh->mode.clock * 1000;
 	u64 PrecisionFactor = 100000, ratioF, watermarkF;
-	u32 numLanesPerLink = outp->dp.link_nr;
+	u32 numLanesPerLink = link_nr;
 	u32 numSymbolsPerLine;
 	u32 BlankingBits;
 	u32 surfaceWidthPerLink;
@@ -1645,22 +1647,23 @@ nv50_sor_dp_watermark_sst(struct nouveau_encoder *outp,
 	u64 NumBlankingLinkClocks;
 	u32 MinHBlank;
 
+	if (!link_bw || !link_nr)
+		return false;
+
 	if (outp->outp.info.dp.increased_wm) {
 		watermarkAdjust = DP_CONFIG_INCREASED_WATERMARK_ADJUST;
 		watermarkMinimum = DP_CONFIG_INCREASED_WATERMARK_LIMIT;
 	}
 
-	if ((pixelClockHz * depth) >= (8 * minRate * outp->dp.link_nr * DSC_FACTOR))
-	{
+	if ((pixelClockHz * depth) >= (8 * minRate * link_nr * DSC_FACTOR))
 		return false;
-	}
 
 	//
 	// For DSC, if (pclk * bpp) < (1/64 * orclk * 8 * lanes) then some TU may end up with
 	// 0 active symbols. This may cause HW hang. Bug 200379426
 	//
 	if ((bEnableDsc) &&
-	    ((pixelClockHz * depth) < div_u64(8 * minRate * outp->dp.link_nr * DSC_FACTOR, 64)))
+	    ((pixelClockHz * depth) < div_u64(8 * minRate * link_nr * DSC_FACTOR, 64)))
 	{
 		return false;
 	}
@@ -1672,7 +1675,7 @@ nv50_sor_dp_watermark_sst(struct nouveau_encoder *outp,
 	//
 	ratioF = div_u64((u64)pixelClockHz * depth * PrecisionFactor, DSC_FACTOR);
 
-	ratioF = div64_u64(ratioF, 8 * minRate * outp->dp.link_nr);
+	ratioF = div64_u64(ratioF, 8 * minRate * link_nr);
 
 	if (PrecisionFactor < ratioF) // Assert if we will end up with a negative number in below
 		return false;
@@ -1683,7 +1686,7 @@ nv50_sor_dp_watermark_sst(struct nouveau_encoder *outp,
 	//
 	//  Bounds check the watermark
 	//
-	numSymbolsPerLine = div_u64(surfaceWidth * depth, 8 * outp->dp.link_nr * DSC_FACTOR);
+	numSymbolsPerLine = div_u64(surfaceWidth * depth, 8 * link_nr * DSC_FACTOR);
 
 	if (WARN_ON(waterMark > 39 || waterMark > numSymbolsPerLine))
 		return false;
