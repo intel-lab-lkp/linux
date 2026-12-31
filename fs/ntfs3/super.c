@@ -956,7 +956,6 @@ static struct dentry *ntfs_fh_to_parent(struct super_block *sb, struct fid *fid,
 				    ntfs_export_get_inode);
 }
 
-/* TODO: == ntfs_sync_inode */
 static int ntfs_nfs_commit_metadata(struct inode *inode)
 {
 	return _ni_write_inode(inode, 1);

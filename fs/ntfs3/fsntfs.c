@@ -1071,7 +1071,7 @@ out:
 	/* verify(!ntfs_update_mftmirr()); */
 
 	/* write mft record on disk. */
-	err = _ni_write_inode(&ni->vfs_inode, 1);
+	err = _ni_try_write_inode(&ni->vfs_inode, 1);
 
 	return err;
 }

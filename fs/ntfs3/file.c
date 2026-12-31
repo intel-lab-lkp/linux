@@ -1566,7 +1566,8 @@ int ntfs_file_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	if (ret)
 		return ret;
 
-	ret = write_inode_now(inode, !datasync);
+	/* fdatasync() needs the size and the cluster map on disk as well. */
+	ret = write_inode_now(inode, 1);
 
 	if (!ret) {
 		ret = ni_write_parents(ntfs_i(inode), !datasync);

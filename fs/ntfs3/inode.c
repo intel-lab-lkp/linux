@@ -1287,7 +1287,8 @@ int ntfs3_write_inode(struct inode *inode, struct writeback_control *wbc)
 
 int ntfs_sync_inode(struct inode *inode)
 {
-	return _ni_write_inode(inode, 1);
+	/* ntfs_rename() holds the lock. */
+	return _ni_try_write_inode(inode, 1);
 }
 
 /*

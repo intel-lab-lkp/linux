@@ -3142,8 +3142,11 @@ static bool ni_update_parent(struct ntfs_inode *ni, struct NTFS_DUP_INFO *dup,
 
 /*
  * ni_write_inode - Write MFT base record and all subrecords to disk.
+ *
+ * With @wait the caller must not hold any ni_lock. Without it the inode stays
+ * dirty when somebody else holds the lock, and nothing is written.
  */
-int ni_write_inode(struct inode *inode, int sync, const char *hint)
+int ni_write_inode(struct inode *inode, int sync, bool wait, const char *hint)
 {
 	int err = 0, err2;
 	struct ntfs_inode *ni = ntfs_i(inode);
@@ -3160,17 +3163,21 @@ int ni_write_inode(struct inode *inode, int sync, const char *hint)
 	if (!is_ni_base(ni))
 		return 0;
 
-	/* Avoid any operation if inode is bad. */
-	if (unlikely(is_bad_ni(ni)))
-		return -EINVAL;
-
 	if (unlikely(ntfs3_forced_shutdown(sb)))
 		return -EIO;
 
-	if (!ni_trylock(ni)) {
+	if (wait) {
+		ni_lock(ni);
+	} else if (!ni_trylock(ni)) {
 		/* 'ni' is under modification, skip for now. */
 		mark_inode_dirty_sync(inode);
 		return 0;
+	}
+
+	/* Avoid any operation if inode is bad, maybe since we waited. */
+	if (unlikely(is_bad_ni(ni))) {
+		ni_unlock(ni);
+		return -EINVAL;
 	}
 
 	if (!ni->mi.mrec)

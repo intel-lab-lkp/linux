@@ -629,8 +629,10 @@ struct ATTR_FILE_NAME *ni_fname_type(struct ntfs_inode *ni, u8 name_type,
 int ni_new_attr_flags(struct ntfs_inode *ni, enum FILE_ATTRIBUTE new_fa);
 enum REPARSE_SIGN ni_parse_reparse(struct ntfs_inode *ni, struct ATTRIB *attr,
 				   struct REPARSE_DATA_BUFFER *buffer);
-int ni_write_inode(struct inode *inode, int sync, const char *hint);
-#define _ni_write_inode(i, w) ni_write_inode(i, w, __func__)
+int ni_write_inode(struct inode *inode, int sync, bool wait, const char *hint);
+#define _ni_write_inode(i, w) ni_write_inode(i, w, w, __func__)
+/* For callers that may hold the ni_lock of this or of another inode. */
+#define _ni_try_write_inode(i, w) ni_write_inode(i, w, false, __func__)
 int ni_read_folio_cmpr(struct ntfs_inode *ni, struct folio *folio);
 int ni_decompress_file(struct ntfs_inode *ni);
 int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
