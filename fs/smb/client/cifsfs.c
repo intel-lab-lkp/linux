@@ -1495,6 +1495,7 @@ static loff_t cifs_remap_file_range(struct file *src_file, loff_t off,
 	unsigned long long i_size, new_size;
 	unsigned long long destend, fstart, fend;
 	unsigned int xid;
+	bool can_clone;
 	int rc;
 
 	if (remap_flags & REMAP_FILE_DEDUP)
@@ -1521,21 +1522,39 @@ static loff_t cifs_remap_file_range(struct file *src_file, loff_t off,
 	 * server could even support copy of range where source = target
 	 */
 	lock_two_nondirectories(target_inode, src_inode);
-	filemap_invalidate_lock(target_inode->i_mapping);
 
 	if (len == 0) {
 		loff_t src_size = i_size_read(src_inode);
 
 		if (off > src_size) {
 			rc = -EINVAL;
-			goto unlock;
+			goto unlock_inodes;
 		}
 		len = src_size - off;
 		if (!len) {
 			rc = 0;
-			goto unlock;
+			goto unlock_inodes;
 		}
 	}
+
+	/*
+	 * Clear setuid and setgid, unless the server can't clone anyway. Not
+	 * under the invalidate lock: this can make the server break our own
+	 * lease, and cifs_oplock_break() takes that lock to zap the mapping.
+	 * And before dirty folios are discarded, as it can fail.
+	 */
+	can_clone = target_tcon->ses->server->ops->duplicate_extents &&
+		    (le32_to_cpu(target_tcon->fsAttrInfo.Attributes) &
+		     FILE_SUPPORTS_BLOCK_REFCOUNTING);
+	if (can_clone) {
+		rc = file_modified(dst_file);
+		if (rc) {
+			target_cifsi->time = 0;
+			goto unlock_inodes;
+		}
+	}
+
+	filemap_invalidate_lock(target_inode->i_mapping);
 
 	cifs_dbg(FYI, "clone range\n");
 
@@ -1591,8 +1610,9 @@ static loff_t cifs_remap_file_range(struct file *src_file, loff_t off,
 
 	rc = -EOPNOTSUPP;
 	if (target_tcon->ses->server->ops->duplicate_extents) {
-		rc = target_tcon->ses->server->ops->duplicate_extents(xid,
-			smb_file_src, smb_file_target, off, len, destoff);
+		if (can_clone)
+			rc = target_tcon->ses->server->ops->duplicate_extents(xid,
+				smb_file_src, smb_file_target, off, len, destoff);
 		if (rc == -EOPNOTSUPP) {
 			/*
 			 * copy_file_range syscall man page indicates EINVAL
@@ -1616,6 +1636,7 @@ static loff_t cifs_remap_file_range(struct file *src_file, loff_t off,
 		}
 	}
 
+unlock:
 	/*
 	 * On success, duplicate_extents already updated the target inode attrs
 	 * or marked them stale if the refresh failed.  On failure, mark attrs
@@ -1623,8 +1644,8 @@ static loff_t cifs_remap_file_range(struct file *src_file, loff_t off,
 	 */
 	if (rc)
 		CIFS_I(target_inode)->time = 0;
-unlock:
 	filemap_invalidate_unlock(target_inode->i_mapping);
+unlock_inodes:
 	/* although unlocking in the reverse order from locking is not
 	   strictly necessary here it is a little cleaner to be consistent */
 	unlock_two_nondirectories(src_inode, target_inode);
