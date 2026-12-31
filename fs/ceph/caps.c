@@ -495,14 +495,19 @@ static void __insert_cap_node(struct ceph_inode_info *ci,
  * (re)set cap hold timeouts, which control the delayed release
  * of unused caps back to the MDS.  Should be called on cap use.
  */
+static unsigned long __cap_hold_max(struct ceph_mds_client *mdsc)
+{
+	struct ceph_mount_options *opt = mdsc->fsc->mount_options;
+
+	return round_jiffies(jiffies + opt->caps_wanted_delay_max * HZ);
+}
+
 static void __cap_set_timeouts(struct ceph_mds_client *mdsc,
 			       struct ceph_inode_info *ci)
 {
 	struct inode *inode = &ci->netfs.inode;
-	struct ceph_mount_options *opt = mdsc->fsc->mount_options;
 
-	ci->i_hold_caps_max = round_jiffies(jiffies +
-					    opt->caps_wanted_delay_max * HZ);
+	ci->i_hold_caps_max = __cap_hold_max(mdsc);
 	doutc(mdsc->fsc->client, "%p %llx.%llx %lu\n", inode,
 	      ceph_vinop(inode), ci->i_hold_caps_max - jiffies);
 }
@@ -520,11 +525,27 @@ static void __cap_set_timeouts(struct ceph_mds_client *mdsc,
 static void __cap_delay_requeue(struct ceph_mds_client *mdsc,
 				struct ceph_inode_info *ci)
 {
+	struct ceph_mount_options *opt = mdsc->fsc->mount_options;
 	struct inode *inode = &ci->netfs.inode;
 
 	doutc(mdsc->fsc->client, "%p %llx.%llx flags 0x%lx at %lu\n",
 	      inode, ceph_vinop(inode), ci->i_ceph_flags,
 	      ci->i_hold_caps_max);
+
+	/*
+	 * Every write comes here, but the time is rounded to a second: do
+	 * not take the lock of the whole mount to queue the inode again for
+	 * the time it has.  Only the works that go on to check its caps take
+	 * it off the list without i_ceph_lock, and they need that lock next,
+	 * so they see what the caller changed.  With delays that far apart, an
+	 * inode on cap_idle_delay_list never has that time.
+	 */
+	if (opt->caps_wanted_delay_max > opt->caps_wanted_delay_min + 1 &&
+	    !(ci->i_ceph_flags & (CEPH_I_FLUSH | CEPH_I_DELAY_FIXED)) &&
+	    !list_empty_careful(&ci->i_cap_delay_list) &&
+	    ci->i_hold_caps_max == __cap_hold_max(mdsc))
+		return;
+
 	if (!mdsc->stopping) {
 		spin_lock(&mdsc->cap_delay_lock);
 		if (!list_empty(&ci->i_cap_delay_list)) {
