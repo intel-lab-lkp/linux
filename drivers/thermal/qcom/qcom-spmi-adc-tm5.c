@@ -600,7 +600,7 @@ static int adc_tm5_gen2_configure(struct adc_tm5_channel *channel, int low, int 
 	/* High temperature corresponds to low voltage threshold */
 	if (high != INT_MAX) {
 		channel->low_thr_en = true;
-		adc_code = qcom_adc_tm5_gen2_temp_res_scale(high);
+		adc_code = qcom_adc_tm5_gen2_temp_res_scale(high, RATIO_MAX_ADC7);
 		put_unaligned_le16(adc_code, &buf[9]);
 	} else {
 		channel->low_thr_en = false;
@@ -609,7 +609,7 @@ static int adc_tm5_gen2_configure(struct adc_tm5_channel *channel, int low, int 
 	/* Low temperature corresponds to high voltage threshold */
 	if (low != -INT_MAX) {
 		channel->high_thr_en = true;
-		adc_code = qcom_adc_tm5_gen2_temp_res_scale(low);
+		adc_code = qcom_adc_tm5_gen2_temp_res_scale(low, RATIO_MAX_ADC7);
 		put_unaligned_le16(adc_code, &buf[11]);
 	} else {
 		channel->high_thr_en = false;
