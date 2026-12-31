@@ -1100,12 +1100,6 @@ relock:
 		return ret;
 	}
 
-	ret = btrfs_write_check(iocb, ret);
-	if (ret < 0) {
-		btrfs_inode_unlock(BTRFS_I(inode), ilock_flags);
-		goto out;
-	}
-
 	pos = iocb->ki_pos;
 	/*
 	 * Re-check since file size may have changed just before taking the
@@ -1116,6 +1110,12 @@ relock:
 		btrfs_inode_unlock(BTRFS_I(inode), ilock_flags);
 		ilock_flags &= ~BTRFS_ILOCK_SHARED;
 		goto relock;
+	}
+
+	ret = btrfs_write_check(iocb, ret);
+	if (ret < 0) {
+		btrfs_inode_unlock(BTRFS_I(inode), ilock_flags);
+		goto out;
 	}
 
 	if (check_direct_IO(fs_info, from, pos)) {
