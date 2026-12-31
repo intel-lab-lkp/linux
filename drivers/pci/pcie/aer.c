@@ -28,6 +28,7 @@
 #include <linux/interrupt.h>
 #include <linux/delay.h>
 #include <linux/kfifo.h>
+#include <linux/lockdep.h>
 #include <linux/ratelimit.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -55,6 +56,15 @@ struct aer_err_source {
 struct aer_rpc {
 	struct pci_dev *rpd;		/* Root Port device */
 	DECLARE_KFIFO(aer_fifo, struct aer_err_source, AER_ERROR_SOURCES_MAX);
+};
+
+/* Indices of the AER registers in the saved capability state */
+enum pci_aer_save_idx {
+	AER_SAVE_UNCOR_MASK,
+	AER_SAVE_UNCOR_SEVER,
+	AER_SAVE_COR_MASK,
+	AER_SAVE_CAP,
+	AER_SAVE_ROOT_COMMAND,
 };
 
 /*
@@ -99,6 +109,9 @@ struct aer_info {
 	/* Ratelimits for errors */
 	struct ratelimit_state correctable_ratelimit;
 	struct ratelimit_state nonfatal_ratelimit;
+
+	/* Saved AER state buffer, allocated before the device is added */
+	struct pci_cap_saved_state *save_state;
 
 	/*
 	 * Serializes AER register RMWs with the saved AER capability state.
@@ -377,7 +390,7 @@ void pci_save_aer_state(struct pci_dev *dev)
 	if (!aer)
 		return;
 
-	save_state = pci_find_saved_ext_cap(dev, PCI_EXT_CAP_ID_ERR);
+	save_state = dev->aer_info->save_state;
 	if (!save_state)
 		return;
 
@@ -402,7 +415,7 @@ void pci_restore_aer_state(struct pci_dev *dev)
 	if (!aer)
 		return;
 
-	save_state = pci_find_saved_ext_cap(dev, PCI_EXT_CAP_ID_ERR);
+	save_state = dev->aer_info->save_state;
 	if (!save_state)
 		return;
 
@@ -444,6 +457,56 @@ void pci_aer_load_saved_state(struct pci_dev *dev,
 	spin_unlock_irqrestore(&info->lock, flags);
 }
 
+static void pci_aer_update_saved_reg_locked(struct pci_dev *dev,
+					    enum pci_aer_save_idx idx,
+					    u32 mask, u32 val)
+{
+	struct aer_info *info = dev->aer_info;
+
+	lockdep_assert_held(&info->lock);
+
+	if (!info->save_state ||
+	    (idx == AER_SAVE_ROOT_COMMAND && !pcie_cap_has_rtctl(dev)))
+		return;
+
+	info->save_state->cap.data[idx] =
+		(info->save_state->cap.data[idx] & ~mask) | (val & mask);
+}
+
+/*
+ * Read-modify-write an AER register and mirror the updated bits from the
+ * readback into the saved state.
+ */
+static int aer_rmw_locked(struct pci_dev *dev, int reg,
+			  enum pci_aer_save_idx idx, u32 clear, u32 set)
+{
+	u32 val;
+	int ret;
+
+	lockdep_assert_held(&dev->aer_info->lock);
+
+	ret = pci_read_config_dword(dev, dev->aer_cap + reg, &val);
+	if (ret)
+		return pcibios_err_to_errno(ret);
+	if (PCI_POSSIBLE_ERROR(val))
+		return -ENODEV;
+
+	ret = pci_write_config_dword(dev, dev->aer_cap + reg,
+				     (val & ~clear) | set);
+	if (ret)
+		return pcibios_err_to_errno(ret);
+
+	/* Flush the posted write and catch a surprise removal mid-update */
+	ret = pci_read_config_dword(dev, dev->aer_cap + reg, &val);
+	if (ret)
+		return pcibios_err_to_errno(ret);
+	if (PCI_POSSIBLE_ERROR(val))
+		return -ENODEV;
+
+	pci_aer_update_saved_reg_locked(dev, idx, clear | set, val);
+	return 0;
+}
+
 void pci_aer_init(struct pci_dev *dev)
 {
 	int n;
@@ -473,6 +536,8 @@ void pci_aer_init(struct pci_dev *dev)
 	 */
 	n = pcie_cap_has_rtctl(dev) ? 5 : 4;
 	pci_add_ext_cap_save_buffer(dev, PCI_EXT_CAP_ID_ERR, sizeof(u32) * n);
+	dev->aer_info->save_state =
+		pci_find_saved_ext_cap(dev, PCI_EXT_CAP_ID_ERR);
 
 	/*
 	 * Advisory Non-Fatal Errors are masked by default (PCIe r7.0, sec
@@ -1337,23 +1402,33 @@ static bool find_source_device(struct pci_dev *parent,
  * @dev: pointer to the pci_dev data structure
  *
  * Unmask internal errors in the Uncorrectable and Correctable Error
- * Mask registers.
+ * Mask registers and update the saved AER state.
+ *
+ * Context: Process context. May sleep. Takes pci_cfg_access_lock(@dev);
+ * callers must ensure @dev is accessible (not in D3cold) and must not hold
+ * pci_cfg_access_lock(@dev), a child device_lock(), or
+ * pci_rescan_remove_lock when @dev is a bridge with subordinate devices.
  *
  * Note: AER must be enabled and supported by the device which must be
  * checked in advance, e.g. with dev->aer_cap && pcie_aer_is_native(dev).
  */
 void pci_aer_unmask_internal_errors(struct pci_dev *dev)
 {
-	int aer = dev->aer_cap;
-	u32 mask;
+	unsigned long flags;
 
-	pci_read_config_dword(dev, aer + PCI_ERR_UNCOR_MASK, &mask);
-	mask &= ~PCI_ERR_UNC_INTN;
-	pci_write_config_dword(dev, aer + PCI_ERR_UNCOR_MASK, mask);
+	if (!dev->aer_cap || pci_dev_is_disconnected(dev))
+		return;
 
-	pci_read_config_dword(dev, aer + PCI_ERR_COR_MASK, &mask);
-	mask &= ~PCI_ERR_COR_INTERNAL;
-	pci_write_config_dword(dev, aer + PCI_ERR_COR_MASK, mask);
+	pci_cfg_access_lock(dev);
+	if (!pci_dev_is_disconnected(dev) && dev->current_state != PCI_D3cold) {
+		spin_lock_irqsave(&dev->aer_info->lock, flags);
+		aer_rmw_locked(dev, PCI_ERR_UNCOR_MASK, AER_SAVE_UNCOR_MASK,
+			       PCI_ERR_UNC_INTN, 0);
+		aer_rmw_locked(dev, PCI_ERR_COR_MASK, AER_SAVE_COR_MASK,
+			       PCI_ERR_COR_INTERNAL, 0);
+		spin_unlock_irqrestore(&dev->aer_info->lock, flags);
+	}
+	pci_cfg_access_unlock(dev);
 }
 
 /*
