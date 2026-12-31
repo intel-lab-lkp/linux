@@ -19,6 +19,7 @@
 #include "ipa_endpoint.h"
 #include "ipa_mem.h"
 #include "ipa_modem.h"
+#include "ipa_qmi.h"
 #include "ipa_smp2p.h"
 #include "ipa_table.h"
 #include "ipa_uc.h"
@@ -412,6 +413,9 @@ static void ipa_modem_crashed(struct ipa *ipa)
 
 	/* Prevent the modem from triggering a call to ipa_setup() */
 	ipa_smp2p_irq_disable_setup(ipa);
+
+	/* The handshake with this modem instance is over */
+	ipa_qmi_modem_crashed(ipa);
 
 	ret = pm_runtime_get_sync(dev);
 	if (ret < 0) {

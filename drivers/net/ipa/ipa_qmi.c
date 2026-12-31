@@ -682,6 +682,23 @@ err_client_handle_release:
 	return ret;
 }
 
+void ipa_qmi_modem_crashed(struct ipa *ipa)
+{
+	struct ipa_qmi *ipa_qmi = &ipa->qmi;
+
+	mutex_lock(&ipa_qmi->mutex);
+
+	/* The modem instance we have been talking to is gone, and its BYE
+	 * and DEL_SERVER may not have been handled yet.  Make an INIT_DRIVER
+	 * response from it fail the check in ipa_client_init_driver_work(),
+	 * and don't treat it as ready any more.  DEL_SERVER resets modem_sq.
+	 */
+	ipa_qmi->modem_ready = false;
+	ipa_qmi->modem_gen++;
+
+	mutex_unlock(&ipa_qmi->mutex);
+}
+
 void ipa_qmi_stop(struct ipa *ipa)
 {
 	struct ipa_qmi *ipa_qmi = &ipa->qmi;

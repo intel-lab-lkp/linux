@@ -21,7 +21,8 @@ struct ipa;
  * @mutex:		Protects the modem's node, @modem_sq, @modem_gen, the
  *			readiness flags and @stopped
  * @modem_sq:		QMAP socket address for the modem QMI server
- * @modem_gen:		Changes whenever the modem's QMI service comes or goes
+ * @modem_gen:		Changes whenever the modem's QMI service comes or goes,
+ *			or the modem shuts down or crashes
  * @modem_node:		QRTR node of the modem, once known
  * @modem_node_known:	True once the modem's node has been recorded
  * @init_driver_work:	Work structure used for INIT_DRIVER message handling
@@ -74,6 +75,15 @@ struct ipa_qmi {
  * modem's QMI server is started again.
  */
 int ipa_qmi_setup(struct ipa *ipa);
+
+/**
+ * ipa_qmi_modem_crashed() - The modem is shutting down or has crashed
+ * @ipa:	IPA pointer
+ *
+ * Called from the SSR notifier before the modem's QRTR link goes away,
+ * so possibly before its BYE and DEL_SERVER have been handled.
+ */
+void ipa_qmi_modem_crashed(struct ipa *ipa);
 
 /**
  * ipa_qmi_stop() - Keep the QMI handshake from starting the modem
