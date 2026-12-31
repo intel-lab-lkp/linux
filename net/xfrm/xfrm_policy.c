@@ -2915,6 +2915,11 @@ static void xfrm_policy_queue_process(struct timer_list *t)
 		spin_unlock(&pq->hold_queue.lock);
 		goto out;
 	}
+	/* Keep the skb (and thus dst and skb->sk) alive across the unlocked
+	 * xfrm_lookup() call in case the policy is killed and its hold_queue
+	 * purged concurrently.
+	 */
+	skb_get(skb);
 	dst = skb_dst(skb);
 	sk = skb->sk;
 
@@ -2927,6 +2932,7 @@ static void xfrm_policy_queue_process(struct timer_list *t)
 
 	dst_hold(xfrm_dst_path(dst));
 	dst = xfrm_lookup(net, xfrm_dst_path(dst), &fl, sk, XFRM_LOOKUP_QUEUE);
+	kfree_skb(skb);
 	if (IS_ERR(dst))
 		goto purge_queue;
 
