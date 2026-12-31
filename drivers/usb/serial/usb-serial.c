@@ -65,6 +65,17 @@ struct usb_serial_port *usb_serial_port_get_by_minor(unsigned minor)
 	if (!port)
 		goto exit;
 
+	/*
+	 * The port is published to the minor table by allocate_minors()
+	 * before its port device is even added, and is only linked into
+	 * the tty driver at the end of a successful
+	 * usb_serial_device_probe().  Skip ports whose probe has not
+	 * succeeded (or has failed): their subdriver private data may
+	 * still be missing and their tty device node does not exist.
+	 */
+	if (usb_serial_tty_driver->ports[minor] != &port->port)
+		goto exit;
+
 	serial = port->serial;
 	mutex_lock(&serial->disc_mutex);
 	if (serial->disconnected) {
@@ -226,7 +237,12 @@ static int serial_install(struct tty_driver *driver, struct tty_struct *tty)
 
 	init_termios = (driver->termios[idx] == NULL);
 
-	retval = tty_standard_install(driver, tty);
+	/*
+	 * tty_port_install() sets tty->port to the port whose serial
+	 * reference we hold above and links the driver's flip workqueue.
+	 * Neither rely on the stale driver->ports[] slot.
+	 */
+	retval = tty_port_install(&port->port, driver, tty);
 	if (retval)
 		goto err_put_module;
 
