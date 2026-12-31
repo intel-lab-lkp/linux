@@ -123,6 +123,8 @@ enum panfrost_hw_feature {
 
 #define hw_features_g68 hw_features_g57
 
+#define hw_features_g78 hw_features_g57
+
 static inline bool panfrost_has_hw_feature(struct panfrost_device *pfdev,
 					   enum panfrost_hw_feature feat)
 {

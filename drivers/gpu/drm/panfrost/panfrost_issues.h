@@ -273,6 +273,16 @@ enum panfrost_hw_issue {
 
 #define hw_issues_g68_r1p1 0
 
+#define hw_issues_g78 (\
+	BIT_ULL(HW_ISSUE_TTRX_2968_TTRX_3162))
+
+#define hw_issues_g78_r0p0 (\
+	BIT_ULL(HW_ISSUE_TTRX_3485))
+
+#define hw_issues_g78_r0p1 0
+
+#define hw_issues_g78_r1p0 0
+
 static inline bool panfrost_has_hw_issue(const struct panfrost_device *pfdev,
 					 enum panfrost_hw_issue issue)
 {
