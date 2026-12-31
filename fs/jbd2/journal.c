@@ -1304,15 +1304,14 @@ static unsigned long jbd2_journal_shrink_count(struct shrinker *shrink,
 }
 
 /*
- * If the journal init or create aborts, we need to mark the journal
- * superblock as being NULL to prevent the journal destroy from writing
- * back a bogus superblock.
+ * Mark the journal superblock buffer as unverified so jbd2_write_superblock()
+ * and jbd2_journal_destroy() will not write back a bogus superblock.  Keep the
+ * buffer itself: it is released by the init error path or jbd2_journal_destroy().
  */
 static void journal_fail_superblock(journal_t *journal)
 {
-	struct buffer_head *bh = journal->j_sb_buffer;
-	brelse(bh);
-	journal->j_sb_buffer = NULL;
+	if (journal->j_sb_buffer)
+		clear_buffer_verified(journal->j_sb_buffer);
 }
 
 /*
@@ -1492,6 +1491,7 @@ static int journal_load_superblock(journal_t *journal)
 		journal_fail_superblock(journal);
 		return err;
 	}
+	set_buffer_verified(bh);
 
 	journal->j_tail_sequence = be32_to_cpu(sb->s_sequence);
 	journal->j_tail = be32_to_cpu(sb->s_start);
@@ -1623,6 +1623,7 @@ err_cleanup:
 	kfree(journal->j_wbuf);
 	jbd2_journal_destroy_revoke(journal);
 	journal_fail_superblock(journal);
+	brelse(journal->j_sb_buffer);
 	lockdep_unregister_key(&journal->jbd2_trans_commit_key);
 	kfree(journal);
 	return ERR_PTR(err);
@@ -1801,7 +1802,7 @@ static int jbd2_write_superblock(journal_t *journal, blk_opf_t write_flags)
 	int ret = 0;
 
 	/* Buffer got discarded which means block device got invalidated */
-	if (!buffer_mapped(bh)) {
+	if (!buffer_mapped(bh) || !buffer_verified(bh)) {
 		unlock_buffer(bh);
 		return -EIO;
 	}
@@ -2053,11 +2054,17 @@ void jbd2_journal_update_sb_errno(journal_t *journal)
 	journal_superblock_t *sb = journal->j_superblock;
 	int errcode;
 
-	/* j_sb_buffer is NULL after journal_fail_superblock(); nothing to write */
-	if (!journal->j_sb_buffer)
-		return;
-
 	lock_buffer(journal->j_sb_buffer);
+
+	/*
+	 * Do not touch a superblock that failed verification: the write
+	 * would be refused and the buffer would keep a modified s_errno
+	 * with a stale checksum.
+	 */
+	if (!buffer_verified(journal->j_sb_buffer)) {
+		unlock_buffer(journal->j_sb_buffer);
+		return;
+	}
 	errcode = journal->j_errno;
 	if (errcode == -ESHUTDOWN)
 		errcode = 0;
@@ -2186,7 +2193,8 @@ int jbd2_journal_destroy(journal_t *journal)
 	}
 
 	if (journal->j_sb_buffer) {
-		if (!is_journal_aborted(journal)) {
+		if (!is_journal_aborted(journal) &&
+		    buffer_verified(journal->j_sb_buffer)) {
 			mutex_lock_io(&journal->j_checkpoint_mutex);
 
 			write_lock(&journal->j_state_lock);
