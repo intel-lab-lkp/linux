@@ -146,8 +146,11 @@ static void mnt_ns_release_rcu(struct rcu_head *rcu)
 
 static void mnt_ns_tree_remove(struct mnt_namespace *ns)
 {
-	/* remove from global mount namespace list */
-	if (ns_tree_active(ns))
+	/*
+	 * Remove from global mount namespace list. Other namespaces may be
+	 * added or removed concurrently but that never makes our node empty.
+	 */
+	if (data_race(ns_tree_active(ns)))
 		ns_tree_remove(ns);
 
 	call_rcu(&ns->ns.ns_rcu, mnt_ns_release_rcu);
