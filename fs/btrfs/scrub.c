@@ -1871,6 +1871,16 @@ static void scrub_submit_extent_sector_read(struct scrub_stripe *stripe, int mir
 			ret = btrfs_map_block(fs_info, BTRFS_MAP_READ, logical,
 					      &stripe_len, &bioc, &io_stripe, &mirror);
 			btrfs_put_bioc(bioc);
+			if (ret == -ENOENT &&
+			    (stripe->bg->flags & BTRFS_BLOCK_GROUP_REMAPPED)) {
+				/*
+				 * We found the extent in the commit root, but
+				 * its remap item is gone. Usually the extent
+				 * has been deleted in the running transaction.
+				 */
+				scrub_bitmap_clear_bit_has_extent(stripe, i);
+				continue;
+			}
 			if (ret < 0) {
 				if (ret != -ENODATA) {
 					/*
@@ -1927,6 +1937,15 @@ static bool scrub_should_avoid_dev(const struct scrub_ctx *sctx,
 	       BTRFS_DEV_REPLACE_ITEM_CONT_READING_FROM_SRCDEV_MODE_AVOID;
 }
 
+/*
+ * Free space in a remapped block group is not mapped, reading it fails. No block
+ * group gets remapped during the initial read, as a relocation pauses scrub.
+ */
+static bool scrub_skip_free_space(const struct scrub_stripe *stripe)
+{
+	return stripe->bg->flags & BTRFS_BLOCK_GROUP_REMAPPED;
+}
+
 static void scrub_submit_initial_read(struct scrub_ctx *sctx,
 				      struct scrub_stripe *stripe)
 {
@@ -1946,7 +1965,8 @@ static void scrub_submit_initial_read(struct scrub_ctx *sctx,
 		mirror = calc_next_mirror(mirror, num_copies);
 	}
 
-	if (btrfs_need_stripe_tree_update(fs_info, stripe->bg->flags)) {
+	if (btrfs_need_stripe_tree_update(fs_info, stripe->bg->flags) ||
+	    scrub_skip_free_space(stripe)) {
 		scrub_submit_extent_sector_read(stripe, mirror);
 		return;
 	}
@@ -2155,6 +2175,22 @@ static int should_cancel_scrub(const struct scrub_ctx *sctx)
 	return 0;
 }
 
+/*
+ * The parity of a remapped block group covers what is at the old location of
+ * its blocks, but reads and btrfs_map_block() go to the new one. Once all blocks
+ * have been moved, the stripes are gone.
+ */
+static bool scrub_skip_remapped_parity(const struct btrfs_block_group *bg)
+{
+	if (likely(!(bg->flags & BTRFS_BLOCK_GROUP_REMAPPED)))
+		return false;
+
+	btrfs_warn_rl(bg->fs_info,
+		      "scrub: not checking the parity of remapped block group %llu",
+		      bg->start);
+	return true;
+}
+
 static int scrub_raid56_cached_parity(struct scrub_ctx *sctx,
 				      struct btrfs_device *scrub_dev,
 				      struct btrfs_chunk_map *map,
@@ -2237,6 +2273,10 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 		return 0;
 	}
 	spin_unlock(&bg->lock);
+
+	/* This cannot change below, as scrub is paused during a relocation. */
+	if (scrub_skip_remapped_parity(bg))
+		return 0;
 
 	/*
 	 * For data stripe search, we cannot reuse the same extent/csum paths,
