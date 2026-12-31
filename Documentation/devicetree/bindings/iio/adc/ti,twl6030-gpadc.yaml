@@ -25,6 +25,11 @@ properties:
 
   "#io-channel-cells":
     const: 1
+    description: |
+      The cell selects a logical ADC channel. On the TWL6032, selector 4
+      provides the raw temperature reading for input 4 and selector 15
+      provides the calibrated voltage for the same input when used as a
+      general-purpose analog input.
 
 required:
   - compatible
