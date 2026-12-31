@@ -439,7 +439,9 @@ static bool nf_ct_drop_unconfirmed(const struct nf_queue_entry *entry, bool *is_
 #if IS_ENABLED(CONFIG_NF_CONNTRACK)
 	struct nf_conn *ct = (void *)skb_nfct(entry->skb);
 
-	if (!ct || nf_ct_is_confirmed(ct))
+	if (!ct)
+		return false;
+	if (nf_ct_is_confirmed(ct))
 		return false;
 
 	if (is_unconfirmed)
@@ -454,7 +456,50 @@ static bool nf_ct_drop_unconfirmed(const struct nf_queue_entry *entry, bool *is_
 	 * could have been queued for local delivery or could be transmitted
 	 * in parallel on another CPU.
 	 */
-	return refcount_read(&ct->ct_general.use) > 1;
+	if (refcount_read(&ct->ct_general.use) > 1)
+		return true;
+
+	return false;
+#endif
+	return false;
+}
+
+/*
+ * GSO segments can share an unconfirmed conntrack until the first
+ * segment is reinjected. Do not access its mutable extensions while
+ * the conntrack remains shared.
+ */
+struct nfqnl_ct_ordered {
+	const struct nf_conn *ct;
+	bool confirmed;
+};
+
+static bool nfqnl_gso_ct_access_unsafe(const struct nf_queue_entry *entry,
+				       struct nfqnl_ct_ordered *ordered)
+{
+#if IS_ENABLED(CONFIG_NF_CONNTRACK)
+	bool unconfirmed = false;
+	const struct nf_conn *ct;
+
+	if (!entry->nf_ct_is_unconfirmed)
+		return false;
+	if (nf_ct_drop_unconfirmed(entry, &unconfirmed))
+		return true;
+
+	ct = (void *)skb_nfct(entry->skb);
+	if (!ct) {
+		ordered->ct = NULL;
+		ordered->confirmed = false;
+		return false;
+	}
+	/* An unconfirmed ct may have had another writer between checks.
+	 * Reuse an acquire only for the same already-confirmed ct.
+	 */
+	if (ct != ordered->ct || unconfirmed || !ordered->confirmed) {
+		smp_acquire__after_ctrl_dep();
+		ordered->ct = ct;
+		ordered->confirmed = !unconfirmed;
+	}
 #endif
 	return false;
 }
@@ -493,10 +538,14 @@ static bool nf_bridge_ports_valid(const struct nf_queue_entry *entry)
 	return true;
 }
 
-static void nfqnl_reinject(struct nf_queue_entry *entry, unsigned int verdict)
+static void nfqnl_reinject(struct nf_queue_entry *entry, unsigned int verdict,
+			   struct nfqnl_ct_ordered *ordered)
 {
+	struct nfqnl_ct_ordered new_ordered = {};
 	const struct nf_ct_hook *ct_hook;
 
+	if (!ordered)
+		ordered = &new_ordered;
 	if (!nf_bridge_ports_valid(entry))
 		verdict = NF_DROP;
 
@@ -507,6 +556,14 @@ static void nfqnl_reinject(struct nf_queue_entry *entry, unsigned int verdict)
 
 		rcu_read_lock();
 		ct_hook = rcu_dereference(nf_ct_hook);
+		/* A later segment must not enter ct_hook->update() with a
+		 * shared unconfirmed conntrack.
+		 */
+		if (ct_hook && nfqnl_gso_ct_access_unsafe(entry, ordered)) {
+			rcu_read_unlock();
+			verdict = NF_DROP;
+			goto out;
+		}
 		if (ct_hook)
 			ct_verdict = ct_hook->update(entry->state.net, entry->skb);
 		rcu_read_unlock();
@@ -524,20 +581,12 @@ static void nfqnl_reinject(struct nf_queue_entry *entry, unsigned int verdict)
 		}
 	}
 
+out:
 	if (verdict != NF_DROP && entry->nf_ct_is_unconfirmed) {
-		/* If first queued segment was already reinjected then
-		 * there is a good chance the ct entry is now confirmed.
-		 *
-		 * Handle the rare cases:
-		 *  - out-of-order verdict
-		 *  - threaded userspace reinjecting in parallel
-		 *  - first segment was dropped
-		 *
-		 * In all of those cases we can't handle this packet
-		 * because we can't be sure that another CPU won't modify
-		 * nf_conn->ext in parallel which isn't allowed.
+		/* The update may have attached a different conntrack. Recheck
+		 * ownership; the helper also orders unconfirmed CT reads again.
 		 */
-		if (nf_ct_drop_unconfirmed(entry, NULL))
+		if (nfqnl_gso_ct_access_unsafe(entry, ordered))
 			verdict = NF_DROP;
 	}
 
@@ -553,7 +602,7 @@ nfqnl_flush(struct nfqnl_instance *queue, nfqnl_cmpfn cmpfn, unsigned long data)
 	list_for_each_entry_safe(entry, next, &queue->queue_list, list) {
 		if (!cmpfn || cmpfn(entry, data)) {
 			__dequeue_entry(queue, entry);
-			nfqnl_reinject(entry, NF_DROP);
+			nfqnl_reinject(entry, NF_DROP, NULL);
 		}
 	}
 	spin_unlock_bh(&queue->lock);
@@ -726,13 +775,22 @@ static unsigned int nfqnl_get_data_len(const struct sk_buff *entskb,
 	return min(data_len, copy_range);
 }
 
+/* Keep one CT attribute image while an unconfirmed GSO skb is segmented. */
+struct nfqnl_ct_snapshot {
+	u8 *data;
+	unsigned int len;
+	bool ready;
+};
+
 static struct sk_buff *
 nfqnl_build_packet_message(struct net *net, struct nfqnl_instance *queue,
 			   struct nf_queue_entry *entry,
-			   __be32 **packet_id_ptr)
+			   __be32 **packet_id_ptr,
+			   struct nfqnl_ct_snapshot *snapshot)
 {
 	size_t size;
 	size_t data_len = 0, cap_len = 0;
+	unsigned int ct_start;
 	unsigned int hlen = 0;
 	struct sk_buff *skb;
 	struct nlattr *nla;
@@ -745,6 +803,7 @@ nfqnl_build_packet_message(struct net *net, struct nfqnl_instance *queue,
 	enum ip_conntrack_info ctinfo = 0;
 	const struct nfnl_ct_hook *nfnl_ct;
 	bool csum_verify;
+	bool ct_export = false;
 	struct lsm_context ctx = { NULL, 0, 0 };
 	int seclen = 0;
 	ktime_t tstamp;
@@ -802,11 +861,20 @@ nfqnl_build_packet_message(struct net *net, struct nfqnl_instance *queue,
 	nfnl_ct = rcu_dereference(nfnl_ct_hook);
 
 #if IS_ENABLED(CONFIG_NF_CONNTRACK)
-	if (queue->flags & NFQA_CFG_F_CONNTRACK) {
-		if (nfnl_ct != NULL) {
+	if (READ_ONCE(queue->flags) & NFQA_CFG_F_CONNTRACK) {
+		ct_export = true;
+		if (snapshot && snapshot->ready) {
+			size += snapshot->len;
+		} else if (nfnl_ct) {
 			ct = nf_ct_get(entskb, &ctinfo);
-			if (ct != NULL)
+			if (ct) {
+				/* Order the first GSO snapshot's extension reads
+				 * after the pre-segmentation ownership check.
+				 */
+				if (snapshot)
+					smp_acquire__after_ctrl_dep();
 				size += nfnl_ct->build_size(ct);
+			}
 		}
 	}
 #endif
@@ -845,6 +913,39 @@ nfqnl_build_packet_message(struct net *net, struct nfqnl_instance *queue,
 	pmsg->hw_protocol	= entskb->protocol;
 	pmsg->hook		= entry->state.hook;
 	*packet_id_ptr		= &pmsg->packet_id;
+
+	if (snapshot) {
+		/* CT must start at the same offset in every GSO segment. */
+		ct_start = skb->len;
+		if (snapshot->ready) {
+			if (ct_export && snapshot->len) {
+				if (skb_tailroom(skb) < snapshot->len)
+					goto nla_put_failure;
+				skb_put_data(skb, snapshot->data, snapshot->len);
+			}
+		} else {
+			unsigned int ct_len;
+
+			if (ct) {
+				int ret;
+
+				ret = nfnl_ct->build(skb, ct, ctinfo, NFQA_CT, NFQA_CT_INFO);
+				if (ret < 0)
+					goto nla_put_failure;
+			}
+
+			ct_len = skb->len - ct_start;
+			if (ct_len) {
+				const u8 *ct_data = skb->data + ct_start;
+
+				snapshot->data = kmemdup(ct_data, ct_len, GFP_ATOMIC);
+				if (!snapshot->data)
+					goto nla_put_failure;
+			}
+			snapshot->len = ct_len;
+			snapshot->ready = true;
+		}
+	}
 
 	indev = entry->state.in;
 	if (indev) {
@@ -956,7 +1057,8 @@ nfqnl_build_packet_message(struct net *net, struct nfqnl_instance *queue,
 	if (seclen > 0 && nla_put(skb, NFQA_SECCTX, ctx.len, ctx.context))
 		goto nla_put_failure;
 
-	if (ct && nfnl_ct->build(skb, ct, ctinfo, NFQA_CT, NFQA_CT_INFO) < 0)
+	if (!snapshot && ct &&
+	    nfnl_ct->build(skb, ct, ctinfo, NFQA_CT, NFQA_CT_INFO) < 0)
 		goto nla_put_failure;
 
 	if (cap_len > data_len &&
@@ -997,14 +1099,16 @@ nlmsg_failure:
 
 static int
 __nfqnl_enqueue_packet(struct net *net, struct nfqnl_instance *queue,
-			struct nf_queue_entry *entry)
+			struct nf_queue_entry *entry,
+			struct nfqnl_ct_snapshot *snapshot)
 {
 	struct sk_buff *nskb;
 	int err = -ENOBUFS;
 	__be32 *packet_id_ptr;
 	int failopen = 0;
 
-	nskb = nfqnl_build_packet_message(net, queue, entry, &packet_id_ptr);
+	nskb = nfqnl_build_packet_message(net, queue, entry, &packet_id_ptr,
+					  snapshot);
 	if (nskb == NULL) {
 		err = -ENOMEM;
 		goto err_out;
@@ -1057,7 +1161,7 @@ err_out_queue_drop:
 err_out_unlock:
 	spin_unlock_bh(&queue->lock);
 	if (failopen)
-		nfqnl_reinject(entry, NF_ACCEPT);
+		nfqnl_reinject(entry, NF_ACCEPT, NULL);
 err_out:
 	return err;
 }
@@ -1100,7 +1204,8 @@ static void nf_bridge_adjust_segmented_data(struct sk_buff *skb)
 
 static int
 __nfqnl_enqueue_packet_gso(struct net *net, struct nfqnl_instance *queue,
-			   struct sk_buff *skb, struct nf_queue_entry *entry)
+			   struct sk_buff *skb, struct nf_queue_entry *entry,
+			   struct nfqnl_ct_snapshot *snapshot)
 {
 	int ret = -ENOMEM;
 	struct nf_queue_entry *entry_seg;
@@ -1110,7 +1215,7 @@ __nfqnl_enqueue_packet_gso(struct net *net, struct nfqnl_instance *queue,
 	if (skb->next == NULL) { /* last packet, no need to copy entry */
 		struct sk_buff *gso_skb = entry->skb;
 		entry->skb = skb;
-		ret = __nfqnl_enqueue_packet(net, queue, entry);
+		ret = __nfqnl_enqueue_packet(net, queue, entry, snapshot);
 		if (ret)
 			entry->skb = gso_skb;
 		return ret;
@@ -1121,7 +1226,7 @@ __nfqnl_enqueue_packet_gso(struct net *net, struct nfqnl_instance *queue,
 	entry_seg = nf_queue_entry_dup(entry);
 	if (entry_seg) {
 		entry_seg->skb = skb;
-		ret = __nfqnl_enqueue_packet(net, queue, entry_seg);
+		ret = __nfqnl_enqueue_packet(net, queue, entry_seg, snapshot);
 		if (ret)
 			nf_queue_entry_free(entry_seg);
 	}
@@ -1132,6 +1237,7 @@ static int
 nfqnl_enqueue_packet(struct nf_queue_entry *entry, unsigned int queuenum)
 {
 	struct sk_buff *skb, *segs, *nskb;
+	struct nfqnl_ct_snapshot snapshot = {};
 	bool ct_is_unconfirmed = false;
 	struct nfqnl_instance *queue;
 	unsigned int queued;
@@ -1168,7 +1274,7 @@ nfqnl_enqueue_packet(struct nf_queue_entry *entry, unsigned int queuenum)
 		return -EINVAL;
 
 	if (!skb_is_gso(skb) || ((queue->flags & NFQA_CFG_F_GSO) && !skb_is_gso_sctp(skb)))
-		return __nfqnl_enqueue_packet(net, queue, entry);
+		return __nfqnl_enqueue_packet(net, queue, entry, NULL);
 
 	nf_bridge_adjust_skb_data(skb);
 	segs = skb_gso_segment(skb, 0);
@@ -1199,7 +1305,8 @@ nfqnl_enqueue_packet(struct nf_queue_entry *entry, unsigned int queuenum)
 
 		if (err == 0)
 			err = __nfqnl_enqueue_packet_gso(net, queue,
-							segs, entry);
+							segs, entry,
+							ct_is_unconfirmed ? &snapshot : NULL);
 		if (err == 0)
 			queued++;
 		else
@@ -1210,9 +1317,11 @@ nfqnl_enqueue_packet(struct nf_queue_entry *entry, unsigned int queuenum)
 		if (err) /* some segments are already queued */
 			nf_queue_entry_free(entry);
 		kfree_skb(skb);
+		kfree(snapshot.data);
 		return 0;
 	}
  out_err:
+	kfree(snapshot.data);
 	nf_bridge_adjust_segmented_data(skb);
 	return err;
 }
@@ -1773,7 +1882,7 @@ static int nfqnl_recv_verdict_batch(struct sk_buff *skb,
 		if (nfqa[NFQA_PRIORITY])
 			entry->skb->priority = ntohl(nla_get_be32(nfqa[NFQA_PRIORITY]));
 
-		nfqnl_reinject(entry, verdict);
+		nfqnl_reinject(entry, verdict, NULL);
 	}
 	return 0;
 }
@@ -1855,6 +1964,7 @@ static int nfqnl_recv_verdict(struct sk_buff *skb, const struct nfnl_info *info,
 	struct nfqnl_instance *queue;
 	struct nf_queue_entry *entry;
 	struct nf_conn *ct = NULL;
+	struct nfqnl_ct_ordered ordered = {};
 	unsigned int verdict;
 	int err;
 
@@ -1876,16 +1986,20 @@ static int nfqnl_recv_verdict(struct sk_buff *skb, const struct nfnl_info *info,
 	/* rcu lock already held from nfnl->call_rcu. */
 	nfnl_ct = rcu_dereference(nfnl_ct_hook);
 
-	if (nfqa[NFQA_CT]) {
-		if (nfnl_ct != NULL)
-			ct = nfqnl_ct_parse(nfnl_ct, info->nlh, nfqa, entry,
-					    &ctinfo);
+	/* A DROP verdict can still carry NFQA_CT, which is parsed here. */
+	if (nfqa[NFQA_CT] && nfnl_ct) {
+		if (nfqnl_gso_ct_access_unsafe(entry, &ordered)) {
+			nfqnl_reinject(entry, NF_DROP, NULL);
+			return 0;
+		}
+		ct = nfqnl_ct_parse(nfnl_ct, info->nlh, nfqa, entry,
+				    &ctinfo);
 	}
 
 	if (entry->state.pf == PF_BRIDGE) {
 		err = nfqa_parse_bridge(entry, nfqa);
 		if (err < 0) {
-			nfqnl_reinject(entry, NF_DROP);
+			nfqnl_reinject(entry, NF_DROP, NULL);
 			return err;
 		}
 	}
@@ -1907,7 +2021,7 @@ static int nfqnl_recv_verdict(struct sk_buff *skb, const struct nfnl_info *info,
 	if (nfqa[NFQA_PRIORITY])
 		entry->skb->priority = ntohl(nla_get_be32(nfqa[NFQA_PRIORITY]));
 
-	nfqnl_reinject(entry, verdict);
+	nfqnl_reinject(entry, verdict, &ordered);
 	return 0;
 }
 
