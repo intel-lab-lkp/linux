@@ -837,7 +837,7 @@ ssize_t zone_cond_store(struct nullb_device *dev, const char *page,
 		return ret;
 
 	zone_no = null_zone_no(dev, sector);
-	if (zone_no >= dev->nr_zones) {
+	if (zone_no >= dev->nr_zones || sector >= mb_to_sects(dev->size)) {
 		pr_err("Sector out of range\n");
 		return -EINVAL;
 	}
