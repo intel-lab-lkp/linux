@@ -34,6 +34,7 @@ struct dw_i3c_master {
 		struct list_head list;
 		struct dw_i3c_xfer *cur;
 		spinlock_t lock;
+		bool wait_for_idle;
 	} xferqueue;
 	struct dw_i3c_master_caps caps;
 	void __iomem *regs;

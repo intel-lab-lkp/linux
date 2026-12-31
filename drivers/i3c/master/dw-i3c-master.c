@@ -161,6 +161,7 @@
 #define DATA_BUFFER_STATUS_LEVEL_TX(x)	((x) & GENMASK(7, 0))
 
 #define PRESENT_STATE			0x54
+#define PRESENT_STATE_CONTROLLER_IDLE	BIT(28)
 #define CCC_DEVICE_STATUS		0x58
 #define DEVICE_ADDR_TABLE_POINTER	0x5c
 #define DEVICE_ADDR_TABLE_DEPTH(x)	FIELD_GET(GENMASK(31, 16), (x))
@@ -236,6 +237,7 @@
 #define I3C_BUS_THIGH_MAX_NS		41
 
 #define XFER_TIMEOUT (msecs_to_jiffies(1000))
+#define XFER_IDLE_TIMEOUT_US 1000 /* 1 ms */
 #define RPM_AUTOSUSPEND_TIMEOUT 1000 /* ms */
 
 /* Timing values to configure 12.5MHz frequency */
@@ -400,14 +402,52 @@ dw_i3c_master_alloc_xfer(struct dw_i3c_master *master, unsigned int ncmds)
 	return xfer;
 }
 
+static void dw_i3c_master_drain_resp_queue(struct dw_i3c_master *master)
+{
+	u32 nresp, status;
+
+	nresp = QUEUE_STATUS_LEVEL_RESP(readl(master->regs +
+					      QUEUE_STATUS_LEVEL));
+	if (!nresp)
+		return;
+
+	dev_warn_ratelimited(master->dev,
+			     "discarding %u stale response(s) left by an earlier transfer\n",
+			     nresp);
+
+	writel(RESET_CTRL_RX_FIFO | RESET_CTRL_RESP_QUEUE,
+	       master->regs + RESET_CTRL);
+	readl_poll_timeout_atomic(master->regs + RESET_CTRL, status,
+				  !status, 10, 1000000);
+}
+
 static void dw_i3c_master_start_xfer_locked(struct dw_i3c_master *master)
 {
 	struct dw_i3c_xfer *xfer = master->xferqueue.cur;
+	u32 thld_ctrl, status;
 	unsigned int i;
-	u32 thld_ctrl;
 
 	if (!xfer)
 		return;
+
+	/* The old command may still be running after the queue reset. */
+	if (master->xferqueue.wait_for_idle &&
+	    readl_poll_timeout_atomic(master->regs + PRESENT_STATE, status,
+				      status & PRESENT_STATE_CONTROLLER_IDLE,
+				      10, XFER_IDLE_TIMEOUT_US)) {
+		master->xferqueue.cur = NULL;
+		while (xfer) {
+			list_del_init(&xfer->node);
+			xfer->ret = -ETIMEDOUT;
+			complete(&xfer->comp);
+			xfer = list_first_entry_or_null(&master->xferqueue.list,
+							struct dw_i3c_xfer, node);
+		}
+		return;
+	}
+	master->xferqueue.wait_for_idle = false;
+
+	dw_i3c_master_drain_resp_queue(master);
 
 	for (i = 0; i < xfer->ncmds; i++) {
 		struct dw_i3c_cmd *cmd = &xfer->cmds[i];
@@ -455,6 +495,9 @@ static void dw_i3c_master_dequeue_xfer_locked(struct dw_i3c_master *master,
 
 		readl_poll_timeout_atomic(master->regs + RESET_CTRL, status,
 					  !status, 10, 1000000);
+
+		writel(readl(master->regs + DEVICE_CTRL) | DEV_CTRL_RESUME,
+		       master->regs + DEVICE_CTRL);
 	} else {
 		list_del_init(&xfer->node);
 	}
@@ -464,6 +507,11 @@ static void dw_i3c_master_dequeue_xfer(struct dw_i3c_master *master,
 				       struct dw_i3c_xfer *xfer)
 {
 	guard(spinlock_irqsave)(&master->xferqueue.lock);
+
+	/* Only an active transfer timed out by its caller needs this check. */
+	if (master->xferqueue.cur == xfer)
+		master->xferqueue.wait_for_idle = true;
+
 	dw_i3c_master_dequeue_xfer_locked(master, xfer);
 }
 
@@ -473,8 +521,10 @@ static void dw_i3c_master_end_xfer_locked(struct dw_i3c_master *master, u32 isr)
 	int i, ret = 0;
 	u32 nresp;
 
-	if (!xfer)
+	if (!xfer) {
+		dw_i3c_master_drain_resp_queue(master);
 		return;
+	}
 
 	nresp = readl(master->regs + QUEUE_STATUS_LEVEL);
 	nresp = QUEUE_STATUS_LEVEL_RESP(nresp);
@@ -537,11 +587,8 @@ static void dw_i3c_master_end_xfer_locked(struct dw_i3c_master *master, u32 isr)
 	xfer->ret = ret;
 	complete(&xfer->comp);
 
-	if (ret < 0) {
+	if (ret < 0)
 		dw_i3c_master_dequeue_xfer_locked(master, xfer);
-		writel(readl(master->regs + DEVICE_CTRL) | DEV_CTRL_RESUME,
-		       master->regs + DEVICE_CTRL);
-	}
 
 	xfer = list_first_entry_or_null(&master->xferqueue.list,
 					struct dw_i3c_xfer,
@@ -1541,14 +1588,15 @@ static irqreturn_t dw_i3c_master_irq_handler(int irq, void *dev_id)
 	struct dw_i3c_master *master = dev_id;
 	u32 status;
 
+	spin_lock(&master->xferqueue.lock);
 	status = readl(master->regs + INTR_STATUS);
 
 	if (!(status & readl(master->regs + INTR_STATUS_EN))) {
 		writel(INTR_ALL, master->regs + INTR_STATUS);
+		spin_unlock(&master->xferqueue.lock);
 		return IRQ_NONE;
 	}
 
-	spin_lock(&master->xferqueue.lock);
 	if (status & INTR_MASTER_MASK)
 		dw_i3c_master_end_xfer_locked(master, status);
 	if (status & INTR_TRANSFER_ERR_STAT)
