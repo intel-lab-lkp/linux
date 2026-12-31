@@ -6323,11 +6323,11 @@ static void ipw2100_pci_remove_one(struct pci_dev *pci_dev)
 	struct ipw2100_priv *priv = pci_get_drvdata(pci_dev);
 	struct net_device *dev = priv->net_dev;
 
+	sysfs_remove_group(&pci_dev->dev.kobj, &ipw2100_attribute_group);
+
 	mutex_lock(&priv->action_mutex);
 
 	priv->status &= ~STATUS_INITIALIZED;
-
-	sysfs_remove_group(&pci_dev->dev.kobj, &ipw2100_attribute_group);
 
 #ifdef CONFIG_PM
 	if (ipw2100_firmware.version)
