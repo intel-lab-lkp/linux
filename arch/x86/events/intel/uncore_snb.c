@@ -892,6 +892,11 @@ static int snb_uncore_imc_init_box(struct intel_uncore_box *box)
 	u32 pci_dword;
 
 	pci_read_config_dword(pdev, where, &pci_dword);
+	if (!(pci_dword & BIT(0))) {
+		pr_warn("perf uncore: BAR 0x%x is disabled. Failed to map %s counters.\n",
+			where, type->name);
+		return -ENODEV;
+	}
 	addr = pci_dword;
 
 #ifdef CONFIG_PHYS_ADDR_T_64BIT
