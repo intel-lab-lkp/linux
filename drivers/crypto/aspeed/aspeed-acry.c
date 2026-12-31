@@ -729,11 +729,6 @@ static int aspeed_acry_probe(struct platform_device *pdev)
 	if (acry_dev->irq < 0)
 		return acry_dev->irq;
 
-	rc = devm_request_irq(dev, acry_dev->irq, aspeed_acry_irq, 0,
-			      dev_name(dev), acry_dev);
-	if (rc)
-		return rc;
-
 	acry_dev->clk = devm_clk_get_enabled(dev, NULL);
 	if (IS_ERR(acry_dev->clk)) {
 		dev_err(dev, "Failed to get acry clk\n");
@@ -772,8 +767,13 @@ static int aspeed_acry_probe(struct platform_device *pdev)
 						 GFP_KERNEL);
 	if (!acry_dev->buf_addr) {
 		rc = -ENOMEM;
-		goto err_engine_rsa_start;
+		goto err_tasklet_kill;
 	}
+
+	rc = request_irq(acry_dev->irq, aspeed_acry_irq, 0,
+			 dev_name(dev), acry_dev);
+	if (rc)
+		goto err_tasklet_kill;
 
 	aspeed_acry_register(acry_dev);
 
@@ -781,6 +781,8 @@ static int aspeed_acry_probe(struct platform_device *pdev)
 
 	return 0;
 
+err_tasklet_kill:
+	tasklet_kill(&acry_dev->done_task);
 err_engine_rsa_start:
 	crypto_engine_exit(acry_dev->crypt_engine_rsa);
 clk_exit:
@@ -794,6 +796,9 @@ static void aspeed_acry_remove(struct platform_device *pdev)
 
 	aspeed_acry_unregister(acry_dev);
 	crypto_engine_exit(acry_dev->crypt_engine_rsa);
+	ast_acry_write(acry_dev, 0, ASPEED_ACRY_INT_MASK);
+	ast_acry_write(acry_dev, 0, ASPEED_ACRY_TRIGGER);
+	free_irq(acry_dev->irq, acry_dev);
 	tasklet_kill(&acry_dev->done_task);
 }
 
