@@ -15,6 +15,18 @@ config USB_ROLE_SWITCH
 
 if USB_ROLE_SWITCH
 
+config USB_ROLES_GPIO_HS_SWITCH
+	tristate "GPIO-controlled 2:1 USB High-Speed switch"
+	depends on GPIOLIB || COMPILE_TEST
+	help
+	  Driver for GPIO-controlled 2:1 USB 2.0 High-Speed analog switches
+	  such as the onsemi FSUSB30, which multiplex a dual-role USB
+	  controller's HS D+/D- lines between a USB connector and an alternate
+	  USB port (such as an onboard USB hub) while relaying USB role changes.
+
+	  To compile the driver as a module, choose M here: the module will
+	  be called gpio-usb-hs-switch.
+
 config USB_ROLES_INTEL_XHCI
 	tristate "Intel XHCI USB Role Switch"
 	depends on ACPI && X86
