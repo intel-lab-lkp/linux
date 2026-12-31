@@ -1755,7 +1755,7 @@ static void mvumi_launch_events(struct mvumi_hba *mhba, u32 isr_status)
 			mu_ev->mhba = mhba;
 			mu_ev->event = APICDB1_EVENT_GETEVENT;
 			mu_ev->param = NULL;
-			schedule_work(&mu_ev->work_q);
+			queue_work(mhba->event_wq, &mu_ev->work_q);
 		}
 	}
 }
@@ -2492,9 +2492,15 @@ static int mvumi_probe_one(struct pci_dev *pdev, const struct pci_device_id *id)
 	mhba->shost = host;
 	mhba->unique_id = pci_dev_id(pdev);
 
+	mhba->event_wq = alloc_workqueue("mvumi_event", 0, 0);
+	if (!mhba->event_wq) {
+		ret = -ENOMEM;
+		goto fail_init_fw;
+	}
+
 	ret = mvumi_init_fw(mhba);
 	if (ret)
-		goto fail_init_fw;
+		goto fail_destroy_wq;
 
 	ret = request_irq(mhba->pdev->irq, mvumi_isr_handler, IRQF_SHARED,
 				"mvumi", mhba);
@@ -2518,8 +2524,11 @@ static int mvumi_probe_one(struct pci_dev *pdev, const struct pci_device_id *id)
 fail_io_attach:
 	mhba->instancet->disable_intr(mhba);
 	free_irq(mhba->pdev->irq, mhba);
+	flush_workqueue(mhba->event_wq);
 fail_init_irq:
 	mvumi_release_fw(mhba);
+fail_destroy_wq:
+	destroy_workqueue(mhba->event_wq);
 fail_init_fw:
 	scsi_host_put(host);
 
@@ -2548,6 +2557,7 @@ static void mvumi_detach_one(struct pci_dev *pdev)
 
 	mhba->instancet->disable_intr(mhba);
 	free_irq(mhba->pdev->irq, mhba);
+	destroy_workqueue(mhba->event_wq);
 	mvumi_release_fw(mhba);
 	scsi_host_put(host);
 	pci_disable_device(pdev);

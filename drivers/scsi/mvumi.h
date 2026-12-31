@@ -547,6 +547,7 @@ struct mvumi_hba {
 	struct list_head mhba_dev_list;
 	struct list_head shost_dev_list;
 	struct task_struct *dm_thread;
+	struct workqueue_struct *event_wq;
 	atomic_t pnp_count;
 };
 
