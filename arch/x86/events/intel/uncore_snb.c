@@ -1569,14 +1569,14 @@ uncore_get_box_mmio_addr(struct intel_uncore_box *box,
 		goto out;
 	}
 	bar &= ~BIT(0);
-	addr = (resource_size_t)(bar + step * pmu->pmu_idx);
+	addr = bar;
 
 #ifdef CONFIG_PHYS_ADDR_T_64BIT
 	pci_read_config_dword(pdev, bar_offset + 4, &bar);
 	addr |= ((resource_size_t)bar << 32);
 #endif
 
-	addr += base_offset;
+	addr += base_offset + (s64)step * pmu->pmu_idx;
 	box->io_addr = ioremap(addr, type->mmio_map_size);
 	if (!box->io_addr) {
 		ret = -ENOMEM;
