@@ -3,7 +3,7 @@
 #define _LINUX_TRACE_PRINTK_H
 
 #include <linux/compiler_attributes.h>
-#include <linux/instruction_pointer.h>
+#include <linux/stdarg.h>
 #include <linux/stddef.h>
 #include <linux/stringify.h>
 
