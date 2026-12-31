@@ -7217,6 +7217,8 @@ static int read_inline_extent(struct btrfs_path *path, struct folio *folio)
 	struct btrfs_file_extent_item *fi;
 	void *kaddr;
 	size_t copy_size;
+	loff_t i_size;
+	int ret = 0;
 
 	if (!folio || folio_test_uptodate(folio))
 		return 0;
@@ -7225,18 +7227,24 @@ static int read_inline_extent(struct btrfs_path *path, struct folio *folio)
 
 	fi = btrfs_item_ptr(path->nodes[0], path->slots[0],
 			    struct btrfs_file_extent_item);
-	if (btrfs_file_extent_compression(path->nodes[0], fi) != BTRFS_COMPRESS_NONE)
-		return uncompress_inline(path, folio, fi);
+	if (btrfs_file_extent_compression(path->nodes[0], fi) != BTRFS_COMPRESS_NONE) {
+		ret = uncompress_inline(path, folio, fi);
+	} else {
+		copy_size = min_t(u64, blocksize,
+				  btrfs_file_extent_ram_bytes(path->nodes[0], fi));
+		kaddr = kmap_local_folio(folio, 0);
+		read_extent_buffer(path->nodes[0], kaddr,
+				   btrfs_file_extent_inline_start(fi), copy_size);
+		kunmap_local(kaddr);
+		if (copy_size < blocksize)
+			folio_zero_range(folio, copy_size, blocksize - copy_size);
+	}
 
-	copy_size = min_t(u64, blocksize,
-			  btrfs_file_extent_ram_bytes(path->nodes[0], fi));
-	kaddr = kmap_local_folio(folio, 0);
-	read_extent_buffer(path->nodes[0], kaddr,
-			   btrfs_file_extent_inline_start(fi), copy_size);
-	kunmap_local(kaddr);
-	if (copy_size < blocksize)
-		folio_zero_range(folio, copy_size, blocksize - copy_size);
-	return 0;
+	/* A truncate can leave a compressed extent that is longer than the file. */
+	i_size = i_size_read(folio->mapping->host);
+	if (i_size < blocksize)
+		folio_zero_range(folio, i_size, blocksize - i_size);
+	return ret;
 }
 
 /*
@@ -7879,6 +7887,7 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
 	const u64 min_size = btrfs_calc_metadata_size(fs_info, 1);
 	const u64 lock_start = round_down(inode->vfs_inode.i_size, fs_info->sectorsize);
 	const u64 i_size_up = round_up(inode->vfs_inode.i_size, fs_info->sectorsize);
+	bool rewrite_block = false;
 
 	/* Our inode is locked and the i_size can't be changed concurrently. */
 	btrfs_assert_inode_locked(inode);
@@ -7997,25 +8006,13 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
 	}
 
 	/*
-	 * We can't call btrfs_truncate_block inside a trans handle as we could
-	 * deadlock with freeze, if we got BTRFS_NEED_TRUNCATE_BLOCK then we
-	 * know we've truncated everything except the last little bit, and can
-	 * do btrfs_truncate_block and then update the disk_i_size.
+	 * Everything is truncated but a compressed inline extent, which can't
+	 * be cut in place.
 	 */
 	if (ret == BTRFS_NEED_TRUNCATE_BLOCK) {
-		btrfs_end_transaction(trans);
-		btrfs_btree_balance_dirty(fs_info);
-
-		ret = btrfs_truncate_block(inode, inode->vfs_inode.i_size,
-					   inode->vfs_inode.i_size, (u64)-1);
-		if (ret)
-			goto out;
-		trans = btrfs_start_transaction(root, 1);
-		if (IS_ERR(trans)) {
-			ret = PTR_ERR(trans);
-			goto out;
-		}
-		btrfs_inode_safe_disk_i_size_write(inode, 0);
+		btrfs_inode_safe_disk_i_size_write(inode, control.new_size);
+		rewrite_block = true;
+		ret = 0;
 	}
 
 	if (trans) {
@@ -8031,6 +8028,16 @@ static int btrfs_truncate(struct btrfs_inode *inode, bool skip_writeback)
 			ret = ret2;
 		btrfs_btree_balance_dirty(fs_info);
 	}
+
+	/*
+	 * Write that extent again, without the part past the new size. The
+	 * truncate is done even if this fails, because reads zero that part.
+	 * We can't do this inside a trans handle as we could deadlock with
+	 * freeze.
+	 */
+	if (rewrite_block && !ret)
+		btrfs_truncate_block(inode, inode->vfs_inode.i_size,
+				     inode->vfs_inode.i_size, (u64)-1);
 out:
 	btrfs_block_rsv_release(fs_info, &rsv, (u64)-1, NULL);
 	/*
