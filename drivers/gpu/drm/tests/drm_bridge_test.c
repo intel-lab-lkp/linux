@@ -152,6 +152,24 @@ static const struct drm_bridge_funcs drm_test_bridge_bus_fmts_funcs = {
 	.hdmi_clear_hdmi_infoframe	= dummy_clear_infoframe,
 };
 
+static int dummy_scrambler(struct drm_bridge *bridge)
+{
+	return 0;
+}
+
+static const struct drm_bridge_funcs drm_test_bridge_hdmi_2_0_funcs = {
+	.atomic_get_output_bus_fmts	= drm_atomic_helper_bridge_get_hdmi_output_bus_fmts,
+	.atomic_destroy_state		= drm_atomic_helper_bridge_destroy_state,
+	.atomic_duplicate_state		= drm_atomic_helper_bridge_duplicate_state,
+	.atomic_create_state		= drm_atomic_helper_bridge_create_state,
+	.hdmi_write_avi_infoframe	= dummy_write_infoframe,
+	.hdmi_write_hdmi_infoframe	= dummy_write_infoframe,
+	.hdmi_clear_avi_infoframe	= dummy_clear_infoframe,
+	.hdmi_clear_hdmi_infoframe	= dummy_clear_infoframe,
+	.hdmi_scrambler_enable		= dummy_scrambler,
+	.hdmi_scrambler_disable		= dummy_scrambler,
+};
+
 /**
  * struct fmt_tuple - a tuple of input/output MEDIA_BUS_FMT_*
  */
@@ -578,8 +596,10 @@ drm_test_bridge_chain_init(struct kunit *test, unsigned int num_bridges,
 }
 
 static struct drm_bridge_init_priv *
-drm_test_bridge_hdmi_init(struct kunit *test, const struct drm_bridge_funcs *funcs,
-			  unsigned int supported_formats, int max_bpc)
+drm_test_bridge_hdmi_init_ver(struct kunit *test,
+			      const struct drm_bridge_funcs *funcs,
+			      unsigned int supported_formats, int max_bpc,
+			      enum hdmi_version supported_hdmi_ver)
 {
 	struct drm_bridge_init_priv *priv;
 	struct drm_encoder *enc;
@@ -629,6 +649,7 @@ drm_test_bridge_hdmi_init(struct kunit *test, const struct drm_bridge_funcs *fun
 
 	bridge = &priv->test_bridge->bridge;
 	bridge->type = DRM_MODE_CONNECTOR_HDMIA;
+	bridge->supported_hdmi_ver = supported_hdmi_ver;
 	bridge->supported_formats = supported_formats;
 	bridge->max_bpc = max_bpc;
 	bridge->ops |= DRM_BRIDGE_OP_HDMI;
@@ -654,6 +675,14 @@ drm_test_bridge_hdmi_init(struct kunit *test, const struct drm_bridge_funcs *fun
 		return ERR_PTR(ret);
 
 	return priv;
+}
+
+static struct drm_bridge_init_priv *
+drm_test_bridge_hdmi_init(struct kunit *test, const struct drm_bridge_funcs *funcs,
+			  unsigned int supported_formats, int max_bpc)
+{
+	return drm_test_bridge_hdmi_init_ver(test, funcs, supported_formats,
+					     max_bpc, HDMI_VERSION_UNKNOWN);
 }
 
 /*
@@ -903,10 +932,56 @@ retry_commit:
 	kfree(out_bus_fmts);
 }
 
+/*
+ * Test that an HDMI 2.0 bridge connector, initialised through
+ * drmm_connector_hdmi_init(), exposes the "allm_mode" property, defaulting
+ * to "Auto".
+ */
+static void drm_test_drm_bridge_helper_hdmi_allm_property(struct kunit *test)
+{
+	struct drm_bridge_init_priv *priv;
+	struct drm_property *prop;
+	u64 val;
+	int ret;
+
+	priv = drm_test_bridge_hdmi_init_ver(test, &drm_test_bridge_hdmi_2_0_funcs,
+					     BIT(DRM_OUTPUT_COLOR_FORMAT_RGB444), 8,
+					     HDMI_VERSION_2_0);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, priv);
+
+	prop = priv->connector->allm_mode_property;
+	KUNIT_ASSERT_NOT_NULL(test, prop);
+
+	ret = drm_object_property_get_default_value(&priv->connector->base,
+						    prop, &val);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, val, DRM_ALLM_MODE_AUTO);
+	KUNIT_EXPECT_EQ(test, priv->connector->state->allm_mode,
+			DRM_ALLM_MODE_AUTO);
+}
+
+/*
+ * Test that an HDMI 1.4 bridge connector doesn't expose the "allm_mode"
+ * property.
+ */
+static void drm_test_drm_bridge_helper_hdmi_1_4_no_allm_property(struct kunit *test)
+{
+	struct drm_bridge_init_priv *priv;
+
+	priv = drm_test_bridge_hdmi_init_ver(test, &drm_test_bridge_bus_fmts_funcs,
+					     BIT(DRM_OUTPUT_COLOR_FORMAT_RGB444), 8,
+					     HDMI_VERSION_1_4);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, priv);
+
+	KUNIT_EXPECT_NULL(test, priv->connector->allm_mode_property);
+}
+
 static struct kunit_case drm_bridge_helper_reset_crtc_tests[] = {
 	KUNIT_CASE(drm_test_drm_bridge_helper_reset_crtc_atomic),
 	KUNIT_CASE(drm_test_drm_bridge_helper_reset_crtc_atomic_disabled),
 	KUNIT_CASE(drm_test_drm_bridge_helper_hdmi_output_bus_fmts),
+	KUNIT_CASE(drm_test_drm_bridge_helper_hdmi_allm_property),
+	KUNIT_CASE(drm_test_drm_bridge_helper_hdmi_1_4_no_allm_property),
 	{ }
 };
 
