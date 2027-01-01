@@ -96,7 +96,7 @@ The code that would that would do the above is show in
     {
 	int fd = open("/dev/dvb/adapter0/frontend0", O_RDWR);
 
-	if (!fd) {
+	if (fd < 0) {
 	    perror ("open");
 	    return -1;
 	}
