@@ -1345,7 +1345,9 @@ static void venc_vb2_buf_queue(struct vb2_buffer *vb)
 
 	mutex_lock(&inst->lock);
 
-	if (inst->enc_state == VENUS_ENC_STATE_STOPPED) {
+	if (inst->enc_state == VENUS_ENC_STATE_STOPPED &&
+	    V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type)) {
+		vbuf->flags |= V4L2_BUF_FLAG_LAST;
 		vbuf->sequence = inst->sequence_cap++;
 		vbuf->field = V4L2_FIELD_NONE;
 		vb2_set_plane_payload(vb, 0, 0);
@@ -1384,6 +1386,18 @@ static void venc_buf_done(struct venus_inst *inst, unsigned int buf_type,
 		type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 
 	vbuf = venus_helper_find_buf(inst, type, tag);
+	if (!vbuf && type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+	    (flags & V4L2_BUF_FLAG_LAST)) {
+		vbuf = v4l2_m2m_dst_buf_remove(inst->m2m_ctx);
+		if (!vbuf) {
+			const struct v4l2_event ev = { .type = V4L2_EVENT_EOS };
+
+			if (inst->enc_state == VENUS_ENC_STATE_DRAIN)
+				inst->enc_state = VENUS_ENC_STATE_STOPPED;
+			v4l2_event_queue_fh(&inst->fh, &ev);
+			return;
+		}
+	}
 	if (!vbuf)
 		return;
 
@@ -1395,9 +1409,12 @@ static void venc_buf_done(struct venus_inst *inst, unsigned int buf_type,
 		vb->planes[0].data_offset = data_offset;
 		vb->timestamp = timestamp_us * NSEC_PER_USEC;
 		vbuf->sequence = inst->sequence_cap++;
-		if ((vbuf->flags & V4L2_BUF_FLAG_LAST) &&
-		    inst->enc_state == VENUS_ENC_STATE_DRAIN) {
-			inst->enc_state = VENUS_ENC_STATE_STOPPED;
+		if (vbuf->flags & V4L2_BUF_FLAG_LAST) {
+			const struct v4l2_event ev = { .type = V4L2_EVENT_EOS };
+
+			if (inst->enc_state == VENUS_ENC_STATE_DRAIN)
+				inst->enc_state = VENUS_ENC_STATE_STOPPED;
+			v4l2_event_queue_fh(&inst->fh, &ev);
 		}
 	} else {
 		vbuf->sequence = inst->sequence_out++;
