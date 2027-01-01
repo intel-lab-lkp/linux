@@ -2283,6 +2283,8 @@ static void mt8196_afe_pcm_free(struct snd_soc_component *component, struct snd_
 static const struct snd_soc_component_driver mt8196_afe_component = {
 	.name = AFE_PCM_NAME,
 	.probe = mt8196_afe_component_probe,
+	.suspend = mtk_afe_suspend,
+	.resume = mtk_afe_resume,
 	.pcm_new = mtk_afe_pcm_new,
 	.pcm_free = mt8196_afe_pcm_free,
 	.open = mt8196_afe_pcm_open,
