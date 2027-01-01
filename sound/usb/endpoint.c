@@ -1911,6 +1911,15 @@ static void snd_usb_handle_sync_urb(struct snd_usb_endpoint *ep,
 	else
 		f >>= -ep->freqshift;
 
+	if (unlikely(f < ep->freqn - ep->freqn / 8 || f > ep->freqmax)) {
+		/*
+		 * Out of range; maybe the shift value is wrong.
+		 * Reset it so that we autodetect again the next time.
+		 */
+		ep->freqshift = INT_MIN;
+		return;
+	}
+
 	if (unlikely(sender->snap_fb_quirk) &&
 	    (f < ep->freqn - ep->freqn / 128 ||
 	     f > ep->freqn + ep->freqn / 128)) {
@@ -1928,19 +1937,11 @@ static void snd_usb_handle_sync_urb(struct snd_usb_endpoint *ep,
 		return;
 	}
 
-	if (likely(f >= ep->freqn - ep->freqn / 8 && f <= ep->freqmax)) {
-		/*
-		 * If the frequency looks valid, set it.
-		 * This value is referred to in prepare_playback_urb().
-		 */
-		guard(spinlock_irqsave)(&ep->lock);
-		ep->freqm = f;
-	} else {
-		/*
-		 * Out of range; maybe the shift value is wrong.
-		 * Reset it so that we autodetect again the next time.
-		 */
-		ep->freqshift = INT_MIN;
-	}
+	/*
+	 * The frequency looks valid: set it.
+	 * This value is referred to in prepare_playback_urb().
+	 */
+	guard(spinlock_irqsave)(&ep->lock);
+	ep->freqm = f;
 }
 
