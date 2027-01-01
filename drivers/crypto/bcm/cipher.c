@@ -1276,6 +1276,7 @@ static int handle_aead_req(struct iproc_reqctx_s *rctx)
 	u32 spu_hdr_len;
 	u32 db_size;
 	u32 stat_pad_len;
+	u32 rx_stat_pad_len;
 	u32 pad_len;
 	struct brcm_message *mssg;	/* mailbox message */
 	struct spu_request_opts req_opts;
@@ -1449,7 +1450,10 @@ static int handle_aead_req(struct iproc_reqctx_s *rctx)
 
 	stat_pad_len = spu->spu_wordalign_padlen(db_size);
 
-	if (stat_pad_len)
+	/* For CCM, the padding before the ICV already aligns the status */
+	rx_stat_pad_len = ctx->cipher.mode == CIPHER_MODE_CCM ? 0 :
+								stat_pad_len;
+	if (rx_stat_pad_len)
 		rx_frag_num++;
 	pad_len = aead_parms.data_pad_len + stat_pad_len;
 	if (pad_len) {
@@ -1505,7 +1509,7 @@ static int handle_aead_req(struct iproc_reqctx_s *rctx)
 	err = spu_aead_rx_sg_create(mssg, req, rctx, rx_frag_num,
 				    aead_parms.assoc_size,
 				    aead_parms.ret_iv_len, resp_len, digestsize,
-				    stat_pad_len);
+				    rx_stat_pad_len);
 	if (err)
 		return err;
 
