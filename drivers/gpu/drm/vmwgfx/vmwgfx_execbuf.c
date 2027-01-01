@@ -3885,11 +3885,20 @@ static int vmw_cmd_check(struct vmw_private *dev_priv,
 	const struct vmw_cmd_entry *entry;
 	bool gb = dev_priv->capabilities & SVGA_CAP_GBOBJECTS;
 
+	if (unlikely(size_remaining < sizeof(uint32_t))) {
+		VMW_DEBUG_USER("Truncated SVGA command.\n");
+		return -EINVAL;
+	}
+
 	cmd_id = ((uint32_t *)buf)[0];
 	/* Handle any none 3D commands */
 	if (unlikely(cmd_id < SVGA_CMD_MAX))
 		return vmw_cmd_check_not_3d(dev_priv, sw_context, buf, size);
 
+	if (unlikely(size_remaining < sizeof(*header))) {
+		VMW_DEBUG_USER("Truncated SVGA3D command header.\n");
+		return -EINVAL;
+	}
 
 	cmd_id = header->id;
 	if (header->size > SVGA_CMD_MAX_DATASIZE) {
