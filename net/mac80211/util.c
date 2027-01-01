@@ -371,14 +371,14 @@ static void __ieee80211_wake_txqs(struct ieee80211_sub_if_data *sdata, int ac)
 		/* txq and txq_nan_dw are mutually exclusive */
 		WARN_ON_ONCE(vif->txq_nan_dw);
 
-		if (!test_and_clear_bit(IEEE80211_TXQ_DIRTY, &txqi->flags) ||
-		    ac != vif->txq->ac)
+		if (ac != vif->txq->ac ||
+		    !test_and_clear_bit(IEEE80211_TXQ_DIRTY, &txqi->flags))
 			txqi = NULL;
 	} else if (vif->txq_nan_dw) {
 		txqi = to_txq_info(vif->txq_nan_dw);
 
-		if (!test_and_clear_bit(IEEE80211_TXQ_DIRTY, &txqi->flags) ||
-		    ac != vif->txq_nan_dw->ac)
+		if (ac != vif->txq_nan_dw->ac ||
+		    !test_and_clear_bit(IEEE80211_TXQ_DIRTY, &txqi->flags))
 			txqi = NULL;
 	}
 
