@@ -623,6 +623,17 @@ int nfs41_walk_client_list(struct nfs_client *new,
 						     new->cl_serverowner))
 			continue;
 
+		/*
+		 * The server takes both for the same client, but "pos" does
+		 * not have the transport security that "new" asked for. Fail
+		 * the mount, and leave the client ID alone: "pos" is using it.
+		 */
+		if (!nfs_match_xprtsec(&pos->cl_xprtsec, &new->cl_xprtsec)) {
+			new->cl_preserve_clid = true;
+			status = -EPERM;
+			goto out;
+		}
+
 found:
 		refcount_inc(&pos->cl_count);
 		*result = pos;

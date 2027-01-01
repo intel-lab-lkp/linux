@@ -2299,6 +2299,7 @@ again:
 	case 0:
 	case -EINTR:
 	case -ERESTARTSYS:
+	case -EPERM:
 		break;
 	case -ETIMEDOUT:
 		if (clnt->cl_softrtry)

@@ -92,6 +92,17 @@ struct nfs_client_initdata {
 	rpc_authflavor_t authflavor;		/* Auth flavor to use for DS connection */
 };
 
+static inline bool nfs_match_xprtsec(const struct xprtsec_parms *a,
+				     const struct xprtsec_parms *b)
+{
+	if (a->policy != b->policy)
+		return false;
+	if (a->policy != RPC_XPRTSEC_TLS_X509)
+		return true;
+	return a->cert_serial == b->cert_serial &&
+	       a->privkey_serial == b->privkey_serial;
+}
+
 /*
  * In-kernel mount arguments
  */

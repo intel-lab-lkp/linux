@@ -150,6 +150,14 @@ static int nfs40_walk_client_list(struct nfs_client *new,
 						       &new->cl_confirm))
 			continue;
 		/*
+		 * "pos" does not have the transport security that "new"
+		 * asked for. Fail the mount instead of using it.
+		 */
+		if (!nfs_match_xprtsec(&pos->cl_xprtsec, &new->cl_xprtsec)) {
+			status = -EPERM;
+			goto out_unlock;
+		}
+		/*
 		 * But if the cl_confirm's are different, then the only
 		 * way that a SETCLIENTID_CONFIRM to pos can succeed is
 		 * if new and pos point to the same server:
