@@ -1397,10 +1397,11 @@ static struct sk_buff *tsnep_build_skb(struct tsnep_rx *rx, struct page *page,
 			(struct tsnep_rx_inline *)(page_address(page) +
 						   TSNEP_RX_OFFSET);
 
-		skb_shinfo(skb)->tx_flags |=
-			SKBTX_HW_TSTAMP_NETDEV;
 		memset(hwtstamps, 0, sizeof(*hwtstamps));
-		hwtstamps->netdev_data = rx_inline;
+		hwtstamps->hwtstamp =
+			ns_to_ktime(__le64_to_cpu(rx_inline->timestamp));
+		skb_hwtstamp_cycles_set(skb,
+					ns_to_ktime(__le64_to_cpu(rx_inline->counter)));
 	}
 
 	skb_record_rx_queue(skb, rx->queue_index);
@@ -2271,21 +2272,6 @@ static int tsnep_netdev_set_features(struct net_device *netdev,
 	return retval;
 }
 
-static ktime_t tsnep_netdev_get_tstamp(struct net_device *netdev,
-				       const struct skb_shared_hwtstamps *hwtstamps,
-				       bool cycles)
-{
-	struct tsnep_rx_inline *rx_inline = hwtstamps->netdev_data;
-	u64 timestamp;
-
-	if (cycles)
-		timestamp = __le64_to_cpu(rx_inline->counter);
-	else
-		timestamp = __le64_to_cpu(rx_inline->timestamp);
-
-	return ns_to_ktime(timestamp);
-}
-
 static int tsnep_netdev_bpf(struct net_device *dev, struct netdev_bpf *bpf)
 {
 	struct tsnep_adapter *adapter = netdev_priv(dev);
@@ -2377,7 +2363,6 @@ static const struct net_device_ops tsnep_netdev_ops = {
 	.ndo_get_stats64 = tsnep_netdev_get_stats64,
 	.ndo_set_mac_address = tsnep_netdev_set_mac_address,
 	.ndo_set_features = tsnep_netdev_set_features,
-	.ndo_get_tstamp = tsnep_netdev_get_tstamp,
 	.ndo_setup_tc = tsnep_tc_setup,
 	.ndo_bpf = tsnep_netdev_bpf,
 	.ndo_xdp_xmit = tsnep_netdev_xdp_xmit,
