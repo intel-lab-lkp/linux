@@ -4285,6 +4285,10 @@ void __ieee80211_schedule_txq(struct ieee80211_hw *hw,
 
 	spin_lock_bh(&local->active_txq_lock[txq->ac]);
 
+	/* the station's TXQs are (being) purged and will be freed */
+	if (txq->sta && READ_ONCE(sta_from_pub(txq->sta)->dead))
+		goto out;
+
 	has_queue = force ||
 		    (!test_bit(IEEE80211_TXQ_STOP, &txqi->flags) &&
 		     txq_has_queue(txq));
@@ -4309,6 +4313,7 @@ void __ieee80211_schedule_txq(struct ieee80211_hw *hw,
 			ieee80211_txq_set_active(txqi);
 	}
 
+out:
 	spin_unlock_bh(&local->active_txq_lock[txq->ac]);
 }
 EXPORT_SYMBOL(__ieee80211_schedule_txq);

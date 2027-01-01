@@ -189,6 +189,9 @@ static void cleanup_single_sta(struct sta_info *sta)
 	struct ieee80211_sub_if_data *sdata = sta->sdata;
 	struct ieee80211_local *local = sdata->local;
 
+	/* from here on, don't let the TX path schedule the TXQs again */
+	WRITE_ONCE(sta->dead, true);
+
 	__cleanup_single_sta(sta);
 	sta_info_free(local, sta);
 }
@@ -458,6 +461,20 @@ static void sta_remove_link(struct sta_info *sta, unsigned int link_id,
 	ieee80211_sta_recalc_aggregates(&sta->sta);
 }
 
+static void sta_info_free_rcu(struct rcu_head *head)
+{
+	struct sta_info *sta = container_of(head, struct sta_info, rcu_head);
+
+	kfree(to_txq_info(sta->sta.txq[0]));
+	kfree(rcu_dereference_raw(sta->sta.rates));
+#ifdef CONFIG_MAC80211_MESH
+	kfree(sta->mesh);
+#endif
+
+	sta_info_free_link(&sta->deflink);
+	kfree(sta);
+}
+
 /**
  * sta_info_free - free STA
  *
@@ -506,14 +523,12 @@ void sta_info_free(struct ieee80211_local *local, struct sta_info *sta)
 
 	sta_dbg(sta->sdata, "Destroyed STA %pM\n", sta->sta.addr);
 
-	kfree(to_txq_info(sta->sta.txq[0]));
-	kfree(rcu_dereference_raw(sta->sta.rates));
-#ifdef CONFIG_MAC80211_MESH
-	kfree(sta->mesh);
-#endif
-
-	sta_info_free_link(&sta->deflink);
-	kfree(sta);
+	/*
+	 * The TXQs might have been on local->active_txqs until they were
+	 * purged, so a concurrent user of ieee80211_next_txq() might still
+	 * have one.
+	 */
+	call_rcu(&sta->rcu_head, sta_info_free_rcu);
 }
 
 static int sta_info_hash_add(struct ieee80211_local *local,
@@ -1703,7 +1718,7 @@ static void __sta_info_destroy_part2(struct sta_info *sta, bool recalc)
 	/* disable TIM bit - last chance to tell driver */
 	__sta_info_recalc_tim(sta, true);
 
-	sta->dead = true;
+	WRITE_ONCE(sta->dead, true);
 
 	cancel_work_sync(&sta->drv_deliver_wk);
 
