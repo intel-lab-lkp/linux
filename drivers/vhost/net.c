@@ -191,6 +191,8 @@ static int vhost_net_buf_produce(struct sock *sk,
 		tun_wake_queue(file, rxq->tail);
 
 	spin_unlock(&nvq->rx_ring->consumer_lock);
+	if (rxq->tail)
+		tun_xsk_retry_tx(file);
 	return rxq->tail;
 }
 

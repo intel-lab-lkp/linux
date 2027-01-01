@@ -125,6 +125,7 @@ struct tun_xsk_pool {
 	struct tun_xdp_desc *descs;
 	spinlock_t lock; /* Protects XSK pool state (this struct's members). */
 	bool tearing_down;
+	bool tx_pending;
 	u32 nb_descs;
 	atomic_t descs_rem;
 	u32 readers;
@@ -586,6 +587,7 @@ static void tun_xsk_finish_batch(struct tun_file *tfile)
 	if (xsk_uses_need_wakeup(pool))
 		xsk_set_tx_need_wakeup(pool);
 
+	WRITE_ONCE(tfile->xsk_pool.tx_pending, true);
 	tfile->xsk_pool.nb_descs = 0;
 }
 
@@ -635,7 +637,10 @@ static void tun_xsk_pool_set(struct tun_file *tfile, struct xsk_buff_pool *pool)
 	spin_lock_bh(&tfile->xsk_pool.lock);
 	tfile->xsk_pool.nb_descs = 0;
 	tfile->xsk_pool.readers = 0;
-	tfile->xsk_pool.pool = pool;
+	/* Serialize enabling retries with consumers that skip the barrier */
+	spin_lock(&tfile->tx_ring.consumer_lock);
+	WRITE_ONCE(tfile->xsk_pool.pool, pool);
+	spin_unlock(&tfile->tx_ring.consumer_lock);
 	tfile->xsk_pool.tearing_down = false;
 	spin_unlock_bh(&tfile->xsk_pool.lock);
 }
@@ -713,7 +718,8 @@ static void tun_xsk_pool_cleanup(struct tun_file *tfile)
 	if (tfile->xsk_pool.nb_descs)
 		tun_xsk_finish_batch(tfile);
 
-	tfile->xsk_pool.pool = NULL;
+	WRITE_ONCE(tfile->xsk_pool.pool, NULL);
+	WRITE_ONCE(tfile->xsk_pool.tx_pending, false);
 	spin_unlock_bh(&tfile->xsk_pool.lock);
 }
 
@@ -1638,6 +1644,17 @@ static int __tun_xsk_wakeup(struct tun_file *tfile)
 		xsk_set_tx_need_wakeup(pool);
 
 	budget = tun_ptr_ring_produce_budget(&tfile->tx_ring, TUN_XSK_BATCH);
+	if (unlikely(!budget)) {
+		/* Publish the retry before rechecking space. Pairs with tun_xsk_retry() */
+		smp_store_mb(tfile->xsk_pool.tx_pending, true);
+		budget = tun_ptr_ring_produce_budget(&tfile->tx_ring, TUN_XSK_BATCH);
+		if (!budget) {
+			spin_unlock_bh(&tfile->tx_ring.producer_lock);
+			return 0;
+		}
+	}
+
+	WRITE_ONCE(tfile->xsk_pool.tx_pending, false);
 	produced = tun_xsk_produce(tfile, budget);
 	if (produced && xsk_uses_need_wakeup(pool))
 		xsk_clear_tx_need_wakeup(pool);
@@ -1648,6 +1665,22 @@ static int __tun_xsk_wakeup(struct tun_file *tfile)
 		__tun_xdp_flush_tfile(tfile);
 
 	return 0;
+}
+
+static void tun_xsk_retry(struct tun_file *tfile)
+{
+	if (!READ_ONCE(tfile->xsk_pool.pool))
+		return;
+
+	/* Publish freed slots before testing the producer's retry request */
+	smp_mb();
+	if (!READ_ONCE(tfile->xsk_pool.tx_pending))
+		return;
+
+	spin_lock_bh(&tfile->xsk_pool.lock);
+	if (READ_ONCE(tfile->xsk_pool.tx_pending))
+		__tun_xsk_wakeup(tfile);
+	spin_unlock_bh(&tfile->xsk_pool.lock);
 }
 
 static int tun_xsk_wakeup(struct net_device *dev, u32 queue_id, u32 flags)
@@ -2632,6 +2665,8 @@ static void *tun_ring_consume(struct tun_struct *tun, struct tun_file *tfile)
 		__tun_wake_queue(tun, tfile, 1);
 
 	spin_unlock(&tfile->tx_ring.consumer_lock);
+	if (ptr)
+		tun_xsk_retry(tfile);
 	return ptr;
 }
 
@@ -4234,6 +4269,7 @@ static int tun_queue_resize(struct tun_struct *tun)
 		for (i = 0; i < tun->numqueues; i++) {
 			tfile = rtnl_dereference(tun->tfiles[i]);
 			tun_force_wake_queue(tun, tfile);
+			tun_xsk_retry(tfile);
 		}
 	}
 
@@ -4370,6 +4406,13 @@ void tun_wake_queue(struct file *file, int consumed)
 	rcu_read_unlock();
 }
 EXPORT_SYMBOL_GPL(tun_wake_queue);
+
+void tun_xsk_retry_tx(struct file *file)
+{
+	if (file->f_op == &tun_fops)
+		tun_xsk_retry(file->private_data);
+}
+EXPORT_SYMBOL_GPL(tun_xsk_retry_tx);
 
 /* For NETDEV_XSK_POOL_DISABLE handlers, which run under RTNL */
 struct ptr_ring *tun_xsk_get_teardown_ring(struct net_device *dev)
