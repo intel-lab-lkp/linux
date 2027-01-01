@@ -250,6 +250,7 @@ static struct iso_conn *iso_conn_add(struct hci_conn *hcon)
 		return NULL;
 	}
 
+	set_bit(ISO_CONN_DROPPED, conn->flags);
 	kref_init(&conn->ref);
 	spin_lock_init(&conn->lock);
 
