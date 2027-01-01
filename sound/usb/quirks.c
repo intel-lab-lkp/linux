@@ -2209,8 +2209,8 @@ void snd_usb_endpoint_start_quirk(struct snd_usb_endpoint *ep)
 	/*
 	 * Mayflower ARC AMP DAC (MAG Technology USB front-end): the
 	 * feedback can get stuck at nominal+1 sample per frame, causing
-	 * pops every 1-2 sec until stream restart.  Snap implausible
-	 * feedback to nominal.
+	 * pops every 1-2 sec until stream restart.  Ignore implausible
+	 * feedback and keep the last accepted rate.
 	 */
 	if (ep->chip->usb_id == USB_ID(0x0493, 0x4170) &&
 	    ep->type == SND_USB_ENDPOINT_TYPE_SYNC)
