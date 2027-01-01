@@ -82,6 +82,8 @@ static const u16 kvm_supported_vmcs12_field_offsets[] __initconst = {
 	FIELD(VM_ENTRY_INSTRUCTION_LEN, vm_entry_instruction_len),
 	FIELD(TPR_THRESHOLD, tpr_threshold),
 	FIELD(SECONDARY_VM_EXEC_CONTROL, secondary_vm_exec_control),
+	FIELD(PLE_GAP, ple_gap),
+	FIELD(PLE_WINDOW, ple_window),
 	FIELD(VM_INSTRUCTION_ERROR, vm_instruction_error),
 	FIELD(VM_EXIT_REASON, vm_exit_reason),
 	FIELD(VM_EXIT_INTR_INFO, vm_exit_intr_info),
@@ -196,6 +198,9 @@ static __init bool cpu_has_vmcs12_field(unsigned int idx)
 		return cpu_has_load_perf_global_ctrl();
 	case SECONDARY_VM_EXEC_CONTROL:
 		return cpu_has_secondary_exec_ctrls();
+	case PLE_GAP:
+	case PLE_WINDOW:
+		return cpu_has_vmx_ple();
 	case GUEST_S_CET:
 	case GUEST_SSP:
 	case GUEST_INTR_SSP_TABLE:

@@ -7387,7 +7387,7 @@ fastpath_t vmx_vcpu_run(struct kvm_vcpu *vcpu, u64 run_flags)
 
 	trace_kvm_entry(vcpu, force_immediate_exit);
 
-	if (vmx->ple_window_dirty) {
+	if (vmx->ple_window_dirty && !is_guest_mode(vcpu)) {
 		vmx->ple_window_dirty = false;
 		vmcs_write32(PLE_WINDOW, vmx->ple_window);
 	}
