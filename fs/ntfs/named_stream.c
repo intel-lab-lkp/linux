@@ -86,17 +86,14 @@ void ntfs_stream_inode_refresh(struct inode *vi)
  * ntfs_stream_update_base_time() - Update base timestamps after a stream change
  * @base_ni: base inode containing the stream attribute
  *
- * Update the base inode's mtime and ctime and mark it dirty. The helper takes
- * the base inode lock.
+ * Update the base inode's mtime and ctime and mark it dirty.
  */
 void ntfs_stream_update_base_time(struct ntfs_inode *base_ni)
 {
 	struct inode *base_vi = VFS_I(base_ni);
 
-	inode_lock_nested(base_vi, I_MUTEX_PARENT);
 	inode_set_mtime_to_ts(base_vi, inode_set_ctime_current(base_vi));
 	mark_inode_dirty(base_vi);
-	inode_unlock(base_vi);
 }
 
 /*
@@ -207,6 +204,10 @@ int ntfs_stream_path_parse(struct ntfs_volume *vol,
 
 	path->base_name = (const char *)qname->name;
 	path->base_len = colon - qname->name;
+	if ((path->base_len == 1 && path->base_name[0] == '.') ||
+	    (path->base_len == 2 && path->base_name[0] == '.' &&
+	     path->base_name[1] == '.'))
+		return -EINVAL;
 	path->stream_name = (const char *)colon + 1;
 	path->stream_len = qname->name + qname->len - colon - 1;
 	return 1;
@@ -274,6 +275,8 @@ struct inode *ntfs_stream_lookup_inode_by_name(struct inode *dir_ino,
 
 	if (IS_ERR_MREF(mref))
 		return ERR_PTR(MREF_ERR(mref));
+	if (MREF(mref) == NTFS_I(dir_ino)->mft_no || MREF(mref) == FILE_root)
+		return ERR_PTR(-EIO);
 
 	inode = ntfs_iget(vol->sb, MREF(mref));
 	if (IS_ERR(inode))
