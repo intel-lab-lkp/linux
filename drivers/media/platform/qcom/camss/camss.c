@@ -951,6 +951,36 @@ static const struct camss_subdev_resources csiphy_res_2290[] = {
 	}
 };
 
+static const struct camss_subdev_resources tpg_res_2290[] = {
+	/* TPG0 */
+	{
+		.regulators = {},
+		.clock = { "vfe0_cphy_rx", "csiphy0" },
+		.clock_rate = { { 0 },
+				{ 240000000 } },
+		.reg = { "csitpg0" },
+		.tpg = {
+			.lane_cnt = 1,
+			.formats = &tpg_formats_gen1,
+			.hw_ops = &tpg_ops_1_0
+		}
+	},
+
+	/* TPG1 */
+	{
+		.regulators = {},
+		.clock = { "vfe1_cphy_rx", "csiphy1" },
+		.clock_rate = { { 0 },
+				{ 240000000 } },
+		.reg = { "csitpg1" },
+		.tpg = {
+			.lane_cnt = 1,
+			.formats = &tpg_formats_gen1,
+			.hw_ops = &tpg_ops_1_0
+		}
+	},
+};
+
 static const struct camss_subdev_resources csid_res_2290[] = {
 	/* CSID0 */
 	{
@@ -6023,6 +6053,7 @@ static int camss_probe(struct platform_device *pdev)
 	camss->res = of_device_get_match_data(dev);
 
 	atomic_set(&camss->ref_count, 0);
+	spin_lock_init(&camss->top_lock);
 	camss->dev = dev;
 	platform_set_drvdata(pdev, camss);
 
@@ -6255,11 +6286,13 @@ static const struct camss_resources qcm2290_resources = {
 	.version = CAMSS_2290,
 	.pm_clks = { "top_ahb", "ahb", "axi" },
 	.csiphy_res = csiphy_res_2290,
+	.tpg_res = tpg_res_2290,
 	.csid_res = csid_res_2290,
 	.vfe_res = vfe_res_2290,
 	.icc_res = icc_res_2290,
 	.icc_path_num = ARRAY_SIZE(icc_res_2290),
 	.csiphy_num = ARRAY_SIZE(csiphy_res_2290),
+	.tpg_num = ARRAY_SIZE(tpg_res_2290),
 	.csid_num = ARRAY_SIZE(csid_res_2290),
 	.vfe_num = ARRAY_SIZE(vfe_res_2290),
 };

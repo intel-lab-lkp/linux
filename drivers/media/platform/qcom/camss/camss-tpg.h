@@ -114,5 +114,6 @@ void msm_tpg_unregister_entity(struct tpg_device *tpg);
 extern const struct tpg_formats tpg_formats_gen1;
 
 extern const struct tpg_hw_ops tpg_ops_gen1;
+extern const struct tpg_hw_ops tpg_ops_1_0;
 
 #endif /* QC_MSM_CAMSS_TPG_H */

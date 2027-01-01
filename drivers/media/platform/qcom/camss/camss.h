@@ -137,6 +137,7 @@ struct camss {
 	struct vfe_device *vfe;
 	void __iomem *csid_wrapper_base;
 	void __iomem *top_base;
+	spinlock_t top_lock; /* protects the registers at top_base */
 	atomic_t ref_count;
 	int genpd_num;
 	struct device *genpd;
