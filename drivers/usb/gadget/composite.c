@@ -1001,6 +1001,8 @@ static int set_config(struct usb_composite_dev *cdev,
 		 * configuration's setup callback.
 		 */
 		descriptors = function_descriptors(f, gadget->speed);
+		if (!descriptors)
+			continue;
 
 		for (; *descriptors; ++descriptors) {
 			struct usb_endpoint_descriptor *ep;
@@ -1919,6 +1921,8 @@ composite_setup(struct usb_gadget *gadget, const struct usb_ctrlrequest *ctrl)
 			break;
 		f = cdev->config->interface[intf];
 		if (!f)
+			break;
+		if (!function_descriptors(f, gadget->speed))
 			break;
 
 		/*
