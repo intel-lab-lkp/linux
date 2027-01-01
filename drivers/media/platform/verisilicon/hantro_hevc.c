@@ -147,6 +147,15 @@ static int hantro_hevc_validate_sps(struct hantro_ctx *ctx, const struct v4l2_ct
 			return -EINVAL;
 	}
 
+	/*
+	 * The decoder writes the picture into a buffer laid out for the
+	 * decoded format, also when the post-processor is used, so the
+	 * picture has to fit in that format.
+	 */
+	if (sps->pic_width_in_luma_samples > ctx->ref_fmt.width ||
+	    sps->pic_height_in_luma_samples > ctx->ref_fmt.height)
+		return -EINVAL;
+
 	return 0;
 }
 
