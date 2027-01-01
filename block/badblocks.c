@@ -1615,8 +1615,6 @@ retry:
 				(unsigned long long)start_sect,
 				(unsigned long long)len_sect);
 	}
-	if (unack && len == 0)
-		bb->unacked_exist = 0;
 
 	if (read_seqretry(&bb->lock, seq))
 		goto retry;
