@@ -2111,7 +2111,7 @@ static int udma_tisci_rx_channel_config(struct udma_chan *uc)
 	if (ret)
 		dev_err(ud->dev, "flow%d config failed: %d\n", rchan->id, ret);
 
-	return 0;
+	return ret;
 }
 
 static int bcdma_tisci_rx_channel_config(struct udma_chan *uc)
