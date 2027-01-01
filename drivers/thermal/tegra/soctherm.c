@@ -625,7 +625,8 @@ static int tegra_thermctl_set_trip_temp(struct thermal_zone_device *tz,
 				continue;
 
 			cdev = ts->throt_cfgs[i].cdev;
-			if (thermal_trip_is_bound_to_cdev(tz, trip, cdev))
+			if (thermal_trip_is_bound_to_cdev_locked(tz, trip,
+								 cdev))
 				stc = find_throttle_cfg_by_name(ts, cdev->type);
 			else
 				continue;

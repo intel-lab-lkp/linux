@@ -54,14 +54,28 @@ static bool thermal_instance_present(struct thermal_zone_device *tz,
 	return false;
 }
 
+bool thermal_trip_is_bound_to_cdev_locked(struct thermal_zone_device *tz,
+					  const struct thermal_trip *trip,
+					  struct thermal_cooling_device *cdev)
+{
+	lockdep_assert_held(&tz->lock);
+
+	if (!cdev)
+		return false;
+
+	guard(cooling_dev)(cdev);
+
+	return thermal_instance_present(tz, cdev, trip);
+}
+EXPORT_SYMBOL_GPL(thermal_trip_is_bound_to_cdev_locked);
+
 bool thermal_trip_is_bound_to_cdev(struct thermal_zone_device *tz,
 				   const struct thermal_trip *trip,
 				   struct thermal_cooling_device *cdev)
 {
 	guard(thermal_zone)(tz);
-	guard(cooling_dev)(cdev);
 
-	return thermal_instance_present(tz, cdev, trip);
+	return thermal_trip_is_bound_to_cdev_locked(tz, trip, cdev);
 }
 EXPORT_SYMBOL_GPL(thermal_trip_is_bound_to_cdev);
 
