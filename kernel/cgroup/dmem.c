@@ -365,9 +365,6 @@ bool dmem_cgroup_state_evict_valuable(struct dmem_cgroup_pool_state *limit_pool,
 		return true;
 
 	if (limit_pool) {
-		if (!parent_dmemcs(limit_pool->cs))
-			return true;
-
 		for (pool = test_pool; pool && limit_pool != pool; pool = pool_parent(pool))
 			{}
 
