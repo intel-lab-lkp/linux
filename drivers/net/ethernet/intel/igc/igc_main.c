@@ -1962,6 +1962,19 @@ static void igc_add_rx_frag(struct igc_ring *rx_ring,
 	igc_rx_buffer_flip(rx_buffer, truesize);
 }
 
+static void igc_ptp_rx_hwtstamp(struct igc_adapter *adapter,
+				struct igc_inline_rx_tstamps *rx_ts,
+				struct sk_buff *skb)
+{
+	if (!rx_ts)
+		return;
+
+	skb_hwtstamps(skb)->hwtstamp =
+		igc_ptp_rx_pktstamp(adapter, rx_ts->timer0);
+	skb_hwtstamp_cycles_set(skb,
+				igc_ptp_rx_pktstamp(adapter, rx_ts->timer1));
+}
+
 static struct sk_buff *igc_build_skb(struct igc_ring *rx_ring,
 				     struct igc_rx_buffer *rx_buffer,
 				     struct xdp_buff *xdp)
@@ -2010,10 +2023,7 @@ static struct sk_buff *igc_construct_skb(struct igc_ring *rx_ring,
 	if (unlikely(!skb))
 		return NULL;
 
-	if (ctx->rx_ts) {
-		skb_shinfo(skb)->tx_flags |= SKBTX_HW_TSTAMP_NETDEV;
-		skb_hwtstamps(skb)->netdev_data = ctx->rx_ts;
-	}
+	igc_ptp_rx_hwtstamp(rx_ring->q_vector->adapter, ctx->rx_ts, skb);
 
 	/* Determine available headroom for copy */
 	headlen = size;
@@ -2756,10 +2766,7 @@ static struct sk_buff *igc_construct_skb_zc(struct igc_ring *ring,
 		__skb_pull(skb, metasize);
 	}
 
-	if (ctx->rx_ts) {
-		skb_shinfo(skb)->tx_flags |= SKBTX_HW_TSTAMP_NETDEV;
-		skb_hwtstamps(skb)->netdev_data = ctx->rx_ts;
-	}
+	igc_ptp_rx_hwtstamp(ring->q_vector->adapter, ctx->rx_ts, skb);
 
 	return skb;
 }
@@ -6960,24 +6967,6 @@ int igc_xsk_wakeup(struct net_device *dev, u32 queue_id, u32 flags)
 	return 0;
 }
 
-static ktime_t igc_get_tstamp(struct net_device *dev,
-			      const struct skb_shared_hwtstamps *hwtstamps,
-			      bool cycles)
-{
-	struct igc_adapter *adapter = netdev_priv(dev);
-	struct igc_inline_rx_tstamps *tstamp;
-	ktime_t timestamp;
-
-	tstamp = hwtstamps->netdev_data;
-
-	if (cycles)
-		timestamp = igc_ptp_rx_pktstamp(adapter, tstamp->timer1);
-	else
-		timestamp = igc_ptp_rx_pktstamp(adapter, tstamp->timer0);
-
-	return timestamp;
-}
-
 static const struct net_device_ops igc_netdev_ops = {
 	.ndo_open		= igc_open,
 	.ndo_stop		= igc_close,
@@ -6994,7 +6983,6 @@ static const struct net_device_ops igc_netdev_ops = {
 	.ndo_bpf		= igc_bpf,
 	.ndo_xdp_xmit		= igc_xdp_xmit,
 	.ndo_xsk_wakeup		= igc_xsk_wakeup,
-	.ndo_get_tstamp		= igc_get_tstamp,
 	.ndo_hwtstamp_get	= igc_ptp_hwtstamp_get,
 	.ndo_hwtstamp_set	= igc_ptp_hwtstamp_set,
 };
