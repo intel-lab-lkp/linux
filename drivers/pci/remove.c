@@ -48,6 +48,7 @@ static void pci_destroy_dev(struct pci_dev *dev)
 
 	down_write(&pci_bus_sem);
 	list_del(&dev->bus_list);
+	pcie_clear_rcec(dev);
 	up_write(&pci_bus_sem);
 
 	pci_doe_destroy(dev);

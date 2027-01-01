@@ -1921,9 +1921,9 @@ static pci_ers_result_t aer_root_reset(struct pci_dev *dev)
 	 * the RCEC.
 	 */
 	if (type == PCI_EXP_TYPE_RC_END)
-		root = dev->rcec;
+		root = pcie_get_rcec(dev);
 	else
-		root = pcie_find_root_port(dev);
+		root = pci_dev_get(pcie_find_root_port(dev));
 
 	/*
 	 * If the platform retained control of AER, an RCiEP may not have
@@ -1954,6 +1954,8 @@ static pci_ers_result_t aer_root_reset(struct pci_dev *dev)
 
 		aer_enable_irq(root);
 	}
+
+	pci_dev_put(root);
 
 	return rc ? PCI_ERS_RESULT_DISCONNECT : PCI_ERS_RESULT_RECOVERED;
 }

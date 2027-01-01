@@ -9,11 +9,16 @@
  * Copyright (C) 2020 Intel Corp.
  */
 
+#include <linux/export.h>
 #include <linux/kernel.h>
 #include <linux/pci.h>
 #include <linux/pci_regs.h>
+#include <linux/spinlock.h>
 
 #include "../pci.h"
+
+/* Protects pci_dev.rcec updates and reference acquisition */
+static DEFINE_SPINLOCK(rcec_lock);
 
 struct walk_rcec_data {
 	struct pci_dev *rcec;
@@ -59,9 +64,30 @@ static int link_rcec_helper(struct pci_dev *dev, void *data)
 
 	if ((pci_pcie_type(dev) == PCI_EXP_TYPE_RC_END) &&
 	    rcec_assoc_rciep(rcec, dev)) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&rcec_lock, flags);
 		dev->rcec = rcec;
+		spin_unlock_irqrestore(&rcec_lock, flags);
 		pci_dbg(dev, "PME & error events signaled via %s\n",
 			pci_name(rcec));
+	}
+
+	return 0;
+}
+
+static int unlink_rcec_helper(struct pci_dev *dev, void *data)
+{
+	struct walk_rcec_data *rcec_data = data;
+	struct pci_dev *rcec = rcec_data->rcec;
+
+	if (pci_is_pcie(dev) && pci_pcie_type(dev) == PCI_EXP_TYPE_RC_END) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&rcec_lock, flags);
+		if (dev->rcec == rcec)
+			dev->rcec = NULL;
+		spin_unlock_irqrestore(&rcec_lock, flags);
 	}
 
 	return 0;
@@ -134,6 +160,61 @@ void pcie_link_rcec(struct pci_dev *rcec)
 
 	walk_rcec(link_rcec_helper, &rcec_data);
 }
+
+/**
+ * pcie_unlink_rcec - Unlink RCiEP devices associated with RCEC.
+ * @rcec: RCEC whose RCiEP devices should be unlinked.
+ *
+ * Clear @rcec from each associated RCiEP device under rcec_lock.
+ */
+void pcie_unlink_rcec(struct pci_dev *rcec)
+{
+	struct walk_rcec_data rcec_data;
+
+	if (!rcec->rcec_ea)
+		return;
+
+	rcec_data.rcec = rcec;
+	rcec_data.user_callback = NULL;
+	rcec_data.user_data = NULL;
+
+	walk_rcec(unlink_rcec_helper, &rcec_data);
+}
+
+/**
+ * pcie_clear_rcec - Clear the associated RCEC pointer on a removed device.
+ * @dev: PCI device being removed from its bus.
+ */
+void pcie_clear_rcec(struct pci_dev *dev)
+{
+	unsigned long flags;
+
+	if (!pci_is_pcie(dev) || pci_pcie_type(dev) != PCI_EXP_TYPE_RC_END)
+		return;
+
+	spin_lock_irqsave(&rcec_lock, flags);
+	dev->rcec = NULL;
+	spin_unlock_irqrestore(&rcec_lock, flags);
+}
+
+/**
+ * pcie_get_rcec - Look up and pin the RCEC associated with an RCiEP.
+ * @dev: RCiEP device.
+ *
+ * Return: a referenced pointer to the associated RCEC, or NULL if none.
+ */
+struct pci_dev *pcie_get_rcec(struct pci_dev *dev)
+{
+	struct pci_dev *rcec;
+	unsigned long flags;
+
+	spin_lock_irqsave(&rcec_lock, flags);
+	rcec = pci_dev_get(dev->rcec);
+	spin_unlock_irqrestore(&rcec_lock, flags);
+
+	return rcec;
+}
+EXPORT_SYMBOL_FOR_MODULES(pcie_get_rcec, "aer_inject");
 
 /**
  * pcie_walk_rcec - Walk RCiEP devices associating with RCEC and call callback.

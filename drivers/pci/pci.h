@@ -979,6 +979,9 @@ static inline bool pci_dpc_recovered(struct pci_dev *pdev) { return false; }
 void pci_rcec_init(struct pci_dev *dev);
 void pci_rcec_exit(struct pci_dev *dev);
 void pcie_link_rcec(struct pci_dev *rcec);
+void pcie_unlink_rcec(struct pci_dev *rcec);
+void pcie_clear_rcec(struct pci_dev *dev);
+struct pci_dev *pcie_get_rcec(struct pci_dev *dev);
 void pcie_walk_rcec(struct pci_dev *rcec,
 		    int (*cb)(struct pci_dev *, void *),
 		    void *userdata);
@@ -987,6 +990,13 @@ bool pci_rcec_associated(struct pci_dev *rcec, u16 id);
 static inline void pci_rcec_init(struct pci_dev *dev) { }
 static inline void pci_rcec_exit(struct pci_dev *dev) { }
 static inline void pcie_link_rcec(struct pci_dev *rcec) { }
+static inline void pcie_unlink_rcec(struct pci_dev *rcec) { }
+static inline void pcie_clear_rcec(struct pci_dev *dev) { }
+
+static inline struct pci_dev *pcie_get_rcec(struct pci_dev *dev)
+{
+	return NULL;
+}
 static inline void pcie_walk_rcec(struct pci_dev *rcec,
 				  int (*cb)(struct pci_dev *, void *),
 				  void *userdata) { }

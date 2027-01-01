@@ -694,8 +694,11 @@ static int pcie_portdrv_probe(struct pci_dev *dev,
 		pcie_link_rcec(dev);
 
 	status = pcie_port_device_register(dev);
-	if (status)
+	if (status) {
+		if (type == PCI_EXP_TYPE_RC_EC)
+			pcie_unlink_rcec(dev);
 		return status;
+	}
 
 	pci_save_state(dev);
 
@@ -728,6 +731,9 @@ static void pcie_portdrv_remove(struct pci_dev *dev)
 
 	pcie_port_device_remove(dev);
 
+	if (pci_pcie_type(dev) == PCI_EXP_TYPE_RC_EC)
+		pcie_unlink_rcec(dev);
+
 	pci_disable_device(dev);
 }
 
@@ -740,6 +746,9 @@ static void pcie_portdrv_shutdown(struct pci_dev *dev)
 	}
 
 	pcie_port_device_remove(dev);
+
+	if (pci_pcie_type(dev) == PCI_EXP_TYPE_RC_EC)
+		pcie_unlink_rcec(dev);
 }
 
 static pci_ers_result_t pcie_portdrv_error_detected(struct pci_dev *dev,

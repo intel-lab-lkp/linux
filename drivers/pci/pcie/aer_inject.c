@@ -25,6 +25,7 @@
 #include <linux/stddef.h>
 #include <linux/device.h>
 
+#include "../pci.h"
 #include "portdrv.h"
 
 /*
@@ -379,10 +380,11 @@ static int aer_inject(struct aer_error_inj *einj)
 	dev = pci_get_domain_bus_and_slot(einj->domain, einj->bus, devfn);
 	if (!dev)
 		return -ENODEV;
-	rpdev = pcie_find_root_port(dev);
+	rpdev = pci_dev_get(pcie_find_root_port(dev));
 	/* If Root Port not found, try to find an RCEC */
-	if (!rpdev)
-		rpdev = dev->rcec;
+	if (!rpdev && pci_is_pcie(dev) &&
+	    pci_pcie_type(dev) == PCI_EXP_TYPE_RC_END)
+		rpdev = pcie_get_rcec(dev);
 	if (!rpdev) {
 		pci_err(dev, "Neither Root Port nor RCEC found\n");
 		ret = -ENODEV;
@@ -507,6 +509,7 @@ static int aer_inject(struct aer_error_inj *einj)
 out_put:
 	kfree(err_alloc);
 	kfree(rperr_alloc);
+	pci_dev_put(rpdev);
 	pci_dev_put(dev);
 	return ret;
 }
