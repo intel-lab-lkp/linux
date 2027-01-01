@@ -45,7 +45,7 @@
 static inline uint64_t CVMX_CIU_MBOX_CLRX(unsigned int coreid)
 {
 	if (cvmx_get_octeon_family() == (OCTEON_CN68XX & OCTEON_FAMILY_MASK))
-		return CVMX_CIU_ADDR(0x100100600, coreid, 0x0F, 8);
+		return CVMX_CIU_ADDR(0x100100600, coreid, 0x1F, 8);
 	else
 		return CVMX_CIU_ADDR(0x000000680, coreid, 0x0F, 8);
 }
@@ -53,7 +53,7 @@ static inline uint64_t CVMX_CIU_MBOX_CLRX(unsigned int coreid)
 static inline uint64_t CVMX_CIU_MBOX_SETX(unsigned int coreid)
 {
 	if (cvmx_get_octeon_family() == (OCTEON_CN68XX & OCTEON_FAMILY_MASK))
-		return CVMX_CIU_ADDR(0x100100400, coreid, 0x0F, 8);
+		return CVMX_CIU_ADDR(0x100100400, coreid, 0x1F, 8);
 	else
 		return CVMX_CIU_ADDR(0x000000600, coreid, 0x0F, 8);
 }
@@ -62,7 +62,7 @@ static inline uint64_t CVMX_CIU_PP_POKEX(unsigned int coreid)
 {
 	switch (cvmx_get_octeon_family()) {
 	case OCTEON_CN68XX & OCTEON_FAMILY_MASK:
-		return CVMX_CIU_ADDR(0x100100200, coreid, 0x0F, 8);
+		return CVMX_CIU_ADDR(0x100100200, coreid, 0x1F, 8);
 	case OCTEON_CNF75XX & OCTEON_FAMILY_MASK:
 	case OCTEON_CN73XX & OCTEON_FAMILY_MASK:
 	case OCTEON_CN78XX & OCTEON_FAMILY_MASK:
@@ -77,7 +77,7 @@ static inline uint64_t CVMX_CIU_WDOGX(unsigned int coreid)
 {
 	switch (cvmx_get_octeon_family()) {
 	case OCTEON_CN68XX & OCTEON_FAMILY_MASK:
-		return CVMX_CIU_ADDR(0x100100000, coreid, 0x0F, 8);
+		return CVMX_CIU_ADDR(0x100100000, coreid, 0x1F, 8);
 	case OCTEON_CNF75XX & OCTEON_FAMILY_MASK:
 	case OCTEON_CN73XX & OCTEON_FAMILY_MASK:
 	case OCTEON_CN78XX & OCTEON_FAMILY_MASK:
