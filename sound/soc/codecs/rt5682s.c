@@ -2517,7 +2517,7 @@ static int rt5682s_set_bias_level(struct snd_soc_component *component,
 static bool rt5682s_clk_check(struct rt5682s_priv *rt5682s)
 {
 	if (!rt5682s->master[RT5682S_AIF1]) {
-		dev_dbg(rt5682s->component->dev, "dai clk fmt not set correctly\n");
+		dev_dbg(regmap_get_device(rt5682s->regmap), "dai clk fmt not set correctly\n");
 		return false;
 	}
 	return true;
@@ -2681,10 +2681,11 @@ static unsigned long rt5682s_bclk_recalc_rate(struct clk_hw *hw,
 {
 	struct rt5682s_priv *rt5682s =
 		container_of(hw, struct rt5682s_priv, dai_clks_hw[RT5682S_DAI_BCLK_IDX]);
-	struct snd_soc_component *component = rt5682s->component;
 	unsigned int bclks_per_wclk;
 
-	bclks_per_wclk = snd_soc_component_read(component, RT5682S_TDM_TCON_CTRL_1);
+	/* This is called on registration, before there is a component */
+	if (regmap_read(rt5682s->regmap, RT5682S_TDM_TCON_CTRL_1, &bclks_per_wclk))
+		return 0;
 
 	switch (bclks_per_wclk & RT5682S_TDM_BCLK_MS1_MASK) {
 	case RT5682S_TDM_BCLK_MS1_256:
@@ -2778,10 +2779,8 @@ static const struct clk_ops rt5682s_dai_clk_ops[RT5682S_DAI_NUM_CLKS] = {
 	},
 };
 
-static int rt5682s_register_dai_clks(struct snd_soc_component *component)
+static int rt5682s_register_dai_clks(struct rt5682s_priv *rt5682s, struct device *dev)
 {
-	struct device *dev = component->dev;
-	struct rt5682s_priv *rt5682s = snd_soc_component_get_drvdata(component);
 	struct rt5682s_platform_data *pdata = &rt5682s->pdata;
 	struct clk_hw *dai_clk_hw;
 	int i, ret;
@@ -2841,13 +2840,12 @@ static int rt5682s_register_dai_clks(struct snd_soc_component *component)
 	return 0;
 }
 
-static int rt5682s_dai_probe_clks(struct snd_soc_component *component)
+static int rt5682s_dai_probe_clks(struct rt5682s_priv *rt5682s, struct device *dev)
 {
-	struct rt5682s_priv *rt5682s = snd_soc_component_get_drvdata(component);
 	int ret;
 
 	/* Register CCF DAI clock control */
-	ret = rt5682s_register_dai_clks(component);
+	ret = rt5682s_register_dai_clks(rt5682s, dev);
 	if (ret)
 		return ret;
 
@@ -2857,7 +2855,7 @@ static int rt5682s_dai_probe_clks(struct snd_soc_component *component)
 	return 0;
 }
 #else
-static inline int rt5682s_dai_probe_clks(struct snd_soc_component *component)
+static inline int rt5682s_dai_probe_clks(struct rt5682s_priv *rt5682s, struct device *dev)
 {
 	return 0;
 }
@@ -2869,7 +2867,7 @@ static int rt5682s_probe(struct snd_soc_component *component)
 
 	rt5682s->component = component;
 
-	return rt5682s_dai_probe_clks(component);
+	return 0;
 }
 
 static void rt5682s_remove(struct snd_soc_component *component)
@@ -3305,6 +3303,10 @@ static int rt5682s_i2c_probe(struct i2c_client *i2c)
 		dev_warn(&i2c->dev, "invalid LDO output setting.\n");
 		break;
 	}
+
+	ret = rt5682s_dai_probe_clks(rt5682s, &i2c->dev);
+	if (ret)
+		return ret;
 
 	INIT_DELAYED_WORK(&rt5682s->jack_detect_work, rt5682s_jack_detect_handler);
 	INIT_DELAYED_WORK(&rt5682s->jd_check_work, rt5682s_jd_check_handler);
