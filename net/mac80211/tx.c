@@ -4387,14 +4387,14 @@ begin:
 
 		spin_lock_irqsave(&local->queue_stop_reason_lock, flags);
 		q_stopped = local->queue_stop_reasons[q];
+		/* mark for waking later */
+		if (unlikely(q_stopped))
+			set_bit(IEEE80211_TXQ_DIRTY, &txqi->flags);
 		spin_unlock_irqrestore(&local->queue_stop_reason_lock, flags);
 	}
 
-	if (unlikely(q_stopped)) {
-		/* mark for waking later */
-		set_bit(IEEE80211_TXQ_DIRTY, &txqi->flags);
+	if (unlikely(q_stopped))
 		return NULL;
-	}
 
 	spin_lock_bh(&fq->lock);
 
