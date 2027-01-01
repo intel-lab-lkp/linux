@@ -436,12 +436,18 @@ static int amdgpu_move_blit(struct ttm_buffer_object *bo,
 	if (old_mem->mem_type == TTM_PL_VRAM &&
 	    (abo->flags & AMDGPU_GEM_CREATE_VRAM_WIPE_ON_RELEASE)) {
 		struct dma_fence *wipe_fence = NULL;
+		bool mark_cleared;
+		u32 reset_seq;
+
+		mark_cleared = amdgpu_vram_mgr_wipe_begin(adev, &reset_seq);
 		r = amdgpu_ttm_clear_buffer(entity, abo, NULL, &wipe_fence,
 					    false, AMDGPU_KERNEL_JOB_ID_MOVE_BLIT);
 		if (r) {
 			goto error;
 		} else if (wipe_fence) {
-			amdgpu_vram_mgr_set_cleared(bo->resource);
+			if (mark_cleared)
+				amdgpu_vram_mgr_set_cleared(bo->resource,
+							    reset_seq);
 			dma_fence_put(fence);
 			fence = wipe_fence;
 		}
@@ -1221,6 +1227,15 @@ static struct ttm_tt *amdgpu_ttm_tt_create(struct ttm_buffer_object *bo,
 		caching = ttm_write_combined;
 	else
 		caching = ttm_cached;
+
+	/*
+	 * A move made while the device is in the failed state can be
+	 * cancelled by amdgpu_device_complete_failed_work() and then
+	 * copies nothing: allocate its pages zeroed.
+	 */
+	if (READ_ONCE(adev->cancel_kernel_jobs) ||
+	    atomic_read(&adev->reset_domain->reset_res))
+		page_flags |= TTM_TT_FLAG_ZERO_ALLOC;
 
 	/* allocate space for the uninitialized page entries */
 	if (ttm_sg_tt_init(&gtt->ttm, bo, page_flags, caching)) {

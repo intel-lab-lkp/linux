@@ -1380,6 +1380,8 @@ void amdgpu_bo_release_notify(struct ttm_buffer_object *bo)
 	struct amdgpu_device *adev = amdgpu_ttm_adev(bo->bdev);
 	struct dma_fence *fence = NULL;
 	struct amdgpu_bo *abo;
+	bool mark_cleared;
+	u32 reset_seq;
 	int r;
 
 	if (!amdgpu_bo_is_amdgpu_bo(bo))
@@ -1412,13 +1414,15 @@ void amdgpu_bo_release_notify(struct ttm_buffer_object *bo)
 	if (r)
 		goto out;
 
+	mark_cleared = amdgpu_vram_mgr_wipe_begin(adev, &reset_seq);
 	r = amdgpu_ttm_clear_buffer(amdgpu_ttm_next_clear_entity(adev),
 				    abo, &bo->base._resv, &fence,
 				    false, AMDGPU_KERNEL_JOB_ID_CLEAR_ON_RELEASE);
 	if (WARN_ON(r))
 		goto out;
 
-	amdgpu_vram_mgr_set_cleared(bo->resource);
+	if (mark_cleared)
+		amdgpu_vram_mgr_set_cleared(bo->resource, reset_seq);
 	dma_resv_add_fence(&bo->base._resv, fence, DMA_RESV_USAGE_KERNEL);
 	dma_fence_put(fence);
 

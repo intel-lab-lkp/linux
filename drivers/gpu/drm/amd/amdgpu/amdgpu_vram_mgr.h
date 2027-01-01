@@ -39,6 +39,10 @@ struct amdgpu_vram_mgr {
 	u64 default_page_size;
 	struct list_head allocated_vres_list;
 	struct dmem_cgroup_region *cg_region;
+	/* kernel jobs completed without running, see amdgpu_vram_mgr_reset_cleared() */
+	atomic_t reset_seq;
+	/* @reset_seq at the last reset of the cleared state; protected by @lock */
+	u32 reset_seq_applied;
 };
 
 struct amdgpu_vres_task {
@@ -58,6 +62,8 @@ struct amdgpu_vram_mgr_resource {
 	unsigned long flags;
 	struct list_head vres_node;
 	struct amdgpu_vres_task task;
+	/* amdgpu_vram_mgr.reset_seq when GPU_BUDDY_CLEARED was set */
+	u32 reset_seq;
 };
 
 static inline u64 amdgpu_vram_mgr_block_start(struct gpu_buddy_block *block)
@@ -81,12 +87,14 @@ to_amdgpu_vram_mgr_resource(struct ttm_resource *res)
 	return container_of(res, struct amdgpu_vram_mgr_resource, base);
 }
 
-static inline void amdgpu_vram_mgr_set_cleared(struct ttm_resource *res)
+static inline void amdgpu_vram_mgr_set_cleared(struct ttm_resource *res,
+					       u32 reset_seq)
 {
 	struct amdgpu_vram_mgr_resource *ares = to_amdgpu_vram_mgr_resource(res);
 
 	WARN_ON(ares->flags & GPU_BUDDY_CLEARED);
 	ares->flags |= GPU_BUDDY_CLEARED;
+	ares->reset_seq = reset_seq;
 }
 
 int amdgpu_vram_mgr_query_address_block_info(struct amdgpu_vram_mgr *mgr,

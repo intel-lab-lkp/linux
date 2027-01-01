@@ -2580,6 +2580,12 @@ amdgpu_pci_remove(struct pci_dev *pdev)
 	struct amdgpu_device *adev = drm_to_adev(dev);
 
 	amdgpu_ras_eeprom_check_and_recover(adev);
+
+	/*
+	 * drm_dev_unplug(), also of the partitions, waits for page faults
+	 * that can wait for the kernel jobs of a failed device.
+	 */
+	amdgpu_device_complete_failed_work(adev);
 	amdgpu_xcp_dev_unplug(adev);
 	amdgpu_gmc_prepare_nps_mode_change(adev);
 	drm_dev_unplug(dev);

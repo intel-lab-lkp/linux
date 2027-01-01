@@ -139,7 +139,8 @@ struct amdgpu_reset_domain {
 	enum amdgpu_reset_domain_type type;
 	struct rw_semaphore sem;
 	atomic_t in_gpu_reset;
-	atomic_t reset_res;
+	/* Read for each submission: keep it off the cacheline of @sem */
+	atomic_t reset_res ____cacheline_aligned_in_smp;
 };
 
 int amdgpu_reset_init(struct amdgpu_device *adev);

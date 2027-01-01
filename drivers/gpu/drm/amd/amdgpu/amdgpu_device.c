@@ -3947,6 +3947,7 @@ int amdgpu_device_init(struct amdgpu_device *adev,
 	mutex_init(&adev->lsdma.lock);
 
 	INIT_LIST_HEAD(&adev->reset_list);
+	INIT_LIST_HEAD(&adev->wedged_node);
 
 	INIT_LIST_HEAD(&adev->ras_list);
 
@@ -4351,6 +4352,82 @@ static void amdgpu_device_unmap_mmio(struct amdgpu_device *adev)
 	}
 }
 
+/*
+ * After a failed GPU recovery the kernel jobs that stay pending do not finish:
+ * the hardware does not signal their fences, and no reset is started for
+ * them. A teardown that waits for those fences (unbind, suspend, shutdown)
+ * would wait for ever, and the kernel jobs that the teardown itself creates,
+ * such as the clearing of freed buffers, would wait as well. Cancel the
+ * kernel jobs that are not on the ring yet, and complete the fences of the
+ * ones that are. The schedulers are stopped for the completion, which waits
+ * for a run_job that read the flag before it was set, and no recovery runs
+ * meanwhile. Nothing is copied while the flag is set, and the cancelled
+ * buffer moves and page table updates are lost: a suspend counts a VRAM
+ * loss in amdgpu_device_evict_resources(), also on an APU, so that the VMs
+ * write their page tables again; a teardown does not need them.
+ * Freed VRAM whose wipe is cancelled is not handed out as cleared.
+ */
+void amdgpu_device_complete_failed_work(struct amdgpu_device *adev)
+{
+	DECLARE_BITMAP(stopped, AMDGPU_MAX_RINGS) = { 0 };
+	int i;
+
+	if (!atomic_read(&adev->reset_domain->reset_res))
+		return;
+
+	/*
+	 * A PCI error recovery holds the reset lock from
+	 * amdgpu_pci_error_detected() until slot_reset, resume or a permanent
+	 * failure releases it, and the PCI core takes device_lock for each of
+	 * these callbacks. Unbind, shutdown and system sleep call this with
+	 * device_lock held: waiting for the reset lock would block them and the
+	 * PCI error recovery for ever. The flag does not change while
+	 * device_lock is held. Leave the jobs to the PCI error recovery. Runtime
+	 * PM and vga_switcheroo call this without device_lock; the PCI error
+	 * recovery does not need a lock that they hold, so they can wait.
+	 */
+	if (READ_ONCE(adev->pcie_reset_ctx.reset_prepared))
+		return;
+
+	down_write(&adev->reset_domain->sem);
+
+	/* A recovery that succeeded meanwhile has cleared it */
+	if (!atomic_read(&adev->reset_domain->reset_res)) {
+		up_write(&adev->reset_domain->sem);
+		return;
+	}
+
+	for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
+		struct amdgpu_ring *ring = adev->rings[i];
+
+		/* sched_rq is only set by a drm_sched_init() that succeeded */
+		if (!ring || ring->no_scheduler || !ring->sched.sched_rq)
+			continue;
+
+		drm_sched_wqueue_stop(&ring->sched);
+		__set_bit(i, stopped);
+	}
+
+	/*
+	 * Sets the flag; freed VRAM whose wipe is cancelled is not cleared.
+	 * The schedulers are stopped first, so that a run_job that reads the
+	 * flag as set runs after the count is raised.
+	 */
+	amdgpu_vram_mgr_cancel_wipes(adev);
+
+	for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
+		struct amdgpu_ring *ring = adev->rings[i];
+
+		if (ring && ring->fence_drv.initialized)
+			amdgpu_fence_driver_force_completion(ring, NULL);
+	}
+
+	for_each_set_bit(i, stopped, AMDGPU_MAX_RINGS)
+		drm_sched_wqueue_start(&adev->rings[i]->sched);
+
+	up_write(&adev->reset_domain->sem);
+}
+
 /**
  * amdgpu_device_fini_hw - tear down the driver
  *
@@ -4363,6 +4440,8 @@ void amdgpu_device_fini_hw(struct amdgpu_device *adev)
 {
 	dev_info(adev->dev, "finishing device.\n");
 	flush_delayed_work(&adev->delayed_init_work);
+
+	amdgpu_device_complete_failed_work(adev);
 
 	if (adev->mman.initialized)
 		drain_workqueue(adev->mman.bdev.wq);
@@ -4500,6 +4579,16 @@ static int amdgpu_device_evict_resources(struct amdgpu_device *adev)
 {
 	int ret;
 
+	/*
+	 * After a failed GPU recovery the kernel jobs are cancelled (see
+	 * amdgpu_device_complete_failed_work()): the eviction copies nothing,
+	 * and the queued buffer moves and page table updates did not run.
+	 * Count a VRAM loss, also on an APU that keeps its VRAM, so that the
+	 * VMs write their page tables again once a recovery succeeds.
+	 */
+	if (READ_ONCE(adev->cancel_kernel_jobs))
+		amdgpu_inc_vram_lost(adev);
+
 	/* No need to evict vram on APUs unless going to S4 */
 	if (!adev->in_s4 && (adev->flags & AMD_IS_APU))
 		return 0;
@@ -4569,10 +4658,13 @@ int amdgpu_device_prepare(struct drm_device *dev)
 	if (dev->switch_power_state == DRM_SWITCH_POWER_OFF)
 		return 0;
 
+	/* The eviction waits for the kernel jobs of a failed device */
+	amdgpu_device_complete_failed_work(adev);
+
 	/* Evict the majority of BOs before starting suspend sequence */
 	r = amdgpu_device_evict_resources(adev);
 	if (r)
-		return r;
+		goto fail;
 
 	flush_delayed_work(&adev->gfx.gfx_off_delay_work);
 
@@ -4583,10 +4675,15 @@ int amdgpu_device_prepare(struct drm_device *dev)
 			continue;
 		r = adev->ip_blocks[i].version->funcs->prepare_suspend(&adev->ip_blocks[i]);
 		if (r)
-			return r;
+			goto fail;
 	}
 
 	return 0;
+
+fail:
+	/* The device keeps running, the kernel jobs must run again */
+	WRITE_ONCE(adev->cancel_kernel_jobs, false);
+	return r;
 }
 
 /**
@@ -4601,6 +4698,8 @@ void amdgpu_device_complete(struct drm_device *dev)
 {
 	struct amdgpu_device *adev = drm_to_adev(dev);
 	int i;
+
+	WRITE_ONCE(adev->cancel_kernel_jobs, false);
 
 	for (i = 0; i < adev->num_ip_blocks; i++) {
 		if (!adev->ip_blocks[i].status.valid)
@@ -4644,17 +4743,7 @@ static void amdgpu_vm_flush_entities(struct amdgpu_device *adev)
 	}
 }
 
-/**
- * amdgpu_device_suspend - initiate device suspend
- *
- * @dev: drm dev pointer
- * @notify_clients: notify in-kernel DRM clients
- *
- * Puts the hw in the suspend state (all asics).
- * Returns 0 for success or an error on failure.
- * Called at driver suspend.
- */
-int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
+static int amdgpu_device_suspend_hw(struct drm_device *dev, bool notify_clients)
 {
 	struct amdgpu_device *adev = drm_to_adev(dev);
 	int r, rec;
@@ -4773,6 +4862,34 @@ unwind_sriov:
 	return r;
 }
 
+/**
+ * amdgpu_device_suspend - initiate device suspend
+ *
+ * @dev: drm dev pointer
+ * @notify_clients: notify in-kernel DRM clients
+ *
+ * Puts the hw in the suspend state (all asics).
+ * Returns 0 for success or an error on failure.
+ * Called at driver suspend.
+ */
+int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
+{
+	struct amdgpu_device *adev = drm_to_adev(dev);
+	int r;
+
+	if (dev->switch_power_state == DRM_SWITCH_POWER_OFF)
+		return 0;
+
+	amdgpu_device_complete_failed_work(adev);
+
+	r = amdgpu_device_suspend_hw(dev, notify_clients);
+	if (r)
+		/* The device keeps running, the kernel jobs must run again */
+		WRITE_ONCE(adev->cancel_kernel_jobs, false);
+
+	return r;
+}
+
 static inline int amdgpu_virt_resume(struct amdgpu_device *adev)
 {
 	int r;
@@ -4828,6 +4945,9 @@ int amdgpu_device_resume(struct drm_device *dev, bool notify_clients)
 
 	if (dev->switch_power_state == DRM_SWITCH_POWER_OFF)
 		return 0;
+
+	/* The kernel jobs of the resume and after it must run, see suspend */
+	WRITE_ONCE(adev->cancel_kernel_jobs, false);
 
 	if (adev->in_s0ix)
 		amdgpu_dpm_gfx_state_change(adev, sGpuChangeState_D0Entry);
@@ -5189,6 +5309,9 @@ int amdgpu_device_pre_asic_reset(struct amdgpu_device *adev,
 
 	if (job)
 		fence = &job->hw_fence->base;
+
+	/* Wipes of freed VRAM that are force-completed below do not run */
+	amdgpu_vram_mgr_reset_cleared(adev);
 
 	/* block all schedulers and reset given job's ring */
 	for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
@@ -5788,7 +5911,34 @@ static int amdgpu_device_sched_resume(struct list_head *device_list,
 			      bool   job_signaled)
 {
 	struct amdgpu_device *tmp_adev = NULL;
+	bool reset_failed = false;
 	int i, r = 0;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list)
+		if (tmp_adev->asic_reset_res)
+			reset_failed = true;
+
+	/*
+	 * amdgpu_job_run() and amdgpu_cs_ioctl() reject user submissions while
+	 * reset_res is set. Store the result of this reset before the
+	 * schedulers restart: a successful reset clears the error of an earlier
+	 * failed one, a failed reset keeps user jobs off the device. Without a
+	 * hardware reset (job_signaled), keep the stored result.
+	 */
+	if (!job_signaled) {
+		list_for_each_entry(tmp_adev, device_list, reset_list)
+			if (!amdgpu_sriov_vf(tmp_adev))
+				atomic_set(&tmp_adev->reset_domain->reset_res,
+					   reset_failed ? -ENODEV : 0);
+		/*
+		 * Order the store before the write of pause_submit in
+		 * drm_sched_wqueue_start(). A run_job work item queued by
+		 * drm_sched_wakeup() on another CPU, which reads pause_submit
+		 * and then calls queue_work(), then sees it too; the barrier of
+		 * our own queue_work() does not cover that work item.
+		 */
+		smp_wmb();
+	}
 
 	/* Post ASIC reset for all devs .*/
 	list_for_each_entry(tmp_adev, device_list, reset_list) {
@@ -5889,6 +6039,128 @@ static void amdgpu_device_gpu_resume(struct amdgpu_device *adev,
 }
 
 
+/*
+ * User work is rejected until a recovery succeeds: tell userspace how to
+ * recover each device of the reset domain. A dGPU needs a rebind or a bus
+ * reset. An APU gets no method, which is sent as WEDGED=unknown: its probe
+ * does not reset the ASIC in general, so a rebind can find the hardware as
+ * the failed reset left it, and its bus is shared with other functions of the
+ * SoC (audio, PSP/CCP, USB).
+ *
+ * The event allocates memory, and reclaim can wait for fences that only a PCI
+ * error recovery or amdgpu_device_complete_failed_work() signals, which both
+ * take the reset lock. amdgpu_device_wedged_collect() takes a reference to
+ * each device of the list and adds it to @wedged while the locks protect the
+ * list, and amdgpu_device_wedged_event() sends the events after they are
+ * released. The GPU recoveries of a reset domain run one at a time on its
+ * ordered workqueue, so a device is on at most one such list, and the next
+ * GPU recovery starts only after this one has returned.
+ */
+static void amdgpu_device_wedged_collect(struct list_head *device_list,
+					 struct list_head *wedged)
+{
+	struct amdgpu_device *tmp_adev;
+	int idx;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list) {
+		if (WARN_ON_ONCE(!list_empty(&tmp_adev->wedged_node)))
+			continue;
+		/*
+		 * A hive member is removed from the hive only in its release,
+		 * after its last reference is gone. While drm_dev_enter()
+		 * holds off the unplug, the unbind still holds a reference.
+		 */
+		if (!drm_dev_enter(adev_to_drm(tmp_adev), &idx))
+			continue;
+		drm_dev_get(adev_to_drm(tmp_adev));
+		drm_dev_exit(idx);
+		list_add_tail(&tmp_adev->wedged_node, wedged);
+	}
+}
+
+static void amdgpu_device_wedged_event(struct amdgpu_device *adev,
+				       struct list_head *wedged)
+{
+	/* A PCI error recovery that succeeded meanwhile has cleared it */
+	bool failed = atomic_read(&adev->reset_domain->reset_res);
+	struct amdgpu_device *tmp_adev, *next;
+	int idx;
+
+	list_for_each_entry_safe(tmp_adev, next, wedged, wedged_node) {
+		struct drm_device *ddev = adev_to_drm(tmp_adev);
+
+		list_del_init(&tmp_adev->wedged_node);
+		/*
+		 * No event for a device that was unplugged meanwhile.
+		 * drm_unplug_srcu is shared by all DRM devices: if the
+		 * allocation of the event waits in reclaim for a fence of the
+		 * failed device, drm_dev_unplug() of any DRM device waits until
+		 * a teardown or a PCI error recovery of the failed device
+		 * signals that fence.
+		 */
+		if (failed && drm_dev_enter(ddev, &idx)) {
+			unsigned long method = 0;
+
+			if (!(tmp_adev->flags & AMD_IS_APU))
+				method = DRM_WEDGE_RECOVERY_REBIND |
+					 DRM_WEDGE_RECOVERY_BUS_RESET;
+			drm_dev_wedged_event(ddev, method, NULL);
+			drm_dev_exit(idx);
+		}
+		drm_dev_put(ddev);
+	}
+}
+
+/*
+ * The bus check failed: nothing was stopped or reset. Record the failure under
+ * the reset lock, as the other writers of reset_res do, and collect the devices
+ * for the wedged event, which the caller sends. If the lock is held, a
+ * GPU recovery or a PCI error recovery runs and stores its own result, or a
+ * reader holds it for a short time and a later attempt checks again: do not
+ * wait for it. The bus check also fails while a PCI error recovery has the
+ * link down; that recovery reports its own result, so store nothing and send
+ * no event while the PCI core handles an error of a device, or while
+ * amdgpu_pci_error_detected() has prepared it. Check the bus again with the
+ * lock held, so that a PCI error recovery that has just brought the device
+ * back is not overwritten with a failure.
+ *
+ * No scheduler is stopped and no fence is completed here: the jobs on the
+ * hardware, user and kernel jobs, stay pending, and a job whose timeout
+ * started this recovery is timed out again (see amdgpu_job_timedout()).
+ * The device is not reset, because it does not respond on the bus, and
+ * whether it still accesses memory cannot be checked. Completing the
+ * fences would let the memory of these jobs be freed and used again, and
+ * a sequence number of an earlier job that the device writes later would
+ * signal the fences emitted after the completion before their jobs run
+ * (see amdgpu_fence_process()). A recovery that succeeds completes them,
+ * and so does amdgpu_device_complete_failed_work() at an unbind, a
+ * shutdown or a suspend: it does not stop the device either; the risk is
+ * accepted because a teardown must not block.
+ */
+static void amdgpu_device_health_check_failed(struct amdgpu_device *adev,
+					      struct list_head *device_list,
+					      int r, struct list_head *wedged)
+{
+	struct amdgpu_device *tmp_adev;
+
+	if (!down_write_trylock(&adev->reset_domain->sem))
+		return;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list) {
+		if (pci_channel_offline(tmp_adev->pdev) ||
+		    READ_ONCE(tmp_adev->pcie_reset_ctx.reset_prepared))
+			goto unlock;
+	}
+
+	if (!amdgpu_device_health_check(device_list))
+		goto unlock;
+
+	atomic_set(&adev->reset_domain->reset_res, r);
+	amdgpu_device_wedged_collect(device_list, wedged);
+unlock:
+	up_write(&adev->reset_domain->sem);
+}
+
 /**
  * amdgpu_device_gpu_recover - reset the asic and recover scheduler
  *
@@ -5905,6 +6177,7 @@ int amdgpu_device_gpu_recover(struct amdgpu_device *adev,
 			      struct amdgpu_job *job,
 			      struct amdgpu_reset_context *reset_context)
 {
+	LIST_HEAD(wedged);
 	struct list_head device_list;
 	bool job_signaled = false;
 	struct amdgpu_hive_info *hive = NULL;
@@ -5960,8 +6233,11 @@ int amdgpu_device_gpu_recover(struct amdgpu_device *adev,
 
 	if (!amdgpu_sriov_vf(adev)) {
 		r = amdgpu_device_health_check(&device_list);
-		if (r)
+		if (r) {
+			amdgpu_device_health_check_failed(adev, &device_list, r,
+							  &wedged);
 			goto end_reset;
+		}
 	}
 
 	/* Cannot be called after locking reset domain */
@@ -6000,11 +6276,30 @@ int amdgpu_device_gpu_recover(struct amdgpu_device *adev,
 post_resume:
 	amdgpu_device_gpu_resume(adev, &device_list, need_emergency_restart);
 	r = amdgpu_device_sched_resume(&device_list, reset_context, job_signaled);
+	/*
+	 * No hardware reset ran for a guilty job that has signaled. An
+	 * error that amdgpu_device_sched_resume() reported comes from
+	 * an earlier operation: it is not stored, and no wedged event
+	 * is sent for it.
+	 */
+	if (job_signaled)
+		r = 0;
 	if (r)
 		goto reset_unlock;
 reset_unlock:
+	/*
+	 * Store the result before another recovery can run. The emergency path
+	 * and a guilty job that has signaled did not reset the hardware: keep
+	 * the result of the last reset.
+	 */
+	if (!amdgpu_sriov_vf(adev) &&
+	    (r || !(job_signaled || need_emergency_restart)))
+		atomic_set(&adev->reset_domain->reset_res, r);
 	if (r)
 		amdgpu_device_clear_asic_reset_res(&device_list, reset_context);
+	/* The device list is protected by the reset lock, released below */
+	if (r && !amdgpu_sriov_vf(adev))
+		amdgpu_device_wedged_collect(&device_list, &wedged);
 	amdgpu_device_display_reset_failed(&device_list);
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	amdgpu_ras_post_reset(adev, &device_list);
@@ -6014,12 +6309,13 @@ end_reset:
 		amdgpu_put_xgmi_hive(hive);
 	}
 
+	amdgpu_device_wedged_event(adev, &wedged);
+
 	if (r)
 		dev_info(adev->dev, "GPU reset end with ret = %d\n", r);
 
-	atomic_set(&adev->reset_domain->reset_res, r);
-
-	if (!r) {
+	/* A recovery that did not reset the hardware keeps an earlier failure */
+	if (!r && !atomic_read(&adev->reset_domain->reset_res)) {
 		struct amdgpu_task_info *ti = NULL;
 
 		/*
@@ -6366,6 +6662,31 @@ int amdgpu_device_baco_exit(struct amdgpu_device *adev)
 	return 0;
 }
 
+/*
+ * A PCI error recovery that amdgpu_pci_error_detected() prepared has failed:
+ * store the failure in reset_res, so that user work is rejected and a
+ * teardown completes the jobs, report and clear the errors, as a failed GPU
+ * recovery does, and release the display lock and the reset lock. Called with
+ * the hive lock held for a hive.
+ */
+static void amdgpu_pci_recovery_failed(struct amdgpu_device *adev,
+				       struct list_head *device_list,
+				       struct amdgpu_hive_info *hive, int r)
+{
+	struct amdgpu_device *tmp_adev;
+
+	if (!amdgpu_sriov_vf(adev))
+		atomic_set(&adev->reset_domain->reset_res, r);
+	amdgpu_device_clear_asic_reset_res(device_list, NULL);
+	if (hive) {
+		list_for_each_entry(tmp_adev, device_list, reset_list)
+			amdgpu_device_unset_mp1_state(tmp_adev);
+	}
+	amdgpu_device_display_reset_failed(device_list);
+	amdgpu_device_recovery_put_reset_lock(adev, device_list);
+	adev->pcie_reset_ctx.reset_prepared = false;
+}
+
 /**
  * amdgpu_pci_error_detected - Called when a PCI error is detected.
  * @pdev: PCI device struct
@@ -6382,6 +6703,7 @@ pci_ers_result_t amdgpu_pci_error_detected(struct pci_dev *pdev, pci_channel_sta
 	struct amdgpu_hive_info *hive __free(xgmi_put_hive) =
 		amdgpu_get_xgmi_hive(adev);
 	struct amdgpu_reset_context reset_context;
+	struct amdgpu_device *tmp_adev;
 	struct list_head device_list;
 
 	dev_info(adev->dev, "PCI error: detected callback!!\n");
@@ -6429,6 +6751,28 @@ pci_ers_result_t amdgpu_pci_error_detected(struct pci_dev *pdev, pci_channel_sta
 	case pci_channel_io_perm_failure:
 		/* Permanent error, prepare for device removal */
 		dev_info(adev->dev, "pci_channel_io_perm_failure: state(%d)!!\n", state);
+		/*
+		 * The PCI core can end recovery after error_detected(frozen)
+		 * without calling slot_reset() or resume(), for example when
+		 * the reset of the link fails. Release what error_detected()
+		 * took, or the reset lock stays held for ever.
+		 */
+		if (adev->pcie_reset_ctx.reset_prepared) {
+			INIT_LIST_HEAD(&device_list);
+			if (hive) {
+				mutex_lock(&hive->hive_lock);
+				list_for_each_entry(tmp_adev, &hive->device_list,
+						    gmc.xgmi.head)
+					list_add_tail(&tmp_adev->reset_list,
+						      &device_list);
+			} else {
+				list_add_tail(&adev->reset_list, &device_list);
+			}
+			amdgpu_pci_recovery_failed(adev, &device_list, hive,
+						   -ENODEV);
+			if (hive)
+				mutex_unlock(&hive->hive_lock);
+		}
 		return PCI_ERS_RESULT_DISCONNECT;
 	}
 
@@ -6572,15 +6916,7 @@ out:
 		dev_info(adev->dev, "PCIe error recovery succeeded\n");
 	} else {
 		dev_err(adev->dev, "PCIe error recovery failed, err:%d\n", r);
-		/* Report and clear the errors, as a failed GPU recovery does */
-		amdgpu_device_clear_asic_reset_res(&device_list, NULL);
-		if (hive) {
-			list_for_each_entry(tmp_adev, &device_list, reset_list)
-				amdgpu_device_unset_mp1_state(tmp_adev);
-		}
-		amdgpu_device_display_reset_failed(&device_list);
-		amdgpu_device_recovery_put_reset_lock(adev, &device_list);
-		adev->pcie_reset_ctx.reset_prepared = false;
+		amdgpu_pci_recovery_failed(adev, &device_list, hive, r);
 	}
 
 	if (hive) {

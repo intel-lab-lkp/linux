@@ -140,6 +140,10 @@ static void amdgpu_userq_hang_detect_work(struct work_struct *work)
 	if (!amdgpu_gpu_recovery)
 		return;
 
+	/* The last GPU recovery failed: do not start another one from here */
+	if (atomic_read(&adev->reset_domain->reset_res))
+		return;
+
 	if (queue->vm && queue->vm->pasid) {
 		ti = amdgpu_vm_get_task_info_pasid(adev, queue->vm->pasid);
 		if (ti) {
@@ -677,6 +681,10 @@ amdgpu_userq_create(struct drm_file *filp, union drm_amdgpu_userq *args)
 	int priority;
 	u32 qid;
 	int r;
+
+	/* The last GPU recovery of the device failed */
+	if (atomic_read(&adev->reset_domain->reset_res))
+		return -ENODEV;
 
 	priority =
 		(args->in.flags & AMDGPU_USERQ_CREATE_FLAGS_QUEUE_PRIORITY_MASK)

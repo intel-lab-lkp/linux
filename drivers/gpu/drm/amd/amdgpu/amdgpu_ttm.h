@@ -175,6 +175,9 @@ int amdgpu_vram_mgr_reserve_range(struct amdgpu_vram_mgr *mgr,
 int amdgpu_vram_mgr_query_page_status(struct amdgpu_vram_mgr *mgr,
 				      uint64_t start);
 void amdgpu_vram_mgr_clear_reset_blocks(struct amdgpu_device *adev);
+void amdgpu_vram_mgr_reset_cleared(struct amdgpu_device *adev);
+void amdgpu_vram_mgr_cancel_wipes(struct amdgpu_device *adev);
+bool amdgpu_vram_mgr_wipe_begin(struct amdgpu_device *adev, u32 *reset_seq);
 
 bool amdgpu_res_cpu_visible(struct amdgpu_device *adev,
 			    struct ttm_resource *res);

@@ -103,6 +103,24 @@ static enum drm_gpu_sched_stat amdgpu_job_timedout(struct drm_sched_job *s_job)
 	}
 
 	/*
+	 * The last GPU recovery of this reset domain failed. Do not try another
+	 * reset from a job timeout: it would run against the failed device, and
+	 * the reset would force-complete the job, whose fence TTM and the VM
+	 * code then treat as done. Leave the job pending, as with
+	 * amdgpu.gpu_recovery=0. This includes a user job that was on the
+	 * hardware when the bus check of a recovery failed: the device was not
+	 * stopped, so the memory of the job must not be freed yet. A teardown
+	 * still completes it (amdgpu_device_complete_failed_work()), because it
+	 * must not block. A recovery started through debugfs still runs.
+	 */
+	if (atomic_read(&adev->reset_domain->reset_res)) {
+		dev_err_ratelimited(adev->dev,
+				    "ring %s timeout after a failed GPU recovery, not resetting\n",
+				    s_job->sched->name);
+		goto exit;
+	}
+
+	/*
 	 * Do the coredump immediately after a job timeout to get a very
 	 * close dump/snapshot/representation of GPU's current error status
 	 * Skip it for SRIOV, since VF FLR will be triggered by host driver
@@ -395,6 +413,16 @@ amdgpu_job_prepare_job(struct drm_sched_job *sched_job,
 	if (r)
 		goto error;
 
+	/*
+	 * The last GPU recovery failed: complete user jobs with an error
+	 * without taking a VMID or switching the gang, which could wait for a
+	 * kernel job that does not finish.
+	 */
+	if (job->user_submission && atomic_read(&ring->adev->reset_domain->reset_res)) {
+		r = -ECANCELED;
+		goto error;
+	}
+
 	if (job->gang_submit) {
 		fence = amdgpu_device_switch_gang(ring->adev, job->gang_submit);
 		if (fence)
@@ -428,18 +456,41 @@ static struct dma_fence *amdgpu_job_run(struct drm_sched_job *sched_job)
 	struct dma_fence *fence = NULL, *finished;
 	struct amdgpu_job *job;
 	int r = 0;
+	bool cancel;
 
 	job = to_amdgpu_job(sched_job);
 	finished = &job->base.s_fence->finished;
 
 	trace_amdgpu_sched_run_job(job);
 
+	/*
+	 * A kernel job that a suspend or unbind cancels gets no error, see
+	 * below, also when a VRAM loss was counted after it was created.
+	 */
+	cancel = !job->user_submission && READ_ONCE(adev->cancel_kernel_jobs);
+
 	/* Skip job if VRAM is lost and never resubmit gangs */
-	if (job->generation != amdgpu_vm_generation(adev, job->vm) ||
+	if ((!cancel && job->generation != amdgpu_vm_generation(adev, job->vm)) ||
 	    (job->job_run_counter && job->gang_submit))
 		dma_fence_set_error(finished, -ECANCELED);
 
-	if (finished->error < 0) {
+	/*
+	 * The last GPU recovery of this reset domain failed: do not run user
+	 * command submissions on the device. Kernel jobs (buffer moves, clears,
+	 * page table updates) still run, because TTM and the VM code do not
+	 * check the error of their fences.
+	 */
+	if (job->user_submission && atomic_read(&adev->reset_domain->reset_res))
+		dma_fence_set_error(finished, -ECANCELED);
+
+	/*
+	 * A suspend or unbind after a failed GPU recovery waits for the kernel
+	 * jobs, and the hardware does not finish them. Do not run any more, see
+	 * amdgpu_device_complete_failed_work(). Set no error: it would stay on
+	 * the entity (drm_sched_entity_error() in amdgpu_job_prepare_job()) and
+	 * fail every later job on it, also after a recovery succeeds.
+	 */
+	if (finished->error < 0 || READ_ONCE(adev->cancel_kernel_jobs)) {
 		dev_dbg(adev->dev, "Skip scheduling IBs in ring(%s)",
 			ring->name);
 	} else {

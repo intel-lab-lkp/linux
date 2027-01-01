@@ -893,6 +893,8 @@ struct amdgpu_device {
 
 	/* s3/s4 mask */
 	bool                            in_suspend;
+	/* A teardown after a failed GPU recovery does not run kernel jobs */
+	bool                            cancel_kernel_jobs;
 	bool				in_s3;
 	bool				in_s4;
 	bool				in_s0ix;
@@ -906,6 +908,8 @@ struct amdgpu_device {
 	int asic_reset_res;
 	struct work_struct		xgmi_reset_work;
 	struct list_head		reset_list;
+	/* for the wedged event of a failed recovery */
+	struct list_head		wedged_node;
 
 	long				gfx_timeout;
 	long				sdma_timeout;
@@ -1052,6 +1056,7 @@ static inline bool amdgpu_is_multi_aid(struct amdgpu_device *adev)
 int amdgpu_device_init(struct amdgpu_device *adev,
 		       uint32_t flags);
 void amdgpu_device_fini_hw(struct amdgpu_device *adev);
+void amdgpu_device_complete_failed_work(struct amdgpu_device *adev);
 void amdgpu_device_fini_sw(struct amdgpu_device *adev);
 
 int amdgpu_gpu_wait_for_idle(struct amdgpu_device *adev);

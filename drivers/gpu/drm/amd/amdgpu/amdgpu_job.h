@@ -99,6 +99,8 @@ struct amdgpu_job {
 	/* enforce isolation */
 	bool			enforce_isolation;
 	bool			run_cleaner_shader;
+	/* created by amdgpu_cs_ioctl() */
+	bool			user_submission;
 
 	uint32_t		num_ibs;
 	struct amdgpu_ib	ibs[];

@@ -920,6 +920,14 @@ int amdgpu_ring_reset_helper_end(struct amdgpu_ring *ring,
 	if (r)
 		return r;
 
+	/*
+	 * The jobs of the guilty context, or all jobs of the ring when nothing
+	 * is re-emitted, complete without running. Only SDMA rings carry the
+	 * wipes of freed VRAM.
+	 */
+	if (guilty_fence && ring->funcs->type == AMDGPU_RING_TYPE_SDMA)
+		amdgpu_vram_mgr_reset_cleared(ring->adev);
+
 	/* set an error on all fences from the context and reemit */
 	amdgpu_ring_set_fence_errors_and_reemit(ring, guilty_fence);
 

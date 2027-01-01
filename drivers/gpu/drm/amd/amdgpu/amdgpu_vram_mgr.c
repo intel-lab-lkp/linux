@@ -431,6 +431,23 @@ out:
 	return ret;
 }
 
+/*
+ * Reset the cleared state of the free blocks if kernel jobs were completed
+ * without running since the last reset, see amdgpu_vram_mgr_reset_cleared().
+ * Only the allocation reads the cleared state of free blocks.
+ */
+static void amdgpu_vram_mgr_apply_reset_cleared(struct amdgpu_vram_mgr *mgr)
+{
+	u32 seq = atomic_read(&mgr->reset_seq);
+
+	lockdep_assert_held(&mgr->lock);
+
+	if (seq != mgr->reset_seq_applied) {
+		gpu_buddy_reset_clear(&mgr->mm, false);
+		mgr->reset_seq_applied = seq;
+	}
+}
+
 /**
  * amdgpu_vram_mgr_new - allocate new ranges
  *
@@ -523,6 +540,7 @@ static int amdgpu_vram_mgr_new(struct ttm_resource_manager *man,
 	}
 
 	mutex_lock(&mgr->lock);
+	amdgpu_vram_mgr_apply_reset_cleared(mgr);
 	while (remaining_size) {
 		if (tbo->page_alignment)
 			min_block_size = (u64)tbo->page_alignment << PAGE_SHIFT;
@@ -645,6 +663,21 @@ static void amdgpu_vram_mgr_del(struct ttm_resource_manager *man,
 	uint64_t vis_usage = 0;
 
 	mutex_lock(&mgr->lock);
+
+	/*
+	 * Kernel jobs were cancelled, or completed without running, after the
+	 * wipe was queued: the wipe may not have run, see
+	 * amdgpu_vram_mgr_reset_cleared(). The count is raised before the
+	 * fence of such a wipe signals. TTM frees the memory after it has seen
+	 * that fence signaled, which can be a plain test of the fence flag:
+	 * order that test before the read of the count. Pairs with the full
+	 * barrier of atomic_inc_return() there. A pipelined eviction frees the
+	 * memory before its wipe has run, and this check does not cover it.
+	 */
+	smp_rmb();
+	if ((vres->flags & GPU_BUDDY_CLEARED) &&
+	    vres->reset_seq != (u32)atomic_read(&mgr->reset_seq))
+		vres->flags &= ~GPU_BUDDY_CLEARED;
 
 	list_del(&vres->vres_node);
 	memset(&vres->task, 0, sizeof(vres->task));
@@ -800,6 +833,72 @@ void amdgpu_vram_mgr_clear_reset_blocks(struct amdgpu_device *adev)
 	mutex_lock(&mgr->lock);
 	gpu_buddy_reset_clear(mm, false);
 	mutex_unlock(&mgr->lock);
+}
+
+/**
+ * amdgpu_vram_mgr_reset_cleared - drop the cleared state of wiped VRAM
+ *
+ * @adev: amdgpu device pointer
+ *
+ * A wipe of freed VRAM marks the memory as cleared when it is queued. Call
+ * this before kernel jobs that may include such wipes are completed without
+ * running: by a cancellation, a GPU recovery or an SDMA ring reset. Count the
+ * event, so that the next allocation resets the cleared state of the free
+ * blocks, and the blocks freed later whose wipe was queued before are not
+ * marked as cleared either (see amdgpu_vram_mgr_del()).
+ *
+ * The callers signal fences, and an allocation under the lock of the manager
+ * can wait for such fences in reclaim, so this takes no lock. The increment is
+ * fully ordered: after the stores that amdgpu_vram_mgr_wipe_begin() reads, and
+ * before the fences of the jobs signal.
+ */
+void amdgpu_vram_mgr_reset_cleared(struct amdgpu_device *adev)
+{
+	atomic_inc_return(&adev->mman.vram_mgr.reset_seq);
+}
+
+/**
+ * amdgpu_vram_mgr_cancel_wipes - start the cancellation of kernel jobs
+ *
+ * @adev: amdgpu device pointer
+ *
+ * Sets adev->cancel_kernel_jobs for amdgpu_device_complete_failed_work(), and
+ * drops the cleared state of VRAM with amdgpu_vram_mgr_reset_cleared(),
+ * because a cancelled wipe does not clear the memory. The flag is set first,
+ * so that amdgpu_vram_mgr_wipe_begin() sees it when it reads the new count.
+ * The caller must stop the schedulers of the device before this call, so that
+ * a run_job that reads the flag as set runs after the count is raised.
+ */
+void amdgpu_vram_mgr_cancel_wipes(struct amdgpu_device *adev)
+{
+	WRITE_ONCE(adev->cancel_kernel_jobs, true);
+	amdgpu_vram_mgr_reset_cleared(adev);
+}
+
+/**
+ * amdgpu_vram_mgr_wipe_begin - check whether wiped VRAM may be marked as cleared
+ *
+ * @adev: amdgpu device pointer
+ * @reset_seq: returns the value to pass to amdgpu_vram_mgr_set_cleared()
+ *
+ * Call before the wipe is queued. A wipe queued while kernel jobs are
+ * cancelled does not run. A wipe queued while the last GPU recovery of the
+ * device failed can be cancelled, or completed without running by a later
+ * recovery. A wipe queued during a recovery can be skipped because of the
+ * VRAM loss that the recovery counts. The flag and the reset domain's
+ * in-reset state are set before the count is raised: a wipe that reads the
+ * new count sees them, and a wipe that reads the old count is dropped by
+ * amdgpu_vram_mgr_del().
+ *
+ * Returns: true if the memory may be marked as cleared.
+ */
+bool amdgpu_vram_mgr_wipe_begin(struct amdgpu_device *adev, u32 *reset_seq)
+{
+	*reset_seq = atomic_read_acquire(&adev->mman.vram_mgr.reset_seq);
+
+	return !READ_ONCE(adev->cancel_kernel_jobs) &&
+	       !atomic_read(&adev->reset_domain->reset_res) &&
+	       !amdgpu_in_reset(adev);
 }
 
 /**
