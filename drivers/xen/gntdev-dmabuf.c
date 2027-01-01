@@ -475,9 +475,6 @@ static int dmabuf_exp_from_refs(struct gntdev_priv *priv, int flags,
 	mutex_unlock(&priv->lock);
 
 	map->flags |= GNTMAP_host_map;
-#if defined(CONFIG_X86)
-	map->flags |= GNTMAP_device_map;
-#endif
 
 	ret = gntdev_map_grant_pages(map);
 	if (ret < 0)
