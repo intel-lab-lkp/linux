@@ -629,9 +629,10 @@ static int asus_raw_event(struct hid_device *hdev,
 	return 0;
 }
 
-static int asus_kbd_set_report(struct hid_device *hdev, const u8 *buf, size_t buf_size)
+/* The device must not be runtime suspended */
+static int asus_kbd_set_report_active(struct hid_device *hdev, const u8 *buf,
+				      size_t buf_size)
 {
-	int ret;
 	struct hid_report *report;
 
 	/*
@@ -649,17 +650,24 @@ static int asus_kbd_set_report(struct hid_device *hdev, const u8 *buf, size_t bu
 	if (!dmabuf)
 		return -ENOMEM;
 
+	/*
+	 * The report ID should be set from the incoming buffer due to LED and key
+	 * interfaces having different pages
+	 */
+	return hid_hw_raw_request(hdev, buf[0], dmabuf, buf_size, HID_FEATURE_REPORT,
+				  HID_REQ_SET_REPORT);
+}
+
+static int asus_kbd_set_report(struct hid_device *hdev, const u8 *buf, size_t buf_size)
+{
+	int ret;
+
 	/* The device may be runtime suspended, e.g. for a deferred backlight change */
 	ret = hid_hw_power(hdev, PM_HINT_FULLON);
 	if (ret < 0)
 		return ret;
 
-	/*
-	 * The report ID should be set from the incoming buffer due to LED and key
-	 * interfaces having different pages
-	 */
-	ret = hid_hw_raw_request(hdev, buf[0], dmabuf, buf_size, HID_FEATURE_REPORT,
-				 HID_REQ_SET_REPORT);
+	ret = asus_kbd_set_report_active(hdev, buf, buf_size);
 	hid_hw_power(hdev, PM_HINT_NORMAL);
 	return ret;
 }
@@ -674,7 +682,11 @@ static int asus_kbd_init(struct hid_device *hdev, u8 report_id)
 		     0x65, 0x63, 0x68, 0x2e, 0x49, 0x6e, 0x63, 0x2e, 0x00 };
 	int ret;
 
-	ret = asus_kbd_set_report(hdev, buf, sizeof(buf));
+	/*
+	 * Runtime PM is up to the caller: ->reset_resume() can't take a
+	 * reference, as that would wait for the resume that called it.
+	 */
+	ret = asus_kbd_set_report_active(hdev, buf, sizeof(buf));
 	if (ret < 0) {
 		hid_err(hdev, "Asus handshake %02x failed to send: %d\n",
 			report_id, ret);
@@ -1702,8 +1714,14 @@ static int asus_probe(struct hid_device *hdev, const struct hid_device_id *id)
 		return ret;
 	}
 
-	if (!drvdata->tp)
+	if (!drvdata->tp) {
+		/* The device may be autosuspended if hid-asus was bound late */
+		int pm = hid_hw_power(hdev, PM_HINT_FULLON);
+
 		asus_initialize_reports(hdev);
+		if (pm >= 0)
+			hid_hw_power(hdev, PM_HINT_NORMAL);
+	}
 
 	if (asus_has_report_id(hdev, FEATURE_KBD_REPORT_ID) &&
 	    ((hdev->product == USB_DEVICE_ID_ASUSTEK_XGM_2022) ||
