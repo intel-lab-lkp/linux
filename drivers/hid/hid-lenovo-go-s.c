@@ -33,6 +33,8 @@
 #define GO_S_CFG_INTF_IN	0x84
 #define GO_S_PACKET_SIZE	64
 
+#define GO_S_MAX_SETUP_RETRIES	5
+
 struct gos_cfg_drvdata {
 	/* MCU General Variables */
 	struct completion send_cmd_complete;
@@ -41,9 +43,11 @@ struct gos_cfg_drvdata {
 	struct hid_device *hdev;
 	bool orphan_ack_pending;
 	struct mutex cfg_mutex; /*ensure single synchronous output report*/
+	int setup_retries; /* consecutive failed setup attempts */
 	bool suspending; /* suspend drain in flight */
 	int cmd_status;
 	bool suspended; /* protected by cfg_mutex */
+	int setup_gen;
 
 	/* Gamepad Variables */
 	u8 gp_auto_sleep_time;
@@ -1551,50 +1555,43 @@ static struct mc_subled gos_rgb_subled_info[] = {
 	},
 };
 
-static void cfg_setup(struct work_struct *work)
+static int cfg_query_device(struct gos_cfg_drvdata *drvdata)
 {
-	struct delayed_work *dwork = container_of(work, struct delayed_work, work);
-	struct gos_cfg_drvdata *drvdata = container_of(dwork, struct gos_cfg_drvdata,
-						       gos_cfg_setup);
-	bool gp_registered, rgb_registered;
 	int ret;
-
-	if (!drvdata)
-		return;
 
 	/* MCU */
 	ret = mcu_property_out(drvdata->hdev, GET_MCU_ID, FEATURE_NONE, NULL, 0);
 	if (ret) {
 		dev_err(&drvdata->hdev->dev, "Failed to retrieve MCU ID: %i\n",
 			ret);
-		return;
+		return ret;
 	}
 
 	ret = mcu_property_out(drvdata->hdev, GET_VERSION, FEATURE_NONE, NULL, 0);
 	if (ret) {
 		dev_err(&drvdata->hdev->dev, "Failed to retrieve MCU Version: %i\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_TP_MFR, NULL, 0);
 	if (ret) {
 		dev_err(&drvdata->hdev->dev,
 			"Failed to retrieve Touchpad Manufacturer: %i\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_TP_VER, NULL, 0);
 	if (ret) {
 		dev_err(&drvdata->hdev->dev,
 			"Failed to retrieve Touchpad Firmware Version: %i\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = mcu_property_out(drvdata->hdev, GET_PL_TEST, TEST_IMU_MFR, NULL, 0);
 	if (ret) {
 		dev_err(&drvdata->hdev->dev,
 			"Failed to retrieve IMU Manufacturer: %i\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = mcu_property_out(drvdata->hdev, GET_GAMEPAD_CFG, FEATURE_OS_MODE,
@@ -1602,8 +1599,52 @@ static void cfg_setup(struct work_struct *work)
 	if (ret) {
 		dev_err(&drvdata->hdev->dev,
 			"Failed to retrieve OS Mode: %i\n", ret);
+		return ret;
+	}
+
+	return 0;
+}
+
+static void cfg_setup(struct work_struct *work)
+{
+	struct delayed_work *dwork = container_of(work, struct delayed_work, work);
+	struct gos_cfg_drvdata *drvdata = container_of(dwork, struct gos_cfg_drvdata,
+						       gos_cfg_setup);
+	bool gp_registered, rgb_registered;
+	int gen, ret;
+
+	if (!drvdata)
+		return;
+
+	scoped_guard(mutex, &drvdata->cfg_mutex)
+		gen = drvdata->setup_gen;
+
+	ret = cfg_query_device(drvdata);
+	if (ret) {
+		unsigned long delay;
+		bool requeue;
+
+		/* The MCU may answer late right after enumeration. */
+		scoped_guard(mutex, &drvdata->cfg_mutex) {
+			requeue = drvdata->setup_gen == gen &&
+				  drvdata->setup_retries < GO_S_MAX_SETUP_RETRIES &&
+				  !drvdata->suspended;
+			if (requeue) {
+				drvdata->setup_retries++;
+				delay = msecs_to_jiffies(75 * drvdata->setup_retries);
+				schedule_delayed_work(&drvdata->gos_cfg_setup, delay);
+			} else if (drvdata->setup_gen == gen && !drvdata->suspended) {
+				dev_err(&drvdata->hdev->dev,
+					"Giving up on device setup after %d retries\n",
+					drvdata->setup_retries);
+			}
+		}
+
 		return;
 	}
+
+	scoped_guard(mutex, &drvdata->cfg_mutex)
+		drvdata->setup_retries = 0;
 
 /* Pairs with smp_store_release from below */
 	gp_registered = smp_load_acquire(&drvdata->gp_registered);
@@ -1734,6 +1775,7 @@ static bool cfg_registered(struct gos_cfg_drvdata *drvdata)
 static int hid_gos_cfg_resume(struct hid_device *hdev)
 {
 	struct gos_cfg_drvdata *drvdata = hid_get_drvdata(hdev);
+	bool rearm;
 
 	if (!drvdata)
 		return -ENODEV;
@@ -1743,9 +1785,13 @@ static int hid_gos_cfg_resume(struct hid_device *hdev)
 		if (drvdata->suspending)
 			return 0;
 		drvdata->suspended = false;
+		rearm = drvdata->setup_retries < GO_S_MAX_SETUP_RETRIES &&
+			!cfg_registered(drvdata);
+		if (rearm)
+			drvdata->setup_retries = 0;
 	}
 
-	if (cfg_registered(drvdata))
+	if (!rearm)
 		return 0;
 
 	mod_delayed_work(system_wq, &drvdata->gos_cfg_setup, msecs_to_jiffies(2));
@@ -1761,8 +1807,11 @@ static int hid_gos_cfg_reset_resume(struct hid_device *hdev)
 	if (!drvdata)
 		return -ENODEV;
 
-	scoped_guard(mutex, &drvdata->cfg_mutex)
+	scoped_guard(mutex, &drvdata->cfg_mutex) {
 		drvdata->suspended = false;
+		drvdata->setup_retries = 0;
+		drvdata->setup_gen++;
+	}
 
 	if (!cfg_registered(drvdata)) {
 		schedule_delayed_work(&drvdata->gos_cfg_setup, msecs_to_jiffies(2));
