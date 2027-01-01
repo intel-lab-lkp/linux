@@ -887,6 +887,7 @@ struct nvsp_message {
 
 #define RNDIS_MAX_PKT_DEFAULT 8
 #define RNDIS_PKT_ALIGN_DEFAULT 8
+#define RNDIS_PKT_ALIGN_FACTOR_MAX 7 /* 128 bytes, limit set by RNDIS */
 
 #define NETVSC_XDP_HDRM 256
 

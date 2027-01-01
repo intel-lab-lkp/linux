@@ -1115,7 +1115,13 @@ static int rndis_filter_init_device(struct rndis_device *dev,
 
 	init_complete = &request->response_msg.msg.init_complete;
 	status = init_complete->status;
-	if (status == RNDIS_STATUS_SUCCESS) {
+	if (status == RNDIS_STATUS_SUCCESS &&
+	    init_complete->pkt_alignment_factor > RNDIS_PKT_ALIGN_FACTOR_MAX) {
+		netdev_err(dev->ndev, "invalid RNDIS packet alignment factor %u\n",
+			   init_complete->pkt_alignment_factor);
+		dev->state = RNDIS_DEV_UNINITIALIZED;
+		ret = -EINVAL;
+	} else if (status == RNDIS_STATUS_SUCCESS) {
 		dev->state = RNDIS_DEV_INITIALIZED;
 		nvdev->max_pkt = init_complete->max_pkt_per_msg;
 		nvdev->pkt_align = 1 << init_complete->pkt_alignment_factor;
