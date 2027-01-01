@@ -124,6 +124,7 @@ struct caam_ctx {
 	dma_addr_t key_dma;
 	u8 protected_key[CAAM_MAX_KEY_SIZE];
 	dma_addr_t protected_key_dma;
+	unsigned int protected_key_dma_len;
 	enum dma_data_direction dir;
 	struct device *jrdev;
 	struct alginfo adata;
@@ -790,6 +791,8 @@ static int paes_skcipher_setkey(struct crypto_skcipher *skcipher,
 	struct caam_pkey_info *pkey_info = (struct caam_pkey_info *)key;
 	struct caam_ctx *ctx = crypto_skcipher_ctx_dma(skcipher);
 	struct device *jrdev = ctx->jrdev;
+	unsigned int pkey_len;
+	dma_addr_t dma_addr;
 	int err;
 
 	ctx->cdata.key_inline = false;
@@ -823,17 +826,29 @@ static int paes_skcipher_setkey(struct crypto_skcipher *skcipher,
 	dma_sync_single_for_device(jrdev, ctx->key_dma, keylen, DMA_TO_DEVICE);
 	ctx->cdata.key_dma = ctx->key_dma;
 
+	pkey_len = ctx->cdata.plain_keylen;
 	if (pkey_info->key_enc_algo == CAAM_ENC_ALGO_CCM)
-		ctx->protected_key_dma = dma_map_single(jrdev, ctx->protected_key,
-							ctx->cdata.plain_keylen +
-							CAAM_CCM_OVERHEAD,
-							DMA_FROM_DEVICE);
-	else
-		ctx->protected_key_dma = dma_map_single(jrdev, ctx->protected_key,
-							ctx->cdata.plain_keylen,
-							DMA_FROM_DEVICE);
+		pkey_len += CAAM_CCM_OVERHEAD;
 
-	ctx->cdata.protected_key_dma = ctx->protected_key_dma;
+	if (ctx->protected_key_dma_len) {
+		dma_unmap_single(jrdev, ctx->protected_key_dma,
+				 ctx->protected_key_dma_len, DMA_FROM_DEVICE);
+		ctx->protected_key_dma_len = 0;
+	}
+
+	dma_addr = dma_map_single(jrdev, ctx->protected_key, pkey_len,
+				  DMA_FROM_DEVICE);
+	if (dma_mapping_error(jrdev, dma_addr)) {
+		ctx->protected_key_dma = 0;
+		ctx->cdata.protected_key_dma = 0;
+		ctx->is_blob = false;
+		crypto_skcipher_set_flags(skcipher, CRYPTO_TFM_NEED_KEY);
+		return -ENOMEM;
+	}
+
+	ctx->protected_key_dma = dma_addr;
+	ctx->protected_key_dma_len = pkey_len;
+	ctx->cdata.protected_key_dma = dma_addr;
 	ctx->is_blob = true;
 
 	return 0;
@@ -3772,6 +3787,9 @@ static int caam_aead_init(struct crypto_aead *tfm)
 
 static void caam_exit_common(struct caam_ctx *ctx)
 {
+	if (ctx->protected_key_dma_len)
+		dma_unmap_single(ctx->jrdev, ctx->protected_key_dma,
+				 ctx->protected_key_dma_len, DMA_FROM_DEVICE);
 	dma_unmap_single_attrs(ctx->jrdev, ctx->sh_desc_enc_dma,
 			       offsetof(struct caam_ctx, sh_desc_enc_dma) -
 			       offsetof(struct caam_ctx, sh_desc_enc),
