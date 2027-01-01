@@ -664,6 +664,38 @@ struct amdgpu_display_manager {
 	struct drm_atomic_commit *cached_state;
 	struct dc_state *cached_dc_state;
 
+	/**
+	 * @dc_lock_held_for_reset:
+	 *
+	 * Set by dm_suspend() when it returns with @dc_lock held for a GPU
+	 * reset, cleared by dm_resume() or amdgpu_dm_reset_failed() before
+	 * they release @dc_lock.
+	 */
+	bool dc_lock_held_for_reset;
+
+	/**
+	 * @display_reset_failed:
+	 *
+	 * Set when a GPU reset failed before dm_resume() restored the
+	 * displays: by amdgpu_dm_reset_failed(), or by dm_resume() when the
+	 * DMUB interface fails to initialize. Cleared by dm_resume() when it
+	 * restores the displays after a reset, and by a full resume (S3)
+	 * before it restores them from the atomic state. While it is set,
+	 * amdgpu_dm_atomic_check() rejects commits that leave a CRTC active,
+	 * so that the display state does not change behind the DC state
+	 * saved for the next reset.
+	 */
+	bool display_reset_failed;
+
+	/**
+	 * @ism_disabled:
+	 *
+	 * The ISM delayed work is disabled. Kept disabled while
+	 * @display_reset_failed is set, so that no work is armed on a display
+	 * block that is not running.
+	 */
+	bool ism_disabled;
+
 	struct dm_compressor_info compressor;
 
 	const struct firmware *fw_dmcu;
@@ -1180,6 +1212,8 @@ struct dm_connector_state {
 #include "amdgpu_dm_connector.h"
 
 void amdgpu_dm_trigger_timing_sync(struct drm_device *dev);
+
+void amdgpu_dm_reset_failed(struct amdgpu_device *adev);
 
 /* 3D LUT max size is 17x17x17 (4913 entries) */
 #define MAX_COLOR_3DLUT_SIZE 17

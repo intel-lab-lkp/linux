@@ -590,6 +590,11 @@ void amdgpu_dm_ism_disable(struct amdgpu_display_manager *dm)
 	 */
 	lockdep_assert_not_held(&dm->dc_lock);
 
+	/* A failed GPU reset leaves the work disabled: do not disable it twice */
+	if (dm->ism_disabled)
+		return;
+	dm->ism_disabled = true;
+
 	drm_for_each_crtc(crtc, dm->ddev) {
 		acrtc = to_amdgpu_crtc(crtc);
 		ism = &acrtc->ism;
@@ -649,6 +654,10 @@ void amdgpu_dm_ism_enable(struct amdgpu_display_manager *dm)
 	struct drm_crtc *crtc;
 	struct amdgpu_crtc *acrtc;
 	struct amdgpu_dm_ism *ism;
+
+	if (!dm->ism_disabled)
+		return;
+	dm->ism_disabled = false;
 
 	drm_for_each_crtc(crtc, dm->ddev) {
 		acrtc = to_amdgpu_crtc(crtc);

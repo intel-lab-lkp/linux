@@ -1063,6 +1063,15 @@ static void amdgpu_dm_fini(struct amdgpu_device *adev)
 
 	amdgpu_dm_irq_fini(adev);
 
+	/*
+	 * Released here before dc_destroy() if a failed GPU reset left one
+	 * (see dm_sw_fini()). Normally already NULL.
+	 */
+	if (adev->dm.cached_dc_state) {
+		dc_state_release(adev->dm.cached_dc_state);
+		adev->dm.cached_dc_state = NULL;
+	}
+
 	/* DC Destroy TODO: Replace destroy DAL */
 	if (adev->dm.dc)
 		dc_destroy(&adev->dm.dc);
@@ -1224,6 +1233,16 @@ STATIC_IFN_KUNIT int dm_sw_fini(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
 	struct dal_allocation *da;
+
+	/*
+	 * Saved by a GPU reset that failed before dm_resume(). hw_fini, and
+	 * with it amdgpu_dm_fini(), is skipped for a block left suspended, so
+	 * the state is still here and DC was not destroyed.
+	 */
+	if (adev->dm.cached_dc_state) {
+		dc_state_release(adev->dm.cached_dc_state);
+		adev->dm.cached_dc_state = NULL;
+	}
 
 	list_for_each_entry(da, &adev->dm.da_list, list) {
 		if (adev->dm.bb_from_dmub == (void *) da->cpu_ptr) {
@@ -1730,7 +1749,17 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 	struct amdgpu_display_manager *dm = &adev->dm;
 
 	if (amdgpu_in_reset(adev)) {
+		bool saved_now = false;
+		/* A failed reset leaves the ISM work disabled */
+		bool ism_disabled_here = !dm->ism_disabled;
 		enum dc_status res;
+
+		/*
+		 * A retry of the same reset (hive, -EAGAIN): this device was
+		 * suspended and still holds dc_lock. Its state is saved.
+		 */
+		if (dm->dc_lock_held_for_reset)
+			return 0;
 
 		/* Quiesce ISM workers before taking dc_lock (workers take
 		 * dc_lock themselves; syncing under it would deadlock).
@@ -1742,21 +1771,42 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 		amdgpu_dm_ism_force_full_power(dm);
 		dc_allow_idle_optimizations(adev->dm.dc, false);
 
-		dm->cached_dc_state = dc_state_create_copy(dm->dc->current_state);
-		if (!dm->cached_dc_state) {
-			drm_err(adev_to_drm(adev),
-				"Failed to allocate cached DC state during suspend\n");
-			mutex_unlock(&dm->dc_lock);
-			return -ENOMEM;
+		/*
+		 * A failed GPU reset keeps the state saved here, and the
+		 * hardware state is left with no streams. Reuse the saved state
+		 * so that the next successful reset restores the displays.
+		 * Its interrupts were already disabled.
+		 */
+		if (dm->cached_dc_state && dm->dc->current_state->stream_count) {
+			dc_state_release(dm->cached_dc_state);
+			dm->cached_dc_state = NULL;
 		}
 
-		dm_gpureset_toggle_interrupts(adev, dm->cached_dc_state, false);
+		if (!dm->cached_dc_state) {
+			saved_now = true;
+			dm->cached_dc_state = dc_state_create_copy(dm->dc->current_state);
+			if (!dm->cached_dc_state) {
+				drm_err(adev_to_drm(adev),
+					"Failed to allocate cached DC state during suspend\n");
+				if (ism_disabled_here)
+					amdgpu_dm_ism_enable(dm);
+				mutex_unlock(&dm->dc_lock);
+				return -ENOMEM;
+			}
+
+			dm_gpureset_toggle_interrupts(adev, dm->cached_dc_state, false);
+		}
 
 		res = amdgpu_dm_commit_zero_streams(dm->dc);
 		if (res != DC_OK) {
 			drm_err(adev_to_drm(adev), "Failed to commit zero streams: %d\n", res);
-			dc_state_release(dm->cached_dc_state);
-			dm->cached_dc_state = NULL;
+			/* Keep a state saved by an earlier failed reset */
+			if (saved_now) {
+				dc_state_release(dm->cached_dc_state);
+				dm->cached_dc_state = NULL;
+			}
+			if (ism_disabled_here)
+				amdgpu_dm_ism_enable(dm);
 			mutex_unlock(&dm->dc_lock);
 			return -EINVAL;
 		}
@@ -1764,6 +1814,8 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 		amdgpu_dm_irq_suspend(adev);
 
 		amdgpu_dm_hpd_rx_irq_work_suspend(dm);
+
+		dm->dc_lock_held_for_reset = true;
 
 		return 0;
 	}
@@ -1801,6 +1853,47 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 	dc_dmub_srv_set_power_state(dm->dc->ctx->dmub_srv, DC_ACPI_CM_POWER_STATE_D3);
 
 	return 0;
+}
+
+/**
+ * amdgpu_dm_reset_failed - release dc_lock after a failed GPU reset
+ *
+ * @adev: amdgpu_device pointer
+ *
+ * dm_suspend() takes dc_lock and saves the DC state for a GPU reset.
+ * dm_resume() restores the state and releases dc_lock. If the reset fails
+ * before dm_resume() runs, dc_lock stays held, and the next GPU reset and
+ * every display commit on the device block on it.
+ *
+ * Release dc_lock without accessing the hardware. The saved DC state is kept:
+ * the next GPU reset reuses it in dm_suspend(), and when that reset succeeds,
+ * dm_resume() restores the displays. Until then the displays stay off, the
+ * ISM work stays disabled, and atomic_check rejects commits that leave a
+ * CRTC active, so that the displays cannot change behind the saved state.
+ *
+ * Called from the GPU recovery code before the reset domain is unlocked, on
+ * the thread that ran dm_suspend(). Does nothing when dm_suspend() did not
+ * take dc_lock for the reset, or when dm_resume() has already released it.
+ */
+void amdgpu_dm_reset_failed(struct amdgpu_device *adev)
+{
+	struct amdgpu_display_manager *dm = &adev->dm;
+
+	if (!dm->dc_lock_held_for_reset)
+		return;
+
+	lockdep_assert_held(&dm->dc_lock);
+
+	drm_warn(adev_to_drm(adev),
+		 "display not resumed after the GPU reset, releasing the display lock\n");
+
+	/*
+	 * The ISM work stays disabled: the display block is not running, and
+	 * the work would be armed again by commits. dm_resume() enables it.
+	 */
+	WRITE_ONCE(dm->display_reset_failed, true);
+	dm->dc_lock_held_for_reset = false;
+	mutex_unlock(&dm->dc_lock);
 }
 
 void amdgpu_dm_emulated_link_detect(struct dc_link *link)
@@ -2020,6 +2113,20 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 	int i, r, j;
 	struct dc_commit_streams_params commit_params = {};
 
+	/*
+	 * In a GPU reset, dm_resume() can run without a completed dm_suspend()
+	 * for that reset: the unwind of a failed suspend calls it before the
+	 * ASIC reset when the display was left suspended by an earlier failed
+	 * reset. dc_lock is not held for this reset, so the displays cannot be
+	 * restored yet. A state saved by the earlier reset, if one is kept,
+	 * stays for the next successful reset. Return an error, so that the
+	 * block is not marked as resumed and that reset suspends and restores it.
+	 */
+	if (amdgpu_in_reset(adev) && !dm->dc_lock_held_for_reset) {
+		drm_warn(ddev, "display not suspended for this GPU reset, not resuming it\n");
+		return -EINVAL;
+	}
+
 	if (dm->dc->caps.ips_support) {
 		if (!amdgpu_in_reset(adev))
 			mutex_lock(&dm->dc_lock);
@@ -2057,8 +2164,12 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 		r = dm_dmub_hw_init(adev);
 		if (r) {
 			drm_err(adev_to_drm(adev), "DMUB interface failed to initialize: status=%d\n", r);
-			dc_state_release(dm->cached_dc_state);
-			dm->cached_dc_state = NULL;
+			/*
+			 * Keep the saved state for the next reset, see
+			 * dm_suspend(), and the ISM work disabled.
+			 */
+			WRITE_ONCE(dm->display_reset_failed, true);
+			dm->dc_lock_held_for_reset = false;
 			mutex_unlock(&dm->dc_lock);
 			return r;
 		}
@@ -2097,6 +2208,8 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 
 		amdgpu_dm_irq_resume_late(adev);
 
+		WRITE_ONCE(dm->display_reset_failed, false);
+		dm->dc_lock_held_for_reset = false;
 		mutex_unlock(&dm->dc_lock);
 
 		/* set the backlight after a reset */
@@ -2107,6 +2220,18 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 
 		return 0;
 	}
+	/*
+	 * A state saved by a failed GPU reset is stale after a full resume,
+	 * which restores the displays from the atomic state.
+	 */
+	scoped_guard(mutex, &dm->dc_lock) {
+		if (dm->cached_dc_state) {
+			dc_state_release(dm->cached_dc_state);
+			dm->cached_dc_state = NULL;
+		}
+		WRITE_ONCE(dm->display_reset_failed, false);
+	}
+
 	/* Recreate dc_state - DC invalidates it when setting power state to S3. */
 	dc_state_release(dm_state->context);
 	dm_state->context = dc_state_create(dm->dc, NULL);
@@ -4030,6 +4155,84 @@ static void dm_release_self_refresh(struct amdgpu_display_manager *dm,
 		amdgpu_dm_replay_set_event(dm, stream, false, replay_event_hw_programming, false);
 }
 
+/*
+ * A commit that passed atomic_check before a GPU reset failed can run after
+ * amdgpu_dm_reset_failed() released dc_lock. DC does not apply its plane
+ * updates: the stream is not in the hardware state. The DC state saved for the
+ * next reset shares its stream and plane states with the commit, but the plane
+ * address there is still that of the previous framebuffer, which the commit
+ * unpins. Write the new address into the saved plane state, so that the next
+ * successful reset scans out the framebuffer of the atomic state. A native
+ * cursor that stays on the CRTC is written into the stream, which the saved
+ * state shares, and needs nothing here. A commit that adds, replaces or
+ * removes a plane carries DM state: amdgpu_dm_commit_streams() has committed
+ * its streams to the hardware that was not resumed. If DC accepted them, the
+ * stream has a status, nothing is done here, and the next reset saves the
+ * current state. If DC refused them, or if the commit changes more than the
+ * address of planes in the saved state in another way, the saved state is
+ * stale: release it, as amdgpu_dm_release_stale_dc_state() does for a
+ * modeset.
+ */
+static void amdgpu_dm_update_saved_planes(struct amdgpu_display_manager *dm,
+					  struct drm_atomic_commit *state,
+					  struct drm_crtc *pcrtc,
+					  struct dc_stream_state *stream,
+					  struct dc_surface_update *updates,
+					  int count, bool other_updates)
+{
+	struct drm_plane_state *old_plane_state, *new_plane_state;
+	struct dc_state *saved = dm->cached_dc_state;
+	struct dc_stream_status *status = NULL;
+	struct drm_plane *plane;
+	int i, j;
+
+	lockdep_assert_held(&dm->dc_lock);
+
+	if (!dm->display_reset_failed || !saved || dc_stream_get_status(stream))
+		return;
+
+	if (other_updates)
+		goto stale;
+
+	for (i = 0; i < saved->stream_count; i++) {
+		if (saved->streams[i] == stream) {
+			status = &saved->stream_status[i];
+			break;
+		}
+	}
+	if (!status)
+		goto stale;
+
+	/* A plane that leaves the CRTC would stay in the saved state */
+	for_each_oldnew_plane_in_state(state, plane, old_plane_state,
+				       new_plane_state, i) {
+		if (old_plane_state->crtc == pcrtc && old_plane_state->fb &&
+		    (new_plane_state->crtc != pcrtc || !new_plane_state->fb))
+			goto stale;
+	}
+
+	for (i = 0; i < count; i++) {
+		if (updates[i].plane_info || updates[i].scaling_info)
+			goto stale;
+
+		for (j = 0; j < status->plane_count; j++)
+			if (status->plane_states[j] == updates[i].surface)
+				break;
+		if (j == status->plane_count)
+			goto stale;
+	}
+
+	for (i = 0; i < count; i++)
+		if (updates[i].flip_addr)
+			updates[i].surface->address = updates[i].flip_addr->address;
+
+	return;
+
+stale:
+	dc_state_release(dm->cached_dc_state);
+	dm->cached_dc_state = NULL;
+}
+
 static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 				    struct drm_device *dev,
 				    struct amdgpu_display_manager *dm,
@@ -4058,7 +4261,9 @@ static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 	bool dirty_rects_changed = false;
 	bool updated_planes_and_streams = false;
 	bool stream_update_needed = false;
+	bool cursor_stream_update = false;
 	struct dm_sr_hold sr_hold = {};
+	struct dc_stream_update *stream_update;
 	struct {
 		struct dc_surface_update surface_updates[MAX_SURFACES];
 		struct dc_plane_info plane_infos[MAX_SURFACES];
@@ -4118,7 +4323,7 @@ static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 				cursor_update = true;
 				if (amdgpu_ip_version(dm->adev, DCE_HWIP, 0) != 0) {
 					amdgpu_dm_update_cursor(plane, old_plane_state, &bundle->stream_update);
-					stream_update_needed = true;
+					cursor_stream_update = true;
 				}
 			}
 
@@ -4407,6 +4612,18 @@ static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 			spin_unlock_irqrestore(&pcrtc->dev->event_lock, flags);
 		}
 		mutex_lock(&dm->dc_lock);
+		stream_update = stream_update_needed || cursor_stream_update ?
+				&bundle->stream_update : NULL;
+		/*
+		 * The native cursor is written into the stream itself, which
+		 * the saved state shares, so a cursor update does not make the
+		 * saved state stale.
+		 */
+		amdgpu_dm_update_saved_planes(dm, state, pcrtc,
+					      acrtc_state->stream,
+					      bundle->surface_updates,
+					      planes_count,
+					      stream_update_needed);
 		/*
 		 * Tearing (immediate) flips cannot work with panel self-refresh
 		 * features. The event is cleared by
@@ -4423,11 +4640,13 @@ static void amdgpu_dm_commit_planes(struct drm_atomic_commit *state,
 			dc_exit_ips_for_hw_access(dm->dc);
 			sr_hold = dm_hold_self_refresh(dm, acrtc_state->stream);
 		}
-		update_planes_and_stream_adapter(dm->dc,
-					 planes_count,
-					 acrtc_state->stream,
-					 stream_update_needed ? &bundle->stream_update : NULL,
-					 bundle->surface_updates);
+		if (!dm->display_reset_failed ||
+		    dc_stream_get_status(acrtc_state->stream))
+			update_planes_and_stream_adapter(dm->dc,
+							 planes_count,
+							 acrtc_state->stream,
+							 stream_update,
+							 bundle->surface_updates);
 		dm_release_self_refresh(dm, acrtc_state->stream, sr_hold);
 		updated_planes_and_streams = true;
 
@@ -4883,6 +5102,34 @@ STATIC_IFN_KUNIT void amdgpu_dm_mod_power_setup_streams(struct drm_atomic_commit
 }
 EXPORT_IF_KUNIT(amdgpu_dm_mod_power_setup_streams);
 
+/*
+ * A failed GPU reset keeps the saved DC state for the next reset (see
+ * dm_suspend()). A modeset since then makes it stale: release it, so that the
+ * next reset saves the current state instead. Called with dc_lock held, in the
+ * same critical section as the commit, so that a reset which saves the state
+ * and fails cannot run between the two.
+ */
+static void amdgpu_dm_release_stale_dc_state(struct amdgpu_display_manager *dm,
+					     struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *new_crtc_state;
+	struct drm_crtc *crtc;
+	int i;
+
+	lockdep_assert_held(&dm->dc_lock);
+
+	if (!dm->cached_dc_state)
+		return;
+
+	for_each_new_crtc_in_state(state, crtc, new_crtc_state, i) {
+		if (drm_atomic_crtc_needs_modeset(new_crtc_state)) {
+			dc_state_release(dm->cached_dc_state);
+			dm->cached_dc_state = NULL;
+			return;
+		}
+	}
+}
+
 static void amdgpu_dm_commit_streams(struct drm_atomic_commit *state,
 					struct dc_state *dc_state)
 {
@@ -5046,6 +5293,7 @@ static void amdgpu_dm_commit_streams(struct drm_atomic_commit *state,
 
 	dm_enable_per_frame_crtc_master_sync(dc_state);
 	mutex_lock(&dm->dc_lock);
+	amdgpu_dm_release_stale_dc_state(dm, state);
 	dc_exit_ips_for_hw_access(dm->dc);
 	WARN_ON(!dc_commit_streams(dm->dc, &params));
 
@@ -5568,13 +5816,6 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
 			stream_update.hdr_static_metadata = &hdr_packet;
 		}
 
-		status = dc_stream_get_status(dm_new_crtc_state->stream);
-
-		if (WARN_ON(!status))
-			continue;
-
-		WARN_ON(!status->plane_count);
-
 		/*
 		 * TODO: DC refuses to perform stream updates without a dc_surface_update.
 		 * Here we create an empty update on each plane.
@@ -5583,13 +5824,39 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
 		dummy_updates = kzalloc(sizeof(struct dc_surface_update) * MAX_SURFACES, GFP_KERNEL);
 		if (!dummy_updates)
 			continue;
+
+		mutex_lock(&dm->dc_lock);
+
+		/*
+		 * The status is part of the DC state, which only changes with
+		 * dc_lock held. After a failed reset the stream is not in it.
+		 */
+		status = dc_stream_get_status(dm_new_crtc_state->stream);
+		if (!status) {
+			WARN_ON(!dm->display_reset_failed);
+
+			/*
+			 * The other changes are already in the stream. Keep the
+			 * HDR packet there too, for the restore after the next
+			 * good reset.
+			 */
+			if (hdr_changed)
+				dm_new_crtc_state->stream->hdr_static_metadata =
+					hdr_packet;
+
+			mutex_unlock(&dm->dc_lock);
+			kfree(dummy_updates);
+			continue;
+		}
+
+		WARN_ON(!status->plane_count);
+
 		for (j = 0; j < status->plane_count; j++)
 			dummy_updates[j].surface = status->plane_states[j];
 
 		sort(dummy_updates, status->plane_count,
 		     sizeof(*dummy_updates), dm_plane_layer_index_cmp, NULL);
 
-		mutex_lock(&dm->dc_lock);
 		dc_exit_ips_for_hw_access(dm->dc);
 		if (abm_changed)
 			sr_hold = dm_hold_self_refresh(dm, dm_new_crtc_state->stream);
@@ -6600,6 +6867,39 @@ STATIC_IFN_KUNIT int amdgpu_dm_atomic_check(struct drm_device *dev,
 	if (ret) {
 		drm_dbg_atomic(dev, "drm_atomic_helper_check_modeset() failed: %pe\n", ERR_PTR(ret));
 		goto fail;
+	}
+
+	/*
+	 * A GPU reset failed before the displays were restored: the DC state
+	 * saved for the next reset must stay the state of the displays. Reject
+	 * a commit after which a CRTC of the commit is active. A commit that
+	 * allows a modeset is also rejected when any CRTC of the device is
+	 * active after it. A commit after which no CRTC is active is accepted.
+	 * -EINVAL lets atomic_remove_fb() retry with the CRTC turned off.
+	 */
+	if (READ_ONCE(adev->dm.display_reset_failed)) {
+		bool active = false;
+
+		if (state->allow_modeset) {
+			drm_for_each_crtc(crtc, dev) {
+				new_crtc_state = drm_atomic_get_crtc_state(state, crtc);
+				if (IS_ERR(new_crtc_state)) {
+					ret = PTR_ERR(new_crtc_state);
+					goto fail;
+				}
+				active |= new_crtc_state->active;
+			}
+		} else {
+			for_each_new_crtc_in_state(state, crtc, new_crtc_state, i)
+				active |= new_crtc_state->active;
+		}
+
+		if (active) {
+			drm_dbg_atomic(dev,
+				       "display not resumed after a GPU reset, commit rejected\n");
+			ret = -EINVAL;
+			goto fail;
+		}
 	}
 
 	/* Check connector changes */
