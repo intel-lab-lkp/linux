@@ -97,7 +97,9 @@ dmabuf_exp_wait_obj_new(struct gntdev_dmabuf_priv *priv,
 
 	obj = kzalloc_obj(*obj);
 	if (!obj) {
+		mutex_lock(&priv->lock);
 		kref_put(&gntdev_dmabuf->u.exp.refcount, dmabuf_exp_release);
+		mutex_unlock(&priv->lock);
 		return ERR_PTR(-ENOMEM);
 	}
 
