@@ -39,10 +39,13 @@ struct gos_cfg_drvdata {
 	/* MCU General Variables */
 	struct completion send_cmd_complete;
 	struct delayed_work gos_cfg_setup;
+	struct mutex os_mode_mutex; /* guards OS mode writes and restore */
 	struct mutex rgb_cfg_lock; /* serializes RGB tuple compose and write */
 	struct hid_device *hdev;
 	bool orphan_ack_pending;
 	struct mutex cfg_mutex; /*ensure single synchronous output report*/
+	bool os_mode_valid; /* os_mode holds a value from a store or a GET reply */
+	bool mode_restore; /* reset drops the OS mode, the setup worker restores it */
 	int setup_retries; /* consecutive failed setup attempts */
 	bool suspending; /* suspend drain in flight */
 	int cmd_status;
@@ -292,7 +295,7 @@ static int hid_gos_gamepad_cfg_event(struct gos_cfg_drvdata *drvdata,
 		drvdata->tp_en = cmd_rep->data[0];
 		break;
 	case FEATURE_OS_MODE:
-		drvdata->os_mode = cmd_rep->data[0];
+		WRITE_ONCE(drvdata->os_mode, cmd_rep->data[0]);
 		break;
 	case FEATURE_POLL_RATE:
 		drvdata->gp_poll_rate = cmd_rep->data[0];
@@ -528,14 +531,14 @@ static int mcu_property_out(struct hid_device *hdev, u8 command, u8 index,
 	timeout = (command == GET_PL_TEST) ? 200 : 5;
 	t_remaining = wait_for_completion_interruptible_timeout(&drvdata->send_cmd_complete,
 								msecs_to_jiffies(timeout));
-	if (t_remaining > 0) {
+
+	if (t_remaining > 0)
 		ret = drvdata->cmd_status;
-		goto put_power;
-	}
+	else
+		ret = t_remaining ?: -ETIMEDOUT;
 
-	drvdata->orphan_ack_pending = true;
-
-	ret = t_remaining ?: -ETIMEDOUT;
+	if (t_remaining <= 0)
+		drvdata->orphan_ack_pending = true;
 
 put_power:
 	hid_hw_power(hdev, PM_HINT_NORMAL);
@@ -644,6 +647,22 @@ static ssize_t gamepad_property_store(struct device *dev,
 	if (!val)
 		size = 0;
 
+	/* Serialise against the setup worker's mode restore */
+	if (index == FEATURE_OS_MODE) {
+		guard(mutex)(&drvdata->os_mode_mutex);
+
+		ret = mcu_property_out(hdev, SET_GAMEPAD_CFG, index, &val,
+				       size);
+		if (ret < 0)
+			return ret;
+
+		/* The reply is status only, so cache the value here */
+		WRITE_ONCE(drvdata->os_mode, val);
+		WRITE_ONCE(drvdata->os_mode_valid, true);
+
+		return count;
+	}
+
 	ret = mcu_property_out(hdev, SET_GAMEPAD_CFG, index, &val,
 			       size);
 	if (ret < 0)
@@ -723,7 +742,7 @@ static ssize_t gamepad_property_show(struct device *dev,
 		count = sysfs_emit(buf, "%s\n", feature_enabled_text[i]);
 		break;
 	case FEATURE_OS_MODE:
-		i = drvdata->os_mode;
+		i = READ_ONCE(drvdata->os_mode);
 		if (i >= ARRAY_SIZE(os_type_text))
 			return -EINVAL;
 		count = sysfs_emit(buf, "%s\n", os_type_text[i]);
@@ -1557,7 +1576,29 @@ static struct mc_subled gos_rgb_subled_info[] = {
 
 static int cfg_query_device(struct gos_cfg_drvdata *drvdata)
 {
+	bool restore;
+	u8 os_mode;
 	int ret;
+
+	/* Write the cached os_mode. Query during setup call will return
+	 * actual state after.
+	 */
+	scoped_guard(mutex, &drvdata->os_mode_mutex) {
+		scoped_guard(mutex, &drvdata->cfg_mutex) {
+			restore = drvdata->mode_restore;
+			os_mode = READ_ONCE(drvdata->os_mode);
+		}
+
+		if (restore) {
+			ret = mcu_property_out(drvdata->hdev, SET_GAMEPAD_CFG,
+					       FEATURE_OS_MODE, &os_mode, 1);
+			if (ret)
+				dev_warn(&drvdata->hdev->dev,
+					 "Failed to restore OS mode %d\n", os_mode);
+			else
+				drvdata->mode_restore = false;
+		}
+	}
 
 	/* MCU */
 	ret = mcu_property_out(drvdata->hdev, GET_MCU_ID, FEATURE_NONE, NULL, 0);
@@ -1601,6 +1642,9 @@ static int cfg_query_device(struct gos_cfg_drvdata *drvdata)
 			"Failed to retrieve OS Mode: %i\n", ret);
 		return ret;
 	}
+
+	scoped_guard(mutex, &drvdata->cfg_mutex)
+		WRITE_ONCE(drvdata->os_mode_valid, true);
 
 	return 0;
 }
@@ -1715,6 +1759,7 @@ static int hid_gos_cfg_probe(struct hid_device *hdev,
 
 	mutex_init(&drvdata->cfg_mutex);
 	mutex_init(&drvdata->rgb_cfg_lock);
+	mutex_init(&drvdata->os_mode_mutex);
 	init_completion(&drvdata->send_cmd_complete);
 
 	/* Device is hardwired and name is guaranteed to be unique */
@@ -1786,7 +1831,7 @@ static int hid_gos_cfg_resume(struct hid_device *hdev)
 			return 0;
 		drvdata->suspended = false;
 		rearm = drvdata->setup_retries < GO_S_MAX_SETUP_RETRIES &&
-			!cfg_registered(drvdata);
+			(drvdata->mode_restore || !cfg_registered(drvdata));
 		if (rearm)
 			drvdata->setup_retries = 0;
 	}
@@ -1801,8 +1846,6 @@ static int hid_gos_cfg_resume(struct hid_device *hdev)
 static int hid_gos_cfg_reset_resume(struct hid_device *hdev)
 {
 	struct gos_cfg_drvdata *drvdata = hid_get_drvdata(hdev);
-	u8 os_mode;
-	int ret;
 
 	if (!drvdata)
 		return -ENODEV;
@@ -1811,29 +1854,12 @@ static int hid_gos_cfg_reset_resume(struct hid_device *hdev)
 		drvdata->suspended = false;
 		drvdata->setup_retries = 0;
 		drvdata->setup_gen++;
+		/* Only a value from a store or a GET reply is worth restoring */
+		if (READ_ONCE(drvdata->os_mode_valid))
+			drvdata->mode_restore = true;
 	}
 
-	if (!cfg_registered(drvdata)) {
-		schedule_delayed_work(&drvdata->gos_cfg_setup, msecs_to_jiffies(2));
-		return 0;
-	}
-
-	os_mode = drvdata->os_mode;
-
-	ret = mcu_property_out(drvdata->hdev, SET_GAMEPAD_CFG,
-			       FEATURE_OS_MODE, &os_mode, 1);
-	if (ret < 0)
-		return ret;
-
-	ret = mcu_property_out(drvdata->hdev, GET_GAMEPAD_CFG,
-			       FEATURE_OS_MODE, NULL, 0);
-	if (ret < 0)
-		return ret;
-
-	if (drvdata->os_mode != os_mode)
-		return -ENODEV;
-
-	kobject_uevent(&drvdata->hdev->dev.kobj, KOBJ_CHANGE);
+	mod_delayed_work(system_wq, &drvdata->gos_cfg_setup, msecs_to_jiffies(2));
 	return 0;
 }
 
