@@ -15,6 +15,7 @@
 #include <linux/cleanup.h>
 #include <linux/unaligned.h>
 #include <linux/crc32.h>
+#include <linux/ctype.h>
 #include <linux/efi.h>
 #include <linux/err.h>
 #include <linux/firmware.h>
@@ -50,6 +51,8 @@
 				      0x30, 0xe8, 0x2a, 0xcf, 0xb8, 0xd8, 0x93)
 #define TAS2783_SPKID_GUID EFI_GUID(0xaa61eaaf, 0x6e83, 0x7523, 0xb0, \
 				    0xd0, 0x7d, 0xf7, 0x4b, 0xb2, 0x4a, 0x81)
+#define TAS2783_HP_SPKID_GUID EFI_GUID(0xc49593a4, 0xd099, 0x419b, 0xa2, \
+				       0xc3, 0x67, 0xe9, 0x80, 0xe6, 0x1d, 0x1e)
 
 static const u32 tas2783_cali_reg[] = {
 	TAS2783_CAL_R0,
@@ -1195,15 +1198,25 @@ static const struct dev_pm_ops tas2783_sdca_pm = {
 static int tas2783_get_spk_id(u32 *spk_id)
 {
 	efi_guid_t guid = TAS2783_SPKID_GUID;
+	efi_guid_t hp_guid = TAS2783_HP_SPKID_GUID;
 	unsigned long size = sizeof(*spk_id);
 	efi_status_t status;
+	u8 hp_id;
 
 	if (!efi_rt_services_supported(EFI_RT_SUPPORTED_GET_VARIABLE))
 		return -ENOENT;
 
 	status = efi.get_variable(L"SPEAKER_ID", &guid, NULL, &size, spk_id);
-	if (status != EFI_SUCCESS || size != sizeof(*spk_id))
+	if (status == EFI_SUCCESS && size == sizeof(*spk_id))
+		return 0;
+
+	/* HP stores a single ASCII digit */
+	size = sizeof(hp_id);
+	status = efi.get_variable(L"HPSpeakerID", &hp_guid, NULL, &size, &hp_id);
+	if (status != EFI_SUCCESS || size != sizeof(hp_id) || !isdigit(hp_id))
 		return -ENOENT;
+
+	*spk_id = hp_id - '0';
 
 	return 0;
 }
