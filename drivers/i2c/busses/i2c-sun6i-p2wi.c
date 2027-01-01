@@ -296,8 +296,8 @@ static void p2wi_remove(struct platform_device *dev)
 {
 	struct p2wi *p2wi = platform_get_drvdata(dev);
 
-	reset_control_assert(p2wi->rstc);
 	i2c_del_adapter(&p2wi->adapter);
+	reset_control_assert(p2wi->rstc);
 }
 
 static struct platform_driver p2wi_driver = {
