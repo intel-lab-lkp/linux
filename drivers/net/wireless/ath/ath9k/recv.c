@@ -60,6 +60,8 @@ static void ath_rx_buf_link(struct ath_softc *sc, struct ath_rxbuf *bf,
 			     common->rx_bufsize,
 			     0);
 
+	/* the descriptor has to be complete before the chip can reach it */
+	dma_wmb();
 	if (sc->rx.rxlink)
 		*sc->rx.rxlink = bf->bf_daddr;
 	else if (!flush)
