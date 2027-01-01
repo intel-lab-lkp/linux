@@ -89,6 +89,11 @@ static unsigned int nr_grant_frames;
  * of consecutive free grants ending with gnttab_last_free. This pointer is
  * updated in a rather defensive way, in order to avoid performance hits in
  * hot paths.
+ * gnttab_tail_pred is the grant ref owning the slot gnttab_free_tail_ptr
+ * points to, or GNTTAB_LIST_END if it points at gnttab_free_head (or is
+ * NULL). It is needed to retreat gnttab_last_free when the consecutive
+ * tail run is consumed in full; the slot owner cannot be recovered from
+ * the pointer without scanning gnttab_list.
  * All those variables are protected by gnttab_list_lock.
  */
 static int gnttab_free_count;
@@ -96,6 +101,7 @@ static unsigned int gnttab_size;
 static grant_ref_t gnttab_free_head = GNTTAB_LIST_END;
 static grant_ref_t gnttab_last_free = GNTTAB_LIST_END;
 static grant_ref_t *gnttab_free_tail_ptr;
+static grant_ref_t gnttab_tail_pred = GNTTAB_LIST_END;
 static unsigned long *gnttab_free_bitmap;
 static DEFINE_SPINLOCK(gnttab_list_lock);
 
@@ -196,8 +202,10 @@ static int get_free_entries(unsigned count)
 	gnttab_free_count -= count;
 	while (count--) {
 		bitmap_clear(gnttab_free_bitmap, head, 1);
-		if (gnttab_free_tail_ptr == __gnttab_entry(head))
+		if (gnttab_free_tail_ptr == __gnttab_entry(head)) {
 			gnttab_free_tail_ptr = &gnttab_free_head;
+			gnttab_tail_pred = GNTTAB_LIST_END;
+		}
 		if (count)
 			head = gnttab_entry(head);
 	}
@@ -207,6 +215,7 @@ static int get_free_entries(unsigned count)
 	if (!gnttab_free_count) {
 		gnttab_last_free = GNTTAB_LIST_END;
 		gnttab_free_tail_ptr = NULL;
+		gnttab_tail_pred = GNTTAB_LIST_END;
 	}
 
 	spin_unlock_irqrestore(&gnttab_list_lock, flags);
@@ -231,6 +240,7 @@ static int get_free_seq(unsigned int count)
 	grant_ref_t *last;
 
 	gnttab_free_tail_ptr = &gnttab_free_head;
+	gnttab_tail_pred = GNTTAB_LIST_END;
 	last = &gnttab_free_head;
 
 	for (from = find_first_bit(gnttab_free_bitmap, gnttab_size);
@@ -258,13 +268,17 @@ static int get_free_seq(unsigned int count)
 			gnttab_last_free = from;
 			from++;
 		}
-		if (to < gnttab_size)
+		if (to < gnttab_size) {
 			gnttab_free_tail_ptr = __gnttab_entry(to - 1);
+			gnttab_tail_pred = to - 1;
+		}
 	}
 
 	*last = GNTTAB_LIST_END;
-	if (gnttab_last_free != gnttab_size - 1)
+	if (gnttab_last_free != gnttab_size - 1) {
 		gnttab_free_tail_ptr = NULL;
+		gnttab_tail_pred = GNTTAB_LIST_END;
+	}
 
 	return ret;
 }
@@ -296,9 +310,13 @@ static int get_free_entries_seq(unsigned int count)
 
 	ret = *gnttab_free_tail_ptr;
 	*gnttab_free_tail_ptr = gnttab_entry(ret + count - 1);
+	if (count == gnttab_last_free - ret + 1)
+		gnttab_last_free = gnttab_tail_pred;
 	gnttab_free_count -= count;
-	if (!gnttab_free_count)
+	if (!gnttab_free_count) {
 		gnttab_free_tail_ptr = NULL;
+		gnttab_tail_pred = GNTTAB_LIST_END;
+	}
 	bitmap_clear(gnttab_free_bitmap, ret, count);
 
  out:
@@ -342,8 +360,10 @@ static void put_free_entry_locked(grant_ref_t ref)
 	gnttab_free_head = ref;
 	if (!gnttab_free_count)
 		gnttab_last_free = ref;
-	if (gnttab_free_tail_ptr == &gnttab_free_head)
+	if (gnttab_free_tail_ptr == &gnttab_free_head) {
 		gnttab_free_tail_ptr = __gnttab_entry(ref);
+		gnttab_tail_pred = ref;
+	}
 	gnttab_free_count++;
 	bitmap_set(gnttab_free_bitmap, ref, 1);
 }
@@ -369,6 +389,7 @@ static void gnttab_set_free(unsigned int start, unsigned int n)
 	if (!gnttab_free_count) {
 		gnttab_free_head = start;
 		gnttab_free_tail_ptr = &gnttab_free_head;
+		gnttab_tail_pred = GNTTAB_LIST_END;
 	} else {
 		gnttab_entry(gnttab_last_free) = start;
 	}
@@ -776,8 +797,10 @@ static int grow_gnttab_list(unsigned int more_frames)
 
 	gnttab_set_free(gnttab_size, extra_entries);
 
-	if (!gnttab_free_tail_ptr)
+	if (!gnttab_free_tail_ptr) {
 		gnttab_free_tail_ptr = __gnttab_entry(last_free);
+		gnttab_tail_pred = last_free;
+	}
 
 	nr_grant_frames = new_nr_grant_frames;
 	gnttab_size += extra_entries;
