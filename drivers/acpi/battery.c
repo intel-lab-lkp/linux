@@ -175,7 +175,8 @@ static bool acpi_battery_is_full(struct acpi_battery *battery)
 		return true;
 
 	/* fallback to using design values for broken batteries */
-	return battery->design_capacity <= battery->capacity_now;
+	return ACPI_BATTERY_CAPACITY_VALID(battery->design_capacity) &&
+	       battery->design_capacity <= battery->capacity_now;
 }
 
 static int acpi_battery_is_charged(struct acpi_battery *battery)
