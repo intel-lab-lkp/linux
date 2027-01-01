@@ -18,6 +18,7 @@
 #include <linux/stddef.h>
 #include <linux/types.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 
 /*
  * The purpose of badblocks set/clear is to manage bad blocks ranges which are
@@ -1680,8 +1681,8 @@ EXPORT_SYMBOL_GPL(badblocks_store);
 static int __badblocks_init(struct device *dev, struct badblocks *bb,
 		int enable)
 {
+	memset(bb, 0, sizeof(*bb));
 	bb->dev = dev;
-	bb->count = 0;
 	if (enable)
 		bb->shift = 0;
 	else
