@@ -108,6 +108,21 @@ config NF_LOG_SYSLOG
 	  by means of per-address-family sysctl tunables.
 
 if NF_CONNTRACK
+config NF_CONNTRACK_TUPLE_KUNIT_TEST
+	tristate "KUnit tests for conntrack tuples" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  Use the KUnit testing framework to check masked tuple matching
+	  for connection tracking expectations. The tests cover exact
+	  and wildcard source addresses and ports, and verify that the
+	  destination, protocol and address family must still match.
+	  They require no network traffic.
+
+	  See Documentation/dev-tools/kunit/ for more information.
+
+	  If unsure, say N.
+
 config NETFILTER_CONNCOUNT
 	tristate
 
