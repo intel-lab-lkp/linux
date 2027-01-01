@@ -512,8 +512,12 @@ static inline void it6263_hdmi_config(struct it6263 *it)
 static enum drm_connector_status it6263_detect(struct it6263 *it)
 {
 	unsigned int val;
+	int ret;
 
-	regmap_read(it->hdmi_regmap, HDMI_REG_SYS_STATUS, &val);
+	ret = regmap_read(it->hdmi_regmap, HDMI_REG_SYS_STATUS, &val);
+	if (ret)
+		return connector_status_unknown;
+
 	if (val & HPDETECT)
 		return connector_status_connected;
 	else
