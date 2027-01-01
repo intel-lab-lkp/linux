@@ -1583,7 +1583,8 @@ static int raid10_handle_discard(struct mddev *mddev, struct bio *bio)
 	unsigned int end_disk_index;
 	unsigned int remainder;
 
-	if (test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery))
+	if (test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery) ||
+	    READ_ONCE(conf->reshape_progress) != MaxSector)
 		return -EAGAIN;
 
 	wait_barrier(conf);
@@ -1592,7 +1593,8 @@ static int raid10_handle_discard(struct mddev *mddev, struct bio *bio)
 	 * Check reshape again to avoid reshape happens after checking
 	 * MD_RECOVERY_RESHAPE and before wait_barrier
 	 */
-	if (test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery))
+	if (test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery) ||
+	    READ_ONCE(conf->reshape_progress) != MaxSector)
 		goto out;
 
 	if (geo->near_copies)
