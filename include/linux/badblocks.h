@@ -12,6 +12,7 @@
 #define BB_OFFSET_MASK	(0x7FFFFFFFFFFFFE00ULL)
 #define BB_ACK_MASK	(0x8000000000000000ULL)
 #define BB_MAX_LEN	512
+#define BB_MAX_OFFSET	(BB_OFFSET_MASK >> 9)
 #define BB_OFFSET(x)	(((x) & BB_OFFSET_MASK) >> 9)
 #define BB_LEN(x)	(((x) & BB_LEN_MASK) + 1)
 #define BB_ACK(x)	(!!((x) & BB_ACK_MASK))

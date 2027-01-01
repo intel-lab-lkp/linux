@@ -882,6 +882,21 @@ static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 	bb_start = s >> bb->shift;
 	bb_length = ((end - 1) >> bb->shift) - bb_start + 1;
 
+	/*
+	 * Check the last block, not just the first. Clearing part of
+	 * the range can leave the last block as the start of a record,
+	 * and the starting block number must fit in 54 bits.
+	 *
+	 * Also check that the exclusive end of the rounded block
+	 * range fits in sector_t. Otherwise the recorded range
+	 * cannot be cleared by badblocks_clear().
+	 */
+	if (bb_start + bb_length - 1 > BB_MAX_OFFSET ||
+	    check_shl_overflow(bb_start + bb_length, bb->shift, &end)) {
+		write_sequnlock_irqrestore(&bb->lock, flags);
+		return false;
+	}
+
 	bad.ack = acknowledged;
 	p = bb->page;
 
