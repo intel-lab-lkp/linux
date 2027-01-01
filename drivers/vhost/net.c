@@ -212,8 +212,11 @@ static int vhost_net_buf_peek_len(void *ptr)
 		struct xdp_frame *xdpf = tun_ptr_to_xdp(ptr);
 
 		return xdpf->len;
-	}
+	} else if (tun_is_xdp_desc(ptr)) {
+		struct tun_xdp_desc *entry = tun_ptr_to_xdp_desc(ptr);
 
+		return entry->desc.len;
+	}
 	return __skb_array_len_with_tag(ptr);
 }
 

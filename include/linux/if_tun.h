@@ -7,9 +7,16 @@
 #define __IF_TUN_H
 
 #include <uapi/linux/if_tun.h>
+#include <uapi/linux/if_xdp.h>
 #include <uapi/linux/virtio_net.h>
 
-#define TUN_XDP_FLAG 0x1UL
+#define TUN_XDP_FLAG      0x1UL
+#define TUN_XDP_DESC_FLAG 0x2UL
+
+struct tun_xdp_desc {
+	struct tun_file *tfile;
+	struct xdp_desc desc;
+};
 
 #define TUN_MSG_UBUF 1
 #define TUN_MSG_PTR  2
@@ -30,14 +37,29 @@ static inline bool tun_is_xdp_frame(void *ptr)
 	return (unsigned long)ptr & TUN_XDP_FLAG;
 }
 
+static inline bool tun_is_xdp_desc(void *ptr)
+{
+	return (unsigned long)ptr & TUN_XDP_DESC_FLAG;
+}
+
 static inline void *tun_xdp_to_ptr(struct xdp_frame *xdp)
 {
 	return (void *)((unsigned long)xdp | TUN_XDP_FLAG);
 }
 
+static inline void *tun_xdp_desc_to_ptr(struct tun_xdp_desc *desc)
+{
+	return (void *)((unsigned long)desc | TUN_XDP_DESC_FLAG);
+}
+
 static inline struct xdp_frame *tun_ptr_to_xdp(void *ptr)
 {
 	return (void *)((unsigned long)ptr & ~TUN_XDP_FLAG);
+}
+
+static inline struct tun_xdp_desc *tun_ptr_to_xdp_desc(void *ptr)
+{
+	return (void *)((unsigned long)ptr & ~TUN_XDP_DESC_FLAG);
 }
 
 void tun_ptr_free(void *ptr);
@@ -64,7 +86,17 @@ static inline bool tun_is_xdp_frame(void *ptr)
 	return false;
 }
 
+static inline bool tun_is_xdp_desc(void *ptr)
+{
+	return false;
+}
+
 static inline void *tun_xdp_to_ptr(struct xdp_frame *xdp)
+{
+	return NULL;
+}
+
+static inline void *tun_xdp_desc_to_ptr(struct tun_xdp_desc *desc)
 {
 	return NULL;
 }
@@ -74,8 +106,14 @@ static inline struct xdp_frame *tun_ptr_to_xdp(void *ptr)
 	return NULL;
 }
 
+static inline struct tun_xdp_desc *tun_ptr_to_xdp_desc(void *ptr)
+{
+	return NULL;
+}
+
 static inline void tun_ptr_free(void *ptr)
 {
 }
 #endif /* CONFIG_TUN */
 #endif /* __IF_TUN_H */
+
