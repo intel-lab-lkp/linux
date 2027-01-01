@@ -172,15 +172,17 @@ free_obj:
 }
 
 struct drm_gem_object *
-v3d_prime_import_sg_table(struct drm_device *dev,
-			  struct dma_buf_attachment *attach,
-			  struct sg_table *sgt)
+v3d_prime_import(struct drm_device *dev, struct dma_buf *dma_buf)
 {
 	struct drm_gem_object *obj;
 	int ret;
 
-	obj = drm_gem_shmem_prime_import_sg_table(dev, attach, sgt);
+	obj = drm_gem_prime_import(dev, dma_buf);
 	if (IS_ERR(obj))
+		return obj;
+
+	/* Self-import returns the native BO, already mapped. */
+	if (!drm_gem_is_imported(obj))
 		return obj;
 
 	ret = v3d_bo_create_finish(obj);
