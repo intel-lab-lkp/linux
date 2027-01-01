@@ -126,7 +126,7 @@ int dlm_get_cb(struct dlm_lkb *lkb, uint32_t flags, int mode,
 	struct dlm_ls *ls = rsb->res_ls;
 
 	*cb = dlm_allocate_cb();
-	if (WARN_ON_ONCE(!*cb))
+	if (!*cb)
 		return -ENOMEM;
 
 	/* for tracing */
