@@ -398,6 +398,7 @@ static struct aa_label *find_attach(const struct path *path,
 	int candidate_len = 0, candidate_xattrs = 0;
 	bool conflict = false;
 	struct aa_profile *profile, *candidate = NULL;
+	long attach_gen;
 
 	AA_BUG(!path);
 	AA_BUG(!name);
@@ -405,6 +406,13 @@ static struct aa_label *find_attach(const struct path *path,
 
 	rcu_read_lock();
 restart:
+	candidate_len = 0;
+	candidate_xattrs = 0;
+	conflict = false;
+	candidate = NULL;
+	attach_gen = atomic_long_read(&ns->attach_gen);
+	/* Order attach_gen snapshot before list scan; pairs with policy.c. */
+	smp_rmb();
 	list_for_each_entry_rcu(profile, head, base.list) {
 		struct aa_attachment *attach = &profile->attach;
 
@@ -440,8 +448,6 @@ restart:
 					continue;
 
 				if (attach->xattr_count) {
-					long rev = READ_ONCE(ns->revision);
-
 					if (!aa_get_profile_not0(profile))
 						goto restart;
 					rcu_read_unlock();
@@ -449,10 +455,15 @@ restart:
 							      state);
 					rcu_read_lock();
 					aa_put_profile(profile);
-					if (rev !=
-					    READ_ONCE(ns->revision))
-						/* policy changed */
+					/* Pairs with policy.c updates. */
+					smp_rmb();
+					if (atomic_read(&ns->attach_writers) ||
+					    atomic_long_read(&ns->attach_gen) != attach_gen) {
+						rcu_read_unlock();
+						cond_resched();
+						rcu_read_lock();
 						goto restart;
+					}
 					/*
 					 * Fail matching if the xattrs don't
 					 * match

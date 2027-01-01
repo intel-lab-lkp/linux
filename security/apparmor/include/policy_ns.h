@@ -68,6 +68,8 @@ struct aa_ns {
 	long uniq_id;
 	int level;
 	long revision;
+	atomic_t attach_writers;
+	atomic_long_t attach_gen;
 	wait_queue_head_t wait;
 
 	struct aa_labelset labels;

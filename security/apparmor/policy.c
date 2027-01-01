@@ -1352,6 +1352,9 @@ ssize_t aa_replace_profiles(struct aa_ns *policy_ns, struct aa_label *label,
 	}
 
 	/* Done with checks that may fail - do actual replacement */
+	atomic_inc(&ns->attach_writers);
+	/* Order writer flag before mutations; pairs with find_attach(). */
+	smp_mb__after_atomic();
 	__aa_bump_ns_revision(ns);
 	if (aa_g_export_binary)
 		__aa_loaddata_update(udata, ns->revision);
@@ -1412,6 +1415,12 @@ ssize_t aa_replace_profiles(struct aa_ns *policy_ns, struct aa_label *label,
 		aa_load_ent_free(ent);
 	}
 	__aa_labelset_update_subtree(ns);
+	/* Order mutations before attach_gen; pairs with find_attach(). */
+	smp_mb__before_atomic();
+	atomic_long_inc(&ns->attach_gen);
+	/* Order attach_gen before clearing attach_writers. */
+	smp_mb__before_atomic();
+	atomic_dec(&ns->attach_writers);
 	mutex_unlock(&ns->lock);
 
 out:
@@ -1519,8 +1528,17 @@ ssize_t aa_remove_profiles(struct aa_ns *policy_ns, struct aa_label *subj,
 	if (!name) {
 		/* remove namespace - can only happen if fqname[0] == ':' */
 		mutex_lock_nested(&ns->parent->lock, ns->parent->level);
+		atomic_inc(&ns->attach_writers);
+		/* Order writer flag before teardown; pairs with find_attach(). */
+		smp_mb__after_atomic();
 		__aa_bump_ns_revision(ns);
 		__aa_remove_ns(ns);
+		/* Order teardown before attach_gen; pairs with find_attach(). */
+		smp_mb__before_atomic();
+		atomic_long_inc(&ns->attach_gen);
+		/* Order attach_gen before clearing attach_writers. */
+		smp_mb__before_atomic();
+		atomic_dec(&ns->attach_writers);
 		mutex_unlock(&ns->parent->lock);
 	} else {
 		/* remove profile */
@@ -1532,9 +1550,18 @@ ssize_t aa_remove_profiles(struct aa_ns *policy_ns, struct aa_label *subj,
 			goto fail_ns_lock;
 		}
 		name = profile->base.hname;
+		atomic_inc(&ns->attach_writers);
+		/* Order writer flag before removal; pairs with find_attach(). */
+		smp_mb__after_atomic();
 		__aa_bump_ns_revision(ns);
 		__remove_profile(profile);
 		__aa_labelset_update_subtree(ns);
+		/* Order teardown before attach_gen; pairs with find_attach(). */
+		smp_mb__before_atomic();
+		atomic_long_inc(&ns->attach_gen);
+		/* Order attach_gen before clearing attach_writers. */
+		smp_mb__before_atomic();
+		atomic_dec(&ns->attach_writers);
 		mutex_unlock(&ns->lock);
 	}
 
