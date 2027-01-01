@@ -861,6 +861,14 @@ v3d_queue_sched_init(struct v3d_dev *v3d, const struct drm_sched_backend_ops *op
 	args.ops = ops;
 	args.name = name;
 
+	/*
+	 * CPU and cache-clean jobs run synchronously in run_job() and have no
+	 * timeout handler; arming a timeout would make drm_sched_job_timedout()
+	 * call a NULL ->timedout_job, so leave it disarmed for those queues.
+	 */
+	if (!ops->timedout_job)
+		args.timeout = MAX_SCHEDULE_TIMEOUT;
+
 	return drm_sched_init(&v3d->queue[queue].sched, &args);
 }
 
