@@ -6932,8 +6932,9 @@ static int ext4_try_to_trim_range(struct super_block *sb,
 __acquires(ext4_group_lock_ptr(sb, e4b->bd_group))
 __releases(ext4_group_lock_ptr(sb, e4b->bd_group))
 {
-	ext4_grpblk_t next, count, free_count, last, origin_start;
+	ext4_grpblk_t next, count, free_count, last;
 	bool set_trimmed = false;
+	bool trim_from_head = false;
 	void *bitmap;
 
 	if (unlikely(EXT4_MB_GRP_BBITMAP_CORRUPT(e4b->bd_info)))
@@ -6941,10 +6942,11 @@ __releases(ext4_group_lock_ptr(sb, e4b->bd_group))
 
 	last = ext4_last_grp_cluster(sb, e4b->bd_group);
 	bitmap = e4b->bd_bitmap;
-	if (start == 0 && max >= last)
-		set_trimmed = true;
-	origin_start = start;
 	start = max(e4b->bd_info->bb_first_free, start);
+	if (start == e4b->bd_info->bb_first_free)
+		trim_from_head = true;
+	if (trim_from_head && max >= last)
+		set_trimmed = true;
 	count = 0;
 	free_count = 0;
 
@@ -6954,7 +6956,7 @@ __releases(ext4_group_lock_ptr(sb, e4b->bd_group))
 			break;
 
 		next = mb_find_next_bit(bitmap, last + 1, start);
-		if (origin_start == 0 && next >= last)
+		if (trim_from_head && next >= last)
 			set_trimmed = true;
 
 		if ((next - start) >= minblocks) {
