@@ -416,10 +416,6 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 		FIXTURE_DATA(fixture_name) self_private, *self = NULL; \
 		pid_t child = 1; \
 		int status = 0; \
-		/* Makes sure there is only one teardown, even when child forks again. */ \
-		_metadata->no_teardown = mmap(NULL, sizeof(*_metadata->no_teardown), \
-			PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); \
-		*_metadata->no_teardown = true; \
 		if (sizeof(*self) > 0) { \
 			if (fixture_name##_teardown_parent) { \
 				self = mmap(NULL, sizeof(*self), PROT_READ | PROT_WRITE, \
@@ -438,7 +434,7 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 			/* Let setup failure terminate early. */ \
 			if (_metadata->exit_code) \
 				_exit(0); \
-			*_metadata->no_teardown = false; \
+			_metadata->no_teardown = false; \
 			fixture_name##_##test_name(_metadata, self, variant->data); \
 			_metadata->teardown_fn(false, _metadata, self, variant->data); \
 			_exit(0); \
@@ -447,8 +443,7 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 			_metadata->exit_code = KSFT_FAIL; \
 		} \
 		_metadata->teardown_fn(true, _metadata, self, variant->data); \
-		munmap(_metadata->no_teardown, sizeof(*_metadata->no_teardown)); \
-		_metadata->no_teardown = NULL; \
+		_metadata->no_teardown = true; \
 		if (self && fixture_name##_teardown_parent) \
 			munmap(self, sizeof(*self)); \
 		if (WIFEXITED(status)) { \
@@ -464,7 +459,7 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 		void *self, const void *variant) \
 	{ \
 		if (fixture_name##_teardown_parent == in_parent && \
-				!__atomic_test_and_set(_metadata->no_teardown, __ATOMIC_RELAXED)) \
+				!__atomic_test_and_set(&_metadata->no_teardown, __ATOMIC_RELAXED)) \
 			fixture_name##_teardown(_metadata, self, variant); \
 	} \
 	static struct __test_metadata *_##fixture_name##_##test_name##_object __maybe_unused; \
@@ -476,6 +471,7 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 		object->name = #test_name; \
 		object->fn = &wrapper_##fixture_name##_##test_name; \
 		object->fixture = &_##fixture_name##_fixture_object; \
+		object->no_teardown = true; \
 		object->teardown_fn = &wrapper_##fixture_name##_##test_name##_teardown; \
 		object->termsig = signal; \
 		object->timeout = tmout; \
@@ -927,7 +923,7 @@ struct __test_metadata {
 	int trigger; /* extra handler after the evaluation */
 	int timeout;	/* seconds to wait for test timeout */
 	bool aborted;	/* stopped test due to failed ASSERT */
-	bool *no_teardown; /* fixture needs teardown */
+	bool no_teardown; /* fixture needs teardown */
 	void *self;
 	const void *variant;
 	struct __test_results *results;
@@ -1208,7 +1204,7 @@ static void __run_test(struct __fixture_metadata *f,
 	t->exit_code = KSFT_PASS;
 	t->trigger = 0;
 	t->aborted = false;
-	t->no_teardown = NULL;
+	t->no_teardown = true;
 	memset(t->results->reason, 0, sizeof(t->results->reason));
 
 	snprintf(test_name, sizeof(test_name), "%s%s%s.%s",
