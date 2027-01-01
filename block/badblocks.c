@@ -845,10 +845,14 @@ static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 	int prev = -1, hint = -1;
 	unsigned long flags;
 	sector_t bb_start, bb_length;
+	sector_t end;
 	u64 *p;
 
 	if (sectors == 0)
 		/* Invalid sectors number */
+		return false;
+
+	if (check_add_overflow(s, sectors, &end))
 		return false;
 
 	write_seqlock_irqsave(&bb->lock, flags);
@@ -863,7 +867,7 @@ static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 	 * the requested range.
 	 */
 	bb_start = s >> bb->shift;
-	bb_length = ((s + sectors - 1) >> bb->shift) - bb_start + 1;
+	bb_length = ((end - 1) >> bb->shift) - bb_start + 1;
 
 	bad.ack = acknowledged;
 	p = bb->page;
@@ -1052,12 +1056,16 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 	struct badblocks_context bad;
 	int prev = -1, hint = -1;
 	sector_t bb_start, bb_end, bb_length;
+	sector_t end;
 	sector_t len = 0;
 	int cleared = 0;
 	u64 *p;
 
 	if (sectors == 0)
 		/* Invalid sectors number */
+		return false;
+
+	if (check_add_overflow(s, sectors, &end))
 		return false;
 
 	write_seqlock_irq(&bb->lock);
@@ -1075,7 +1083,7 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 	 * range appear good.
 	 */
 	bb_start = s ? ((s - 1) >> bb->shift) + 1 : 0;
-	bb_end = (s + sectors) >> bb->shift;
+	bb_end = end >> bb->shift;
 
 	/*
 	 * If the clearing range covers no complete block, the following
@@ -1331,10 +1339,14 @@ int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 			sector_t *first_bad, sector_t *bad_sectors)
 {
 	sector_t bb_start, bb_length;
+	sector_t end;
 	unsigned int seq;
 	int rv;
 
 	if (WARN_ON(sectors == 0))
+		return 0;
+
+	if (check_add_overflow(s, sectors, &end))
 		return 0;
 
 retry:
@@ -1353,7 +1365,7 @@ retry:
 	 * badblock block touched by the original sector range.
 	 */
 	bb_start = s >> bb->shift;
-	bb_length = ((s + sectors - 1) >> bb->shift) - bb_start + 1;
+	bb_length = ((end - 1) >> bb->shift) - bb_start + 1;
 
 	rv = _badblocks_check(bb, bb_start, bb_length,
 			      &bb_start, &bb_length);
@@ -1549,6 +1561,7 @@ ssize_t badblocks_store(struct badblocks *bb, const char *page, size_t len,
 {
 	unsigned long long sector;
 	sector_t length;
+	unsigned long long end;
 	char newline;
 	int fields;
 
@@ -1570,6 +1583,14 @@ ssize_t badblocks_store(struct badblocks *bb, const char *page, size_t len,
 	default:
 		return -EINVAL;
 	}
+
+	/*
+	 * Reject ranges that overflow sector_t before calling
+	 * badblocks_set(). Otherwise an overflowing request returns
+	 * false from badblocks_set() and is reported as -ENOSPC.
+	 */
+	if (check_add_overflow(sector, (unsigned long long)length, &end))
+		return -EINVAL;
 
 	if (!badblocks_set(bb, sector, length, !unack))
 		return -ENOSPC;
