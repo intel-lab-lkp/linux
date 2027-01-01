@@ -54,6 +54,7 @@
 #include <linux/random.h>
 #include <linux/major.h>
 #include <linux/module.h>
+#include <linux/overflow.h>
 #include <linux/reboot.h>
 #include <linux/file.h>
 #include <linux/compat.h>
@@ -2044,12 +2045,15 @@ static int super_1_load(struct md_rdev *rdev, struct md_rdev *refdev, int minor_
 			return ret;
 		for (i = 0 ; i < (sectors << (9-3)) ; i++, bbp++) {
 			u64 bb = le64_to_cpu(*bbp);
-			int count = bb & (0x3ff);
-			u64 sector = bb >> 10;
-			sector <<= sb->bblog_shift;
-			count <<= sb->bblog_shift;
+			sector_t count, sector;
+
 			if (bb + 1 == 0)
 				break;
+
+			if (check_shl_overflow(bb >> 10, sb->bblog_shift, &sector) ||
+			    check_shl_overflow(bb & 0x3ff, sb->bblog_shift, &count))
+				return -EINVAL;
+
 			if (!badblocks_set(&rdev->badblocks, sector, count, 1))
 				return -EINVAL;
 		}
