@@ -2877,6 +2877,12 @@ static sector_t raid1_sync_request(struct mddev *mddev, sector_t sector_nr,
 		disk = wonly;
 	r1_bio->read_disk = disk;
 
+	if (min_bad > 0) {
+		sector_t limit = min(max_sector, mddev->resync_max);
+
+		min_bad = min(min_bad, limit - sector_nr);
+	}
+
 	if (read_targets == 0 && min_bad > 0) {
 		/* These sectors are bad on all InSync devices, so we
 		 * need to mark them bad on all write targets
