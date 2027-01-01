@@ -1345,8 +1345,28 @@ static void msdc_recheck_sdio_irq(struct msdc_host *host)
 	}
 }
 
+/*
+ * To find out which type of card is present, the MMC core sends commands which
+ * only some types answer. No response to these is not an error.
+ */
+static bool msdc_cmd_is_probe(struct mmc_command *cmd)
+{
+	/* Broadcast, for example CMD5, CMD8, and CMD55 without a card address */
+	if (mmc_cmd_type(cmd) == MMC_CMD_BCR)
+		return true;
+
+	/* sdio_reset() reads CCCR_ABORT of function 0, and writes it with RES */
+	return cmd->opcode == SD_IO_RW_DIRECT &&
+	       (cmd->arg & GENMASK(30, 9)) == SDIO_CCCR_ABORT << 9 &&
+	       (!(cmd->arg & BIT(31)) || (cmd->arg & BIT(3)));
+}
+
 static void msdc_track_cmd_data(struct msdc_host *host, struct mmc_command *cmd)
 {
+	/* msdc_cmd_done() has a debug message for these */
+	if (host->error == REQ_CMD_TMO && msdc_cmd_is_probe(cmd))
+		return;
+
 	if (host->error &&
 	    ((!mmc_op_tuning(cmd->opcode) && !host->hs400_tuning) ||
 	     cmd->error == -ETIMEDOUT))
