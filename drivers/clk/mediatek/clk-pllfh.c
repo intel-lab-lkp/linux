@@ -69,7 +69,7 @@ static struct mtk_pllfh_data *get_pllfh_by_id(struct mtk_pllfh_data *pllfhs,
 	return NULL;
 }
 
-static void fhctl_parse_dt(const u8 *compatible_node,
+static void fhctl_parse_dt(struct device *dev, const u8 *compatible_node,
 			   struct mtk_pllfh_data *pllfhs,
 			   int num_fhs)
 {
@@ -80,7 +80,8 @@ static void fhctl_parse_dt(const u8 *compatible_node,
 
 	node = of_find_compatible_node(NULL, NULL, compatible_node);
 	if (!node) {
-		pr_warn("cannot find \"%s\"\n", compatible_node);
+		dev_info(dev, "No \"%s\" node, PLL frequency hopping is not used\n",
+			 compatible_node);
 		return;
 	}
 
@@ -269,7 +270,7 @@ int mtk_clk_register_pllfhs(struct device *dev, const u8 *fhctl_node,
 	int i;
 	struct clk_hw *hw;
 
-	fhctl_parse_dt(fhctl_node, pllfhs, num_fhs);
+	fhctl_parse_dt(dev, fhctl_node, pllfhs, num_fhs);
 
 	base = of_iomap(dev->of_node, 0);
 	if (!base) {
