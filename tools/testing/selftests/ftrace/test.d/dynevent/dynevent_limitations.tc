@@ -48,7 +48,7 @@ if grep -q "kprobe_events" README; then
 fi
 
 # Fprobe max args limitation
-if grep -q "f[:[<group>/][<event>]] <func-name>[%return] [<args>]" README; then
+if grep -q "f[:[<group>/][<event>]] <func-name>" README; then
   check_max_args "f vfs_read"
 fi
 

@@ -10,7 +10,7 @@ FIELDS=
 if grep -qF "p[:[<group>/][<event>]] <place> [<args>]" README ; then
   KPROBES=yes
 fi
-if grep -qF "f[:[<group>/][<event>]] <func-name>[%return] [<args>]" README ; then
+if grep -qF "f[:[<group>/][<event>]] <func-name>" README ; then
   FPROBES=yes
 fi
 if grep -qF "<argname>[->field[->field|.field...]]" README ; then
