@@ -4070,6 +4070,14 @@ static struct ib_mr *irdma_reg_user_mr(struct ib_pd *pd, u64 start, u64 len,
 	if (len > iwdev->rf->sc_dev.hw_attrs.max_mr_size)
 		return ERR_PTR(-EINVAL);
 
+	/*
+	 * Queue memory gets no stag, so the user's MR access flags don't
+	 * apply to it. The device writes CQEs into the CQ ring; pin all
+	 * queue memory writable, as the UMEM attribute paths do.
+	 */
+	if (req.reg_type != IRDMA_MEMREG_TYPE_MEM)
+		access |= IB_ACCESS_LOCAL_WRITE;
+
 	region = ib_umem_get_va(pd->device, start, len, access);
 
 	if (IS_ERR(region)) {
