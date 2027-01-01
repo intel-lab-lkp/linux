@@ -899,30 +899,7 @@ static ktime_t skb_hwtstamp_cycles(const struct sk_buff *skb, bool cycles)
 	return shinfo->hwtstamps.hwtstamp;
 }
 
-static ktime_t get_timestamp(struct sock *sk, struct sk_buff *skb, int *if_index)
-{
-	bool cycles = READ_ONCE(sk->sk_tsflags) & SOF_TIMESTAMPING_BIND_PHC;
-	struct skb_shared_hwtstamps *shhwtstamps = skb_hwtstamps(skb);
-	struct net_device *orig_dev;
-	ktime_t hwtstamp;
-
-	rcu_read_lock();
-	orig_dev = dev_get_by_napi_id(skb_napi_id(skb));
-	if (orig_dev && orig_dev->netdev_ops->ndo_get_tstamp) {
-		*if_index = orig_dev->ifindex;
-		hwtstamp = orig_dev->netdev_ops->ndo_get_tstamp(orig_dev,
-								shhwtstamps,
-								cycles);
-	} else {
-		hwtstamp = skb_hwtstamp_cycles(skb, cycles);
-	}
-	rcu_read_unlock();
-
-	return hwtstamp;
-}
-
-static void put_ts_pktinfo(struct msghdr *msg, struct sk_buff *skb,
-			   int if_index)
+static void put_ts_pktinfo(struct msghdr *msg, struct sk_buff *skb)
 {
 	struct scm_ts_pktinfo ts_pktinfo;
 	struct net_device *orig_dev;
@@ -932,14 +909,11 @@ static void put_ts_pktinfo(struct msghdr *msg, struct sk_buff *skb,
 
 	memset(&ts_pktinfo, 0, sizeof(ts_pktinfo));
 
-	if (!if_index) {
-		rcu_read_lock();
-		orig_dev = dev_get_by_napi_id(skb_napi_id(skb));
-		if (orig_dev)
-			if_index = orig_dev->ifindex;
-		rcu_read_unlock();
-	}
-	ts_pktinfo.if_index = if_index;
+	rcu_read_lock();
+	orig_dev = dev_get_by_napi_id(skb_napi_id(skb));
+	if (orig_dev)
+		ts_pktinfo.if_index = orig_dev->ifindex;
+	rcu_read_unlock();
 
 	ts_pktinfo.pkt_length = skb->len - skb_mac_offset(skb);
 	put_cmsg(msg, SOL_SOCKET, SCM_TIMESTAMPING_PKTINFO,
@@ -968,7 +942,6 @@ int skb_get_tx_timestamp(struct sk_buff *skb, struct sock *sk,
 {
 	u32 tsflags = READ_ONCE(sk->sk_tsflags);
 	ktime_t hwtstamp;
-	int if_index = 0;
 
 	if ((tsflags & SOF_TIMESTAMPING_SOFTWARE) &&
 	    ktime_to_timespec64_cond(skb->tstamp, ts))
@@ -978,10 +951,7 @@ int skb_get_tx_timestamp(struct sk_buff *skb, struct sock *sk,
 	    skb_is_swtx_tstamp(skb, false))
 		return -ENOENT;
 
-	if (skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP_NETDEV)
-		hwtstamp = get_timestamp(sk, skb, &if_index);
-	else
-		hwtstamp = skb_hwtstamps(skb)->hwtstamp;
+	hwtstamp = skb_hwtstamps(skb)->hwtstamp;
 
 	if (tsflags & SOF_TIMESTAMPING_BIND_PHC)
 		hwtstamp = ptp_convert_timestamp(&hwtstamp,
@@ -1003,7 +973,7 @@ void __sock_recv_timestamp(struct msghdr *msg, struct sock *sk,
 	struct skb_shared_hwtstamps *shhwtstamps =
 		skb_hwtstamps(skb);
 	struct scm_timestamping_internal tss;
-	int if_index, false_tstamp = 0;
+	int false_tstamp = 0;
 	ktime_t hwtstamp;
 	u32 tsflags;
 
@@ -1060,12 +1030,8 @@ void __sock_recv_timestamp(struct msghdr *msg, struct sock *sk,
 	      skb_is_err_queue(skb) ||
 	      !(tsflags & SOF_TIMESTAMPING_OPT_RX_FILTER))) &&
 	    !skb_is_swtx_tstamp(skb, false_tstamp)) {
-		if_index = 0;
-		if (skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP_NETDEV)
-			hwtstamp = get_timestamp(sk, skb, &if_index);
-		else
-			hwtstamp = shhwtstamps->hwtstamp;
-
+		hwtstamp = skb_hwtstamp_cycles(skb,
+					       tsflags & SOF_TIMESTAMPING_BIND_PHC);
 		if (tsflags & SOF_TIMESTAMPING_BIND_PHC)
 			hwtstamp = ptp_convert_timestamp(&hwtstamp,
 							 READ_ONCE(sk->sk_bind_phc));
@@ -1075,7 +1041,7 @@ void __sock_recv_timestamp(struct msghdr *msg, struct sock *sk,
 
 			if ((tsflags & SOF_TIMESTAMPING_OPT_PKTINFO) &&
 			    !skb_is_err_queue(skb))
-				put_ts_pktinfo(msg, skb, if_index);
+				put_ts_pktinfo(msg, skb);
 		}
 	}
 	if (tss.ts[0] | tss.ts[2]) {
