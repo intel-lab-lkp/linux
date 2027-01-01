@@ -142,7 +142,7 @@ static int exfat_show_options(struct seq_file *m, struct dentry *root)
 		seq_printf(m, ",gid=%u",
 				from_kgid_munged(&init_user_ns, opts->fs_gid));
 	seq_printf(m, ",fmask=%04o,dmask=%04o", opts->fs_fmask, opts->fs_dmask);
-	if (opts->allow_utime)
+	if (opts->allow_utime || (~opts->fs_dmask & 0022))
 		seq_printf(m, ",allow_utime=%04o", opts->allow_utime);
 	if (opts->utf8)
 		seq_puts(m, ",iocharset=utf8");
