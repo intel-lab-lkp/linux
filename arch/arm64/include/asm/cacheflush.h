@@ -72,6 +72,7 @@
 extern void caches_clean_inval_pou(unsigned long start, unsigned long end);
 extern void icache_inval_pou(unsigned long start, unsigned long end);
 extern void dcache_clean_inval_poc(unsigned long start, unsigned long end);
+void dcache_clean_inval_poc_nosync(unsigned long start, unsigned long end);
 extern void dcache_inval_poc(unsigned long start, unsigned long end);
 extern void dcache_clean_poc(unsigned long start, unsigned long end);
 extern void dcache_inval_poc_nosync(unsigned long start, unsigned long end);
@@ -139,6 +140,19 @@ static __always_inline void icache_inval_all_pou(void)
 
 	asm("ic	ialluis");
 	dsb(ish);
+}
+
+#define arch_hibernate_flush_page_nosync arch_hibernate_flush_page_nosync
+static inline void arch_hibernate_flush_page_nosync(void *addr)
+{
+	dcache_clean_inval_poc_nosync((unsigned long)addr,
+				      (unsigned long)addr + PAGE_SIZE);
+}
+
+#define arch_hibernate_flush_sync arch_hibernate_flush_sync
+static inline void arch_hibernate_flush_sync(void)
+{
+	dsb(sy);
 }
 
 #include <asm-generic/cacheflush.h>

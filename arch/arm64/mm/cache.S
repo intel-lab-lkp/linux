@@ -115,6 +115,22 @@ SYM_FUNC_END(__pi_dcache_clean_inval_poc)
 SYM_FUNC_ALIAS(dcache_clean_inval_poc, __pi_dcache_clean_inval_poc)
 
 /*
+ *	dcache_clean_inval_poc_nosync(start, end)
+ *
+ *	Issue the instructions to clean and invalidate D-cache lines for the
+ *	interval [start, end) to the PoC. Not necessarily completed until an
+ *	explicit dsb sy afterward.
+ *
+ *	- start   - virtual start address of region
+ *	- end     - virtual end address of region
+ */
+SYM_FUNC_START(__pi_dcache_clean_inval_poc_nosync)
+	dcache_by_line_op_nosync civac, x0, x1, x2, x3
+	ret
+SYM_FUNC_END(__pi_dcache_clean_inval_poc_nosync)
+SYM_FUNC_ALIAS(dcache_clean_inval_poc_nosync, __pi_dcache_clean_inval_poc_nosync)
+
+/*
  *	dcache_clean_pou(start, end)
  *
  * 	Ensure that any D-cache lines for the interval [start, end)

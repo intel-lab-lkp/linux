@@ -25,8 +25,8 @@
  *
  * Because this code has to be copied to a 'safe' page, it can't call out to
  * other functions by PC-relative address. Also remember that it may be
- * mid-way through over-writing other functions. For this reason it contains
- * code from caches_clean_inval_pou() and uses the copy_page() macro.
+ * mid-way through over-writing other functions. For this reason it uses
+ * dcache_by_myline_op_nosync and the copy_page() macro.
  *
  * This 'safe' page is mapped via ttbr0, and executed from there. This function
  * switches to a copy of the linear map in ttbr1, performs the restore, then
@@ -36,9 +36,9 @@
  *
  * All of memory gets written to, including code. We need to clean the kernel
  * text to the Point of Coherence (PoC) before secondary cores can be booted.
- * Because the kernel modules and executable pages mapped to user space are
- * also written as data, we clean all pages we touch to the Point of
- * Unification (PoU).
+ * Because kernel modules, user executable pages, and non-cacheable DMA /
+ * driver buffers are also written via the cacheable linear map, we clean and
+ * invalidate all pages we touch to the Point of Coherence (PoC).
  *
  * x0: physical address of temporary page tables
  * x1: physical address of swapper page tables
@@ -62,6 +62,7 @@ SYM_TYPED_FUNC_START(swsusp_arch_suspend_exit)
 
 	/* walk the restore_pblist and use copy_page() to over-write memory */
 	mov	x19, x3
+	raw_dcache_line_size x11, x2
 
 1:	ldr	x10, [x19, #HIBERN_PBE_ORIG]
 	mov	x0, x10
@@ -69,20 +70,17 @@ SYM_TYPED_FUNC_START(swsusp_arch_suspend_exit)
 
 	copy_page	x0, x1, x2, x3, x4, x5, x6, x7, x8, x9
 
+	/*
+	 * Clean and invalidate the copied page to PoC so non-cacheable DMA /
+	 * driver mappings (MT_NORMAL_NC, pgprot_noncached) see restored data
+	 * in DRAM without stale or dirty linear-map cache aliases.
+	 */
 	add	x1, x10, #PAGE_SIZE
-	/* Clean the copied page to PoU - based on caches_clean_inval_pou() */
-	raw_dcache_line_size x2, x3
-	sub	x3, x2, #1
-	bic	x4, x10, x3
-2:	/* clean D line / unified line */
-alternative_insn "dc cvau, x4",  "dc civac, x4",  ARM64_WORKAROUND_CLEAN_CACHE
-	add	x4, x4, x2
-	cmp	x4, x1
-	b.lo	2b
+	dcache_by_myline_op_nosync civac, x10, x1, x11, x2
 
 	ldr	x19, [x19, #HIBERN_PBE_NEXT]
 	cbnz	x19, 1b
-	dsb	ish		/* wait for PoU cleaning to finish */
+	dsb	sy		/* wait for PoC cleaning to finish */
 
 	/* switch to the restored kernels page tables */
 	break_before_make_ttbr_switch	x25, x21, x6, x8

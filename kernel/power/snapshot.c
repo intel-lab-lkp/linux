@@ -33,6 +33,7 @@
 #include <linux/set_memory.h>
 #include <linux/kfence.h>
 
+#include <linux/cacheflush.h>
 #include <linux/uaccess.h>
 #include <asm/mmu_context.h>
 #include <asm/tlbflush.h>
@@ -1503,6 +1504,40 @@ static inline int copy_data_page(unsigned long dst_pfn, unsigned long src_pfn,
 }
 #endif /* CONFIG_HIGHMEM */
 
+#ifdef arch_hibernate_flush_page_nosync
+static void hibernate_flush_pages(struct memory_bitmap *bm)
+{
+	unsigned long pfn;
+
+	memory_bm_position_reset(bm);
+	for (;;) {
+		struct page *page;
+
+		pfn = memory_bm_next_pfn(bm);
+		if (unlikely(pfn == BM_END_OF_MAP))
+			break;
+
+		page = pfn_to_page(pfn);
+		if (PageHighMem(page) || hibernate_map_page(page))
+			continue;
+
+		arch_hibernate_flush_page_nosync(page_address(page));
+		if (unlikely(is_kfence_address(page_address(page))))
+			arch_hibernate_flush_sync();
+		hibernate_unmap_page(page);
+	}
+	arch_hibernate_flush_sync();
+}
+
+static inline void hibernate_mark_non_direct_page(struct memory_bitmap *bm)
+{
+	memory_bm_clear_current(bm);
+}
+#else
+static inline void hibernate_flush_pages(struct memory_bitmap *bm) {}
+static inline void hibernate_mark_non_direct_page(struct memory_bitmap *bm) {}
+#endif
+
 /*
  * Copy data pages will copy all pages into pages pulled from the copy_bm.
  * If a page was entirely filled with zeros it will be marked in the zero_bm.
@@ -1531,6 +1566,12 @@ static int copy_data_pages(struct memory_bitmap *copy_bm,
 			if (page_is_saveable(zone, pfn))
 				memory_bm_set_bit(orig_bm, pfn);
 	}
+	/*
+	 * Clean and invalidate saveable linear-map pages to PoC before copying
+	 * so non-cacheable DMA / driver pages do not capture stale speculative
+	 * cache lines over device DRAM writes.
+	 */
+	hibernate_flush_pages(orig_bm);
 	memory_bm_position_reset(orig_bm);
 	memory_bm_position_reset(copy_bm);
 	copy_pfn = memory_bm_next_pfn(copy_bm);
@@ -2752,8 +2793,10 @@ static void *get_buffer(struct memory_bitmap *bm, struct chain_allocator *ca)
 		return ERR_PTR(-EFAULT);
 
 	page = pfn_to_page(pfn);
-	if (PageHighMem(page))
+	if (PageHighMem(page)) {
+		hibernate_mark_non_direct_page(bm);
 		return get_highmem_page_buffer(page, ca);
+	}
 
 	if (swsusp_page_is_forbidden(page) && swsusp_page_is_free(page))
 		/*
@@ -2766,6 +2809,7 @@ static void *get_buffer(struct memory_bitmap *bm, struct chain_allocator *ca)
 	 * The "original" page frame has not been allocated and we have to
 	 * use a "safe" page frame to store the loaded page.
 	 */
+	hibernate_mark_non_direct_page(bm);
 	pbe = chain_alloc(ca, sizeof(struct pbe));
 	if (!pbe)
 		return ERR_PTR(-ENOMEM);
@@ -2899,6 +2943,13 @@ int snapshot_write_finalize(struct snapshot_handle *handle)
 	error = hibernate_restore_protect_page(handle->buffer);
 	/* Do that only if we have loaded the image entirely */
 	if (handle->cur > 1 && handle->cur > nr_meta_pages + nr_copy_pages + nr_zero_pages) {
+		/*
+		 * Pages restored via restore_pblist are cleaned and invalidated
+		 * to PoC in swsusp_arch_suspend_exit(). Flush pages that were
+		 * restored directly into their target page frames (including
+		 * zero pages) so non-cacheable mappings observe restored DRAM.
+		 */
+		hibernate_flush_pages(&orig_bm);
 		memory_bm_recycle(&orig_bm);
 		free_highmem_data();
 	}

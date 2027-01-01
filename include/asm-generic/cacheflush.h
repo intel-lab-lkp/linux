@@ -103,6 +103,18 @@ static inline void flush_cache_vunmap(unsigned long start, unsigned long end)
 }
 #endif
 
+#ifndef arch_hibernate_flush_page_nosync
+static inline void arch_hibernate_flush_page_nosync(void *addr)
+{
+}
+#endif
+
+#ifndef arch_hibernate_flush_sync
+static inline void arch_hibernate_flush_sync(void)
+{
+}
+#endif
+
 #ifndef copy_to_user_page
 #define copy_to_user_page(vma, page, vaddr, dst, src, len)	\
 	do { \
