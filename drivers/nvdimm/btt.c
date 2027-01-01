@@ -1241,12 +1241,9 @@ static int btt_read_pg(struct btt *btt, struct bio_integrity_payload *bip,
 				goto out_lane;
 			}
 
-			arena->rtt[lane] = RTT_VALID | postmap;
-			/*
-			 * Barrier to make sure this write is not reordered
-			 * to do the verification map_read before the RTT store
-			 */
-			barrier();
+			WRITE_ONCE(arena->rtt[lane], RTT_VALID | postmap);
+			/* Order RTT store before map_read(); pairs with btt_write_pg(). */
+			smp_mb();
 
 			ret = btt_map_read(arena, premap, &new_map, &new_t,
 						&new_e, NVDIMM_IO_ATOMIC);
@@ -1278,7 +1275,8 @@ static int btt_read_pg(struct btt *btt, struct bio_integrity_payload *bip,
 				goto out_rtt;
 		}
 
-		arena->rtt[lane] = RTT_INVALID;
+		/* Order data/integrity reads before clearing RTT. Pairs with btt_write_pg(). */
+		smp_store_release(&arena->rtt[lane], RTT_INVALID);
 		nd_region_release_lane(btt->nd_region, lane);
 
 		len -= cur_len;
@@ -1289,7 +1287,8 @@ static int btt_read_pg(struct btt *btt, struct bio_integrity_payload *bip,
 	return 0;
 
  out_rtt:
-	arena->rtt[lane] = RTT_INVALID;
+	/* Order data/integrity reads before clearing RTT. Pairs with btt_write_pg(). */
+	smp_store_release(&arena->rtt[lane], RTT_INVALID);
  out_lane:
 	nd_region_release_lane(btt->nd_region, lane);
 	return ret;
@@ -1354,10 +1353,17 @@ static int btt_write_pg(struct btt *btt, struct bio_integrity_payload *bip,
 
 		new_postmap = arena->freelist[lane].block;
 
-		/* Wait if the new block is being read from */
-		for (i = 0; i < arena->nfree; i++)
-			while (arena->rtt[i] == (RTT_VALID | new_postmap))
+		/*
+		 * Order the preceding map update before reading arena->rtt[].
+		 * Pairs with smp_mb() in btt_read_pg().
+		 */
+		smp_mb();
+		/* Wait if the new block is being read from. */
+		for (i = 0; i < arena->nfree; i++) {
+			/* Pairs with smp_store_release() in btt_read_pg(). */
+			while (smp_load_acquire(&arena->rtt[i]) == (RTT_VALID | new_postmap))
 				cpu_relax();
+		}
 
 
 		if (new_postmap >= arena->internal_nlba) {
