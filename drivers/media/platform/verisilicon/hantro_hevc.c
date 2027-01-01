@@ -80,11 +80,25 @@ static int tile_buffer_reallocate(struct hantro_ctx *ctx)
 	const struct v4l2_ctrl_hevc_sps *sps = ctrls->sps;
 	unsigned int num_tile_cols = pps->num_tile_columns_minus1 + 1;
 	unsigned int height64 = (sps->pic_height_in_luma_samples + 63) & ~63;
-	unsigned int size;
+	unsigned int filter_size, sao_size, bsd_size;
 	int ret;
 
-	if (num_tile_cols <= 1 ||
-	    num_tile_cols <= hevc_dec->num_tile_cols_allocated)
+	if (num_tile_cols <= 1)
+		return 0;
+
+	filter_size = (VERT_FILTER_RAM_SIZE * height64 * (num_tile_cols - 1) *
+		       ctx->bit_depth) / 8;
+	sao_size = (VERT_SAO_RAM_SIZE * height64 * (num_tile_cols - 1) *
+		    ctx->bit_depth) / 8;
+	bsd_size = BSD_CTRL_RAM_SIZE * height64 * (num_tile_cols - 1);
+
+	/*
+	 * The sizes depend on the frame height and the bit depth as well as
+	 * on the number of tile columns, so check the sizes themselves.
+	 */
+	if (hevc_dec->tile_filter.size >= filter_size &&
+	    hevc_dec->tile_sao.size >= sao_size &&
+	    hevc_dec->tile_bsd.size >= bsd_size)
 		return 0;
 
 	/* Need to reallocate due to tiles passed via PPS */
@@ -92,25 +106,20 @@ static int tile_buffer_reallocate(struct hantro_ctx *ctx)
 	hantro_free_aux_buf(ctx, &hevc_dec->tile_sao);
 	hantro_free_aux_buf(ctx, &hevc_dec->tile_bsd);
 
-	size = (VERT_FILTER_RAM_SIZE * height64 * (num_tile_cols - 1) * ctx->bit_depth) / 8;
 	hevc_dec->tile_filter.attrs = DMA_ATTR_NO_KERNEL_MAPPING;
-	ret = hantro_allocate_aux_buf(ctx, &hevc_dec->tile_filter, size);
+	ret = hantro_allocate_aux_buf(ctx, &hevc_dec->tile_filter, filter_size);
 	if (ret)
 		goto error;
 
-	size = (VERT_SAO_RAM_SIZE * height64 * (num_tile_cols - 1) * ctx->bit_depth) / 8;
 	hevc_dec->tile_sao.attrs = DMA_ATTR_NO_KERNEL_MAPPING;
-	ret = hantro_allocate_aux_buf(ctx, &hevc_dec->tile_sao, size);
+	ret = hantro_allocate_aux_buf(ctx, &hevc_dec->tile_sao, sao_size);
 	if (ret)
 		goto error;
 
-	size = BSD_CTRL_RAM_SIZE * height64 * (num_tile_cols - 1);
 	hevc_dec->tile_bsd.attrs = DMA_ATTR_NO_KERNEL_MAPPING;
-	ret = hantro_allocate_aux_buf(ctx, &hevc_dec->tile_bsd, size);
+	ret = hantro_allocate_aux_buf(ctx, &hevc_dec->tile_bsd, bsd_size);
 	if (ret)
 		goto error;
-
-	hevc_dec->num_tile_cols_allocated = num_tile_cols;
 
 	return 0;
 

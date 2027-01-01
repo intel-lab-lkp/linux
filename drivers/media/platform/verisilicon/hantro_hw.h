@@ -150,7 +150,6 @@ struct hantro_hevc_dec_ctrls {
  * @ref_bufs_poc:	Internal reference buffers picture order count
  * @ref_bufs_used:	Bitfield of used reference buffers
  * @ctrls:		V4L2 controls attached to a run
- * @num_tile_cols_allocated: number of allocated tiles
  * @use_compression:	use reference buffer compression
  */
 struct hantro_hevc_dec_hw_ctx {
@@ -163,7 +162,6 @@ struct hantro_hevc_dec_hw_ctx {
 	s32 ref_bufs_poc[NUM_REF_PICTURES];
 	u32 ref_bufs_used;
 	struct hantro_hevc_dec_ctrls ctrls;
-	unsigned int num_tile_cols_allocated;
 	bool use_compression;
 };
 
