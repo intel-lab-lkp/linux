@@ -407,7 +407,6 @@ int main(int argc, char **argv)
 	}
 
 	ksft_print_header();
-	ksft_set_plan(2);
 
 	if (geteuid())
 		ksft_exit_skip("must be run as root\n");
@@ -415,6 +414,8 @@ int main(int argc, char **argv)
 		ksft_exit_skip("needs an SMT core and two other online CPUs\n");
 	if (!core_sched_available())
 		ksft_exit_skip("core scheduling unavailable\n");
+
+	ksft_set_plan(2);
 
 	progress = mmap(NULL, sizeof(*progress), PROT_READ | PROT_WRITE,
 			MAP_SHARED | MAP_ANONYMOUS, -1, 0);
