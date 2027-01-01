@@ -759,15 +759,20 @@ exit:
 static int ti_bandgap_tshut_init(struct ti_bandgap *bgp,
 				 struct platform_device *pdev)
 {
-	int status;
+	int irq, status;
 
-	status = request_irq(gpiod_to_irq(bgp->tshut_gpiod),
+	irq = gpiod_to_irq(bgp->tshut_gpiod);
+	if (irq < 0)
+		return dev_err_probe(bgp->dev, irq,
+				     "failed to map TSHUT GPIO to IRQ\n");
+
+	status = request_irq(irq,
 			     ti_bandgap_tshut_irq_handler,
 			     IRQF_TRIGGER_RISING, "tshut", NULL);
 	if (status)
 		dev_err(bgp->dev, "request irq failed for TSHUT");
 
-	return 0;
+	return status;
 }
 
 /**
