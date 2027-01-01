@@ -66,6 +66,8 @@ struct amvdec_session;
  * @v4l2_dev: v4l2 device
  * @cur_sess: current decoding session
  * @lock: video device lock
+ * @vdec_irq: decoder interrupt
+ * @irq_sess: session the decoder interrupt works on, NULL once it is torn down
  */
 struct amvdec_core {
 	void __iomem *dos_base;
@@ -91,6 +93,8 @@ struct amvdec_core {
 
 	struct amvdec_session *cur_sess;
 	struct mutex lock;
+	int vdec_irq;
+	struct amvdec_session *irq_sess;
 };
 
 /**

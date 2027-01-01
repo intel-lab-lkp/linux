@@ -119,6 +119,14 @@ static void vdec_poweroff(struct amvdec_session *sess)
 
 	sess->should_stop = 1;
 	vdec_wait_inactive(sess);
+
+	/*
+	 * An IRQ can still come. Its thread would run on what is freed from
+	 * here on: ignore it, and wait for the one that may be running.
+	 */
+	WRITE_ONCE(sess->core->irq_sess, NULL);
+	synchronize_irq(sess->core->vdec_irq);
+
 	if (codec_ops->drain)
 		codec_ops->drain(sess);
 
@@ -343,6 +351,7 @@ static int vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	sess->status = STATUS_INIT;
 	core->cur_sess = sess;
+	WRITE_ONCE(core->irq_sess, sess);
 	schedule_work(&sess->esparser_queue_work);
 	return 0;
 
@@ -951,7 +960,11 @@ static const struct v4l2_file_operations vdec_fops = {
 static irqreturn_t vdec_isr(int irq, void *data)
 {
 	struct amvdec_core *core = data;
-	struct amvdec_session *sess = core->cur_sess;
+	struct amvdec_session *sess = READ_ONCE(core->irq_sess);
+
+	/* Raised while the decoder is being stopped */
+	if (!sess)
+		return IRQ_HANDLED;
 
 	sess->last_irq_jiffies = get_jiffies_64();
 
@@ -961,7 +974,10 @@ static irqreturn_t vdec_isr(int irq, void *data)
 static irqreturn_t vdec_threaded_isr(int irq, void *data)
 {
 	struct amvdec_core *core = data;
-	struct amvdec_session *sess = core->cur_sess;
+	struct amvdec_session *sess = READ_ONCE(core->irq_sess);
+
+	if (!sess)
+		return IRQ_HANDLED;
 
 	return sess->fmt_out->codec_ops->threaded_isr(sess);
 }
@@ -1048,6 +1064,7 @@ static int vdec_probe(struct platform_device *pdev)
 	irq = platform_get_irq_byname(pdev, "vdec");
 	if (irq < 0)
 		return irq;
+	core->vdec_irq = irq;
 
 	ret = devm_request_threaded_irq(core->dev, irq, vdec_isr,
 					vdec_threaded_isr, IRQF_ONESHOT,
