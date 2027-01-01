@@ -1100,6 +1100,7 @@ out_unlock:
 }
 
 #define DEVICE_ATTACH_ASYNC		BIT(0)
+#define DEVICE_ATTACH_BOUND_ONLY	BIT(1)
 
 static int __device_attach(struct device *dev, u32 flags)
 {
@@ -1121,7 +1122,7 @@ static int __device_attach(struct device *dev, u32 flags)
 			device_set_driver(dev, NULL);
 			ret = 0;
 		}
-	} else {
+	} else if (!(flags & DEVICE_ATTACH_BOUND_ONLY)) {
 		struct device_attach_data data = {
 			.dev = dev,
 			.check_async = flags & DEVICE_ATTACH_ASYNC,
@@ -1184,16 +1185,18 @@ EXPORT_SYMBOL_GPL(device_attach);
 void device_initial_probe(struct device *dev)
 {
 	struct subsys_private *sp = bus_to_subsys(dev->bus);
+	u32 flags = DEVICE_ATTACH_ASYNC;
 	int ret;
 
 	if (!sp)
 		return;
 
-	if (sp->drivers_autoprobe) {
-		ret = __device_attach(dev, DEVICE_ATTACH_ASYNC);
-		if (ret == 2)
-			__device_attach(dev, 0);
-	}
+	if (!sp->drivers_autoprobe)
+		flags |= DEVICE_ATTACH_BOUND_ONLY;
+
+	ret = __device_attach(dev, flags);
+	if (ret == 2)
+		__device_attach(dev, flags & ~DEVICE_ATTACH_ASYNC);
 
 	subsys_put(sp);
 }
