@@ -1079,19 +1079,33 @@ static int populate_free_space_tree(struct btrfs_trans_handle *trans,
 
 	path->reada = READA_FORWARD;
 
+	mutex_lock(&block_group->free_space_lock);
+
+	/*
+	 * Block groups created during a rebuild are added to the free space
+	 * tree by __add_block_group_free_space(), which can run in parallel
+	 * from another transaction handle. Both flags must be checked under
+	 * free_space_lock, as that function clears NEEDS_FREE_SPACE before
+	 * setting FREE_SPACE_ADDED.
+	 */
+	if (test_bit(BLOCK_GROUP_FLAG_NEEDS_FREE_SPACE, &block_group->runtime_flags) ||
+	    test_bit(BLOCK_GROUP_FLAG_FREE_SPACE_ADDED, &block_group->runtime_flags)) {
+		ret = 0;
+		goto out_locked;
+	}
+
 	ret = add_new_free_space_info(trans, block_group, path2);
 	if (ret)
-		return ret;
+		goto out_locked;
 
 	extent_root = btrfs_extent_root(trans->fs_info, block_group->start);
 	if (unlikely(!extent_root)) {
 		btrfs_err(trans->fs_info,
 			  "missing extent root for block group at offset %llu",
 			  block_group->start);
-		return -EUCLEAN;
+		ret = -EUCLEAN;
+		goto out_locked;
 	}
-
-	mutex_lock(&block_group->free_space_lock);
 
 	/*
 	 * Iterate through all of the extent and metadata items in this block
@@ -1363,17 +1377,12 @@ int btrfs_rebuild_free_space_tree(struct btrfs_fs_info *fs_info)
 		block_group = rb_entry(node, struct btrfs_block_group,
 				       cache_node);
 
-		if (test_bit(BLOCK_GROUP_FLAG_FREE_SPACE_ADDED,
-			     &block_group->runtime_flags))
-			goto next;
-
 		ret = populate_free_space_tree(trans, block_group);
 		if (unlikely(ret)) {
 			btrfs_abort_transaction(trans, ret);
 			btrfs_end_transaction(trans);
 			goto out_clear;
 		}
-next:
 		if (btrfs_should_end_transaction(trans)) {
 			btrfs_end_transaction(trans);
 			trans = btrfs_start_transaction(free_space_root, 1);
