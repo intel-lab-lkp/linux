@@ -17,6 +17,7 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/export.h>
+#include <linux/relay.h>
 #include <linux/unaligned.h>
 
 #include "ath9k.h"
@@ -1371,7 +1372,20 @@ void ath9k_get_et_stats(struct ieee80211_hw *hw,
 
 void ath9k_deinit_debug(struct ath_softc *sc)
 {
-	ath9k_cmn_spectral_deinit_debug(&sc->spec_priv);
+	struct ath_spec_scan_priv *spec_priv = &sc->spec_priv;
+	struct rchan *rc;
+
+	if (!IS_ENABLED(CONFIG_ATH9K_COMMON_SPECTRAL))
+		return;
+
+	/* The RX path writes samples to the channel under sc_pcu_lock. */
+	spin_lock_bh(&sc->sc_pcu_lock);
+	rc = spec_priv->rfs_chan_spec_scan;
+	spec_priv->rfs_chan_spec_scan = NULL;
+	spin_unlock_bh(&sc->sc_pcu_lock);
+
+	if (rc)
+		relay_close(rc);
 }
 
 int ath9k_init_debug(struct ath_hw *ah)
