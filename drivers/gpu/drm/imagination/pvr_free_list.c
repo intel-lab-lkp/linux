@@ -307,6 +307,17 @@ pvr_free_list_grow(struct pvr_free_list *free_list, u32 num_pages)
 		goto err_unlock;
 	}
 
+	/*
+	 * The new pages are written below the ones already in the list, so
+	 * growing past max_pages would underflow the start page and write
+	 * outside the free list buffer. Don't rely on the firmware to only
+	 * ask for a grow when there is room left.
+	 */
+	if (num_pages > free_list->max_pages - free_list->current_pages) {
+		err = -ENOSPC;
+		goto err_unlock;
+	}
+
 	free_list_node = kzalloc_obj(*free_list_node);
 	if (!free_list_node) {
 		err = -ENOMEM;
