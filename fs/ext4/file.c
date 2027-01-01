@@ -30,6 +30,7 @@
 #include <linux/uio.h>
 #include <linux/mman.h>
 #include <linux/backing-dev.h>
+#include <linux/blk-crypto.h>
 #include "ext4.h"
 #include "ext4_jbd2.h"
 #include "xattr.h"
@@ -484,8 +485,18 @@ static int ext4_dio_write_end_io(struct kiocb *iocb, ssize_t size,
 	return error < 0 ? error : 0;
 }
 
+static void ext4_dio_write_submit_io(const struct iomap_iter *iter,
+				     struct bio *bio, loff_t file_offset)
+{
+	const struct kiocb *iocb = iter->private;
+
+	bio->bi_write_stream = iocb->ki_write_stream;
+	blk_crypto_submit_bio(bio);
+}
+
 static const struct iomap_dio_ops ext4_dio_write_ops = {
 	.end_io = ext4_dio_write_end_io,
+	.submit_io = ext4_dio_write_submit_io,
 };
 
 /*
@@ -609,6 +620,10 @@ static ssize_t ext4_dio_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	bool ilock_shared = true;
 	int dio_flags = 0;
 
+	if (iocb->ki_write_stream >
+	    bdev_max_write_streams(inode->i_sb->s_bdev))
+		return -EINVAL;
+
 	/*
 	 * Quick check here without any i_rwsem lock to see if it is extending
 	 * IO. A more reliable check is done in ext4_dio_write_checks() with
@@ -672,7 +687,7 @@ static ssize_t ext4_dio_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	}
 
 	ret = iomap_dio_rw(iocb, from, ext4_iomap_next, &ext4_dio_write_ops,
-			   dio_flags, NULL, 0);
+			   dio_flags, iocb, 0);
 	if (ret == -ENOTBLK)
 		ret = 0;
 	if (extend) {
