@@ -413,6 +413,11 @@ static int usbhsg_recip_run_handle(struct usbhs_priv *priv,
 		    struct usb_ctrlrequest *ctrl);
 	char *msg;
 
+	if (nth >= gpriv->uep_size) {
+		dev_err(dev, "wrong recip request\n");
+		return -EINVAL;
+	}
+
 	uep = usbhsg_gpriv_to_nth_uep(gpriv, nth);
 	pipe = usbhsg_uep_to_pipe(uep);
 	if (!pipe) {
