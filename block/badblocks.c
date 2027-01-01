@@ -549,8 +549,8 @@ static bool can_merge_front(struct badblocks *bb, int prev,
 
 /*
  * Do forward merge for range indicated by 'bad' and the bad range
- * (from bad table) indexed by 'prev'. The return value is sectors
- * merged from bad->len.
+ * (from bad table) indexed by 'prev'. The return value is the
+ * number of blocks processed from bad->len.
  */
 static int front_merge(struct badblocks *bb, int prev, struct badblocks_context *bad)
 {
@@ -1013,7 +1013,7 @@ out:
 
 /*
  * Clear the bad block range from bad block table which is front overlapped
- * with the clearing range. The return value is how many sectors from an
+ * with the clearing range. The return value is how many blocks from an
  * already set bad block range are cleared. If the whole bad block range is
  * covered by the clearing range and fully cleared, 'delete' is set as 1 for
  * the caller to reduce bb->count.
@@ -1337,19 +1337,15 @@ update_sectors:
  *
  * We can record which blocks on each device are 'bad' and so just
  * fail those blocks, or that stripe, rather than the whole device.
- * Entries in the bad-block table are 64bits wide.  This comprises:
- * Length of bad-range, in sectors: 0-511 for lengths 1-512
- * Start of bad-range, sector offset, 54 bits (allows 8 exbibytes)
- * 'Acknowledged' flag - 1 bit. - the most significant bit.
  *
- * When bb->shift is positive, the table stores both the start offset
- * and length in badblock units rather than sectors. Each badblock
- * spans 1 << bb->shift sectors, allowing larger devices to be covered.
+ * The caller specifies the range to check in sectors and receives the
+ * first overlapping bad range in sectors. The badblocks table uses
+ * blocks of 1ULL << bb->shift sectors.
  *
  * Locking of the bad-block table uses a seqlock so badblocks_check
  * might need to retry if it is very unlucky.
- * We will sometimes want to check for bad blocks in a bi_end_io function,
- * so we use the write_seqlock_irq variant.
+ * Since badblocks_check() may be called from a bi_end_io function,
+ * writers must disable local interrupts while holding the seqlock.
  *
  * When looking for a bad block we specify a range and want to
  * know if any block in the range is bad.  So we binary-search
