@@ -4,6 +4,6 @@
 
 CFLAGS += -O2 -Wall -Wextra -pthread $(KHDR_INCLUDES)
 
-TEST_GEN_PROGS := pipe_bench watch_queue_test
+TEST_GEN_PROGS := pipe_bench pipe_test watch_queue_test
 
 include ../lib.mk
