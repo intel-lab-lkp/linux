@@ -1957,6 +1957,13 @@ int ni_read_folio_cmpr(struct ntfs_inode *ni, struct folio *folio)
 		frame_bits = NTFS_LZNT_CUNIT + sbi->cluster_bits;
 	}
 	frame_size = 1u << frame_bits;
+	if (frame_size < PAGE_SIZE) {
+		/* As in ntfs_compress_write(): a frame must cover whole pages. */
+		ntfs_inode_warn(&ni->vfs_inode,
+				"page size is bigger than frame size");
+		err = -EOPNOTSUPP;
+		goto out;
+	}
 	frame = vbo >> frame_bits;
 	frame_vbo = (u64)frame << frame_bits;
 	idx = (vbo - frame_vbo) >> PAGE_SHIFT;
@@ -2045,6 +2052,12 @@ int ni_decompress_file(struct ntfs_inode *ni)
 
 	frame_bits = ni_ext_compress_bits(ni);
 	frame_size = 1u << frame_bits;
+	if (frame_size < PAGE_SIZE) {
+		/* Not via out: that would mark the inode bad. */
+		ntfs_inode_warn(&ni->vfs_inode,
+				"page size is bigger than frame size");
+		return -EOPNOTSUPP;
+	}
 	pages_per_frame = frame_size >> PAGE_SHIFT;
 	pages = kzalloc_objs(struct page *, pages_per_frame, GFP_NOFS);
 	if (!pages) {
