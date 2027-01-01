@@ -2211,8 +2211,13 @@ void snd_usb_endpoint_start_quirk(struct snd_usb_endpoint *ep)
 	 * feedback can get stuck at nominal+1 sample per frame, causing
 	 * pops every 1-2 sec until stream restart.  Ignore implausible
 	 * feedback and keep the last accepted rate.
+	 *
+	 * Topping D90 III Discrete: for ~12 ms after each HID output
+	 * report (its PEQ control), the feedback endpoint returns values
+	 * with a zero integer part, e.g. 0x0.d15b instead of 0x6.0000.
 	 */
-	if (ep->chip->usb_id == USB_ID(0x0493, 0x4170) &&
+	if ((ep->chip->usb_id == USB_ID(0x0493, 0x4170) ||
+	     ep->chip->usb_id == USB_ID(0x152a, 0x8750)) &&
 	    ep->type == SND_USB_ENDPOINT_TYPE_SYNC)
 		ep->snap_fb_quirk = 1;
 }
