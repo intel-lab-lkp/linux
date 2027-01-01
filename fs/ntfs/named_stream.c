@@ -184,7 +184,8 @@ bool ntfs_stream_unlinked(struct ntfs_inode *base_ni,
  * @path: receives slices of @qname on success
  *
  * Parse the ``file:stream`` form when the Windows pathname interface is
- * enabled. This does not convert or validate the component names.
+ * enabled. Reject "." and ".." as base names; this does not otherwise
+ * convert or validate the component names.
  *
  * Return: 1 if stream syntax was parsed, 0 if streams are disabled or no
  * stream separator is present, or -EINVAL for malformed syntax.
@@ -201,6 +202,8 @@ int ntfs_stream_path_parse(struct ntfs_volume *vol,
 	if (!colon)
 		return 0;
 	if (colon == qname->name || colon + 1 == qname->name + qname->len)
+		return -EINVAL;
+	if (name_is_dot_dotdot((const char *)qname->name, colon - qname->name))
 		return -EINVAL;
 	if (memchr(colon + 1, ':', qname->name + qname->len - colon - 1))
 		return -EINVAL;
