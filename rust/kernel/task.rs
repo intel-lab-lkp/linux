@@ -228,6 +228,7 @@ impl Task {
     }
 
     /// Returns the PID of the given task.
+    #[inline]
     pub fn pid(&self) -> Pid {
         // SAFETY: The pid of a task never changes after initialization, so reading this field is
         // not a data race.
@@ -235,6 +236,7 @@ impl Task {
     }
 
     /// Returns the TGID (Thread Group ID / Process ID) of the given task.
+    #[inline]
     pub fn tgid(&self) -> Pid {
         // SAFETY: The tgid of a task never changes after initialization, so reading this field is
         // not a data race.
