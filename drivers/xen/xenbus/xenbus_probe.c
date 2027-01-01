@@ -66,6 +66,8 @@
 
 
 static int xs_init_irq = -1;
+/* Set by xenbus_late_init() once it has seen a valid Xenstore page. */
+static bool xs_late_init_seen;
 int xen_store_evtchn;
 EXPORT_SYMBOL_GPL(xen_store_evtchn);
 
@@ -848,9 +850,15 @@ static int xenbus_probe_thread(void *unused)
 	/*
 	 * We actually just want to wait for *any* trigger of xb_waitq,
 	 * and run xenbus_probe() the moment it occurs.
+	 *
+	 * The trigger from xenbus_late_init() may have come before this
+	 * thread was ready to wait. That wake-up found no waiter and is
+	 * lost, so do not sleep in that case.
 	 */
 	prepare_to_wait(&xb_waitq, &w, TASK_INTERRUPTIBLE);
-	schedule();
+	/* Pairs with smp_store_release() in xenbus_late_init(). */
+	if (!smp_load_acquire(&xs_late_init_seen))
+		schedule();
 	finish_wait(&xb_waitq, &w);
 
 	DPRINTK("probing");
@@ -986,6 +994,11 @@ static irqreturn_t xenbus_late_init(int irq, void *unused)
 		return IRQ_HANDLED;
 	xen_store_gfn = (unsigned long)v;
 
+	/*
+	 * Pairs with smp_load_acquire() in xenbus_probe_thread(): a thread
+	 * that sees the flag set also sees xen_store_gfn.
+	 */
+	smp_store_release(&xs_late_init_seen, true);
 	wake_up(&xb_waitq);
 	return IRQ_HANDLED;
 }
