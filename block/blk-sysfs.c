@@ -296,14 +296,16 @@ static int queue_max_discard_sectors_store(struct gendisk *disk,
 static int queue_max_wzeroes_unmap_sectors_store(struct gendisk *disk,
 		const char *page, size_t count, struct queue_limits *lim)
 {
-	unsigned long max_zeroes_bytes, max_hw_zeroes_bytes;
-	ssize_t ret;
+	unsigned long long max_zeroes_bytes, max_hw_zeroes_bytes;
+	int ret;
 
-	ret = queue_var_store(&max_zeroes_bytes, page, count);
-	if (ret < 0)
+	ret = kstrtoull(page, 10, &max_zeroes_bytes);
+	if (ret)
 		return ret;
 
-	max_hw_zeroes_bytes = lim->max_hw_wzeroes_unmap_sectors << SECTOR_SHIFT;
+	max_hw_zeroes_bytes =
+		(unsigned long long)lim->max_hw_wzeroes_unmap_sectors
+		<< SECTOR_SHIFT;
 	if (max_zeroes_bytes != 0 && max_zeroes_bytes != max_hw_zeroes_bytes)
 		return -EINVAL;
 
