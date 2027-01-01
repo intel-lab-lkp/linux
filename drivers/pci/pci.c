@@ -1835,7 +1835,9 @@ static int pci_save_pcie_state(struct pci_dev *dev)
 
 	cap = (u16 *)&save_state->cap.data[0];
 	pcie_capability_read_word(dev, PCI_EXP_DEVCTL, &cap[i++]);
-	pcie_capability_read_word(dev, PCI_EXP_LNKCTL, &cap[i++]);
+	/* Serialize with pci_update_aspm_saved_state() */
+	scoped_guard(spinlock_irqsave, &dev->pcie_cap_lock)
+		pcie_capability_read_word(dev, PCI_EXP_LNKCTL, &cap[i++]);
 	pcie_capability_read_word(dev, PCI_EXP_SLTCTL, &cap[i++]);
 	pcie_capability_read_word(dev, PCI_EXP_RTCTL,  &cap[i++]);
 	pcie_capability_read_word(dev, PCI_EXP_DEVCTL2, &cap[i++]);
