@@ -165,7 +165,7 @@ static void chagall_battery_poll_work(struct work_struct *work)
 
 	ret = chagall_battery_get_value(cg, POWER_SUPPLY_PROP_STATUS, &state);
 	if (ret)
-		return;
+		goto reschedule;
 
 	state = chagall_battery_get_status(state);
 
@@ -174,7 +174,8 @@ static void chagall_battery_poll_work(struct work_struct *work)
 		power_supply_changed(cg->battery);
 	}
 
-	/* continuously send uevent notification */
+reschedule:
+	/* Continue polling after a transient I2C failure. */
 	schedule_delayed_work(&cg->poll_work,
 			      msecs_to_jiffies(CHAGALL_BATTERY_DATA_REFRESH));
 }
