@@ -902,7 +902,7 @@ static int mtk_nor_probe(struct platform_device *pdev)
 			ret = irq;
 			goto err_disable_clk;
 		}
-		dev_warn(sp->dev, "IRQ not available.");
+		dev_dbg(sp->dev, "no interrupt, polling for DMA completion\n");
 	} else {
 		ret = devm_request_irq(sp->dev, irq, mtk_nor_irq_handler, 0,
 				       pdev->name, sp);
