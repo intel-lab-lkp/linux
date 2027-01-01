@@ -70,6 +70,8 @@ static int __io_run_loop(struct io_ring_ctx *ctx)
 		step_res = ctx->loop_step(io_loop_mangle_ctx(ctx), &lp);
 		if (step_res == IOU_LOOP_STOP)
 			break;
+		if (step_res == -ECANCELED)
+			return -ECANCELED;
 		if (step_res != IOU_LOOP_CONTINUE)
 			return -EINVAL;
 

@@ -282,6 +282,14 @@ void io_unregister_bpf_ops(struct io_ring_ctx *ctx)
 		io_eject_bpf(ctx);
 }
 
+static int bpf_io_cancelled_retval(const struct bpf_prog *prog)
+{
+	if (prog->aux->attach_st_ops_member_off ==
+	    offsetof(struct io_uring_bpf_ops, loop_step))
+		return -ECANCELED;
+	return 0;
+}
+
 static struct bpf_struct_ops bpf_ring_ops = {
 	.verifier_ops = &bpf_io_verifier_ops,
 	.reg = bpf_io_reg,
@@ -290,6 +298,7 @@ static struct bpf_struct_ops bpf_ring_ops = {
 	.init_member = bpf_io_init_member,
 	.init = bpf_io_init,
 	.validate = bpf_io_validate,
+	.cancelled_retval = bpf_io_cancelled_retval,
 	.cfi_stubs = &io_bpf_ops_stubs,
 	.name = "io_uring_bpf_ops",
 	.owner = THIS_MODULE,
