@@ -179,9 +179,11 @@ EXPORT_SYMBOL_NS_GPL(mtk_hdmi_audio_params, "DRM_MTK_HDMI");
 int mtk_hdmi_audio_get_eld(struct device *dev, void *data, uint8_t *buf, size_t len)
 {
 	struct mtk_hdmi *hdmi = dev_get_drvdata(dev);
+	struct drm_connector *conn = READ_ONCE(hdmi->curr_conn);
 
-	if (hdmi->enabled)
-		memcpy(buf, hdmi->curr_conn->eld, min(sizeof(hdmi->curr_conn->eld), len));
+	/* The bridge can be disabled at any time, so check the pointer, too. */
+	if (hdmi->enabled && conn)
+		memcpy(buf, conn->eld, min(sizeof(conn->eld), len));
 	else
 		memset(buf, 0, len);
 

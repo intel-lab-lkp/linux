@@ -1010,9 +1010,10 @@ static void mtk_hdmi_bridge_atomic_disable(struct drm_bridge *bridge,
 	clk_disable_unprepare(hdmi->clk[MTK_HDMI_CLK_HDMI_PIXEL]);
 	clk_disable_unprepare(hdmi->clk[MTK_HDMI_CLK_HDMI_PLL]);
 
-	hdmi->curr_conn = NULL;
-
 	hdmi->enabled = false;
+
+	/* Pairs with the READ_ONCE() in mtk_hdmi_audio_get_eld() */
+	WRITE_ONCE(hdmi->curr_conn, NULL);
 }
 
 static void mtk_hdmi_bridge_atomic_post_disable(struct drm_bridge *bridge,
