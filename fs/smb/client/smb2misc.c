@@ -9,6 +9,7 @@
  */
 #include <crypto/sha2.h>
 #include <linux/ctype.h>
+#include <linux/overflow.h>
 #include "cifsglob.h"
 #include "cifsproto.h"
 #include "smb2proto.h"
@@ -121,7 +122,7 @@ static __u32 get_neg_ctxt_len(struct smb2_hdr *hdr, __u32 len,
 			      __u32 non_ctxlen)
 {
 	__u16 neg_count;
-	__u32 nc_offset, size_of_pad_before_neg_ctxts;
+	__u32 nc_offset, ctx_end, size_of_pad_before_neg_ctxts;
 	struct smb2_negotiate_rsp *pneg_rsp = (struct smb2_negotiate_rsp *)hdr;
 
 	/* Negotiate contexts are only valid for latest dialect SMB3.11 */
@@ -154,7 +155,10 @@ static __u32 get_neg_ctxt_len(struct smb2_hdr *hdr, __u32 len,
 		size_of_pad_before_neg_ctxts = nc_offset - non_ctxlen;
 
 	/* Verify that at least minimal negotiate contexts fit within frame */
-	if (len < nc_offset + (neg_count * sizeof(struct smb2_neg_context))) {
+	if (check_add_overflow(nc_offset,
+			       (__u32)(neg_count * sizeof(struct smb2_neg_context)),
+			       &ctx_end) ||
+	    len < ctx_end) {
 		pr_warn_once("negotiate context goes beyond end\n");
 		return 0;
 	}
