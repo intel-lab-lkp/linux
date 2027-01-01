@@ -749,6 +749,29 @@ static const struct iomap_dio_ops xfs_dio_zoned_write_ops = {
 };
 
 /*
+ * With a block size smaller than the page size, the folio that straddles EOF
+ * can be mapped writable while the blocks beyond EOF in it are holes.  A write
+ * that starts beyond EOF moves those blocks inside EOF, and direct I/O does not
+ * touch that folio unless the write starts in it.  pagecache_isize_extended()
+ * then has to write-protect the folio once i_size is updated, so that the next
+ * store through the mapping calls ->page_mkwrite.
+ *
+ * It must be called with the IOLOCK held, and nothing else may move i_size or
+ * dirty that folio before it runs.  So such a write keeps the exclusive IOLOCK
+ * that xfs_file_write_checks() took for it and waits for its completion.
+ */
+static inline bool
+xfs_dio_write_extends_eof_folio(
+	struct xfs_inode	*ip,
+	struct kiocb		*iocb,
+	unsigned int		iolock)
+{
+	return iolock == XFS_IOLOCK_EXCL &&
+	       i_blocksize(VFS_I(ip)) < PAGE_SIZE &&
+	       iocb->ki_pos > i_size_read(VFS_I(ip));
+}
+
+/*
  * Handle block aligned direct I/O writes.
  */
 static noinline ssize_t
@@ -762,6 +785,8 @@ xfs_file_dio_write_aligned(
 {
 	unsigned int		iolock = XFS_IOLOCK_SHARED;
 	unsigned int		dio_flags = 0;
+	bool			extends_eof_folio = false;
+	loff_t			isize, pos;
 	ssize_t			ret;
 
 	ret = xfs_ilock_iocb_for_write(iocb, &iolock);
@@ -785,9 +810,15 @@ xfs_file_dio_write_aligned(
 	/*
 	 * We don't need to hold the IOLOCK exclusively across the IO, so demote
 	 * the iolock back to shared if we had to take the exclusive lock in
-	 * xfs_file_write_checks() for other reasons.
+	 * xfs_file_write_checks() for other reasons.  The exception is a write
+	 * that is followed by pagecache_isize_extended().
 	 */
-	if (iolock == XFS_IOLOCK_EXCL) {
+	isize = i_size_read(VFS_I(ip));
+	pos = iocb->ki_pos;
+	if (xfs_dio_write_extends_eof_folio(ip, iocb, iolock)) {
+		extends_eof_folio = true;
+		dio_flags |= IOMAP_DIO_FORCE_WAIT;
+	} else if (iolock == XFS_IOLOCK_EXCL) {
 		xfs_ilock_demote(ip, XFS_IOLOCK_EXCL);
 		iolock = XFS_IOLOCK_SHARED;
 	}
@@ -804,6 +835,8 @@ xfs_file_dio_write_aligned(
 		dio_flags |= IOMAP_DIO_BOUNCE;
 	trace_xfs_file_direct_write(iocb, from);
 	ret = iomap_dio_rw(iocb, from, next, dops, dio_flags, ac, 0);
+	if (extends_eof_folio && ret > 0)
+		pagecache_isize_extended(VFS_I(ip), isize, pos);
 out_unlock:
 	if (iolock)
 		xfs_iunlock(ip, iolock);
@@ -851,6 +884,8 @@ xfs_file_dio_write_atomic(
 	unsigned int		iolock = XFS_IOLOCK_SHARED;
 	ssize_t			ret, ocount = iov_iter_count(from);
 	unsigned int		dio_flags = 0;
+	bool			extends_eof_folio;
+	loff_t			isize, pos;
 	iomap_iter_next_fn	next;
 
 	/*
@@ -872,7 +907,12 @@ retry:
 		goto out_unlock;
 
 	/* Demote similar to xfs_file_dio_write_aligned() */
-	if (iolock == XFS_IOLOCK_EXCL) {
+	isize = i_size_read(VFS_I(ip));
+	pos = iocb->ki_pos;
+	extends_eof_folio = xfs_dio_write_extends_eof_folio(ip, iocb, iolock);
+	if (extends_eof_folio) {
+		dio_flags |= IOMAP_DIO_FORCE_WAIT;
+	} else if (iolock == XFS_IOLOCK_EXCL) {
 		xfs_ilock_demote(ip, XFS_IOLOCK_EXCL);
 		iolock = XFS_IOLOCK_SHARED;
 	}
@@ -882,6 +922,8 @@ retry:
 		dio_flags |= IOMAP_DIO_BOUNCE;
 	ret = iomap_dio_rw(iocb, from, next, &xfs_dio_write_ops, dio_flags,
 			NULL, 0);
+	if (extends_eof_folio && ret > 0)
+		pagecache_isize_extended(VFS_I(ip), isize, pos);
 
 	/*
 	 * The retry mechanism is based on the iomap_iter_next_fn callback
@@ -929,6 +971,8 @@ xfs_file_dio_write_unaligned(
 	size_t			count = iov_iter_count(from);
 	unsigned int		iolock = XFS_IOLOCK_SHARED;
 	unsigned int		flags = IOMAP_DIO_OVERWRITE_ONLY;
+	bool			extends_eof_folio = false;
+	loff_t			old_size, pos;
 	ssize_t			ret;
 
 	/*
@@ -970,8 +1014,13 @@ retry_exclusive:
 	 * conversions from the AIO end_io handler.  Wait for all other I/O to
 	 * drain first.
 	 */
-	if (flags & IOMAP_DIO_FORCE_WAIT)
+	if (flags & IOMAP_DIO_FORCE_WAIT) {
 		inode_dio_wait(VFS_I(ip));
+		extends_eof_folio =
+			xfs_dio_write_extends_eof_folio(ip, iocb, iolock);
+	}
+	old_size = i_size_read(VFS_I(ip));
+	pos = iocb->ki_pos;
 
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping))
 		flags |= IOMAP_DIO_BOUNCE;
@@ -979,6 +1028,8 @@ retry_exclusive:
 	trace_xfs_file_direct_write(iocb, from);
 	ret = iomap_dio_rw(iocb, from, xfs_direct_write_iomap_next,
 			   &xfs_dio_write_ops, flags, NULL, 0);
+	if (extends_eof_folio && ret > 0)
+		pagecache_isize_extended(VFS_I(ip), old_size, pos);
 
 	/*
 	 * Retry unaligned I/O with exclusive blocking semantics if the DIO
