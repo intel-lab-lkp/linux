@@ -4,13 +4,26 @@
  * Author: PoChun Lin <pochun.lin@mediatek.com>
  */
 
+#include <linux/cleanup.h>
+#include <linux/dev_printk.h>
+#include <linux/lockdep.h>
+#include <linux/printk.h>
+#include <linux/stddef.h>
+
 #include "mtk_vcodec_enc_drv.h"
 #include "venc_ipi_msg.h"
 #include "venc_vpu_if.h"
 
-static void handle_enc_init_msg(struct venc_vpu_inst *vpu, const void *data)
+static void handle_enc_init_msg(struct venc_vpu_inst *vpu, const void *data,
+				unsigned int len)
 {
 	const struct venc_vpu_ipi_msg_init *msg = data;
+
+	if (len < offsetofend(typeof(*msg), vpu_inst_addr)) {
+		mtk_venc_err(vpu->ctx, "invalid init ack len=%u", len);
+		vpu->failure = -EINVAL;
+		return;
+	}
 
 	vpu->inst_addr = msg->vpu_inst_addr;
 	vpu->vsi = mtk_vcodec_fw_map_dm_addr(vpu->ctx->dev->fw_handler,
@@ -19,6 +32,12 @@ static void handle_enc_init_msg(struct venc_vpu_inst *vpu, const void *data)
 	/* Firmware version field value is unspecified on MT8173. */
 	if (mtk_vcodec_fw_get_type(vpu->ctx->dev->fw_handler) == VPU)
 		return;
+
+	if (len < offsetofend(typeof(*msg), venc_abi_version)) {
+		mtk_venc_err(vpu->ctx, "invalid init ack len=%u", len);
+		vpu->failure = -EINVAL;
+		return;
+	}
 
 	/* Check firmware version. */
 	mtk_venc_debug(vpu->ctx, "firmware version: 0x%x\n", msg->venc_abi_version);
@@ -33,68 +52,96 @@ static void handle_enc_init_msg(struct venc_vpu_inst *vpu, const void *data)
 	}
 }
 
-static void handle_enc_encode_msg(struct venc_vpu_inst *vpu, const void *data)
+static void handle_enc_encode_msg(struct venc_vpu_inst *vpu, const void *data,
+				  unsigned int len)
 {
 	const struct venc_vpu_ipi_msg_enc *msg = data;
+
+	if (len < offsetofend(typeof(*msg), bs_size)) {
+		mtk_venc_err(vpu->ctx, "invalid encode ack len=%u", len);
+		vpu->failure = -EINVAL;
+		return;
+	}
 
 	vpu->state = msg->state;
 	vpu->bs_size = msg->bs_size;
 	vpu->is_key_frm = msg->is_key_frm;
 }
 
-static bool vpu_enc_check_ap_inst(struct mtk_vcodec_enc_dev *enc_dev, struct venc_vpu_inst *vpu)
+static bool vpu_enc_check_ap_inst(struct mtk_vcodec_enc_dev *enc_dev,
+				  struct venc_vpu_inst *vpu)
 {
 	struct mtk_vcodec_enc_ctx *ctx;
-	unsigned long flags;
-	int ret = false;
 
-	spin_lock_irqsave(&enc_dev->dev_ctx_lock, flags);
+	lockdep_assert_held(&enc_dev->dev_ctx_lock);
+
 	list_for_each_entry(ctx, &enc_dev->ctx_list, list) {
-		if (!IS_ERR_OR_NULL(ctx) && ctx->vpu_inst == vpu) {
-			ret = true;
-			break;
-		}
+		if (!IS_ERR_OR_NULL(ctx) && ctx->vpu_inst == vpu)
+			return true;
 	}
-	spin_unlock_irqrestore(&enc_dev->dev_ctx_lock, flags);
 
-	return ret;
+	return false;
 }
 
 static void vpu_enc_ipi_handler(void *data, unsigned int len, void *priv)
 {
-	struct mtk_vcodec_enc_dev *enc_dev;
 	const struct venc_vpu_ipi_msg_common *msg = data;
+	struct mtk_vcodec_enc_dev *enc_dev;
 	struct venc_vpu_inst *vpu;
+	struct device *dev;
 
-	enc_dev = (struct mtk_vcodec_enc_dev *)priv;
-	vpu = (struct venc_vpu_inst *)(unsigned long)msg->venc_inst;
-	if (!priv || !vpu) {
-		pr_err(MTK_DBG_V4L2_STR "venc_inst is NULL, did the SCP hang or crash?");
+	if (!priv || !data || len < sizeof(*msg)) {
+		pr_err_ratelimited(MTK_DBG_V4L2_STR
+				   "invalid encoder IPI message (len=%u)\n",
+				   len);
 		return;
 	}
 
-	mtk_venc_debug(vpu->ctx, "msg_id %x inst %p status %d", msg->msg_id, vpu, msg->status);
-	if (!vpu_enc_check_ap_inst(enc_dev, vpu) || msg->msg_id < VPU_IPIMSG_ENC_INIT_DONE ||
+	enc_dev = priv;
+	dev = &enc_dev->plat_dev->dev;
+	vpu = (struct venc_vpu_inst *)(unsigned long)msg->venc_inst;
+	if (!vpu) {
+		dev_err_ratelimited(dev,
+				    "venc_inst is NULL, did the SCP hang or crash?\n");
+		return;
+	}
+
+	guard(spinlock_irqsave)(&enc_dev->dev_ctx_lock);
+
+	if (!vpu_enc_check_ap_inst(enc_dev, vpu)) {
+		dev_err_ratelimited(dev,
+				    "invalid encoder instance for msg_id 0x%x\n",
+				    msg->msg_id);
+		return;
+	}
+
+	mtk_venc_debug(vpu->ctx, "msg_id %x inst %p status %d",
+		       msg->msg_id, vpu, msg->status);
+	if (msg->msg_id < VPU_IPIMSG_ENC_INIT_DONE ||
 	    msg->msg_id > VPU_IPIMSG_ENC_DEINIT_DONE) {
-		mtk_v4l2_venc_err(vpu->ctx, "venc msg id not correctly => 0x%x", msg->msg_id);
+		mtk_v4l2_venc_err(vpu->ctx, "venc msg id not correctly => 0x%x",
+				  msg->msg_id);
 		vpu->failure = -EINVAL;
-		goto error;
+		vpu->signaled = 1;
+		return;
 	}
 
 	vpu->failure = (msg->status != VENC_IPI_MSG_STATUS_OK);
 	if (vpu->failure) {
-		mtk_venc_err(vpu->ctx, "vpu enc status failure %d", vpu->failure);
-		goto error;
+		mtk_venc_err(vpu->ctx, "vpu enc status failure %d",
+			     vpu->failure);
+		vpu->signaled = 1;
+		return;
 	}
 
 	switch (msg->msg_id) {
 	case VPU_IPIMSG_ENC_INIT_DONE:
-		handle_enc_init_msg(vpu, data);
+		handle_enc_init_msg(vpu, data, len);
 		break;
 	case VPU_IPIMSG_ENC_SET_PARAM_DONE:
 		break;
 	case VPU_IPIMSG_ENC_ENCODE_DONE:
-		handle_enc_encode_msg(vpu, data);
+		handle_enc_encode_msg(vpu, data, len);
 		break;
 	case VPU_IPIMSG_ENC_DEINIT_DONE:
 		break;
@@ -103,7 +150,6 @@ static void vpu_enc_ipi_handler(void *data, unsigned int len, void *priv)
 		break;
 	}
 
-error:
 	vpu->signaled = 1;
 }
 
@@ -132,36 +178,42 @@ static int vpu_enc_send_msg(struct venc_vpu_inst *vpu, void *msg,
 
 int vpu_enc_init(struct venc_vpu_inst *vpu)
 {
-	int status;
+	struct mtk_vcodec_enc_dev *enc_dev = vpu->ctx->dev;
 	struct venc_ap_ipi_msg_init out = { };
+	int status;
 
 	init_waitqueue_head(&vpu->wq_hd);
 	vpu->signaled = 0;
 	vpu->failure = 0;
-	vpu->ctx->vpu_inst = vpu;
+	scoped_guard(spinlock_irqsave, &enc_dev->dev_ctx_lock)
+		vpu->ctx->vpu_inst = vpu;
 
-	status = mtk_vcodec_fw_ipi_register(vpu->ctx->dev->fw_handler, vpu->id,
+	status = mtk_vcodec_fw_ipi_register(enc_dev->fw_handler, vpu->id,
 					    vpu_enc_ipi_handler, "venc",
-					    vpu->ctx->dev);
-
+					    enc_dev);
 	if (status) {
 		mtk_venc_err(vpu->ctx, "vpu_ipi_register fail %d", status);
-		return -EINVAL;
+		goto err_clear_inst;
 	}
 
 	out.msg_id = AP_IPIMSG_ENC_INIT;
 	out.venc_inst = (unsigned long)vpu;
 	if (vpu_enc_send_msg(vpu, &out, sizeof(out))) {
 		mtk_venc_err(vpu->ctx, "AP_IPIMSG_ENC_INIT fail");
-		return -EINVAL;
+		goto err_clear_inst;
 	}
 
 	if (IS_ERR_OR_NULL(vpu->vsi)) {
 		mtk_venc_err(vpu->ctx, "invalid venc vsi");
-		return -EINVAL;
+		goto err_clear_inst;
 	}
 
 	return 0;
+
+err_clear_inst:
+	scoped_guard(spinlock_irqsave, &enc_dev->dev_ctx_lock)
+		vpu->ctx->vpu_inst = NULL;
+	return -EINVAL;
 }
 
 static unsigned int venc_enc_param_crop_right(struct venc_vpu_inst *vpu,
@@ -364,14 +416,19 @@ int vpu_enc_encode(struct venc_vpu_inst *vpu, unsigned int bs_mode,
 
 int vpu_enc_deinit(struct venc_vpu_inst *vpu)
 {
+	struct mtk_vcodec_enc_dev *enc_dev = vpu->ctx->dev;
 	struct venc_ap_ipi_msg_deinit out = { };
+	int ret = 0;
 
 	out.msg_id = AP_IPIMSG_ENC_DEINIT;
 	out.vpu_inst_addr = vpu->inst_addr;
 	if (vpu_enc_send_msg(vpu, &out, sizeof(out))) {
 		mtk_venc_err(vpu->ctx, "AP_IPIMSG_ENC_DEINIT fail");
-		return -EINVAL;
+		ret = -EINVAL;
 	}
 
-	return 0;
+	scoped_guard(spinlock_irqsave, &enc_dev->dev_ctx_lock)
+		vpu->ctx->vpu_inst = NULL;
+
+	return ret;
 }
