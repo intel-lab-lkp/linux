@@ -185,6 +185,14 @@ static int rocket_probe(struct platform_device *pdev)
 
 	guard(mutex)(&rocket_cores_lock);
 
+	/*
+	 * The resets, clocks and interrupt of a core are devres of its own
+	 * device and point into rdev->cores: group them, to release them while
+	 * that array is still there.
+	 */
+	if (!devres_open_group(&pdev->dev, pdev, GFP_KERNEL))
+		return -ENOMEM;
+
 	if (rdev == NULL) {
 		/* First core probing, initialize DRM device. */
 		rdev_group = devres_open_group(&drm_dev->dev, NULL, GFP_KERNEL);
@@ -213,8 +221,10 @@ static int rocket_probe(struct platform_device *pdev)
 	rdev->num_cores++;
 
 	ret = rocket_core_init(&rdev->cores[core]);
+	devres_close_group(&pdev->dev, pdev);
 	if (ret) {
 		rdev->num_cores--;
+		devres_release_group(&pdev->dev, pdev);
 
 		if (rdev->num_cores == 0) {
 			rocket_device_fini(rdev);
@@ -241,6 +251,7 @@ static void rocket_remove(struct platform_device *pdev)
 
 	rocket_core_fini(&rdev->cores[core]);
 	rdev->num_cores--;
+	devres_release_group(dev, pdev);
 
 	if (rdev->num_cores == 0) {
 		/* Last core removed, deinitialize DRM device. */
