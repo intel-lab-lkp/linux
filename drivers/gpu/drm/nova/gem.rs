@@ -40,7 +40,7 @@ impl NovaObject {
         gem::Object::<Self>::new(dev, aligned_size, ())
     }
 
-    /// Look up a GEM object handle for a `File` and return an `ObjectRef` for it.
+    /// Look up a GEM object handle for a `File` and return an `ARef` for it.
     #[inline]
     pub(crate) fn lookup_handle(
         file: &drm::File<NovaDriver>,
