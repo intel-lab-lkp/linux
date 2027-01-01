@@ -11,6 +11,7 @@
 #include <linux/if_ether.h>
 #include <linux/list.h>
 #include <linux/notifier.h>
+#include <linux/rhashtable-types.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
 #include <linux/of.h>
@@ -327,13 +328,16 @@ struct dsa_port {
 	struct mutex		addr_lists_lock;
 	struct list_head	fdbs;
 	struct list_head	mdbs;
+	/* The entries of @mdbs by address, VID and database */
+	struct rhashtable	mdb_ht;
 
-	/* The bridge MDB memberships that this port has accepted. Each holds
-	 * one reference on @mdbs of this port or, for a host join, of the CPU
-	 * port, and of the DSA links on the way. Valid only on user ports,
-	 * under rtnl_lock.
+	/* The bridge MDB memberships that this port has accepted, and the same
+	 * by cookie. Each holds one reference on @mdbs of this port or, for a
+	 * host join, of the CPU port, and of the DSA links on the way. Valid
+	 * only on user ports, under rtnl_lock.
 	 */
 	struct list_head	bridge_mdbs;
+	struct rhashtable	bridge_mdb_ht;
 
 	struct mutex		vlans_lock;
 	union {
@@ -391,6 +395,8 @@ struct dsa_mac_addr {
 	 */
 	bool installed;
 	struct list_head list;
+	/* Used only on dsa_port::mdbs */
+	struct rhash_head ht_node;
 	struct dsa_db db;
 };
 

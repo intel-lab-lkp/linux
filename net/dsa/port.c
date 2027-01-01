@@ -11,6 +11,7 @@
 #include <linux/notifier.h>
 #include <linux/of_mdio.h>
 #include <linux/of_net.h>
+#include <linux/rhashtable.h>
 #include <linux/rtnetlink.h>
 
 #include "dsa.h"
@@ -436,6 +437,7 @@ static void dsa_port_switchdev_unsync_attrs(struct dsa_port *dp,
  * tells which of them holds a reference on it.
  */
 struct dsa_bridge_mdb {
+	struct rhash_head ht_node;
 	struct list_head list;
 	u64 cookie;
 	unsigned char addr[ETH_ALEN];
@@ -443,16 +445,23 @@ struct dsa_bridge_mdb {
 	bool host;
 };
 
+static const struct rhashtable_params dsa_bridge_mdb_rht_params = {
+	.head_offset = offsetof(struct dsa_bridge_mdb, ht_node),
+	.key_offset = offsetof(struct dsa_bridge_mdb, cookie),
+	.key_len = sizeof_field(struct dsa_bridge_mdb, cookie),
+	.automatic_shrinking = true,
+};
+
+int dsa_port_bridge_mdb_ht_init(struct dsa_port *dp)
+{
+	return rhashtable_init(&dp->bridge_mdb_ht, &dsa_bridge_mdb_rht_params);
+}
+
 static struct dsa_bridge_mdb *dsa_port_bridge_mdb_find(struct dsa_port *dp,
 						       u64 cookie)
 {
-	struct dsa_bridge_mdb *entry;
-
-	list_for_each_entry(entry, &dp->bridge_mdbs, list)
-		if (entry->cookie == cookie)
-			return entry;
-
-	return NULL;
+	return rhashtable_lookup_fast(&dp->bridge_mdb_ht, &cookie,
+				      dsa_bridge_mdb_rht_params);
 }
 
 static struct dsa_db dsa_port_bridge_mdb_db(const struct dsa_port *dp)
@@ -509,10 +518,16 @@ static int dsa_port_bridge_mdb_add(struct dsa_port *dp,
 	entry->vid = mdb->vid;
 	entry->host = host;
 
+	/* Can fail, so do it while there is nothing to undo in the drivers */
+	err = rhashtable_insert_fast(&dp->bridge_mdb_ht, &entry->ht_node,
+				     dsa_bridge_mdb_rht_params);
+	if (err)
+		goto err_free;
+
 	if (host) {
 		err = dev_mc_add(conduit, mdb->addr);
 		if (err)
-			goto err_free;
+			goto err_remove;
 	}
 
 	err = dsa_port_notify_robust(dp, e_up, e_down, &info);
@@ -526,6 +541,9 @@ static int dsa_port_bridge_mdb_add(struct dsa_port *dp,
 err_mc_del:
 	if (host)
 		dev_mc_del(conduit, mdb->addr);
+err_remove:
+	rhashtable_remove_fast(&dp->bridge_mdb_ht, &entry->ht_node,
+			       dsa_bridge_mdb_rht_params);
 err_free:
 	kfree(entry);
 	return err;
@@ -558,6 +576,8 @@ static int dsa_port_bridge_mdb_del(struct dsa_port *dp,
 	/* The membership ends here in any case. A port whose driver fails keeps
 	 * the entry without references, see dsa_port_mdb_retry_del().
 	 */
+	rhashtable_remove_fast(&dp->bridge_mdb_ht, &entry->ht_node,
+			       dsa_bridge_mdb_rht_params);
 	list_del(&entry->list);
 	kfree(entry);
 
