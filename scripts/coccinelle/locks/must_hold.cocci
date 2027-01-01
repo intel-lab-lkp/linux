@@ -73,7 +73,7 @@ def missing_must_hold(f, a, E, pf, p):
 
 	if a == 'lockdep_assert_held_read':
 		want = "__must_hold_shared(%s)" % e
-	elif a == 'lockdep_assert_held':
+	elif a in ('lockdep_assert_held', 'lockdep_assert_held_once'):
 		want = "__must_hold(%s) or __must_hold_shared(%s)" % (e, e)
 	else:
 		want = "__must_hold(%s)" % e
