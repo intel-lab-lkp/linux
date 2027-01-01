@@ -11,6 +11,7 @@
 #include <linux/notifier.h>
 #include <linux/of_mdio.h>
 #include <linux/of_net.h>
+#include <linux/rtnetlink.h>
 
 #include "dsa.h"
 #include "port.h"
@@ -33,6 +34,13 @@
 static int dsa_port_notify(const struct dsa_port *dp, unsigned long e, void *v)
 {
 	return dsa_tree_notify(dp->ds->dst, e, v);
+}
+
+/* Like dsa_port_notify(), but undoes @e_up with @e_down if a switch fails it */
+static int dsa_port_notify_robust(const struct dsa_port *dp, unsigned long e_up,
+				  unsigned long e_down, void *v)
+{
+	return dsa_tree_notify_robust(dp->ds->dst, e_up, e_down, v);
 }
 
 static void dsa_port_notify_bridge_fdb_flush(const struct dsa_port *dp, u16 vid)
@@ -423,6 +431,188 @@ static void dsa_port_switchdev_unsync_attrs(struct dsa_port *dp,
 	dp->ageing_time = 0;
 }
 
+/* A bridge MDB membership that a user port has accepted. Memberships that share
+ * a MAC address and VID share an entry of the driver too, so only the cookie
+ * tells which of them holds a reference on it.
+ */
+struct dsa_bridge_mdb {
+	struct list_head list;
+	u64 cookie;
+	unsigned char addr[ETH_ALEN];
+	u16 vid;
+	bool host;
+};
+
+static struct dsa_bridge_mdb *dsa_port_bridge_mdb_find(struct dsa_port *dp,
+						       u64 cookie)
+{
+	struct dsa_bridge_mdb *entry;
+
+	list_for_each_entry(entry, &dp->bridge_mdbs, list)
+		if (entry->cookie == cookie)
+			return entry;
+
+	return NULL;
+}
+
+static struct dsa_db dsa_port_bridge_mdb_db(const struct dsa_port *dp)
+{
+	struct dsa_db db = {
+		.type = DSA_DB_BRIDGE,
+		.bridge = *dp->bridge,
+	};
+
+	if (!dp->ds->fdb_isolation)
+		db.bridge.num = 0;
+
+	return db;
+}
+
+static int dsa_port_bridge_mdb_add(struct dsa_port *dp,
+				   const struct switchdev_obj_port_mdb *mdb,
+				   bool host)
+{
+	unsigned long e_down = host ? DSA_NOTIFIER_HOST_MDB_DEL :
+				      DSA_NOTIFIER_MDB_DEL;
+	unsigned long e_up = host ? DSA_NOTIFIER_HOST_MDB_ADD :
+				    DSA_NOTIFIER_MDB_ADD;
+	struct net_device *conduit = dsa_port_to_conduit(dp);
+	struct dsa_notifier_mdb_info info = {
+		.dp = dp,
+		.mdb = mdb,
+		.db = dsa_port_bridge_mdb_db(dp),
+	};
+	struct dsa_bridge_mdb *entry;
+	int err;
+
+	ASSERT_RTNL();
+
+	if (WARN_ON_ONCE(!mdb->cookie))
+		return -EINVAL;
+
+	/* The bridge repeats the addition when the state of the group changes
+	 * or when it is replaced. The membership holds its references already,
+	 * but the hardware may have lost the entry, so program it again. If
+	 * that fails, the membership stays, and the next addition retries it.
+	 */
+	if (dsa_port_bridge_mdb_find(dp, mdb->cookie)) {
+		info.refresh = true;
+		return dsa_port_notify(dp, e_up, &info);
+	}
+
+	entry = kzalloc_obj(*entry);
+	if (!entry)
+		return -ENOMEM;
+
+	entry->cookie = mdb->cookie;
+	ether_addr_copy(entry->addr, mdb->addr);
+	entry->vid = mdb->vid;
+	entry->host = host;
+
+	if (host) {
+		err = dev_mc_add(conduit, mdb->addr);
+		if (err)
+			goto err_free;
+	}
+
+	err = dsa_port_notify_robust(dp, e_up, e_down, &info);
+	if (err)
+		goto err_mc_del;
+
+	list_add_tail(&entry->list, &dp->bridge_mdbs);
+
+	return 0;
+
+err_mc_del:
+	if (host)
+		dev_mc_del(conduit, mdb->addr);
+err_free:
+	kfree(entry);
+	return err;
+}
+
+static int dsa_port_bridge_mdb_del(struct dsa_port *dp,
+				   const struct switchdev_obj_port_mdb *mdb,
+				   bool host)
+{
+	unsigned long e = host ? DSA_NOTIFIER_HOST_MDB_DEL :
+				 DSA_NOTIFIER_MDB_DEL;
+	struct dsa_notifier_mdb_info info = {
+		.dp = dp,
+		.mdb = mdb,
+		.db = dsa_port_bridge_mdb_db(dp),
+	};
+	struct dsa_bridge_mdb *entry;
+	int err, mc_err;
+
+	ASSERT_RTNL();
+
+	/* A membership whose addition failed, or that is deleted already, holds
+	 * no reference. The bridge deletes it all the same, and must not take
+	 * away the entry of another one.
+	 */
+	entry = dsa_port_bridge_mdb_find(dp, mdb->cookie);
+	if (!entry)
+		return -EOPNOTSUPP;
+
+	/* The membership ends here in any case. A port whose driver fails keeps
+	 * the entry without references, see dsa_port_mdb_retry_del().
+	 */
+	list_del(&entry->list);
+	kfree(entry);
+
+	err = dsa_port_notify(dp, e, &info);
+	if (!err)
+		err = info.err;
+
+	if (host) {
+		mc_err = dev_mc_del(dsa_port_to_conduit(dp), mdb->addr);
+		if (!err)
+			err = mc_err;
+	}
+
+	return err;
+}
+
+/* Delete what is left of the bridge MDB on a port that leaves the bridge: the
+ * deletions that the bridge replays miss an addition that the switchdev
+ * deferred queue delivers after them, and nothing undoes a replay of additions
+ * that failed partway. Then retry the deletions that had failed. Must run while
+ * the drivers still have the port in the bridge, i.e. before
+ * DSA_NOTIFIER_BRIDGE_LEAVE.
+ */
+static void dsa_port_bridge_mdb_flush(struct dsa_port *dp)
+{
+	struct dsa_db db = dsa_port_bridge_mdb_db(dp);
+	struct dsa_bridge_mdb *entry, *tmp;
+	struct dsa_port *other_dp;
+	bool last;
+
+	list_for_each_entry_safe(entry, tmp, &dp->bridge_mdbs, list) {
+		struct switchdev_obj_port_mdb mdb = {
+			.obj.id = entry->host ? SWITCHDEV_OBJ_ID_HOST_MDB :
+						SWITCHDEV_OBJ_ID_PORT_MDB,
+			.vid = entry->vid,
+			.cookie = entry->cookie,
+		};
+
+		ether_addr_copy(mdb.addr, entry->addr);
+
+		/* Frees the entry. An error is retried below. */
+		dsa_port_bridge_mdb_del(dp, &mdb, entry->host);
+	}
+
+	/* The shared ports get another chance when the next port leaves */
+	last = refcount_read(&dp->bridge->refcount) == 1;
+
+	list_for_each_entry(other_dp, &dp->ds->dst->ports, list) {
+		if (other_dp == dp)
+			dsa_port_mdb_retry_del(other_dp, db, true);
+		else if (dsa_port_is_cpu(other_dp) || dsa_port_is_dsa(other_dp))
+			dsa_port_mdb_retry_del(other_dp, db, last);
+	}
+}
+
 static int dsa_port_bridge_create(struct dsa_port *dp,
 				  struct net_device *br,
 				  struct netlink_ext_ack *extack)
@@ -463,6 +653,7 @@ static void dsa_port_bridge_destroy(struct dsa_port *dp,
 {
 	struct dsa_bridge *bridge = dp->bridge;
 
+	WARN_ON(!list_empty(&dp->bridge_mdbs));
 	dp->bridge = NULL;
 
 	if (!refcount_dec_and_test(&bridge->refcount))
@@ -534,6 +725,7 @@ out_rollback_unoffload:
 					&dsa_user_switchdev_blocking_notifier);
 	dsa_flush_workqueue();
 out_rollback_unbridge:
+	dsa_port_bridge_mdb_flush(dp);
 	dsa_broadcast(DSA_NOTIFIER_BRIDGE_LEAVE, &info);
 out_rollback:
 	dsa_port_bridge_destroy(dp, br);
@@ -569,6 +761,8 @@ void dsa_port_bridge_leave(struct dsa_port *dp, struct net_device *br)
 		return;
 
 	info.bridge = *dp->bridge;
+
+	dsa_port_bridge_mdb_flush(dp);
 
 	/* Here the port is already unbridged. Reflect the current configuration
 	 * so that drivers can program their chips accordingly.
@@ -1169,40 +1363,16 @@ int dsa_port_fdb_dump(struct dsa_port *dp, dsa_fdb_dump_cb_t *cb, void *data)
 	return ds->ops->port_fdb_dump(ds, port, cb, data);
 }
 
-int dsa_port_mdb_add(const struct dsa_port *dp,
+int dsa_port_mdb_add(struct dsa_port *dp,
 		     const struct switchdev_obj_port_mdb *mdb)
 {
-	struct dsa_notifier_mdb_info info = {
-		.dp = dp,
-		.mdb = mdb,
-		.db = {
-			.type = DSA_DB_BRIDGE,
-			.bridge = *dp->bridge,
-		},
-	};
-
-	if (!dp->ds->fdb_isolation)
-		info.db.bridge.num = 0;
-
-	return dsa_port_notify(dp, DSA_NOTIFIER_MDB_ADD, &info);
+	return dsa_port_bridge_mdb_add(dp, mdb, false);
 }
 
-int dsa_port_mdb_del(const struct dsa_port *dp,
+int dsa_port_mdb_del(struct dsa_port *dp,
 		     const struct switchdev_obj_port_mdb *mdb)
 {
-	struct dsa_notifier_mdb_info info = {
-		.dp = dp,
-		.mdb = mdb,
-		.db = {
-			.type = DSA_DB_BRIDGE,
-			.bridge = *dp->bridge,
-		},
-	};
-
-	if (!dp->ds->fdb_isolation)
-		info.db.bridge.num = 0;
-
-	return dsa_port_notify(dp, DSA_NOTIFIER_MDB_DEL, &info);
+	return dsa_port_bridge_mdb_del(dp, mdb, false);
 }
 
 static int dsa_port_host_mdb_add(const struct dsa_port *dp,
@@ -1229,24 +1399,10 @@ int dsa_port_standalone_host_mdb_add(const struct dsa_port *dp,
 	return dsa_port_host_mdb_add(dp, mdb, db);
 }
 
-int dsa_port_bridge_host_mdb_add(const struct dsa_port *dp,
+int dsa_port_bridge_host_mdb_add(struct dsa_port *dp,
 				 const struct switchdev_obj_port_mdb *mdb)
 {
-	struct net_device *conduit = dsa_port_to_conduit(dp);
-	struct dsa_db db = {
-		.type = DSA_DB_BRIDGE,
-		.bridge = *dp->bridge,
-	};
-	int err;
-
-	if (!dp->ds->fdb_isolation)
-		db.bridge.num = 0;
-
-	err = dev_mc_add(conduit, mdb->addr);
-	if (err)
-		return err;
-
-	return dsa_port_host_mdb_add(dp, mdb, db);
+	return dsa_port_bridge_mdb_add(dp, mdb, true);
 }
 
 static int dsa_port_host_mdb_del(const struct dsa_port *dp,
@@ -1258,8 +1414,13 @@ static int dsa_port_host_mdb_del(const struct dsa_port *dp,
 		.mdb = mdb,
 		.db = db,
 	};
+	int err;
 
-	return dsa_port_notify(dp, DSA_NOTIFIER_HOST_MDB_DEL, &info);
+	err = dsa_port_notify(dp, DSA_NOTIFIER_HOST_MDB_DEL, &info);
+	if (err)
+		return err;
+
+	return info.err;
 }
 
 int dsa_port_standalone_host_mdb_del(const struct dsa_port *dp,
@@ -1273,24 +1434,10 @@ int dsa_port_standalone_host_mdb_del(const struct dsa_port *dp,
 	return dsa_port_host_mdb_del(dp, mdb, db);
 }
 
-int dsa_port_bridge_host_mdb_del(const struct dsa_port *dp,
+int dsa_port_bridge_host_mdb_del(struct dsa_port *dp,
 				 const struct switchdev_obj_port_mdb *mdb)
 {
-	struct net_device *conduit = dsa_port_to_conduit(dp);
-	struct dsa_db db = {
-		.type = DSA_DB_BRIDGE,
-		.bridge = *dp->bridge,
-	};
-	int err;
-
-	if (!dp->ds->fdb_isolation)
-		db.bridge.num = 0;
-
-	err = dev_mc_del(conduit, mdb->addr);
-	if (err)
-		return err;
-
-	return dsa_port_host_mdb_del(dp, mdb, db);
+	return dsa_port_bridge_mdb_del(dp, mdb, true);
 }
 
 int dsa_port_vlan_add(struct dsa_port *dp,

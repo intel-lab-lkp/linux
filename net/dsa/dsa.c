@@ -1104,6 +1104,7 @@ static struct dsa_port *dsa_port_touch(struct dsa_switch *ds, int index)
 	mutex_init(&dp->vlans_lock);
 	INIT_LIST_HEAD(&dp->fdbs);
 	INIT_LIST_HEAD(&dp->mdbs);
+	INIT_LIST_HEAD(&dp->bridge_mdbs);
 	INIT_LIST_HEAD(&dp->vlans); /* also initializes &dp->user_vlans */
 	INIT_LIST_HEAD(&dp->list);
 	list_add_tail(&dp->list, &dst->ports);
@@ -1774,6 +1775,10 @@ bool dsa_mdb_present_in_other_db(struct dsa_switch *ds, int port,
 
 	list_for_each_entry(a, &dp->mdbs, list) {
 		if (!ether_addr_equal(a->addr, mdb->addr) || a->vid != mdb->vid)
+			continue;
+
+		/* Nobody needs an entry that only waits for its deletion */
+		if (!refcount_read(&a->refcount))
 			continue;
 
 		if (a->db.type == db.type && !dsa_db_equal(&a->db, &db))

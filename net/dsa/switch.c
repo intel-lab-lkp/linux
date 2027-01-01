@@ -164,27 +164,41 @@ static struct dsa_mac_addr *dsa_mac_addr_find(struct list_head *addr_list,
 	return NULL;
 }
 
+/* With @refresh, the caller holds a reference already and does not get another
+ * one, but the driver programs the entry again. An error leaves the references
+ * as they were.
+ */
 static int dsa_port_do_mdb_add(struct dsa_port *dp,
 			       const struct switchdev_obj_port_mdb *mdb,
-			       struct dsa_db db)
+			       struct dsa_db db, bool refresh)
 {
 	struct dsa_switch *ds = dp->ds;
 	struct dsa_mac_addr *a;
 	int port = dp->index;
 	int err = 0;
 
-	/* No need to bother with refcounting for user ports */
-	if (!(dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp))) {
-		err = ds->ops->port_mdb_add(ds, port, mdb, db);
-		trace_dsa_mdb_add_hw(dp, mdb->addr, mdb->vid, &db, err);
-
-		return err;
-	}
-
 	mutex_lock(&dp->addr_lists_lock);
 
 	a = dsa_mac_addr_find(&dp->mdbs, mdb->addr, mdb->vid, db);
 	if (a) {
+		if (refresh || !a->installed) {
+			err = ds->ops->port_mdb_add(ds, port, mdb, db);
+			trace_dsa_mdb_add_hw(dp, mdb->addr, mdb->vid, &db, err);
+			a->installed = !err;
+		}
+
+		if (err || refresh)
+			goto out;
+
+		if (!refcount_read(&a->refcount)) {
+			/* Its deletion had failed. Now it is not due any more,
+			 * and the bridge can be another one with the same ID.
+			 */
+			a->db = db;
+			refcount_set(&a->refcount, 1);
+			goto out;
+		}
+
 		refcount_inc(&a->refcount);
 		trace_dsa_mdb_add_bump(dp, mdb->addr, mdb->vid, &db,
 				       &a->refcount);
@@ -208,6 +222,7 @@ static int dsa_port_do_mdb_add(struct dsa_port *dp,
 	a->vid = mdb->vid;
 	a->db = db;
 	refcount_set(&a->refcount, 1);
+	a->installed = true;
 	list_add_tail(&a->list, &dp->mdbs);
 
 out:
@@ -216,6 +231,10 @@ out:
 	return err;
 }
 
+/* Drops the reference of the caller even if the driver fails. The entry stays
+ * on the list without references then, for dsa_port_mdb_retry_del() or for the
+ * next addition of the address.
+ */
 static int dsa_port_do_mdb_del(struct dsa_port *dp,
 			       const struct switchdev_obj_port_mdb *mdb,
 			       struct dsa_db db)
@@ -224,14 +243,6 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
 	struct dsa_mac_addr *a;
 	int port = dp->index;
 	int err = 0;
-
-	/* No need to bother with refcounting for user ports */
-	if (!(dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp))) {
-		err = ds->ops->port_mdb_del(ds, port, mdb, db);
-		trace_dsa_mdb_del_hw(dp, mdb->addr, mdb->vid, &db, err);
-
-		return err;
-	}
 
 	mutex_lock(&dp->addr_lists_lock);
 
@@ -242,7 +253,9 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
 		goto out;
 	}
 
-	if (!refcount_dec_and_test(&a->refcount)) {
+	/* Without references, an earlier deletion failed: just try it again */
+	if (refcount_read(&a->refcount) &&
+	    !refcount_dec_and_test(&a->refcount)) {
 		trace_dsa_mdb_del_drop(dp, mdb->addr, mdb->vid, &db,
 				       &a->refcount);
 		goto out;
@@ -251,7 +264,7 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
 	err = ds->ops->port_mdb_del(ds, port, mdb, db);
 	trace_dsa_mdb_del_hw(dp, mdb->addr, mdb->vid, &db, err);
 	if (err) {
-		refcount_set(&a->refcount, 1);
+		a->installed = false;
 		goto out;
 	}
 
@@ -262,6 +275,66 @@ out:
 	mutex_unlock(&dp->addr_lists_lock);
 
 	return err;
+}
+
+/**
+ * dsa_port_mdb_retry_del - Retry the deletions of MDB entries that had failed.
+ * @dp: port to delete the entries from.
+ * @db: database of the entries.
+ * @forget: this is the last chance, so forget the entries that fail again.
+ *
+ * Only the entries that nobody holds a reference on are deleted.
+ */
+void dsa_port_mdb_retry_del(struct dsa_port *dp, struct dsa_db db, bool forget)
+{
+	struct dsa_switch *ds = dp->ds;
+	struct dsa_mac_addr *a, *tmp;
+	int port = dp->index;
+	int err;
+
+	mutex_lock(&dp->addr_lists_lock);
+
+	list_for_each_entry_safe(a, tmp, &dp->mdbs, list) {
+		struct switchdev_obj_port_mdb mdb = {
+			.obj.id = SWITCHDEV_OBJ_ID_PORT_MDB,
+			.vid = a->vid,
+		};
+
+		if (refcount_read(&a->refcount) || !dsa_db_equal(&a->db, &db))
+			continue;
+
+		ether_addr_copy(mdb.addr, a->addr);
+
+		err = ds->ops->port_mdb_del(ds, port, &mdb, db);
+		trace_dsa_mdb_del_hw(dp, mdb.addr, mdb.vid, &db, err);
+		if (err && !forget)
+			continue;
+		if (err)
+			dev_err(ds->dev,
+				"port %d failed to delete %pM vid %d from mdb: %pe\n",
+				port, mdb.addr, mdb.vid, ERR_PTR(err));
+
+		list_del(&a->list);
+		kfree(a);
+	}
+
+	mutex_unlock(&dp->addr_lists_lock);
+}
+
+/* The hardware can lose the MDB entries of a VLAN that is deleted from a port.
+ * The driver does not tell, so let the next addition program them again.
+ */
+static void dsa_port_mdb_vlan_deleted(struct dsa_port *dp, u16 vid)
+{
+	struct dsa_mac_addr *a;
+
+	mutex_lock(&dp->addr_lists_lock);
+
+	list_for_each_entry(a, &dp->mdbs, list)
+		if (a->vid == vid)
+			a->installed = false;
+
+	mutex_unlock(&dp->addr_lists_lock);
 }
 
 static int dsa_port_do_fdb_add(struct dsa_port *dp, const unsigned char *addr,
@@ -606,7 +679,7 @@ static int dsa_switch_mdb_add(struct dsa_switch *ds,
 	if (!ds->ops->port_mdb_add)
 		return -EOPNOTSUPP;
 
-	return dsa_port_do_mdb_add(dp, info->mdb, info->db);
+	return dsa_port_do_mdb_add(dp, info->mdb, info->db, info->refresh);
 }
 
 static int dsa_switch_mdb_del(struct dsa_switch *ds,
@@ -632,7 +705,8 @@ static int dsa_switch_host_mdb_add(struct dsa_switch *ds,
 
 	dsa_switch_for_each_port(dp, ds) {
 		if (dsa_port_host_address_match(dp, info->dp)) {
-			err = dsa_port_do_mdb_add(dp, info->mdb, info->db);
+			err = dsa_port_do_mdb_add(dp, info->mdb, info->db,
+						  info->refresh);
 			if (err)
 				break;
 		}
@@ -659,6 +733,18 @@ static int dsa_switch_host_mdb_del(struct dsa_switch *ds,
 	}
 
 	return err;
+}
+
+/* Every switch that took an addition holds a reference for it, so the deletion
+ * must reach all of them: return an error through @info rather than stop the
+ * notifier chain with it.
+ */
+static int dsa_mdb_del_save_err(struct dsa_notifier_mdb_info *info, int err)
+{
+	if (!info->err)
+		info->err = err;
+
+	return 0;
 }
 
 /* Port VLANs match on the targeted port and on all DSA ports */
@@ -763,6 +849,7 @@ static int dsa_port_do_vlan_del(struct dsa_port *dp,
 	if (!(dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp))) {
 		err = ds->ops->port_vlan_del(ds, port, vlan);
 		trace_dsa_vlan_del_hw(dp, vlan, err);
+		dsa_port_mdb_vlan_deleted(dp, vlan->vid);
 
 		return err;
 	}
@@ -783,6 +870,7 @@ static int dsa_port_do_vlan_del(struct dsa_port *dp,
 
 	err = ds->ops->port_vlan_del(ds, port, vlan);
 	trace_dsa_vlan_del_hw(dp, vlan, err);
+	dsa_port_mdb_vlan_deleted(dp, vlan->vid);
 	if (err) {
 		refcount_set(&v->refcount, 1);
 		goto out;
@@ -1028,12 +1116,14 @@ static int dsa_switch_event(struct notifier_block *nb,
 		break;
 	case DSA_NOTIFIER_MDB_DEL:
 		err = dsa_switch_mdb_del(ds, info);
+		err = dsa_mdb_del_save_err(info, err);
 		break;
 	case DSA_NOTIFIER_HOST_MDB_ADD:
 		err = dsa_switch_host_mdb_add(ds, info);
 		break;
 	case DSA_NOTIFIER_HOST_MDB_DEL:
 		err = dsa_switch_host_mdb_del(ds, info);
+		err = dsa_mdb_del_save_err(info, err);
 		break;
 	case DSA_NOTIFIER_VLAN_ADD:
 		err = dsa_switch_vlan_add(ds, info);
@@ -1096,6 +1186,27 @@ int dsa_tree_notify(struct dsa_switch_tree *dst, unsigned long e, void *v)
 	int err;
 
 	err = raw_notifier_call_chain(nh, e, v);
+
+	return notifier_to_errno(err);
+}
+
+/**
+ * dsa_tree_notify_robust - Execute code for all switches, or undo it.
+ * @dst: collection of struct dsa_switch devices to notify.
+ * @e_up: event, must be of type DSA_NOTIFIER_*
+ * @e_down: event that undoes @e_up.
+ * @v: event-specific value, the same for both events.
+ *
+ * Like dsa_tree_notify(), but if a switch fails @e_up, the switches notified
+ * before it get @e_down. The switch that failed must have undone its own part.
+ */
+int dsa_tree_notify_robust(struct dsa_switch_tree *dst, unsigned long e_up,
+			   unsigned long e_down, void *v)
+{
+	struct raw_notifier_head *nh = &dst->nh;
+	int err;
+
+	err = raw_notifier_call_chain_robust(nh, e_up, e_down, v);
 
 	return notifier_to_errno(err);
 }

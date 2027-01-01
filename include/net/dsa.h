@@ -322,11 +322,18 @@ struct dsa_port {
 	const struct ethtool_ops *orig_ethtool_ops;
 
 	/* List of MAC addresses that must be forwarded on this port.
-	 * These are only valid on CPU ports and DSA links.
+	 * @fdbs is only valid on CPU ports and DSA links, @mdbs on all ports.
 	 */
 	struct mutex		addr_lists_lock;
 	struct list_head	fdbs;
 	struct list_head	mdbs;
+
+	/* The bridge MDB memberships that this port has accepted. Each holds
+	 * one reference on @mdbs of this port or, for a host join, of the CPU
+	 * port, and of the DSA links on the way. Valid only on user ports,
+	 * under rtnl_lock.
+	 */
+	struct list_head	bridge_mdbs;
 
 	struct mutex		vlans_lock;
 	union {
@@ -377,7 +384,12 @@ struct dsa_db {
 struct dsa_mac_addr {
 	unsigned char addr[ETH_ALEN];
 	u16 vid;
+	/* On dsa_port::mdbs, 0 if only the deletion from hardware is left */
 	refcount_t refcount;
+	/* Used only on dsa_port::mdbs: the hardware is known to have the entry,
+	 * so that another reference does not need a call to the driver
+	 */
+	bool installed;
 	struct list_head list;
 	struct dsa_db db;
 };

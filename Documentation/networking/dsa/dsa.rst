@@ -863,9 +863,9 @@ The drivers which act upon the ``dsa_db`` argument in ``port_fdb_add``,
 
 DSA associates each offloaded bridge and each offloaded LAG with a one-based ID
 (``struct dsa_bridge :: num``, ``struct dsa_lag :: id``) for the purposes of
-refcounting addresses on shared ports. Drivers may piggyback on DSA's numbering
-scheme (the ID is readable through ``db->bridge.num`` and ``db->lag.id``) or may
-implement their own.
+refcounting addresses on shared ports, and multicast addresses on user ports
+too. Drivers may piggyback on DSA's numbering scheme (the ID is readable through
+``db->bridge.num`` and ``db->lag.id``) or may implement their own.
 
 Only the drivers which declare support for FDB isolation are notified of FDB
 entries on the CPU port belonging to ``DSA_DB_PORT`` databases.
@@ -1013,12 +1013,20 @@ Bridge VLAN filtering
 - ``port_mdb_add``: bridge layer function invoked when the bridge wants to install
   a multicast database entry. The switch hardware should be programmed with the
   specified address in the specified VLAN ID in the forwarding database
-  associated with this VLAN ID.
+  associated with this VLAN ID. Multicast groups that share a MAC address and
+  VLAN ID are reference counted on every port, and the method is not called for
+  each of them. It is called again for an entry that is already there when the
+  bridge notifies of a group again, for example when it is replaced, or when the
+  hardware may have lost the entry. The driver must then program the entry again
+  and return 0, not an error such as ``-EEXIST``.
 
 - ``port_mdb_del``: bridge layer function invoked when the bridge wants to remove a
   multicast database entry, the switch hardware should be programmed to delete
   the specified MAC address from the specified VLAN ID if it was mapped into
-  this port forwarding database.
+  this port forwarding database. It is called when the last of the groups that
+  share the address leaves the port. If it fails, it is called again when a port
+  leaves the bridge, before ``port_bridge_leave``, unless a group with that
+  address has been added in the meantime.
 
 Link aggregation
 ----------------
