@@ -1512,10 +1512,14 @@ static void dev_cache_fw_image(struct device *dev, void *data)
 		}
 		spin_unlock(&fwc->name_lock);
 
-		if (fce)
-			async_schedule_domain(__async_dev_cache_fw_image,
-					      (void *)fce,
-					      &fw_cache_domain);
+		if (fce && !async_schedule_domain_nocall(
+				   __async_dev_cache_fw_image, (void *)fce,
+				   &fw_cache_domain)) {
+			spin_lock(&fwc->name_lock);
+			list_del(&fce->list);
+			spin_unlock(&fwc->name_lock);
+			free_fw_cache_entry(fce);
+		}
 	}
 }
 
