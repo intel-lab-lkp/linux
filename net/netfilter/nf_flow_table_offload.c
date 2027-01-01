@@ -263,9 +263,9 @@ static int flow_offload_eth_src(struct net *net,
 		return -EOPNOTSUPP;
 	}
 
-	mask = ~0xffff0000;
+	mask = ~htonl(0x0000ffff);
 	memcpy(&val16, addr, 2);
-	val = val16 << 16;
+	val = htonl(ntohs(val16));
 	flow_offload_mangle(entry0, FLOW_ACT_MANGLE_HDR_TYPE_ETH, 4,
 			    &val, &mask);
 
@@ -330,9 +330,9 @@ static int flow_offload_eth_dst(struct net *net,
 	flow_offload_mangle(entry0, FLOW_ACT_MANGLE_HDR_TYPE_ETH, 0,
 			    &val, &mask);
 
-	mask = ~0x0000ffff;
+	mask = ~htonl(0xffff0000);
 	memcpy(&val16, ha + 4, 2);
-	val = val16;
+	val = htonl((u32)ntohs(val16) << 16);
 	flow_offload_mangle(entry1, FLOW_ACT_MANGLE_HDR_TYPE_ETH, 4,
 			    &val, &mask);
 
