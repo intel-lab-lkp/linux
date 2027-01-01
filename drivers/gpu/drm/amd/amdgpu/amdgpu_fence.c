@@ -659,6 +659,44 @@ void amdgpu_fence_driver_set_error(struct amdgpu_ring *ring, int error)
 }
 
 /**
+ * amdgpu_fence_driver_cpu_clear - do the pending clears of a ring with the CPU
+ *
+ * @ring: ring whose fences are force-completed next
+ *
+ * For amdgpu_device_complete_failed_work(): the hardware did not run the jobs
+ * on the ring. Clear the VRAM of the clears among them with the CPU before
+ * their fences signal, see amdgpu_ttm_cpu_clear(). The caller stops the
+ * fence interrupt and the fallback timer of the ring until it force-completes
+ * the fences.
+ */
+void amdgpu_fence_driver_cpu_clear(struct amdgpu_ring *ring)
+{
+	struct amdgpu_fence_driver *drv = &ring->fence_drv;
+	unsigned long flags;
+	unsigned int i;
+
+	for (i = 0; i <= drv->num_fences_mask; ++i) {
+		struct amdgpu_fence *af = NULL;
+		struct dma_fence *fence;
+
+		spin_lock_irqsave(&drv->lock, flags);
+		fence = rcu_dereference_protected(drv->fences[i],
+						  lockdep_is_held(&drv->lock));
+		if (fence && !dma_fence_is_signaled_locked(fence) &&
+		    to_amdgpu_fence(fence)->cpu_clear_size)
+			af = to_amdgpu_fence(dma_fence_get(fence));
+		spin_unlock_irqrestore(&drv->lock, flags);
+
+		if (!af)
+			continue;
+
+		amdgpu_ttm_cpu_clear(ring->adev, af->cpu_clear_pos,
+				     af->cpu_clear_size);
+		dma_fence_put(&af->base);
+	}
+}
+
+/**
  * amdgpu_fence_driver_force_completion - force signal latest fence of ring
  *
  * @ring: fence of the ring to signal

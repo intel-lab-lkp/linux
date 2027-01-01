@@ -643,6 +643,11 @@ static int amdgpu_bo_move(struct ttm_buffer_object *bo, bool evict,
 			return r;
 		}
 
+		/* ttm_bo_move_memcpy() waits only after the copy */
+		r = ttm_bo_wait_ctx(bo, ctx);
+		if (r)
+			return r;
+
 		r = ttm_bo_move_memcpy(bo, ctx, new_mem);
 		if (r)
 			return r;
@@ -1693,10 +1698,19 @@ static int amdgpu_ttm_access_memory(struct ttm_buffer_object *bo,
 	struct amdgpu_bo *abo = ttm_to_amdgpu_bo(bo);
 	struct amdgpu_device *adev = amdgpu_ttm_adev(abo->tbo.bdev);
 	struct amdgpu_res_cursor cursor;
+	long timeout;
 	int ret = 0;
 
 	if (bo->resource->mem_type != TTM_PL_VRAM)
 		return -EIO;
+
+	/* Not before a pending clear or move of the memory has run */
+	timeout = dma_resv_wait_timeout(bo->base.resv, DMA_RESV_USAGE_KERNEL,
+					true, 15 * HZ);
+	if (timeout < 0)
+		return timeout;
+	if (!timeout)
+		return -EBUSY;
 
 	if (amdgpu_device_has_timeouts_enabled(adev) &&
 			!amdgpu_ttm_access_memory_sdma(bo, offset, buf, len, write))
@@ -2648,7 +2662,8 @@ static int amdgpu_ttm_fill_mem(struct amdgpu_device *adev,
 			       struct dma_resv *resv,
 			       struct dma_fence **fence,
 			       bool vm_needs_flush,
-			       u64 k_job_id)
+			       u64 k_job_id,
+			       const struct amdgpu_res_cursor *vram)
 {
 	unsigned int num_loops, num_dw;
 	struct amdgpu_job *job;
@@ -2664,6 +2679,12 @@ static int amdgpu_ttm_fill_mem(struct amdgpu_device *adev,
 				   vm_needs_flush, &job, k_job_id);
 	if (r)
 		return r;
+
+	/* A clear of VRAM that does not run is done by the CPU, see amdgpu_job_run() */
+	if (vram && !src_data) {
+		job->hw_fence->cpu_clear_pos = vram->start;
+		job->hw_fence->cpu_clear_size = byte_count;
+	}
 
 	for (i = 0; i < num_loops; i++) {
 		uint32_t cur_size = min(byte_count, max_bytes);
@@ -2729,7 +2750,9 @@ int amdgpu_ttm_clear_buffer(struct amdgpu_ttm_buffer_entity *entity,
 
 		r = amdgpu_ttm_fill_mem(adev, entity,
 					0, to, cur_size, resv,
-					&next, vm_needs_flush, k_job_id);
+					&next, vm_needs_flush, k_job_id,
+					bo->tbo.resource->mem_type == TTM_PL_VRAM ?
+					&dst : NULL);
 		if (r)
 			goto error;
 
@@ -2744,6 +2767,50 @@ error:
 	mutex_unlock(&entity->lock);
 	*out_fence = fence;
 	return r;
+}
+
+/**
+ * amdgpu_ttm_cpu_clear - clear VRAM with the CPU
+ * @adev: amdgpu device
+ * @pos: offset of the memory in VRAM
+ * @size: number of bytes
+ *
+ * For a clear of VRAM that the GPU does not run: a job that
+ * amdgpu_device_complete_failed_work() cancels or force-completes, or that is
+ * skipped because of an error. The memory belongs to the buffer of the clear
+ * until the fence of the clear signals, and the readers of the buffer wait
+ * for that fence, so it is written before the fence signals. Only the part
+ * that the CPU reaches through the VRAM aperture is cleared; clearing the
+ * rest through MM_INDEX/MM_DATA would take minutes per GiB with interrupts
+ * disabled.
+ */
+void amdgpu_ttm_cpu_clear(struct amdgpu_device *adev, u64 pos, u64 size)
+{
+	u64 end = pos + size;
+	u64 visible = min(end, adev->gmc.visible_vram_size);
+	u64 len;
+	int idx;
+
+	/* After an unplug the memory can no longer be reached */
+	if (!drm_dev_enter(adev_to_drm(adev), &idx))
+		return;
+
+	if (adev->mman.aper_base_kaddr && pos < visible) {
+		for (; pos < visible; pos += len) {
+			len = min(visible - pos, (u64)SZ_2M);
+			memset_io(adev->mman.aper_base_kaddr + pos, 0, len);
+			cond_resched();
+		}
+		/* As amdgpu_device_aper_access(): flush the HDP write cache */
+		mb();
+		amdgpu_device_flush_hdp(adev, NULL);
+	}
+	drm_dev_exit(idx);
+
+	if (pos < end)
+		dev_warn_ratelimited(adev->dev,
+				     "%llu bytes of VRAM at 0x%llx not cleared\n",
+				     end - pos, pos);
 }
 
 struct amdgpu_ttm_buffer_entity *

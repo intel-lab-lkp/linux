@@ -4368,7 +4368,8 @@ static void amdgpu_device_unmap_mmio(struct amdgpu_device *adev)
  * buffer moves and page table updates are lost: a suspend counts a VRAM
  * loss in amdgpu_device_evict_resources(), also on an APU, so that the VMs
  * write their page tables again; a teardown does not need them.
- * Freed VRAM whose wipe is cancelled is not handed out as cleared.
+ * Freed VRAM whose wipe is cancelled is not handed out as cleared, and the
+ * clears of VRAM that do not run are done by the CPU.
  */
 void amdgpu_device_complete_failed_work(struct amdgpu_device *adev)
 {
@@ -4418,12 +4419,31 @@ void amdgpu_device_complete_failed_work(struct amdgpu_device *adev)
 	 */
 	amdgpu_vram_mgr_cancel_wipes(adev);
 
+	/*
+	 * The hardware did not run the jobs on the rings: do their clears. The
+	 * fence interrupt and the fallback timers stay off until the force
+	 * completion below, so that they do not signal a fence whose memory the
+	 * CPU still writes. A waiter that enables signaling starts a fallback
+	 * timer again, which signals only jobs that the engine has run.
+	 */
+	amdgpu_fence_driver_isr_toggle(adev, true);
+	for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
+		struct amdgpu_ring *ring = adev->rings[i];
+
+		if (ring && ring->fence_drv.initialized) {
+			timer_delete_sync(&ring->fence_drv.fallback_timer);
+			amdgpu_fence_driver_cpu_clear(ring);
+		}
+	}
+
 	for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
 		struct amdgpu_ring *ring = adev->rings[i];
 
 		if (ring && ring->fence_drv.initialized)
 			amdgpu_fence_driver_force_completion(ring, NULL);
 	}
+
+	amdgpu_fence_driver_isr_toggle(adev, false);
 
 	/*
 	 * The schedulers that the failed recovery kept stopped start with the

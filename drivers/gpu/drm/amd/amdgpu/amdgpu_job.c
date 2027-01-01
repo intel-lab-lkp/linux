@@ -409,9 +409,17 @@ amdgpu_job_prepare_job(struct drm_sched_job *sched_job,
 	struct dma_fence *fence;
 	int r;
 
-	r = drm_sched_entity_error(s_entity);
-	if (r)
-		goto error;
+	/*
+	 * A clear of VRAM writes only memory that its buffer owns and uses no
+	 * GART window that an earlier job of the entity programs. An error that
+	 * a reset or a cancelled job left on the entity does not skip it: TTM
+	 * takes its fence as done, and the memory would keep its contents.
+	 */
+	if (!job->hw_fence->cpu_clear_size) {
+		r = drm_sched_entity_error(s_entity);
+		if (r)
+			goto error;
+	}
 
 	/*
 	 * The last GPU recovery failed: complete user jobs with an error
@@ -469,8 +477,12 @@ static struct dma_fence *amdgpu_job_run(struct drm_sched_job *sched_job)
 	 */
 	cancel = !job->user_submission && READ_ONCE(adev->cancel_kernel_jobs);
 
-	/* Skip job if VRAM is lost and never resubmit gangs */
-	if ((!cancel && job->generation != amdgpu_vm_generation(adev, job->vm)) ||
+	/*
+	 * Skip job if VRAM is lost and never resubmit gangs. A clear of VRAM
+	 * still runs: it writes only memory that its buffer owns.
+	 */
+	if ((!cancel && !job->hw_fence->cpu_clear_size &&
+	     job->generation != amdgpu_vm_generation(adev, job->vm)) ||
 	    (job->job_run_counter && job->gang_submit))
 		dma_fence_set_error(finished, -ECANCELED);
 
@@ -500,6 +512,15 @@ static struct dma_fence *amdgpu_job_run(struct drm_sched_job *sched_job)
 				"Error scheduling IBs (%d) in ring(%s)", r,
 				ring->name);
 	}
+
+	/*
+	 * A clear of VRAM that does not reach the ring is done by the CPU
+	 * before its fence signals, so that its buffer, or the buffer that gets
+	 * the memory next, does not read the previous contents.
+	 */
+	if (!fence && job->hw_fence->cpu_clear_size)
+		amdgpu_ttm_cpu_clear(adev, job->hw_fence->cpu_clear_pos,
+				     job->hw_fence->cpu_clear_size);
 
 	job->job_run_counter++;
 	amdgpu_job_free_resources(job);

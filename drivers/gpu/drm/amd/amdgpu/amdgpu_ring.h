@@ -152,6 +152,9 @@ struct amdgpu_fence {
 	u64				context;
 	/* idx for ring backups */
 	unsigned int			backup_idx;
+	/* VRAM range of a clear, cleared by the CPU if the GPU does not run it */
+	u64				cpu_clear_pos;
+	u64				cpu_clear_size;
 };
 
 extern const struct drm_sched_backend_ops amdgpu_sched_ops;
@@ -159,6 +162,7 @@ extern const struct drm_sched_backend_ops amdgpu_sched_ops;
 void amdgpu_fence_driver_set_error(struct amdgpu_ring *ring, int error);
 void amdgpu_fence_driver_force_completion(struct amdgpu_ring *ring,
 					  struct dma_fence *timedout_fence);
+void amdgpu_fence_driver_cpu_clear(struct amdgpu_ring *ring);
 void amdgpu_ring_set_fence_errors_and_reemit(struct amdgpu_ring *ring,
 					     struct amdgpu_fence *guilty_fence);
 
