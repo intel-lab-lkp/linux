@@ -2473,7 +2473,9 @@ static unsigned long long
 super_1_rdev_size_change(struct md_rdev *rdev, sector_t num_sectors)
 {
 	struct mdp_superblock_1 *sb;
+	sector_t old_sb_start = rdev->sb_start;
 	sector_t max_sectors;
+
 	if (num_sectors && num_sectors < rdev->mddev->dev_sectors)
 		return 0; /* component must fit device */
 	if (rdev->data_offset != rdev->new_data_offset)
@@ -2507,6 +2509,20 @@ super_1_rdev_size_change(struct md_rdev *rdev, sector_t num_sectors)
 		rdev->sb_start = sb_start;
 	}
 	sb = page_address(rdev->sb_page);
+	if (rdev->sb_start != old_sb_start &&
+	    (le32_to_cpu(sb->feature_map) & MD_FEATURE_BAD_BLOCKS)) {
+		/*
+		 * The bad block log is located relative to the superblock, so
+		 * it has to move too.  Write it before the superblock that
+		 * will refer to it.
+		 */
+		do {
+			md_write_metadata(rdev->mddev, rdev, rdev->sb_start +
+					  (s32)le32_to_cpu(sb->bblog_offset),
+					  le16_to_cpu(sb->bblog_size) << 9,
+					  rdev->bb_page, 0);
+		} while (md_super_wait(rdev->mddev) < 0);
+	}
 	sb->data_size = cpu_to_le64(num_sectors);
 	sb->super_offset = cpu_to_le64(rdev->sb_start);
 	sb->sb_csum = calc_sb_1_csum(sb);
