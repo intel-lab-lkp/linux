@@ -9,37 +9,17 @@
 
 #include "ntfs.h"
 
-/*
- * ntfs_bdev_read - Read data directly from block device using bio
- * @bdev:	block device to read from
- * @data:	destination buffer
- * @start:	starting byte offset on the block device
- * @size:	number of bytes to read
- *
- * Reads @size bytes starting from byte offset @start directly from the block
- * device using one or more BIOs. This function bypasses the page cache
- * completely and performs synchronous I/O with REQ_META | REQ_SYNC flags set.
- *
- * The @start offset must be sector-aligned (512 bytes). If it is not aligned,
- * the function will return -EINVAL.
- *
- * If the destination buffer @data is not a vmalloc address, it falls back
- * to the more efficient bdev_rw_virt() helper.
- *
- * Return: 0 on success, negative error code on failure.
- */
-int ntfs_bdev_read(struct block_device *bdev, char *data, loff_t start, size_t size)
+static int ntfs_bdev_read_op(struct block_device *bdev, char *data,
+			     loff_t start, size_t size, blk_opf_t op)
 {
 	unsigned int done = 0, added;
 	int error;
 	struct bio *bio;
-	blk_opf_t op;
 	sector_t sector = ntfs_bytes_to_bio_sector(start);
 
 	if (start & (SECTOR_SIZE - 1))
 		return -EINVAL;
 
-	op = REQ_OP_READ | REQ_META | REQ_SYNC;
 	if (!is_vmalloc_addr(data))
 		return bdev_rw_virt(bdev, sector, data, size, op);
 
@@ -66,7 +46,45 @@ int ntfs_bdev_read(struct block_device *bdev, char *data, loff_t start, size_t s
 	error = submit_bio_wait(bio);
 	bio_put(bio);
 
-	if ((op & REQ_OP_MASK) == REQ_OP_READ)
-		invalidate_kernel_vmap_range(data, size);
+	invalidate_kernel_vmap_range(data, size);
 	return error;
+}
+
+/*
+ * ntfs_bdev_read - Read metadata directly from block device using bio
+ * @bdev:	block device to read from
+ * @data:	destination buffer
+ * @start:	starting byte offset on the block device
+ * @size:	number of bytes to read
+ *
+ * Reads @size bytes starting from byte offset @start directly from the block
+ * device using one or more BIOs. This function bypasses the page cache
+ * completely and performs synchronous I/O with REQ_META | REQ_SYNC flags set.
+ *
+ * The @start offset must be sector-aligned (512 bytes). If it is not aligned,
+ * the function will return -EINVAL.
+ *
+ * If the destination buffer @data is not a vmalloc address, it falls back
+ * to the more efficient bdev_rw_virt() helper.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+int ntfs_bdev_read(struct block_device *bdev, char *data, loff_t start, size_t size)
+{
+	return ntfs_bdev_read_op(bdev, data, start, size,
+			REQ_OP_READ | REQ_META | REQ_SYNC);
+}
+
+/*
+ * ntfs_bdev_read_data - Read file data directly from block device using bio
+ *
+ * The read of ntfs_bdev_read() without REQ_META, for the compressed data of
+ * a file: it is user data, which the block layer has to throttle and to
+ * schedule like the data of the read path, not as root metadata.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+int ntfs_bdev_read_data(struct block_device *bdev, char *data, loff_t start, size_t size)
+{
+	return ntfs_bdev_read_op(bdev, data, start, size, REQ_OP_READ | REQ_SYNC);
 }
