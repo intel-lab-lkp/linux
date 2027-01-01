@@ -1099,7 +1099,9 @@ out_unlock:
 	put_device(dev);
 }
 
-static int __device_attach(struct device *dev, bool allow_async)
+#define DEVICE_ATTACH_ASYNC		BIT(0)
+
+static int __device_attach(struct device *dev, u32 flags)
 {
 	int ret = 0;
 	bool async = false;
@@ -1122,7 +1124,7 @@ static int __device_attach(struct device *dev, bool allow_async)
 	} else {
 		struct device_attach_data data = {
 			.dev = dev,
-			.check_async = allow_async,
+			.check_async = flags & DEVICE_ATTACH_ASYNC,
 			.want_async = false,
 		};
 
@@ -1131,7 +1133,7 @@ static int __device_attach(struct device *dev, bool allow_async)
 
 		ret = bus_for_each_drv(dev->bus, NULL, &data,
 					__device_attach_driver);
-		if (!ret && allow_async && data.have_async) {
+		if (!ret && (flags & DEVICE_ATTACH_ASYNC) && data.have_async) {
 			/*
 			 * If we could not find appropriate driver
 			 * synchronously and we are allowed to do
@@ -1175,7 +1177,7 @@ out_unlock:
  */
 int device_attach(struct device *dev)
 {
-	return __device_attach(dev, false);
+	return __device_attach(dev, 0);
 }
 EXPORT_SYMBOL_GPL(device_attach);
 
@@ -1188,9 +1190,9 @@ void device_initial_probe(struct device *dev)
 		return;
 
 	if (sp->drivers_autoprobe) {
-		ret = __device_attach(dev, true);
+		ret = __device_attach(dev, DEVICE_ATTACH_ASYNC);
 		if (ret == 2)
-			__device_attach(dev, false);
+			__device_attach(dev, 0);
 	}
 
 	subsys_put(sp);
