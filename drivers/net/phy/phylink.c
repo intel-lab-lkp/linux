@@ -98,11 +98,28 @@ struct phylink {
 	struct phy_port *sfp_cage_port;
 	struct phy_port *mod_port;
 
+	/* 1000base-X fallback for optical modules, see phylink_sfp_fb_work() */
+	struct delayed_work sfp_fb_work;
+	struct phylink_link_state sfp_fb_config;
+	u8 sfp_fb_state;
+
 	struct eee_config eee_cfg;
 
 	u32 wolopts_mac;
 	u8 wol_sopass[SOPASS_MAX];
 };
+
+enum {
+	PHYLINK_SFP_FB_IDLE,	/* not armed */
+	PHYLINK_SFP_FB_WAIT,	/* at 2500base-X, waiting for link */
+	PHYLINK_SFP_FB_TRY,	/* at 1000base-X */
+	PHYLINK_SFP_FB_RETURN,	/* back at 2500base-X after a 1000base-X link */
+	PHYLINK_SFP_FB_STAY,	/* 2500base-X failed again, stay at 1000base-X */
+};
+
+#define PHYLINK_SFP_FB_WAIT_MS		10000
+#define PHYLINK_SFP_FB_TRY_MS		5000
+#define PHYLINK_SFP_FB_RETURN_MS	10000
 
 #define phylink_printk(level, pl, fmt, ...) \
 	do { \
@@ -1651,6 +1668,155 @@ static void phylink_change_interface(struct phylink *pl,
 	linkmode_copy(pl->link_config.advertising, config->advertising);
 }
 
+/* Some optical modules, such as GPON ONT sticks, do not link at 2500base-X
+ * after the host has been rebooted while the module stayed powered, until
+ * they have linked at 1000base-X once. When a module that supports both
+ * interfaces has no link at 2500base-X, pass through 1000base-X and come
+ * back. If 2500base-X still does not link after a 1000base-X link, stay at
+ * 1000base-X.
+ *
+ * The fallback state is protected by pl->state_mutex.
+ */
+static void phylink_sfp_fb_schedule(struct phylink *pl, unsigned int ms)
+{
+	mod_delayed_work(system_power_efficient_wq, &pl->sfp_fb_work,
+			 msecs_to_jiffies(ms));
+}
+
+static void phylink_sfp_fb_arm(struct phylink *pl)
+{
+	if (pl->sfp_fb_state != PHYLINK_SFP_FB_IDLE || !pl->sfp_bus ||
+	    pl->phydev || pl->req_link_an_mode != MLO_AN_INBAND ||
+	    pl->link_config.interface != PHY_INTERFACE_MODE_2500BASEX ||
+	    !test_bit(PHY_INTERFACE_MODE_1000BASEX, pl->sfp_interfaces) ||
+	    test_bit(PHYLINK_DISABLE_STOPPED, &pl->phylink_disable_state))
+		return;
+
+	pl->sfp_fb_state = PHYLINK_SFP_FB_WAIT;
+	phylink_sfp_fb_schedule(pl, PHYLINK_SFP_FB_WAIT_MS);
+}
+
+static void phylink_sfp_fb_disarm(struct phylink *pl)
+{
+	pl->sfp_fb_state = PHYLINK_SFP_FB_IDLE;
+	cancel_delayed_work(&pl->sfp_fb_work);
+}
+
+/* The link configuration changed: start again from the new one */
+static void phylink_sfp_fb_rearm(struct phylink *pl)
+{
+	phylink_sfp_fb_disarm(pl);
+	phylink_sfp_fb_arm(pl);
+}
+
+static void phylink_sfp_fb_link_changed(struct phylink *pl, bool up)
+{
+	switch (pl->sfp_fb_state) {
+	case PHYLINK_SFP_FB_IDLE:
+		if (!up)
+			phylink_sfp_fb_arm(pl);
+		break;
+	case PHYLINK_SFP_FB_WAIT:
+	case PHYLINK_SFP_FB_RETURN:
+		if (up)
+			phylink_sfp_fb_disarm(pl);
+		break;
+	case PHYLINK_SFP_FB_TRY:
+		if (up)
+			phylink_sfp_fb_schedule(pl, 0);
+		break;
+	}
+}
+
+static void phylink_sfp_fb_apply(struct phylink *pl,
+				 const struct phylink_link_state *config)
+{
+	struct phylink_link_state state = *config;
+
+	state.link = false;
+	pl->link_config.speed = state.speed;
+	pl->link_config.duplex = state.duplex;
+	phylink_change_interface(pl, &state);
+
+	/* Only called while phylink is not disabled */
+	queue_work(system_power_efficient_wq, &pl->resolve);
+}
+
+static void phylink_sfp_fb_try(struct phylink *pl)
+{
+	struct phylink_link_state state = pl->link_config;
+
+	/* The modules need in-band negotiation at 1000base-X */
+	pl->sfp_fb_config = pl->link_config;
+	state.interface = PHY_INTERFACE_MODE_1000BASEX;
+	state.speed = SPEED_UNKNOWN;
+	state.duplex = DUPLEX_UNKNOWN;
+	linkmode_zero(state.advertising);
+	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseX_Full_BIT,
+			 state.advertising);
+	linkmode_set_bit(ETHTOOL_LINK_MODE_Autoneg_BIT, state.advertising);
+	phylink_sfp_fb_apply(pl, &state);
+}
+
+static void phylink_sfp_fb_work(struct work_struct *w)
+{
+	struct phylink *pl = container_of(w, struct phylink,
+					  sfp_fb_work.work);
+	bool up;
+
+	mutex_lock(&pl->state_mutex);
+
+	if (pl->sfp_fb_state == PHYLINK_SFP_FB_IDLE ||
+	    pl->sfp_fb_state == PHYLINK_SFP_FB_STAY ||
+	    test_bit(PHYLINK_DISABLE_STOPPED, &pl->phylink_disable_state))
+		goto unlock;
+
+	/* No signal from the module: check again later */
+	if (pl->phylink_disable_state) {
+		phylink_sfp_fb_schedule(pl, PHYLINK_SFP_FB_WAIT_MS);
+		goto unlock;
+	}
+
+	up = phylink_link_is_up(pl);
+
+	switch (pl->sfp_fb_state) {
+	case PHYLINK_SFP_FB_WAIT:
+		if (up) {
+			pl->sfp_fb_state = PHYLINK_SFP_FB_IDLE;
+			break;
+		}
+		phylink_dbg(pl, "no link at 2500base-x, trying 1000base-x\n");
+		pl->sfp_fb_state = PHYLINK_SFP_FB_TRY;
+		phylink_sfp_fb_try(pl);
+		phylink_sfp_fb_schedule(pl, PHYLINK_SFP_FB_TRY_MS);
+		break;
+
+	case PHYLINK_SFP_FB_TRY:
+		if (up) {
+			phylink_info(pl, "linked at 1000base-x, returning to 2500base-x\n");
+			pl->sfp_fb_state = PHYLINK_SFP_FB_RETURN;
+			phylink_sfp_fb_schedule(pl, PHYLINK_SFP_FB_RETURN_MS);
+		} else {
+			pl->sfp_fb_state = PHYLINK_SFP_FB_WAIT;
+			phylink_sfp_fb_schedule(pl, PHYLINK_SFP_FB_WAIT_MS);
+		}
+		phylink_sfp_fb_apply(pl, &pl->sfp_fb_config);
+		break;
+
+	case PHYLINK_SFP_FB_RETURN:
+		if (up) {
+			pl->sfp_fb_state = PHYLINK_SFP_FB_IDLE;
+			break;
+		}
+		phylink_warn(pl, "no link at 2500base-x, staying at 1000base-x\n");
+		pl->sfp_fb_state = PHYLINK_SFP_FB_STAY;
+		phylink_sfp_fb_try(pl);
+		break;
+	}
+unlock:
+	mutex_unlock(&pl->state_mutex);
+}
+
 static void phylink_resolve(struct work_struct *w)
 {
 	struct phylink *pl = container_of(w, struct phylink, resolve);
@@ -1763,6 +1929,7 @@ static void phylink_resolve(struct work_struct *w)
 			phylink_link_down(pl);
 		else
 			phylink_link_up(pl, link_state);
+		phylink_sfp_fb_link_changed(pl, link_state.link);
 	}
 	if (!link_state.link && retrigger) {
 		pl->link_failed = false;
@@ -2090,6 +2257,7 @@ struct phylink *phylink_create(struct phylink_config *config,
 	mutex_init(&pl->phydev_mutex);
 	mutex_init(&pl->state_mutex);
 	INIT_WORK(&pl->resolve, phylink_resolve);
+	INIT_DELAYED_WORK(&pl->sfp_fb_work, phylink_sfp_fb_work);
 
 	pl->config = config;
 	if (config->type == PHYLINK_NETDEV) {
@@ -2175,6 +2343,7 @@ void phylink_destroy(struct phylink *pl)
 		gpiod_put(pl->link_gpio);
 
 	cancel_work_sync(&pl->resolve);
+	cancel_delayed_work_sync(&pl->sfp_fb_work);
 	kfree(pl);
 }
 EXPORT_SYMBOL_GPL(phylink_destroy);
@@ -2692,6 +2861,10 @@ void phylink_start(struct phylink *pl)
 
 	phylink_enable_and_run_resolve(pl, PHYLINK_DISABLE_STOPPED);
 
+	mutex_lock(&pl->state_mutex);
+	phylink_sfp_fb_rearm(pl);
+	mutex_unlock(&pl->state_mutex);
+
 	if (pl->cfg_link_an_mode == MLO_AN_FIXED && pl->link_gpio) {
 		int irq = gpiod_to_irq(pl->link_gpio);
 
@@ -2753,6 +2926,19 @@ void phylink_stop(struct phylink *pl)
 	phylink_run_resolve_and_disable(pl, PHYLINK_DISABLE_STOPPED);
 	timer_delete_sync(&pl->link_poll);
 	flush_work(&pl->resolve);
+
+	mutex_lock(&pl->state_mutex);
+	/* Do not leave the temporary 1000base-X settings for the next start */
+	if (pl->sfp_fb_state == PHYLINK_SFP_FB_TRY) {
+		pl->link_config.interface = pl->sfp_fb_config.interface;
+		pl->link_config.speed = pl->sfp_fb_config.speed;
+		pl->link_config.duplex = pl->sfp_fb_config.duplex;
+		linkmode_copy(pl->link_config.advertising,
+			      pl->sfp_fb_config.advertising);
+	}
+	phylink_sfp_fb_disarm(pl);
+	mutex_unlock(&pl->state_mutex);
+	cancel_delayed_work_sync(&pl->sfp_fb_work);
 
 	pl->pcs_state = PCS_STATE_DOWN;
 
@@ -3371,6 +3557,7 @@ int phylink_ethtool_ksettings_set(struct phylink *pl,
 		linkmode_copy(pl->link_config.advertising, config.advertising);
 		phylink_change_inband_advert(pl);
 	}
+	phylink_sfp_fb_rearm(pl);
 	mutex_unlock(&pl->state_mutex);
 
 	return 0;
@@ -4026,6 +4213,10 @@ static int phylink_sfp_config_optical(struct phylink *pl)
 
 	phylink_sfp_set_config(pl, pl->sfp_support, &config, false);
 
+	mutex_lock(&pl->state_mutex);
+	phylink_sfp_fb_rearm(pl);
+	mutex_unlock(&pl->state_mutex);
+
 	return 0;
 }
 
@@ -4053,6 +4244,10 @@ static int phylink_sfp_module_insert(void *upstream,
 static void phylink_sfp_module_remove(void *upstream)
 {
 	struct phylink *pl = upstream;
+
+	mutex_lock(&pl->state_mutex);
+	phylink_sfp_fb_disarm(pl);
+	mutex_unlock(&pl->state_mutex);
 
 	phy_interface_zero(pl->sfp_interfaces);
 }
