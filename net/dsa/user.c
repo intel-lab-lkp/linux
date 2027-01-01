@@ -87,7 +87,7 @@ static void dsa_user_standalone_event_work(struct work_struct *work)
 	const unsigned char *addr = standalone_work->addr;
 	struct net_device *dev = standalone_work->dev;
 	struct dsa_port *dp = dsa_user_to_port(dev);
-	struct switchdev_obj_port_mdb mdb;
+	struct switchdev_obj_port_mdb mdb = {};
 	struct dsa_switch *ds = dp->ds;
 	u16 vid = standalone_work->vid;
 	int err;

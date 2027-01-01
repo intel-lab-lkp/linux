@@ -115,6 +115,12 @@ struct switchdev_obj_port_mdb {
 	struct switchdev_obj obj;
 	unsigned char addr[ETH_ALEN];
 	u16 vid;
+	/* Identifies the bridge membership (a port group or a host join) that
+	 * the object stands for, as several can share @addr and @vid. The same
+	 * in all additions and in the deletion of a membership, never reused.
+	 * 0 if the object does not come from the bridge.
+	 */
+	u64 cookie;
 };
 
 #define SWITCHDEV_OBJ_PORT_MDB(OBJ) \

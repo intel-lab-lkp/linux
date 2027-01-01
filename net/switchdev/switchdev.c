@@ -40,6 +40,7 @@ static bool switchdev_obj_eq(const struct switchdev_obj *a,
 		ma = SWITCHDEV_OBJ_PORT_MDB(a);
 		mb = SWITCHDEV_OBJ_PORT_MDB(b);
 		return ma->vid == mb->vid &&
+			ma->cookie == mb->cookie &&
 			ether_addr_equal(ma->addr, mb->addr);
 	default:
 		break;

@@ -384,6 +384,7 @@ struct net_bridge_port_group {
 	unsigned char			filter_mode;
 	unsigned char			grp_query_rexmit_cnt;
 	unsigned char			rt_protocol;
+	u64				cookie;
 
 	struct hlist_head		src_list;
 	unsigned int			src_ents;
@@ -405,6 +406,8 @@ struct net_bridge_mdb_entry {
 	struct net_bridge_port_group __rcu *ports;
 	struct br_ip			addr;
 	bool				host_joined;
+	/* 0 if host_joined is only inherited from the *,G entry */
+	u64				host_cookie;
 
 	struct timer_list		timer;
 	struct hlist_node		mdb_node;
