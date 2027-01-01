@@ -352,6 +352,7 @@ void etnaviv_buffer_queue(struct etnaviv_gpu *gpu, u32 exec_state,
 					       VIVS_GL_FLUSH_MMU_FLUSH_UNK2 |
 					       VIVS_GL_FLUSH_MMU_FLUSH_PEMMU |
 					       VIVS_GL_FLUSH_MMU_FLUSH_UNK4);
+				etnaviv_iommuv1_flush_tx(gpu);
 			} else {
 				u32 flush = VIVS_MMUv2_CONFIGURATION_MODE_MASK |
 					    VIVS_MMUv2_CONFIGURATION_FLUSH_FLUSH;

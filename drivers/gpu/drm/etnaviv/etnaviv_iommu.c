@@ -113,6 +113,18 @@ static void etnaviv_iommuv1_restore(struct etnaviv_gpu *gpu,
 	gpu_write(gpu, VIVS_MC_MMU_RA_PAGE_TABLE, pgtable);
 }
 
+/*
+ * The MMU flush in the command stream does not always reach the TLB of the
+ * texture unit. Writing the page table address does flush it.
+ * The address stays the same, so this is fine while the GPU is busy with
+ * an earlier job.
+ */
+void etnaviv_iommuv1_flush_tx(struct etnaviv_gpu *gpu)
+{
+	u32 pgtable = (u32)to_v1_context(gpu->mmu_context)->pgtable_dma;
+
+	gpu_write(gpu, VIVS_MC_MMU_TX_PAGE_TABLE, pgtable);
+}
 
 const struct etnaviv_iommu_ops etnaviv_iommuv1_ops = {
 	.free = etnaviv_iommuv1_free,
