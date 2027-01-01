@@ -54,8 +54,11 @@ static struct kmem_cache *create_pid_cachep(unsigned int level)
 	mutex_lock(&pid_caches_mutex);
 	/* Name collision forces to do allocation under mutex. */
 	if (!*pkc)
-		*pkc = kmem_cache_create(name, len, 0,
-					 SLAB_HWCACHE_ALIGN | SLAB_ACCOUNT, NULL);
+		/* Pairs with address dependency on READ_ONCE(*pkc). */
+		smp_store_release(pkc,
+				  kmem_cache_create(name, len, 0,
+						    SLAB_HWCACHE_ALIGN | SLAB_ACCOUNT,
+						    NULL));
 	mutex_unlock(&pid_caches_mutex);
 	/* current can fail, but someone else can succeed. */
 	return READ_ONCE(*pkc);
