@@ -963,7 +963,8 @@ static ssize_t psz_kmsg_read(struct pstore_zone *zone,
 
 	size = buffer_datalen(zone);
 	/* Clear and skip this kmsg dump record if it has no valid header */
-	if (psz_kmsg_read_hdr(zone, record)) {
+	if (size < (ssize_t)sizeof(struct psz_kmsg_header) ||
+	    psz_kmsg_read_hdr(zone, record)) {
 		atomic_set(&zone->buffer->datalen, 0);
 		atomic_set(&zone->dirty, 0);
 		return -ENOMSG;
