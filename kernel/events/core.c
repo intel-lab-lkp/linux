@@ -795,21 +795,12 @@ perf_event_set_state(struct perf_event *event, enum perf_event_state state)
 }
 
 /*
- * UP store-release, load-acquire
+ * Cross-CPU store-release, load-acquire for remote perf_event_update_userpage().
  */
-
-#define __store_release(ptr, val)					\
-do {									\
-	barrier();							\
-	WRITE_ONCE(*(ptr), (val));					\
-} while (0)
-
-#define __load_acquire(ptr)						\
-({									\
-	__unqual_scalar_typeof(*(ptr)) ___p = READ_ONCE(*(ptr));	\
-	barrier();							\
-	___p;								\
-})
+/* Pairs with __load_acquire() on the same field. */
+#define __store_release(ptr, val)	smp_store_release((ptr), (val))
+/* Pairs with __store_release() on the same field. */
+#define __load_acquire(ptr)		smp_load_acquire((ptr))
 
 static inline bool perf_skip_pmu_ctx(struct perf_event_context *ctx,
 				     struct perf_event_pmu_context *pmu_ctx,
@@ -3682,12 +3673,9 @@ ctx_sched_out(struct perf_event_context *ctx, struct pmu *pmu, enum event_type_t
 	 */
 	__ctx_time_update(cpuctx, ctx, ctx == &cpuctx->ctx, event_type);
 
-	/*
-	 * CPU-release for the below ->is_active store,
-	 * see __load_acquire() in perf_event_time_now()
-	 */
-	barrier();
-	ctx->is_active &= ~active_type;
+	/* Release for ->is_active store; pairs with perf_event_time_now(). */
+	smp_wmb();
+	WRITE_ONCE(ctx->is_active, ctx->is_active & ~active_type);
 
 	if (!(ctx->is_active & EVENT_ALL)) {
 		/*
@@ -4287,14 +4275,11 @@ ctx_sched_in(struct perf_event_context *ctx, struct pmu *pmu, enum event_type_t 
 		/* start ctx time */
 		__update_context_time(ctx, false);
 		perf_cgroup_set_timestamp(cpuctx, false);
-		/*
-		 * CPU-release for the below ->is_active store,
-		 * see __load_acquire() in perf_event_time_now()
-		 */
-		barrier();
+		/* Release for ->is_active store; pairs with perf_event_time_now(). */
+		smp_wmb();
 	}
 
-	ctx->is_active |= active_type | EVENT_TIME;
+	WRITE_ONCE(ctx->is_active, ctx->is_active | active_type | EVENT_TIME);
 	if (ctx->task) {
 		if (!(is_active & EVENT_ALL))
 			cpuctx->task_ctx = ctx;
