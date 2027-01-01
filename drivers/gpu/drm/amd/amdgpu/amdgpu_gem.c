@@ -133,6 +133,7 @@ static vm_fault_t amdgpu_gem_fault(struct vm_fault *vmf)
 
 		ret = amdgpu_bo_fault_reserve_notify(bo);
 		if (ret) {
+			pm_runtime_put_noidle(ddev->dev);
 			drm_dev_exit(idx);
 			goto unlock;
 		}
