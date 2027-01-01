@@ -405,7 +405,8 @@ out:
 	return res;
 }
 
-static int hfsplus_unlink(struct inode *dir, struct dentry *dentry)
+/* Caller must hold vh_mutex */
+static int hfsplus_unlink_locked(struct inode *dir, struct dentry *dentry)
 {
 	struct hfsplus_sb_info *sbi = HFSPLUS_SB(dir->i_sb);
 	struct inode *inode = d_inode(dentry);
@@ -420,7 +421,6 @@ static int hfsplus_unlink(struct inode *dir, struct dentry *dentry)
 	hfs_dbg("dir->i_ino %llu, inode->i_ino %llu\n",
 		dir->i_ino, inode->i_ino);
 
-	mutex_lock(&sbi->vh_mutex);
 	cnid = (u32)(unsigned long)dentry->d_fsdata;
 	if (inode->i_ino == cnid &&
 	    atomic_read(&HFSPLUS_I(inode)->opencnt)) {
@@ -470,30 +470,47 @@ out:
 		}
 	}
 
+	return res;
+}
+
+static int hfsplus_unlink(struct inode *dir, struct dentry *dentry)
+{
+	struct hfsplus_sb_info *sbi = HFSPLUS_SB(dir->i_sb);
+	int res;
+
+	mutex_lock(&sbi->vh_mutex);
+	res = hfsplus_unlink_locked(dir, dentry);
 	mutex_unlock(&sbi->vh_mutex);
 	return res;
 }
 
-static int hfsplus_rmdir(struct inode *dir, struct dentry *dentry)
+/* Caller must hold vh_mutex */
+static int hfsplus_rmdir_locked(struct inode *dir, struct dentry *dentry)
 {
-	struct hfsplus_sb_info *sbi = HFSPLUS_SB(dir->i_sb);
 	struct inode *inode = d_inode(dentry);
 	int res;
 
 	if (inode->i_size != 2)
 		return -ENOTEMPTY;
 
-	mutex_lock(&sbi->vh_mutex);
 	res = hfsplus_delete_cat(inode->i_ino, dir, &dentry->d_name);
 	if (res)
-		goto out;
+		return res;
 	clear_nlink(inode);
 	inode_set_ctime_current(inode);
 	hfsplus_delete_inode(inode);
 	mark_inode_dirty(inode);
 
-	res = hfsplus_cat_write_inode(dir);
-out:
+	return hfsplus_cat_write_inode(dir);
+}
+
+static int hfsplus_rmdir(struct inode *dir, struct dentry *dentry)
+{
+	struct hfsplus_sb_info *sbi = HFSPLUS_SB(dir->i_sb);
+	int res;
+
+	mutex_lock(&sbi->vh_mutex);
+	res = hfsplus_rmdir_locked(dir, dentry);
 	mutex_unlock(&sbi->vh_mutex);
 	return res;
 }
@@ -611,24 +628,51 @@ static struct dentry *hfsplus_mkdir(const struct mnt_idmap *idmap, struct inode 
 	return ERR_PTR(hfsplus_mknod(&nop_mnt_idmap, dir, dentry, mode, 0));
 }
 
+/*
+ * Make sure that replacing an existing target cannot run out of catalog nodes
+ * once the target is gone. Moving an open target to the hidden directory and
+ * moving the source each need what hfsplus_rename_cat() reserves, and the first
+ * move can make the tree up to two levels deeper. Caller must hold vh_mutex, so
+ * that nobody else uses up the nodes.
+ */
+static int hfsplus_reserve_replace(struct super_block *sb)
+{
+	struct hfs_find_data fd;
+	int depth, res;
+
+	res = hfs_find_init(HFSPLUS_SB(sb)->cat_tree, &fd);
+	if (res)
+		return res;
+	depth = fd.tree->depth;
+	res = hfs_bmap_reserve(fd.tree, (4 * depth - 1) + (4 * (depth + 2) - 1));
+	hfs_find_exit(&fd);
+	return res;
+}
+
 static int hfsplus_rename(const struct mnt_idmap *idmap,
 			  struct inode *old_dir, struct dentry *old_dentry,
 			  struct inode *new_dir, struct dentry *new_dentry,
 			  unsigned int flags)
 {
+	struct hfsplus_sb_info *sbi = HFSPLUS_SB(old_dir->i_sb);
 	int res;
 
 	if (flags & ~RENAME_NOREPLACE)
 		return -EINVAL;
 
+	mutex_lock(&sbi->vh_mutex);
+
 	/* Unlink destination if it already exists */
 	if (d_really_is_positive(new_dentry)) {
-		if (d_is_dir(new_dentry))
-			res = hfsplus_rmdir(new_dir, new_dentry);
-		else
-			res = hfsplus_unlink(new_dir, new_dentry);
+		res = hfsplus_reserve_replace(old_dir->i_sb);
 		if (res)
-			return res;
+			goto out;
+		if (d_is_dir(new_dentry))
+			res = hfsplus_rmdir_locked(new_dir, new_dentry);
+		else
+			res = hfsplus_unlink_locked(new_dir, new_dentry);
+		if (res)
+			goto out;
 	}
 
 	res = hfsplus_rename_cat((u32)(unsigned long)old_dentry->d_fsdata,
@@ -644,14 +688,16 @@ static int hfsplus_rename(const struct mnt_idmap *idmap,
 
 		res = hfsplus_cat_write_inode(old_dir);
 		if (res)
-			return res;
+			goto out;
 
 		res = hfsplus_cat_write_inode(new_dir);
 		if (res)
-			return res;
+			goto out;
 
 		res = hfsplus_cat_write_inode(inode);
 	}
+out:
+	mutex_unlock(&sbi->vh_mutex);
 	return res;
 }
 
