@@ -1036,8 +1036,11 @@ static int stm32_hash_one_request(struct crypto_engine *engine, void *areq)
 	pm_runtime_get_sync(hdev->dev);
 
 	err = stm32_hash_prepare_request(req);
-	if (err)
-		return err;
+	if (err) {
+		hdev->flags = 0;
+		stm32_hash_finish_req(req, err);
+		return 0;
+	}
 
 	hdev->req = req;
 	hdev->flags = 0;
