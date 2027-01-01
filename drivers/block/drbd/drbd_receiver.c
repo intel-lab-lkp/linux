@@ -1641,6 +1641,15 @@ static void drbd_csum_ee_size(struct crypto_shash *h,
 	r->i.size = tmp;
 }
 
+/* Written so that a sector close to the end of the u64 range cannot wrap. */
+static bool peer_range_valid(struct drbd_device *device, sector_t sector,
+			     unsigned int size)
+{
+	const sector_t capacity = get_capacity(device->vdisk);
+
+	return sector <= capacity && (size >> 9) <= capacity - sector;
+}
+
 /* used from receive_RSDataReply (recv_resync_read)
  * and from receive_Data.
  * data_size: actual payload ("data in")
@@ -1701,7 +1710,7 @@ read_in_block(struct drbd_peer_device *peer_device, u64 id, sector_t sector,
 
 	/* even though we trust out peer,
 	 * we sometimes have to double check. */
-	if (sector + (ds>>9) > capacity) {
+	if (!peer_range_valid(device, sector, ds)) {
 		drbd_err(device, "request from peer beyond end of local disk: "
 			"capacity: %llus < sector: %llus + size: %u\n",
 			(unsigned long long)capacity,
@@ -2627,7 +2636,6 @@ static int receive_DataRequest(struct drbd_connection *connection, struct packet
 	struct drbd_peer_device *peer_device;
 	struct drbd_device *device;
 	sector_t sector;
-	sector_t capacity;
 	struct drbd_peer_request *peer_req;
 	struct digest_info *di = NULL;
 	int size, verb;
@@ -2637,7 +2645,6 @@ static int receive_DataRequest(struct drbd_connection *connection, struct packet
 	if (!peer_device)
 		return -EIO;
 	device = peer_device->device;
-	capacity = get_capacity(device->vdisk);
 
 	sector = be64_to_cpu(p->sector);
 	size   = be32_to_cpu(p->blksize);
@@ -2647,7 +2654,7 @@ static int receive_DataRequest(struct drbd_connection *connection, struct packet
 				(unsigned long long)sector, size);
 		return -EINVAL;
 	}
-	if (sector + (size>>9) > capacity) {
+	if (!peer_range_valid(device, sector, size)) {
 		drbd_err(device, "%s:%d: sector: %llus, size: %u\n", __FILE__, __LINE__,
 				(unsigned long long)sector, size);
 		return -EINVAL;
@@ -4798,6 +4805,14 @@ static int receive_rs_deallocated(struct drbd_connection *connection, struct pac
 
 	sector = be64_to_cpu(p->sector);
 	size = be32_to_cpu(p->blksize);
+
+	if (size <= 0 || !IS_ALIGNED(size, 512) ||
+	    size > (DRBD_MAX_BBIO_SECTORS << 9) ||
+	    !peer_range_valid(device, sector, size)) {
+		drbd_err(device, "invalid deallocated range from peer: sector: %llus, size: %u\n",
+			 (unsigned long long)sector, size);
+		return -EINVAL;
+	}
 
 	dec_rs_pending(peer_device);
 
