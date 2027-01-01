@@ -212,7 +212,7 @@ struct vm_stack {
 	struct vm_struct *stack_vm_area;
 };
 
-static struct vm_struct *alloc_thread_stack_node_from_cache(struct task_struct *tsk, int node)
+static struct vm_struct *alloc_thread_stack_node_from_cache(int node)
 {
 	struct vm_struct *vm_area;
 	unsigned int i;
@@ -335,7 +335,7 @@ static int alloc_thread_stack_node(struct task_struct *tsk, int node)
 	struct vm_struct *vm_area;
 	void *stack;
 
-	vm_area = alloc_thread_stack_node_from_cache(tsk, node);
+	vm_area = alloc_thread_stack_node_from_cache(node);
 	if (vm_area) {
 		if (memcg_charge_kernel_stack(vm_area)) {
 			vfree(vm_area->addr);
