@@ -156,13 +156,14 @@ static inline bool raid1_add_bio_to_plug(struct mddev *mddev, struct bio *bio,
 }
 
 /* Block size used when narrowing a write error down to badblocks granularity. */
-static inline int rdev_bb_block_sectors(struct md_rdev *rdev)
+static inline sector_t rdev_bb_block_sectors(struct md_rdev *rdev)
 {
 	int lbs = bdev_logical_block_size(rdev->bdev) >> 9;
+	int shift = READ_ONCE(rdev->badblocks.shift);
 
-	if (rdev->badblocks.shift < 0)
+	if (shift < 0)
 		return lbs;
-	return roundup(1 << rdev->badblocks.shift, lbs);
+	return round_up(1ULL << shift, lbs);
 }
 
 /*

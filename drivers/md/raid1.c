@@ -2450,10 +2450,10 @@ static void narrow_write_error(struct r1bio *r1_bio, int i)
 	 * We currently own a reference on the rdev.
 	 */
 
-	int block_sectors = rdev_bb_block_sectors(rdev);
+	sector_t block_sectors = rdev_bb_block_sectors(rdev);
 	sector_t sector;
-	int sectors;
-	int sect_to_write = r1_bio->sectors;
+	sector_t sectors;
+	sector_t sect_to_write = r1_bio->sectors;
 
 	sector = r1_bio->sector;
 	sectors = ((sector + block_sectors)
