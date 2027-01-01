@@ -1701,7 +1701,7 @@ fetch data (data shown in bytes)
 The parent ctrl_mon group shows the aggregated data.
 ::
 
-  # cat /sys/fs/resctrl/p1/mon_data/mon_l3_00/llc_occupancy
+  # cat /sys/fs/resctrl/p1/mon_data/mon_L3_00/llc_occupancy
   31234000
 
 Example 2 (Monitor a task from its creation)
@@ -1721,7 +1721,7 @@ below is monitored from its creation.
 
 Fetch the data::
 
-  # cat /sys/fs/resctrl/p1/mon_data/mon_l3_00/llc_occupancy
+  # cat /sys/fs/resctrl/p1/mon_data/mon_L3_00/llc_occupancy
   31789000
 
 Example 3 (Monitor without CAT support or before creating CAT groups)
@@ -1749,13 +1749,13 @@ below its apparent that the tasks are mostly doing work on
 domain(socket) 0.
 ::
 
-  # cat /sys/fs/resctrl/mon_groups/m01/mon_L3_00/llc_occupancy
+  # cat /sys/fs/resctrl/mon_groups/m01/mon_data/mon_L3_00/llc_occupancy
   31234000
-  # cat /sys/fs/resctrl/mon_groups/m01/mon_L3_01/llc_occupancy
+  # cat /sys/fs/resctrl/mon_groups/m01/mon_data/mon_L3_01/llc_occupancy
   34555
-  # cat /sys/fs/resctrl/mon_groups/m02/mon_L3_00/llc_occupancy
+  # cat /sys/fs/resctrl/mon_groups/m02/mon_data/mon_L3_00/llc_occupancy
   31234000
-  # cat /sys/fs/resctrl/mon_groups/m02/mon_L3_01/llc_occupancy
+  # cat /sys/fs/resctrl/mon_groups/m02/mon_data/mon_L3_01/llc_occupancy
   32789
 
 
