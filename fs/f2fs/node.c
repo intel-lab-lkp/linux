@@ -2543,13 +2543,29 @@ static void scan_curseg_cache(struct f2fs_sb_info *sbi)
 	for (i = 0; i < nats_in_cursum(journal); i++) {
 		block_t addr;
 		nid_t nid;
+		int first;
 
 		addr = le32_to_cpu(nat_in_journal(journal, i).block_addr);
 		nid = le32_to_cpu(nid_in_journal(journal, i));
-		if (addr == NULL_ADDR)
-			add_free_nid(sbi, nid, true, false);
-		else
+		if (addr != NULL_ADDR) {
 			remove_free_nid(sbi, nid);
+			continue;
+		}
+
+		/*
+		 * NAT lookups use the first journal entry of a nid. If this is
+		 * a later one, the nid may well be in use: do not free it.
+		 */
+		first = f2fs_lookup_journal_in_cursum(sbi, journal,
+						      NAT_JOURNAL, nid, 0);
+		if (unlikely(first != i)) {
+			f2fs_warn_ratelimited(sbi,
+					      "duplicate NAT journal entry for nid %u, run fsck to fix.",
+					      nid);
+			set_sbi_flag(sbi, SBI_NEED_FSCK);
+			continue;
+		}
+		add_free_nid(sbi, nid, true, false);
 	}
 	up_read(&curseg->journal_rwsem);
 }
