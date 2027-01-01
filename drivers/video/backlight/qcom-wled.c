@@ -183,6 +183,7 @@ struct wled {
 	struct device *dev;
 	struct regmap *regmap;
 	struct mutex lock;	/* Lock to avoid race from thread irq handler */
+	struct mutex enable_lock;	/* Serializes module enable and OVP IRQ */
 	ktime_t last_short_event;
 	ktime_t start_ovp_fault_time;
 	u16 ctrl_addr;
@@ -194,6 +195,8 @@ struct wled {
 	u32 short_count;
 	u32 auto_detect_count;
 	u32 version;
+	bool enabled;
+	bool ovp_irq_enabled;
 	bool disabled_by_short;
 	bool has_short_detect;
 	bool cabc_disabled;
@@ -341,6 +344,33 @@ static void wled_ovp_work(struct work_struct *work)
 	enable_irq(wled->ovp_irq);
 }
 
+static void wled_ovp_irq_enable(struct wled *wled, bool enable)
+{
+	lockdep_assert_held(&wled->enable_lock);
+
+	if (wled->ovp_irq <= 0)
+		return;
+
+	if (enable) {
+		/*
+		 * The hardware generates a storm of spurious OVP
+		 * interrupts during soft start operations. So defer
+		 * enabling the IRQ for 10ms to ensure that the
+		 * soft start is complete.
+		 */
+		if (!wled->ovp_irq_enabled) {
+			wled->ovp_irq_enabled = true;
+			schedule_delayed_work(&wled->ovp_work, HZ / 100);
+		}
+	} else {
+		if (wled->ovp_irq_enabled) {
+			wled->ovp_irq_enabled = false;
+			if (!cancel_delayed_work_sync(&wled->ovp_work))
+				disable_irq(wled->ovp_irq);
+		}
+	}
+}
+
 static int wled_module_enable(struct wled *wled, int val)
 {
 	int rc;
@@ -355,20 +385,7 @@ static int wled_module_enable(struct wled *wled, int val)
 	if (rc < 0)
 		return rc;
 
-	if (wled->ovp_irq > 0) {
-		if (val) {
-			/*
-			 * The hardware generates a storm of spurious OVP
-			 * interrupts during soft start operations. So defer
-			 * enabling the IRQ for 10ms to ensure that the
-			 * soft start is complete.
-			 */
-			schedule_delayed_work(&wled->ovp_work, HZ / 100);
-		} else {
-			if (!cancel_delayed_work_sync(&wled->ovp_work))
-				disable_irq(wled->ovp_irq);
-		}
-	}
+	wled->enabled = !!val;
 
 	return 0;
 }
@@ -477,8 +494,10 @@ static int wled_update_status(struct backlight_device *bl)
 {
 	struct wled *wled = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
+	bool toggle_enable = false;
 	int rc = 0;
 
+	mutex_lock(&wled->enable_lock);
 	mutex_lock(&wled->lock);
 	if (brightness) {
 		rc = wled->wled_set_brightness(wled, brightness);
@@ -514,12 +533,16 @@ static int wled_update_status(struct backlight_device *bl)
 			dev_err(wled->dev, "wled enable failed rc:%d\n", rc);
 			goto unlock_mutex;
 		}
+		toggle_enable = true;
 	}
 
 	wled->brightness = brightness;
 
 unlock_mutex:
 	mutex_unlock(&wled->lock);
+	if (toggle_enable)
+		wled_ovp_irq_enable(wled, !!brightness);
+	mutex_unlock(&wled->enable_lock);
 
 	return rc;
 }
@@ -590,13 +613,17 @@ static irqreturn_t wled_short_irq_handler(int irq, void *_wled)
 	int rc;
 	s64 elapsed_time;
 
-	wled->short_count++;
+	mutex_lock(&wled->enable_lock);
 	mutex_lock(&wled->lock);
+	wled->short_count++;
 	rc = wled_module_enable(wled, false);
 	if (rc < 0) {
 		dev_err(wled->dev, "wled disable failed rc:%d\n", rc);
-		goto unlock_mutex;
+		mutex_unlock(&wled->lock);
+		goto unlock_enable;
 	}
+	mutex_unlock(&wled->lock);
+	wled_ovp_irq_enable(wled, false);
 
 	elapsed_time = ktime_us_delta(ktime_get(),
 				      wled->last_short_event);
@@ -606,19 +633,26 @@ static irqreturn_t wled_short_irq_handler(int irq, void *_wled)
 	if (wled->short_count > WLED_SHORT_CNT_MAX) {
 		dev_err(wled->dev, "Short triggered %d times, disabling WLED forever!\n",
 			wled->short_count);
+		mutex_lock(&wled->lock);
 		wled->disabled_by_short = true;
-		goto unlock_mutex;
+		mutex_unlock(&wled->lock);
+		goto unlock_enable;
 	}
 
 	wled->last_short_event = ktime_get();
 
 	msleep(WLED_SHORT_DLY_MS);
+	mutex_lock(&wled->lock);
 	rc = wled_module_enable(wled, true);
-	if (rc < 0)
-		dev_err(wled->dev, "wled enable failed rc:%d\n", rc);
-
-unlock_mutex:
 	mutex_unlock(&wled->lock);
+	if (rc < 0) {
+		dev_err(wled->dev, "wled enable failed rc:%d\n", rc);
+		goto unlock_enable;
+	}
+	wled_ovp_irq_enable(wled, true);
+
+unlock_enable:
+	mutex_unlock(&wled->enable_lock);
 
 	return IRQ_HANDLED;
 }
@@ -736,6 +770,7 @@ static void wled_auto_string_detection(struct wled *wled)
 	if (!sink_valid) {
 		dev_err(wled->dev, "No valid WLED sinks found\n");
 		wled->disabled_by_short = true;
+		wled->enabled = false;
 		goto failed_detect;
 	}
 
@@ -891,15 +926,20 @@ static int wled_auto_detection_at_init(struct wled *wled)
 static irqreturn_t wled_ovp_irq_handler(int irq, void *_wled)
 {
 	struct wled *wled = _wled;
+	bool disable_ovp = false;
 	int rc;
 	u32 int_sts, fault_sts;
+
+	mutex_lock(&wled->lock);
+	if (!wled->enabled || wled->disabled_by_short)
+		goto unlock_mutex;
 
 	rc = regmap_read(wled->regmap,
 			 wled->ctrl_addr + WLED3_CTRL_REG_INT_RT_STS, &int_sts);
 	if (rc < 0) {
 		dev_err(wled->dev, "Error in reading WLED3_INT_RT_STS rc=%d\n",
 			rc);
-		return IRQ_HANDLED;
+		goto unlock_mutex;
 	}
 
 	rc = regmap_read(wled->regmap, wled->ctrl_addr +
@@ -907,7 +947,7 @@ static irqreturn_t wled_ovp_irq_handler(int irq, void *_wled)
 	if (rc < 0) {
 		dev_err(wled->dev, "Error in reading WLED_FAULT_STATUS rc=%d\n",
 			rc);
-		return IRQ_HANDLED;
+		goto unlock_mutex;
 	}
 
 	if (fault_sts & (WLED3_CTRL_REG_OVP_FAULT_BIT |
@@ -917,11 +957,16 @@ static irqreturn_t wled_ovp_irq_handler(int irq, void *_wled)
 
 	if (fault_sts & WLED3_CTRL_REG_OVP_FAULT_BIT) {
 		if (wled->wled_auto_detection_required(wled)) {
-			mutex_lock(&wled->lock);
 			wled_auto_string_detection(wled);
-			mutex_unlock(&wled->lock);
+			disable_ovp = wled->disabled_by_short;
 		}
 	}
+
+unlock_mutex:
+	mutex_unlock(&wled->lock);
+
+	if (disable_ovp)
+		disable_irq_nosync(irq);
 
 	return IRQ_HANDLED;
 }
@@ -1683,24 +1728,36 @@ static int wled_configure_ovp_irq(struct wled *wled,
 				  struct platform_device *pdev)
 {
 	int rc;
+	int irq;
+	bool enable_ovp;
 
-	wled->ovp_irq = platform_get_irq_byname(pdev, "ovp");
-	if (wled->ovp_irq < 0) {
+	irq = platform_get_irq_byname(pdev, "ovp");
+	if (irq < 0) {
 		dev_dbg(&pdev->dev, "OVP IRQ not found - disabling automatic string detection\n");
 		return 0;
 	}
 
-	rc = devm_request_threaded_irq(wled->dev, wled->ovp_irq, NULL,
-				       wled_ovp_irq_handler, IRQF_ONESHOT,
+	mutex_lock(&wled->enable_lock);
+	rc = devm_request_threaded_irq(wled->dev, irq, NULL,
+				       wled_ovp_irq_handler,
+				       IRQF_ONESHOT | IRQF_NO_AUTOEN,
 				       "wled_ovp_irq", wled);
 	if (rc < 0) {
-		wled->ovp_irq = 0;
+		mutex_unlock(&wled->enable_lock);
 		return 0;
 	}
 
+	mutex_lock(&wled->lock);
+	wled->ovp_irq = irq;
+	enable_ovp = wled->enabled && !wled->disabled_by_short;
+	mutex_unlock(&wled->lock);
+
 	/* Keep the OVP irq disabled until the module is enabled */
-	if (!wled->brightness)
-		disable_irq(wled->ovp_irq);
+	if (enable_ovp) {
+		wled->ovp_irq_enabled = true;
+		enable_irq(wled->ovp_irq);
+	}
+	mutex_unlock(&wled->enable_lock);
 
 	return 0;
 }
@@ -1740,6 +1797,7 @@ static int wled_probe(struct platform_device *pdev)
 	}
 
 	mutex_init(&wled->lock);
+	mutex_init(&wled->enable_lock);
 	rc = wled_configure(wled);
 	if (rc)
 		return rc;
@@ -1799,6 +1857,7 @@ static int wled_probe(struct platform_device *pdev)
 		return rc;
 
 	wled->brightness = rc;
+	wled->enabled = !!rc;
 
 	rc = wled_configure_short_irq(wled, pdev);
 	if (rc < 0)
