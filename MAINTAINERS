@@ -6208,6 +6208,13 @@ F:	Documentation/devicetree/bindings/mfd/canaan,k210-sysctl.yaml
 F:	drivers/soc/canaan/
 F:	include/soc/canaan/
 
+CANAAN/KENDRYTE K230 ADC DRIVER
+M:	Albert Wong <nanami@yosoro.hk>
+L:	linux-iio@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/iio/adc/canaan,k230-adc.yaml
+F:	drivers/iio/adc/canaan-k230-adc.c
+
 CAPABILITIES
 M:	Serge Hallyn <serge@hallyn.com>
 L:	linux-security-module@vger.kernel.org

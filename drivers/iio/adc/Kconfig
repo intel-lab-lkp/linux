@@ -739,6 +739,19 @@ config BERLIN2_ADC
 	  Marvell Berlin2 ADC driver. This ADC has 8 channels, with one used for
 	  temperature measurement.
 
+config CANAAN_K230_ADC
+	tristate "Canaan Kendryte K230 SAR ADC driver"
+	depends on ARCH_CANAAN || COMPILE_TEST
+	depends on HAS_IOMEM
+	depends on REGULATOR || COMPILE_TEST
+	depends on RESET_CONTROLLER || COMPILE_TEST
+	help
+	  Say yes here to build support for the 6-channel 12-bit low-speed SAR
+	  ADC integrated in the Canaan Kendryte K230 SoC.
+
+	  This driver can also be built as a module. If so, the module will be
+	  called canaan-k230-adc.
+
 config CC10001_ADC
 	tristate "Cosmic Circuits 10001 ADC driver"
 	depends on HAS_IOMEM && HAVE_CLK && REGULATOR
