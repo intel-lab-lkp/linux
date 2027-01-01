@@ -429,7 +429,21 @@ xfs_file_write_zero_eof(
 	trace_xfs_zero_eof(ip, isize, iocb->ki_pos - isize);
 
 	xfs_ilock(ip, XFS_MMAPLOCK_EXCL);
-	error = xfs_zero_range(ip, isize, iocb->ki_pos - isize, ac, NULL);
+
+	/*
+	 * If the block size is smaller than the page size, the folio that
+	 * straddles EOF can hold data that was stored through a mapping in
+	 * blocks beyond EOF.  Those blocks are holes, which xfs_zero_range()
+	 * skips.  Write the folio back first: that zeroes it beyond EOF and
+	 * write-protects it.
+	 */
+	error = 0;
+	if (i_blocksize(VFS_I(ip)) < PAGE_SIZE)
+		error = filemap_write_and_wait_range(VFS_I(ip)->i_mapping,
+				isize, isize);
+	if (!error)
+		error = xfs_zero_range(ip, isize, iocb->ki_pos - isize, ac,
+				NULL);
 	xfs_iunlock(ip, XFS_MMAPLOCK_EXCL);
 
 	return error;
