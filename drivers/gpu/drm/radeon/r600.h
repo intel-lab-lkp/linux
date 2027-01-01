@@ -54,5 +54,6 @@ void r600_hdmi_enable(struct drm_encoder *encoder, bool enable);
 
 int r600_dma_cs_next_reloc(struct radeon_cs_parser *p,
 			   struct radeon_bo_list **cs_reloc);
+bool r600_dma_cs_packet_fits(struct radeon_cs_parser *p, u32 idx, u32 ndw);
 
 #endif				/* __R600_H__ */

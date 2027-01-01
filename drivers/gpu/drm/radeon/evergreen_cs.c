@@ -2919,6 +2919,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 			switch (sub_cmd) {
 			/* tiled */
 			case 8:
+				if (!r600_dma_cs_packet_fits(p, idx, count + 7))
+					return -EINVAL;
 				dst_offset = radeon_get_ib_value(p, idx+1);
 				dst_offset <<= 8;
 
@@ -2927,6 +2929,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* linear */
 			case 0:
+				if (!r600_dma_cs_packet_fits(p, idx, count + 3))
+					return -EINVAL;
 				dst_offset = radeon_get_ib_value(p, idx+1);
 				dst_offset |= ((u64)(radeon_get_ib_value(p, idx+2) & 0xff)) << 32;
 
@@ -2958,6 +2962,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 			switch (sub_cmd) {
 			/* Copy L2L, DW aligned */
 			case 0x00:
+				if (!r600_dma_cs_packet_fits(p, idx, 5))
+					return -EINVAL;
 				/* L2L, dw */
 				src_offset = radeon_get_ib_value(p, idx+2);
 				src_offset |= ((u64)(radeon_get_ib_value(p, idx+4) & 0xff)) << 32;
@@ -2981,6 +2987,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy L2T/T2L */
 			case 0x08:
+				if (!r600_dma_cs_packet_fits(p, idx, 9))
+					return -EINVAL;
 				/* detile bit */
 				if (radeon_get_ib_value(p, idx + 2) & (1 << 31)) {
 					/* tiled src, linear dst */
@@ -3017,6 +3025,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy L2L, byte aligned */
 			case 0x40:
+				if (!r600_dma_cs_packet_fits(p, idx, 5))
+					return -EINVAL;
 				/* L2L, byte */
 				src_offset = radeon_get_ib_value(p, idx+2);
 				src_offset |= ((u64)(radeon_get_ib_value(p, idx+4) & 0xff)) << 32;
@@ -3040,6 +3050,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy L2L, partial */
 			case 0x41:
+				if (!r600_dma_cs_packet_fits(p, idx, 9))
+					return -EINVAL;
 				/* L2L, partial */
 				if (p->family < CHIP_CAYMAN) {
 					dev_warn_once(p->dev, "L2L Partial is cayman only !\n");
@@ -3054,6 +3066,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy L2L, DW aligned, broadcast */
 			case 0x44:
+				if (!r600_dma_cs_packet_fits(p, idx, 7))
+					return -EINVAL;
 				/* L2L, dw, broadcast */
 				r = r600_dma_cs_next_reloc(p, &dst2_reloc);
 				if (r) {
@@ -3091,6 +3105,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy L2T Frame to Field */
 			case 0x48:
+				if (!r600_dma_cs_packet_fits(p, idx, 10))
+					return -EINVAL;
 				if (radeon_get_ib_value(p, idx + 2) & (1 << 31)) {
 					dev_warn_once(p->dev, "bad L2T, frame to fields DMA_PACKET_COPY\n");
 					return -EINVAL;
@@ -3129,6 +3145,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy L2T/T2L, partial */
 			case 0x49:
+				if (!r600_dma_cs_packet_fits(p, idx, 12))
+					return -EINVAL;
 				/* L2T, T2L partial */
 				if (p->family < CHIP_CAYMAN) {
 					dev_warn_once(p->dev, "L2T, T2L Partial is cayman only !\n");
@@ -3152,6 +3170,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy L2T broadcast */
 			case 0x4b:
+				if (!r600_dma_cs_packet_fits(p, idx, 10))
+					return -EINVAL;
 				/* L2T, broadcast */
 				if (radeon_get_ib_value(p, idx + 2) & (1 << 31)) {
 					dev_warn_once(p->dev, "bad L2T, broadcast DMA_PACKET_COPY\n");
@@ -3191,6 +3211,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy L2T/T2L (tile units) */
 			case 0x4c:
+				if (!r600_dma_cs_packet_fits(p, idx, 9))
+					return -EINVAL;
 				/* L2T, T2L */
 				/* detile bit */
 				if (radeon_get_ib_value(p, idx + 2) & (1 << 31)) {
@@ -3228,6 +3250,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy T2T, partial (tile units) */
 			case 0x4d:
+				if (!r600_dma_cs_packet_fits(p, idx, 13))
+					return -EINVAL;
 				/* T2T partial */
 				if (p->family < CHIP_CAYMAN) {
 					dev_warn_once(p->dev, "L2T, T2L Partial is cayman only !\n");
@@ -3239,6 +3263,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				break;
 			/* Copy L2T broadcast (tile units) */
 			case 0x4f:
+				if (!r600_dma_cs_packet_fits(p, idx, 10))
+					return -EINVAL;
 				/* L2T, broadcast */
 				if (radeon_get_ib_value(p, idx + 2) & (1 << 31)) {
 					dev_warn_once(p->dev, "bad L2T, broadcast DMA_PACKET_COPY\n");
@@ -3287,6 +3313,8 @@ int evergreen_dma_cs_parse(struct radeon_cs_parser *p)
 				dev_warn_once(p->dev, "bad DMA_PACKET_CONSTANT_FILL\n");
 				return -EINVAL;
 			}
+			if (!r600_dma_cs_packet_fits(p, idx, 4))
+				return -EINVAL;
 			dst_offset = radeon_get_ib_value(p, idx+1);
 			dst_offset |= ((u64)(radeon_get_ib_value(p, idx+3) & 0x00ff0000)) << 16;
 			if ((dst_offset + (count * 4)) > radeon_bo_size(dst_reloc->robj)) {

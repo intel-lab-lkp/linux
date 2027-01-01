@@ -2374,6 +2374,25 @@ int r600_dma_cs_next_reloc(struct radeon_cs_parser *p,
 #define GET_DMA_T(h) (((h) & 0x00800000) >> 23)
 
 /**
+ * r600_dma_cs_packet_fits() - check that a DMA packet is within the IB
+ * @p:		parser structure holding parsing context.
+ * @idx:	index of the packet header.
+ * @ndw:	size of the packet in dwords.
+ *
+ * The DMA parsers read and patch dwords at fixed offsets from the packet
+ * header, so make sure the whole packet is part of the IB first.
+ **/
+bool r600_dma_cs_packet_fits(struct radeon_cs_parser *p, u32 idx, u32 ndw)
+{
+	if ((u64)idx + ndw <= p->chunk_ib->length_dw)
+		return true;
+
+	dev_warn_once(p->dev, "DMA packet at %d past CS end %d !\n",
+		      idx, p->chunk_ib->length_dw);
+	return false;
+}
+
+/**
  * r600_dma_cs_parse() - parse the DMA IB
  * @p:		parser structure holding parsing context.
  *
@@ -2412,12 +2431,16 @@ int r600_dma_cs_parse(struct radeon_cs_parser *p)
 				return -EINVAL;
 			}
 			if (tiled) {
+				if (!r600_dma_cs_packet_fits(p, idx, count + 5))
+					return -EINVAL;
 				dst_offset = radeon_get_ib_value(p, idx+1);
 				dst_offset <<= 8;
 
 				ib[idx+1] += (u32)(dst_reloc->gpu_offset >> 8);
 				p->idx += count + 5;
 			} else {
+				if (!r600_dma_cs_packet_fits(p, idx, count + 3))
+					return -EINVAL;
 				dst_offset = radeon_get_ib_value(p, idx+1);
 				dst_offset |= ((u64)(radeon_get_ib_value(p, idx+2) & 0xff)) << 32;
 
@@ -2443,6 +2466,8 @@ int r600_dma_cs_parse(struct radeon_cs_parser *p)
 				return -EINVAL;
 			}
 			if (tiled) {
+				if (!r600_dma_cs_packet_fits(p, idx, 7))
+					return -EINVAL;
 				idx_value = radeon_get_ib_value(p, idx + 2);
 				/* detile bit */
 				if (idx_value & (1 << 31)) {
@@ -2469,6 +2494,8 @@ int r600_dma_cs_parse(struct radeon_cs_parser *p)
 				p->idx += 7;
 			} else {
 				if (p->family >= CHIP_RV770) {
+					if (!r600_dma_cs_packet_fits(p, idx, 5))
+						return -EINVAL;
 					src_offset = radeon_get_ib_value(p, idx+2);
 					src_offset |= ((u64)(radeon_get_ib_value(p, idx+4) & 0xff)) << 32;
 					dst_offset = radeon_get_ib_value(p, idx+1);
@@ -2480,6 +2507,8 @@ int r600_dma_cs_parse(struct radeon_cs_parser *p)
 					ib[idx+4] += upper_32_bits(src_reloc->gpu_offset) & 0xff;
 					p->idx += 5;
 				} else {
+					if (!r600_dma_cs_packet_fits(p, idx, 4))
+						return -EINVAL;
 					src_offset = radeon_get_ib_value(p, idx+2);
 					src_offset |= ((u64)(radeon_get_ib_value(p, idx+3) & 0xff)) << 32;
 					dst_offset = radeon_get_ib_value(p, idx+1);
@@ -2513,6 +2542,8 @@ int r600_dma_cs_parse(struct radeon_cs_parser *p)
 				dev_warn_once(p->dev, "bad DMA_PACKET_WRITE\n");
 				return -EINVAL;
 			}
+			if (!r600_dma_cs_packet_fits(p, idx, 4))
+				return -EINVAL;
 			dst_offset = radeon_get_ib_value(p, idx+1);
 			dst_offset |= ((u64)(radeon_get_ib_value(p, idx+3) & 0x00ff0000)) << 16;
 			if ((dst_offset + (count * 4)) > radeon_bo_size(dst_reloc->robj)) {
