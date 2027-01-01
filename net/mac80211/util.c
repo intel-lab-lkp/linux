@@ -3707,7 +3707,11 @@ u64 ieee80211_calculate_rx_timestamp(struct ieee80211_hw *hw,
 		ri.legacy = sband->bitrates[status->rate_idx].bitrate;
 
 		if (mactime_plcp_start) {
-			if (status->band == NL80211_BAND_5GHZ) {
+			/* OFDM, as for the radiotap channel flags */
+			if (status->band == NL80211_BAND_5GHZ ||
+			    status->band == NL80211_BAND_6GHZ ||
+			    sband->bitrates[status->rate_idx].flags &
+			    IEEE80211_RATE_ERP_G) {
 				ts += 20;
 				mpdu_offset += 2;
 			} else if (status->enc_flags & RX_ENC_FLAG_SHORTPRE) {
