@@ -3126,6 +3126,10 @@ int ceph_uninline_data(struct file *file)
 	if (inline_version == CEPH_INLINE_NONE)
 		return 0;
 
+	/* Pairs with smp_store_release() when publishing i_layout. */
+	if (!smp_load_acquire(&ci->i_layout.stripe_unit))
+		return -EIO;
+
 	prealloc_cf = ceph_alloc_cap_flush();
 	if (!prealloc_cf)
 		return -ENOMEM;
@@ -3465,6 +3469,13 @@ int ceph_pool_perm_check(struct inode *inode, int need)
 	/* Only need to do this for regular files */
 	if (!S_ISREG(inode->i_mode))
 		return 0;
+
+	/*
+	 * The MDS never sent a usable layout; pairs with smp_store_release()
+	 * when publishing i_layout.
+	 */
+	if (!smp_load_acquire(&ci->i_layout.stripe_unit))
+		return -EIO;
 
 	if (ceph_in_snap(inode)) {
 		/*

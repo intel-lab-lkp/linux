@@ -746,6 +746,8 @@ struct inode *ceph_alloc_inode(struct super_block *sb)
 	ci->i_max_files = 0;
 	ci->i_subvolume_id = CEPH_SUBVOLUME_ID_NONE;
 
+	memset(&ci->i_layout, 0, sizeof(ci->i_layout));
+	ci->i_layout.pool_id = -1;
 	memset(&ci->i_dir_layout, 0, sizeof(ci->i_dir_layout));
 	memset(&ci->i_cached_layout, 0, sizeof(ci->i_cached_layout));
 	RCU_INIT_POINTER(ci->i_layout.pool_ns, NULL);
@@ -1313,15 +1315,6 @@ int ceph_fill_inode(struct inode *inode, struct folio *locked_folio,
 		ceph_decode_timespec64(&ci->i_snap_btime, &iinfo->snap_btime);
 	}
 
-	/* directories have fl_stripe_unit set to zero */
-	if (IS_ENCRYPTED(inode))
-		inode->i_blkbits = CEPH_FSCRYPT_BLOCK_SHIFT;
-	else if (le32_to_cpu(info->layout.fl_stripe_unit))
-		inode->i_blkbits =
-			fls(le32_to_cpu(info->layout.fl_stripe_unit)) - 1;
-	else
-		inode->i_blkbits = CEPH_BLOCK_SHIFT;
-
 	if ((new_version || (new_issued & CEPH_CAP_LINK_SHARED)) &&
 	    (issued & CEPH_CAP_LINK_EXCL) == 0)
 		set_nlink(inode, le32_to_cpu(info->nlink));
@@ -1344,18 +1337,40 @@ int ceph_fill_inode(struct inode *inode, struct folio *locked_folio,
 	if (new_version ||
 	    (new_issued & (CEPH_CAP_ANY_FILE_RD | CEPH_CAP_ANY_FILE_WR))) {
 		u64 size = le64_to_cpu(info->size);
-		s64 old_pool = ci->i_layout.pool_id;
-		struct ceph_string *old_ns;
+		struct ceph_file_layout layout;
 
-		ceph_file_layout_from_legacy(&ci->i_layout, &info->layout);
-		old_ns = rcu_dereference_protected(ci->i_layout.pool_ns,
-					lockdep_is_held(&ci->i_ceph_lock));
-		rcu_assign_pointer(ci->i_layout.pool_ns, pool_ns);
+		ceph_file_layout_from_legacy(&layout, &info->layout);
+		if (S_ISREG(inode->i_mode) &&
+		    (!layout.stripe_unit || !layout.stripe_count ||
+		     layout.object_size < layout.stripe_unit ||
+		     (u64)layout.pool_id > INT_MAX)) {
+			pr_warn_ratelimited_client(cl,
+						   "ignoring invalid file layout on %llx.%llx (su=%u sc=%u os=%u pool=%lld)\n",
+						   ceph_vinop(inode),
+						   layout.stripe_unit,
+						   layout.stripe_count,
+						   layout.object_size,
+						   layout.pool_id);
+		} else {
+			s64 old_pool = ci->i_layout.pool_id;
+			struct ceph_string *old_ns;
 
-		if (ci->i_layout.pool_id != old_pool || pool_ns != old_ns)
-			clear_bit(CEPH_I_POOL_PERM_BIT, &ci->i_ceph_flags);
+			ci->i_layout.stripe_count = layout.stripe_count;
+			ci->i_layout.object_size = layout.object_size;
+			ci->i_layout.pool_id = layout.pool_id;
+			old_ns = rcu_dereference_protected(ci->i_layout.pool_ns,
+							   lockdep_is_held(&ci->i_ceph_lock));
+			rcu_assign_pointer(ci->i_layout.pool_ns, pool_ns);
 
-		pool_ns = old_ns;
+			if (ci->i_layout.pool_id != old_pool || pool_ns != old_ns)
+				clear_bit(CEPH_I_POOL_PERM_BIT, &ci->i_ceph_flags);
+
+			/* Publish stripe_unit last for lockless readers */
+			smp_store_release(&ci->i_layout.stripe_unit,
+					  layout.stripe_unit);
+
+			pool_ns = old_ns;
+		}
 
 		if (IS_ENCRYPTED(inode) && size &&
 		    iinfo->fscrypt_file_len == sizeof(__le64)) {
@@ -1382,6 +1397,15 @@ int ceph_fill_inode(struct inode *inode, struct folio *locked_folio,
 			ci->i_max_size = le64_to_cpu(info->max_size);
 		}
 	}
+
+	/* directories have stripe_unit set to zero */
+	if (IS_ENCRYPTED(inode))
+		inode->i_blkbits = CEPH_FSCRYPT_BLOCK_SHIFT;
+	else if (ci->i_layout.stripe_unit)
+		inode->i_blkbits =
+			min_t(u8, fls(ci->i_layout.stripe_unit) - 1, 30);
+	else
+		inode->i_blkbits = CEPH_BLOCK_SHIFT;
 
 	/* layout and rstat are not tracked by capability, update them if
 	 * the inode info is from auth mds */

@@ -191,6 +191,7 @@ static long ceph_ioctl_get_dataloc(struct file *file, void __user *arg)
 	struct ceph_osd_client *osdc =
 		&ceph_sb_to_fs_client(inode->i_sb)->client->osdc;
 	struct ceph_object_locator oloc;
+	struct ceph_file_layout layout;
 	CEPH_DEFINE_OID_ONSTACK(oid);
 	u32 xlen;
 	u64 tmp;
@@ -201,12 +202,23 @@ static long ceph_ioctl_get_dataloc(struct file *file, void __user *arg)
 	if (copy_from_user(&dl, arg, sizeof(dl)))
 		return -EFAULT;
 
+	/*
+	 * No caps are held here, so i_layout can change under us, and the
+	 * layout of a directory is not validated when it is received.
+	 */
+	spin_lock(&ci->i_ceph_lock);
+	layout = ci->i_layout;
+	spin_unlock(&ci->i_ceph_lock);
+	if (!layout.stripe_unit || !layout.stripe_count ||
+	    layout.object_size < layout.stripe_unit)
+		return -EINVAL;
+
 	down_read(&osdc->lock);
-	ceph_calc_file_object_mapping(&ci->i_layout, dl.file_offset, 1,
+	ceph_calc_file_object_mapping(&layout, dl.file_offset, 1,
 				      &dl.object_no, &dl.object_offset, &xlen);
 	dl.file_offset -= dl.object_offset;
-	dl.object_size = ci->i_layout.object_size;
-	dl.block_size = ci->i_layout.stripe_unit;
+	dl.object_size = layout.object_size;
+	dl.block_size = layout.stripe_unit;
 
 	/* block_offset = object_offset % block_size */
 	tmp = dl.object_offset;
@@ -215,7 +227,7 @@ static long ceph_ioctl_get_dataloc(struct file *file, void __user *arg)
 	snprintf(dl.object_name, sizeof(dl.object_name), "%llx.%08llx",
 		 ceph_ino(inode), dl.object_no);
 
-	oloc.pool = ci->i_layout.pool_id;
+	oloc.pool = layout.pool_id;
 	oloc.pool_ns = ceph_try_get_string(ci->i_layout.pool_ns);
 	ceph_oid_printf(&oid, "%s", dl.object_name);
 
