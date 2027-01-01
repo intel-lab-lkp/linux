@@ -89,7 +89,7 @@ The code that would that would do the above is show in
     };
 
     static struct dtv_properties dtv_prop = {
-	.num = 6, .props = props
+	.num = sizeof(props) / sizeof(props[0]), .props = props
     };
 
     int main(void)
