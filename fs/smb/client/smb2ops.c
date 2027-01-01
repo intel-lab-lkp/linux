@@ -5693,7 +5693,12 @@ smb3_handle_read_data(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 {
 	char *buf = server->large_buf ? server->bigbuf : server->smallbuf;
 
-	return handle_read_data(server, mid, buf, server->pdu_size,
+	/*
+	 * Only called from receive_encrypted_standard(), where total_read is
+	 * the length of the current PDU.  pdu_size covers the whole transform
+	 * frame, and in a compound the buffer only holds this PDU onwards.
+	 */
+	return handle_read_data(server, mid, buf, server->total_read,
 				NULL, 0, false);
 }
 
