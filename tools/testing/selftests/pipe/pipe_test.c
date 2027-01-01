@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #define _GNU_SOURCE
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -890,6 +891,191 @@ TEST_F(direct_pipe, packet_mode)
 
 	free(big_in);
 	free(big_out);
+}
+
+#define CONC_WRITERS		4
+#define CONC_READERS		4
+#define DIRECT_MAGIC		0x44504950U
+#define MULTIPAGE_PAGES		8
+#define DIRECT_BATCHES		16
+#define DIRECT_PKTS		(DIRECT_BATCHES * MULTIPAGE_PAGES)
+
+struct direct_hdr {
+	uint32_t magic;
+	uint32_t writer_id;
+	uint32_t seq;
+};
+
+struct direct_worker {
+	pthread_t thread;
+	pthread_barrier_t *barrier;
+	int fd;
+	size_t page_size;
+	uint32_t id;
+	int err;
+	uint32_t count;
+	int *seen;
+};
+
+static void *direct_writer_fn(void *arg)
+{
+	struct direct_worker *w = arg;
+	size_t ps = w->page_size;
+	size_t batch_len = MULTIPAGE_PAGES * ps;
+	size_t payload_len = ps - sizeof(struct direct_hdr);
+	unsigned char *buf;
+	uint32_t b, p;
+
+	buf = malloc(batch_len);
+	if (!buf) {
+		w->err = ENOMEM;
+		pthread_barrier_wait(w->barrier);
+		return NULL;
+	}
+
+	pthread_barrier_wait(w->barrier);
+
+	for (b = 0; b < DIRECT_BATCHES; b++) {
+		ssize_t n;
+
+		for (p = 0; p < MULTIPAGE_PAGES; p++) {
+			unsigned char *slot = buf + p * ps;
+			unsigned char *payload = slot + sizeof(struct direct_hdr);
+			uint32_t seq = b * MULTIPAGE_PAGES + p;
+			struct direct_hdr hdr;
+
+			fill_pattern(payload, payload_len,
+				     (w->id * DIRECT_PKTS + seq) * ps);
+			hdr.magic = DIRECT_MAGIC;
+			hdr.writer_id = w->id;
+			hdr.seq = seq;
+			memcpy(slot, &hdr, sizeof(hdr));
+		}
+
+		/* A single write spans more pages than the pipe can hold. */
+		n = write(w->fd, buf, batch_len);
+		if (n != (ssize_t)batch_len) {
+			w->err = n < 0 ? errno : EIO;
+			free(buf);
+			return NULL;
+		}
+	}
+
+	free(buf);
+	return NULL;
+}
+
+static void *direct_reader_fn(void *arg)
+{
+	struct direct_worker *r = arg;
+	size_t ps = r->page_size;
+	size_t payload_len = ps - sizeof(struct direct_hdr);
+	unsigned char *buf, *expected;
+
+	/* Ask for an extra byte so a read spanning two packets is visible. */
+	buf = malloc(ps + 1);
+	expected = malloc(payload_len);
+	if (!buf || !expected)
+		err(KSFT_FAIL, "malloc");
+
+	pthread_barrier_wait(r->barrier);
+
+	for (;;) {
+		struct direct_hdr hdr;
+		unsigned char *payload = buf + sizeof(hdr);
+		ssize_t n = read(r->fd, buf, ps + 1);
+
+		if (n == 0)
+			break;
+		if (n < 0)
+			err(KSFT_FAIL, "packet read");
+		if (n != (ssize_t)ps)
+			errx(KSFT_FAIL, "Expected %zu-byte packet, got %zd", ps, n);
+
+		memcpy(&hdr, buf, sizeof(hdr));
+		if (hdr.magic != DIRECT_MAGIC ||
+		    hdr.writer_id >= CONC_WRITERS ||
+		    hdr.seq >= DIRECT_PKTS)
+			errx(KSFT_FAIL, "Bad packet header on reader %u", r->id);
+
+		fill_pattern(expected, payload_len,
+			     (hdr.writer_id * DIRECT_PKTS + hdr.seq) * ps);
+		if (memcmp(payload, expected, payload_len))
+			errx(KSFT_FAIL, "Corrupt packet %u from writer %u",
+			     hdr.seq, hdr.writer_id);
+
+		__atomic_fetch_add(&r->seen[hdr.writer_id * DIRECT_PKTS +
+					    hdr.seq], 1, __ATOMIC_RELAXED);
+		r->count++;
+	}
+
+	free(buf);
+	free(expected);
+	return NULL;
+}
+
+/*
+ * Check that concurrent readers receive each packet exactly once across
+ * multi-page O_DIRECT writes. Readers may consume packets in any order.
+ */
+TEST_F_TIMEOUT(direct_pipe, concurrent_multi_rw, WAKE_TIMEOUT)
+{
+	struct direct_worker writers[CONC_WRITERS] = {};
+	struct direct_worker readers[CONC_READERS] = {};
+	pthread_barrier_t barrier;
+	uint32_t total = 0;
+	int limit = (int)(4 * self->page_size);
+	int *seen, cap, i;
+
+	cap = fcntl(self->wr, F_GETPIPE_SZ);
+	ASSERT_GT(cap, 0);
+	if (cap > limit)
+		ASSERT_EQ(fcntl(self->wr, F_SETPIPE_SZ, limit), limit);
+
+	seen = calloc(CONC_WRITERS * DIRECT_PKTS, sizeof(*seen));
+	ASSERT_NE(seen, NULL);
+
+	ASSERT_EQ(pthread_barrier_init(&barrier, NULL,
+				       CONC_WRITERS + CONC_READERS), 0);
+
+	for (i = 0; i < CONC_READERS; i++) {
+		readers[i].fd = self->rd;
+		readers[i].page_size = self->page_size;
+		readers[i].id = (uint32_t)i;
+		readers[i].barrier = &barrier;
+		readers[i].seen = seen;
+		ASSERT_EQ(pthread_create(&readers[i].thread, NULL,
+					 direct_reader_fn, &readers[i]), 0);
+	}
+
+	for (i = 0; i < CONC_WRITERS; i++) {
+		writers[i].fd = self->wr;
+		writers[i].page_size = self->page_size;
+		writers[i].id = (uint32_t)i;
+		writers[i].barrier = &barrier;
+		ASSERT_EQ(pthread_create(&writers[i].thread, NULL,
+					 direct_writer_fn, &writers[i]), 0);
+	}
+
+	for (i = 0; i < CONC_WRITERS; i++) {
+		ASSERT_EQ(pthread_join(writers[i].thread, NULL), 0);
+		ASSERT_EQ(writers[i].err, 0);
+	}
+
+	ASSERT_EQ(close(self->wr), 0);
+	self->wr = -1;
+
+	for (i = 0; i < CONC_READERS; i++) {
+		ASSERT_EQ(pthread_join(readers[i].thread, NULL), 0);
+		total += readers[i].count;
+	}
+
+	ASSERT_EQ(pthread_barrier_destroy(&barrier), 0);
+	ASSERT_EQ(total, (uint32_t)(CONC_WRITERS * DIRECT_PKTS));
+	for (i = 0; i < CONC_WRITERS * DIRECT_PKTS; i++)
+		ASSERT_EQ(seen[i], 1);
+
+	free(seen);
 }
 
 TEST_HARNESS_MAIN
