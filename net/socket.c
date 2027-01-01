@@ -888,6 +888,17 @@ static bool skb_is_swtx_tstamp(const struct sk_buff *skb, int false_tstamp)
 	return skb->tstamp && !false_tstamp && skb_is_err_queue(skb);
 }
 
+static ktime_t skb_hwtstamp_cycles(const struct sk_buff *skb, bool cycles)
+{
+	const struct skb_shared_info *shinfo = skb_shinfo(skb);
+
+	/* ptp_vclock_cc masks cycles to 32 bits; BIT_ULL(32) keeps 0 valid. */
+	if (cycles && (shinfo->tx_flags & SKBTX_HW_TSTAMP_NETDEV))
+		return ns_to_ktime(BIT_ULL(32) | shinfo->hwcycles);
+
+	return shinfo->hwtstamps.hwtstamp;
+}
+
 static ktime_t get_timestamp(struct sock *sk, struct sk_buff *skb, int *if_index)
 {
 	bool cycles = READ_ONCE(sk->sk_tsflags) & SOF_TIMESTAMPING_BIND_PHC;
@@ -897,11 +908,13 @@ static ktime_t get_timestamp(struct sock *sk, struct sk_buff *skb, int *if_index
 
 	rcu_read_lock();
 	orig_dev = dev_get_by_napi_id(skb_napi_id(skb));
-	if (orig_dev) {
+	if (orig_dev && orig_dev->netdev_ops->ndo_get_tstamp) {
 		*if_index = orig_dev->ifindex;
-		hwtstamp = netdev_get_tstamp(orig_dev, shhwtstamps, cycles);
+		hwtstamp = orig_dev->netdev_ops->ndo_get_tstamp(orig_dev,
+								shhwtstamps,
+								cycles);
 	} else {
-		hwtstamp = shhwtstamps->hwtstamp;
+		hwtstamp = skb_hwtstamp_cycles(skb, cycles);
 	}
 	rcu_read_unlock();
 

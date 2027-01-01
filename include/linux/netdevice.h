@@ -5459,18 +5459,6 @@ static inline void netdev_rx_csum_fault(struct net_device *dev,
 void net_enable_timestamp(void);
 void net_disable_timestamp(void);
 
-static inline ktime_t netdev_get_tstamp(struct net_device *dev,
-					const struct skb_shared_hwtstamps *hwtstamps,
-					bool cycles)
-{
-	const struct net_device_ops *ops = dev->netdev_ops;
-
-	if (ops->ndo_get_tstamp)
-		return ops->ndo_get_tstamp(dev, hwtstamps, cycles);
-
-	return hwtstamps->hwtstamp;
-}
-
 #ifndef CONFIG_PREEMPT_RT
 static inline void netdev_xmit_set_more(bool more)
 {

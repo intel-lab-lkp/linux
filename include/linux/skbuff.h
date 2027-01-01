@@ -618,7 +618,10 @@ struct skb_shared_info {
 		struct xsk_tx_metadata_compl xsk_meta;
 	};
 	unsigned int	gso_type;
-	u32		tskey;
+	union {
+		u32	tskey;
+		u32	hwcycles;
+	};
 
 	/*
 	 * Warning : all fields before dataref are cleared in __alloc_skb()
@@ -1817,6 +1820,15 @@ int skb_zerocopy_iter_stream(struct sock *sk, struct sk_buff *skb,
 static inline struct skb_shared_hwtstamps *skb_hwtstamps(struct sk_buff *skb)
 {
 	return &skb_shinfo(skb)->hwtstamps;
+}
+
+static inline void skb_hwtstamp_cycles_set(struct sk_buff *skb,
+					   ktime_t hwcycles)
+{
+	struct skb_shared_info *shinfo = skb_shinfo(skb);
+
+	shinfo->hwcycles = (u32)ktime_to_ns(hwcycles);
+	shinfo->tx_flags |= SKBTX_HW_TSTAMP_NETDEV;
 }
 
 static inline struct ubuf_info *skb_zcopy(struct sk_buff *skb)
