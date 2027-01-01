@@ -370,7 +370,7 @@ impl<T: DriverObject> gem::IntoGEMObject for Object<T> {
     }
 
     unsafe fn from_raw<'a>(obj: *mut bindings::drm_gem_object) -> &'a Self {
-        // SAFETY: The safety contract of from_gem_obj() guarantees that `obj` is contained within
+        // SAFETY: The safety contract of from_raw() guarantees that `obj` is contained within
         // `Self`
         unsafe {
             let obj = Opaque::cast_from(container_of!(obj, bindings::drm_gem_shmem_object, base));
