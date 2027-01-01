@@ -1092,6 +1092,7 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 {
 	struct badblocks_context bad;
 	int prev = -1, hint = -1;
+	unsigned long flags;
 	sector_t bb_start, bb_end, bb_length;
 	sector_t end;
 	sector_t len = 0;
@@ -1105,10 +1106,10 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 	if (check_add_overflow(s, sectors, &end))
 		return false;
 
-	write_seqlock_irq(&bb->lock);
+	write_seqlock_irqsave(&bb->lock, flags);
 	if (!badblocks_shift_valid(bb)) {
 		/* badblocks are disabled */
-		write_sequnlock_irq(&bb->lock);
+		write_sequnlock_irqrestore(&bb->lock, flags);
 		return false;
 	}
 
@@ -1145,7 +1146,7 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 	 * underflow when bb_end < bb_start.
 	 */
 	if (bb_end <= bb_start) {
-		write_sequnlock_irq(&bb->lock);
+		write_sequnlock_irqrestore(&bb->lock, flags);
 		return true;
 	}
 
@@ -1247,7 +1248,7 @@ update_sectors:
 	if (cleared)
 		badblocks_update_unacked(bb);
 
-	write_sequnlock_irq(&bb->lock);
+	write_sequnlock_irqrestore(&bb->lock, flags);
 
 	if (!cleared)
 		return false;
