@@ -183,19 +183,25 @@ int amd_pmf_cdev_register(struct amd_pmf_dev *dev)
 {
 	int ret;
 
-	guard(mutex)(&pmf_util_lock);
-	pmf_dev_handle = dev;
+	scoped_guard(mutex, &pmf_util_lock)
+		pmf_dev_handle = dev;
+
 	ret = misc_register(&amd_pmf_util_if);
-	if (ret)
-		pmf_dev_handle = NULL;
+	if (ret) {
+		scoped_guard(mutex, &pmf_util_lock)
+			pmf_dev_handle = NULL;
+	}
 
 	return ret;
 }
 
 void amd_pmf_cdev_unregister(void)
 {
-	guard(mutex)(&pmf_util_lock);
-	if (pmf_dev_handle)
-		misc_deregister(&amd_pmf_util_if);
-	pmf_dev_handle = NULL;
+	scoped_guard(mutex, &pmf_util_lock) {
+		if (!pmf_dev_handle)
+			return;
+		pmf_dev_handle = NULL;
+	}
+
+	misc_deregister(&amd_pmf_util_if);
 }
