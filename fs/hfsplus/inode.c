@@ -547,11 +547,11 @@ void hfsplus_delete_inode(struct inode *inode)
 	HFSPLUS_SB(sb)->file_count--;
 	if (S_ISREG(inode->i_mode)) {
 		if (!inode->i_nlink) {
-			inode->i_size = 0;
+			truncate_setsize(inode, 0);
 			hfsplus_file_truncate(inode);
 		}
 	} else if (S_ISLNK(inode->i_mode)) {
-		inode->i_size = 0;
+		truncate_setsize(inode, 0);
 		hfsplus_file_truncate(inode);
 	}
 	hfsplus_mark_mdb_dirty(sb);
