@@ -188,6 +188,7 @@ struct amdgpu_init_level amdgpu_init_minimal_xgmi = {
 static int amdgpu_device_ip_resume_phase1(struct amdgpu_device *adev);
 static int amdgpu_device_ip_resume_phase2(struct amdgpu_device *adev);
 static int amdgpu_device_ip_resume_phase3(struct amdgpu_device *adev);
+static void amdgpu_device_settle_kept_rings(struct amdgpu_device *adev);
 
 static void amdgpu_device_load_switch_state(struct amdgpu_device *adev);
 
@@ -1696,6 +1697,8 @@ static void amdgpu_switcheroo_set_state(struct pci_dev *pdev,
 		amdgpu_device_resume(dev, true);
 
 		dev->switch_power_state = DRM_SWITCH_POWER_ON;
+		/* As at the end of a system resume, see amdgpu_device_complete() */
+		amdgpu_device_settle_kept_rings(drm_to_adev(dev));
 	} else {
 		dev_info(&pdev->dev, "switched off\n");
 		dev->switch_power_state = DRM_SWITCH_POWER_CHANGING;
@@ -4422,8 +4425,20 @@ void amdgpu_device_complete_failed_work(struct amdgpu_device *adev)
 			amdgpu_fence_driver_force_completion(ring, NULL);
 	}
 
-	for_each_set_bit(i, stopped, AMDGPU_MAX_RINGS)
+	/*
+	 * The schedulers that the failed recovery kept stopped start with the
+	 * others: their jobs would never be freed (see
+	 * amdgpu_ring.sched_stopped_for_reset).
+	 */
+	for_each_set_bit(i, stopped, AMDGPU_MAX_RINGS) {
 		drm_sched_wqueue_start(&adev->rings[i]->sched);
+		/*
+		 * A ring that is not ready is stopped again by the next
+		 * recovery.
+		 */
+		if (amdgpu_ring_sched_ready(adev->rings[i]))
+			adev->rings[i]->sched_stopped_for_reset = false;
+	}
 
 	up_write(&adev->reset_domain->sem);
 }
@@ -4682,6 +4697,7 @@ int amdgpu_device_prepare(struct drm_device *dev)
 
 fail:
 	/* The device keeps running, the kernel jobs must run again */
+	amdgpu_device_settle_kept_rings(adev);
 	WRITE_ONCE(adev->cancel_kernel_jobs, false);
 	return r;
 }
@@ -4699,6 +4715,7 @@ void amdgpu_device_complete(struct drm_device *dev)
 	struct amdgpu_device *adev = drm_to_adev(dev);
 	int i;
 
+	amdgpu_device_settle_kept_rings(adev);
 	WRITE_ONCE(adev->cancel_kernel_jobs, false);
 
 	for (i = 0; i < adev->num_ip_blocks; i++) {
@@ -4883,9 +4900,11 @@ int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
 	amdgpu_device_complete_failed_work(adev);
 
 	r = amdgpu_device_suspend_hw(dev, notify_clients);
-	if (r)
+	if (r) {
 		/* The device keeps running, the kernel jobs must run again */
+		amdgpu_device_settle_kept_rings(adev);
 		WRITE_ONCE(adev->cancel_kernel_jobs, false);
+	}
 
 	return r;
 }
@@ -5767,6 +5786,94 @@ static void amdgpu_device_recovery_put_reset_lock(struct amdgpu_device *adev,
 	amdgpu_device_unlock_reset_domain(tmp_adev->reset_domain);
 }
 
+/*
+ * The schedulers that a GPU recovery stops and starts again: those of ready
+ * rings, and those that an earlier recovery stopped while the ring is not
+ * ready (see amdgpu_ring.sched_stopped_for_reset).
+ */
+static bool amdgpu_device_ring_sched_for_reset(struct amdgpu_ring *ring)
+{
+	if (amdgpu_ring_sched_ready(ring))
+		return true;
+
+	return ring && !ring->no_scheduler && ring->sched_stopped_for_reset;
+}
+
+/*
+ * A ring that is not ready and that serves TTM buffer moves and clears or VM
+ * page table updates stays stopped. amdgpu_ib_schedule() rejects its jobs, so
+ * their fences would signal with an error, and TTM and the VM code would take
+ * a move, clear or page table update that never ran as done. Its jobs stay
+ * pending until a recovery makes the ring ready again.
+ */
+static bool amdgpu_device_ring_keep_stopped(struct amdgpu_ring *ring)
+{
+	struct amdgpu_device *adev = ring->adev;
+	unsigned int i;
+
+	if (amdgpu_ring_sched_ready(ring))
+		return false;
+
+	for (i = 0; i < adev->mman.num_buffer_funcs_scheds; i++)
+		if (adev->mman.buffer_funcs_scheds[i] == &ring->sched)
+			return true;
+
+	for (i = 0; i < adev->vm_manager.vm_pte_num_scheds; i++)
+		if (adev->vm_manager.vm_pte_scheds[i] == &ring->sched)
+			return true;
+
+	return false;
+}
+
+/*
+ * After a failed recovery, amdgpu_device_complete_failed_work() also
+ * starts the schedulers that amdgpu_device_ring_keep_stopped() keeps
+ * stopped, so that a suspend can complete their jobs. When the suspend
+ * fails or is aborted, at the end of a system resume and at the end of a
+ * vga_switcheroo switch-on, stop them again while the ring is not ready,
+ * and start a ring that is ready by now and clear its flag. A runtime
+ * resume does not call this: it would take reset_domain->sem in every
+ * context that resumes the device.
+ */
+static void amdgpu_device_settle_kept_rings(struct amdgpu_device *adev)
+{
+	int i;
+
+	/*
+	 * A runtime suspended device is not settled. The runtime suspend
+	 * started its kept schedulers, and the runtime resume does not
+	 * stop them again. A device that vga_switcheroo has switched off
+	 * is not settled either: its prepare and suspend started them, and
+	 * the switch-on settles them, unless the device is runtime
+	 * suspended then. While a PCI error recovery holds the reset lock,
+	 * the schedulers are its own, and waiting for the lock with
+	 * device_lock held would block it for ever, see
+	 * amdgpu_device_complete_failed_work().
+	 */
+	if (!atomic_read(&adev->reset_domain->reset_res) ||
+	    adev_to_drm(adev)->switch_power_state == DRM_SWITCH_POWER_OFF ||
+	    pm_runtime_suspended(adev->dev) ||
+	    READ_ONCE(adev->pcie_reset_ctx.reset_prepared))
+		return;
+
+	down_write(&adev->reset_domain->sem);
+	for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
+		struct amdgpu_ring *ring = adev->rings[i];
+
+		if (!ring || ring->no_scheduler ||
+		    !ring->sched_stopped_for_reset)
+			continue;
+
+		if (amdgpu_ring_sched_ready(ring)) {
+			drm_sched_wqueue_start(&ring->sched);
+			ring->sched_stopped_for_reset = false;
+		} else if (amdgpu_device_ring_keep_stopped(ring)) {
+			drm_sched_wqueue_stop(&ring->sched);
+		}
+	}
+	up_write(&adev->reset_domain->sem);
+}
+
 static void amdgpu_device_halt_activities(struct amdgpu_device *adev,
 					  struct amdgpu_job *job,
 					  struct amdgpu_reset_context *reset_context,
@@ -5782,10 +5889,11 @@ static void amdgpu_device_halt_activities(struct amdgpu_device *adev,
 		for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
 			struct amdgpu_ring *ring = tmp_adev->rings[i];
 
-			if (!amdgpu_ring_sched_ready(ring))
+			if (!amdgpu_device_ring_sched_for_reset(ring))
 				continue;
 
 			drm_sched_wqueue_stop(&ring->sched);
+			ring->sched_stopped_for_reset = !amdgpu_sriov_vf(tmp_adev);
 
 			if (need_emergency_restart)
 				amdgpu_job_stop_all_jobs_on_sched(&ring->sched);
@@ -5946,10 +6054,13 @@ static int amdgpu_device_sched_resume(struct list_head *device_list,
 		for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
 			struct amdgpu_ring *ring = tmp_adev->rings[i];
 
-			if (!amdgpu_ring_sched_ready(ring))
+			if (!amdgpu_device_ring_sched_for_reset(ring) ||
+			    amdgpu_device_ring_keep_stopped(ring))
 				continue;
 
 			drm_sched_wqueue_start(&ring->sched);
+			if (amdgpu_ring_sched_ready(ring))
+				ring->sched_stopped_for_reset = false;
 		}
 
 		if (!drm_drv_uses_atomic_modeset(adev_to_drm(tmp_adev)) && !job_signaled)
@@ -6009,6 +6120,43 @@ static void amdgpu_device_display_reset_failed(struct list_head *device_list)
 			amdgpu_dm_reset_failed(tmp_adev);
 	}
 #endif
+}
+
+/*
+ * A failed recovery returns without restarting the schedulers that
+ * amdgpu_device_halt_activities() stopped. Jobs queued on them never run and
+ * their fences never signal, so processes waiting on them do not return.
+ * Finished jobs are not freed, and the timed-out job that
+ * drm_sched_job_timedout() puts back on the pending list keeps the timeout
+ * armed. Start the stopped schedulers again, including those whose ring is
+ * no longer ready, except the memory management rings that
+ * amdgpu_device_ring_keep_stopped() keeps stopped. The caller has stored the
+ * failure in reset_res, so amdgpu_job_run() does not run user jobs on the
+ * device.
+ */
+static void amdgpu_device_sched_reset_failed(struct list_head *device_list)
+{
+	struct amdgpu_device *tmp_adev = NULL;
+	int i;
+
+	/* Order the reset_res store, see amdgpu_device_sched_resume() */
+	smp_wmb();
+
+	list_for_each_entry(tmp_adev, device_list, reset_list) {
+		for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
+			struct amdgpu_ring *ring = tmp_adev->rings[i];
+
+			if (!ring || ring->no_scheduler ||
+			    !ring->sched_stopped_for_reset ||
+			    amdgpu_device_ring_keep_stopped(ring))
+				continue;
+
+			drm_sched_wqueue_start(&ring->sched);
+			/* A ring that is not ready is stopped again by the next recovery */
+			if (amdgpu_ring_sched_ready(ring))
+				ring->sched_stopped_for_reset = false;
+		}
+	}
 }
 
 static void amdgpu_device_gpu_resume(struct amdgpu_device *adev,
@@ -6295,8 +6443,11 @@ reset_unlock:
 	if (!amdgpu_sriov_vf(adev) &&
 	    (r || !(job_signaled || need_emergency_restart)))
 		atomic_set(&adev->reset_domain->reset_res, r);
-	if (r)
+	if (r) {
 		amdgpu_device_clear_asic_reset_res(&device_list, reset_context);
+		if (!amdgpu_sriov_vf(adev))
+			amdgpu_device_sched_reset_failed(&device_list);
+	}
 	/* The device list is protected by the reset lock, released below */
 	if (r && !amdgpu_sriov_vf(adev))
 		amdgpu_device_wedged_collect(&device_list, &wedged);

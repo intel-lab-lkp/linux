@@ -312,6 +312,19 @@ struct amdgpu_ring {
 	uint32_t		*ring_backup;
 	unsigned int		ring_backup_entries_to_copy;
 	bool			reemit;
+	/*
+	 * Set when amdgpu_device_halt_activities() stops the scheduler
+	 * of a ring for a GPU recovery. Cleared when a recovery,
+	 * successful or not, or amdgpu_device_complete_failed_work()
+	 * starts the scheduler while the ring is ready, and by
+	 * amdgpu_device_settle_kept_rings() when the ring is ready.
+	 * While it is set on a ring that is not ready, later recoveries
+	 * stop the scheduler again and start it unless
+	 * amdgpu_device_ring_keep_stopped() applies. Never set on an
+	 * SR-IOV VF, whose failed recoveries do not restart the
+	 * schedulers.
+	 */
+	bool			sched_stopped_for_reset;
 	struct amdgpu_fence	*guilty_fence;
 	unsigned		rptr_offs;
 	u64			rptr_gpu_addr;
