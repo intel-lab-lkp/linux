@@ -689,8 +689,13 @@ static int pl011_dma_tx_refill(struct uart_amba_port *uap)
 	 * requirements. Some DMA controllers (e.g., Tegra GPC DMA) require
 	 * word-aligned transfers. Unaligned bytes will be sent via PIO.
 	 */
-	if (chan->device->copy_align)
+	if (chan->device->copy_align) {
 		count = ALIGN_DOWN(count, 1 << chan->device->copy_align);
+		if (!count) {
+			uap->dmatx.queued = false;
+			return 0;
+		}
+	}
 
 	dmatx->len = count;
 	dmatx->dma = dma_map_single(dma_dev->dev, dmatx->buf, count,
