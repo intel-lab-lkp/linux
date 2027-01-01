@@ -221,8 +221,11 @@ static int smbus_alarm(void *context)
 		return 0;
 	mutex_lock(&hc->lock);
 	smb_hc_read(hc, ACPI_SMB_ALARM_ADDRESS, &address);
-	status.fields.alarm = 0;
-	smb_hc_write(hc, ACPI_SMB_STATUS, status.raw);
+	/*
+	 * The ACPI specification requires writing 0x00 to clear the alarm.
+	 * Some ECs ignore writes that only have the ALARM bit cleared.
+	 */
+	smb_hc_write(hc, ACPI_SMB_STATUS, 0x00);
 	/* We are only interested in events coming from known devices */
 	switch (address >> 1) {
 		case ACPI_SBS_CHARGER:
