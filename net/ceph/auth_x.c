@@ -679,16 +679,18 @@ static int handle_auth_session_key(struct ceph_auth_client *ac, u64 global_id,
 	if (ret)
 		return ret;
 
+	th = get_ticket_handler(ac, CEPH_ENTITY_TYPE_AUTH);
+	if (IS_ERR(th))
+		return PTR_ERR(th);
+	if (!th->have_key)
+		return -EINVAL;
+
 	ceph_auth_set_global_id(ac, global_id);
 	if (*p == end) {
 		/* pre-nautilus (or didn't request service tickets!) */
 		WARN_ON(session_key || con_secret);
 		return 0;
 	}
-
-	th = get_ticket_handler(ac, CEPH_ENTITY_TYPE_AUTH);
-	if (IS_ERR(th))
-		return PTR_ERR(th);
 
 	if (session_key) {
 		memcpy(session_key, th->session_key.key, th->session_key.len);
@@ -775,6 +777,8 @@ static int ceph_x_handle_reply(struct ceph_auth_client *ac, u64 global_id,
 		th = get_ticket_handler(ac, CEPH_ENTITY_TYPE_AUTH);
 		if (IS_ERR(th))
 			return PTR_ERR(th);
+		if (!th->session_key.len)
+			return -EINVAL;
 
 		/* service tickets */
 		ret = ceph_x_proc_ticket_reply(ac, &th->session_key, &p, end);
