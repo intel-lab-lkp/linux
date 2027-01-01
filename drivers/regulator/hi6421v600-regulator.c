@@ -122,7 +122,11 @@ static unsigned int hi6421_spmi_regulator_get_mode(struct regulator_dev *rdev)
 	unsigned int reg_val;
 
 	sreg = container_of_const(rdev->desc, struct hi6421_spmi_reg_info, desc);
-	regmap_read(rdev->regmap, rdev->desc->enable_reg, &reg_val);
+	if (!sreg->eco_mode_mask)
+		return REGULATOR_MODE_NORMAL;
+
+	if (regmap_read(rdev->regmap, rdev->desc->enable_reg, &reg_val))
+		return REGULATOR_MODE_INVALID;
 
 	if (reg_val & sreg->eco_mode_mask)
 		return REGULATOR_MODE_IDLE;
