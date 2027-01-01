@@ -403,7 +403,7 @@ static ssize_t acpi_tad_policy_read(struct device *dev, char *buf, u32 timer_id)
 	return acpi_tad_wake_read(dev, buf, "_TIP", timer_id, policy_specval);
 }
 
-static int acpi_tad_clear_status(struct device *dev, u32 timer_id)
+static int __acpi_tad_clear_status(struct device *dev, u32 timer_id)
 {
 	acpi_handle handle = ACPI_HANDLE(dev);
 	union acpi_object args[] = {
@@ -418,10 +418,6 @@ static int acpi_tad_clear_status(struct device *dev, u32 timer_id)
 
 	args[0].integer.value = timer_id;
 
-	PM_RUNTIME_ACQUIRE(dev, pm);
-	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
-		return -ENXIO;
-
 	guard(mutex)(&acpi_tad_aml_lock);
 
 	status = acpi_evaluate_integer(handle, "_CWS", &arg_list, &retval);
@@ -429,6 +425,15 @@ static int acpi_tad_clear_status(struct device *dev, u32 timer_id)
 		return -EIO;
 
 	return 0;
+}
+
+static int acpi_tad_clear_status(struct device *dev, u32 timer_id)
+{
+	PM_RUNTIME_ACQUIRE(dev, pm);
+	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
+		return -ENXIO;
+
+	return __acpi_tad_clear_status(dev, timer_id);
 }
 
 static int acpi_tad_status_write(struct device *dev, const char *buf, u32 timer_id)
@@ -738,6 +743,7 @@ static int acpi_tad_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *t)
 			return -EINVAL;
 	}
 
+	__acpi_tad_clear_status(dev, ACPI_TAD_AC_TIMER);
 	ret = __acpi_tad_wake_set(dev, "_STV", ACPI_TAD_AC_TIMER, value);
 	if (ret && t->enabled)
 		return ret;
@@ -747,6 +753,7 @@ static int acpi_tad_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *t)
 	 * as the AC alarm timer.
 	 */
 	if (dd->capabilities & ACPI_TAD_DC_WAKE) {
+		__acpi_tad_clear_status(dev, ACPI_TAD_DC_TIMER);
 		ret = __acpi_tad_wake_set(dev, "_STV", ACPI_TAD_DC_TIMER, value);
 		if (ret && t->enabled) {
 			__acpi_tad_wake_set(dev, "_STV", ACPI_TAD_AC_TIMER,
@@ -938,13 +945,55 @@ static int acpi_tad_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void acpi_tad_clear_timer_status(struct device *dev, u32 timer_id)
+{
+	unsigned long long retval;
+
+	if (!__acpi_tad_wake_read(dev, "_GWS", timer_id, &retval) && retval)
+		__acpi_tad_clear_status(dev, timer_id);
+}
+
+static void acpi_tad_clear_wakeup_status(struct device *dev)
+{
+	struct acpi_tad_driver_data *dd = dev_get_drvdata(dev);
+
+	if (!(dd->capabilities & (ACPI_TAD_AC_WAKE | ACPI_TAD_DC_WAKE)))
+		return;
+
+	PM_RUNTIME_ACQUIRE(dev, pm);
+	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
+		return;
+
+	if (dd->capabilities & ACPI_TAD_AC_WAKE)
+		acpi_tad_clear_timer_status(dev, ACPI_TAD_AC_TIMER);
+
+	if (dd->capabilities & ACPI_TAD_DC_WAKE)
+		acpi_tad_clear_timer_status(dev, ACPI_TAD_DC_TIMER);
+}
+
+static void acpi_tad_shutdown(struct platform_device *pdev)
+{
+	acpi_tad_clear_wakeup_status(&pdev->dev);
+}
+
+static void __maybe_unused acpi_tad_complete(struct device *dev)
+{
+	acpi_tad_clear_wakeup_status(dev);
+}
+
+static const struct dev_pm_ops __maybe_unused acpi_tad_pm_ops = {
+	.complete = acpi_tad_complete,
+};
+
 static struct platform_driver acpi_tad_driver = {
 	.driver = {
 		.name = "acpi-tad",
 		.acpi_match_table = acpi_tad_ids,
 		.dev_groups = acpi_tad_groups,
+		.pm = pm_sleep_ptr(&acpi_tad_pm_ops),
 	},
 	.probe = acpi_tad_probe,
+	.shutdown = acpi_tad_shutdown,
 };
 MODULE_DEVICE_TABLE(acpi, acpi_tad_ids);
 
