@@ -19,15 +19,22 @@ static int exfat_mirror_bh(struct super_block *sb, struct buffer_head *bh)
 	sector_t sec2;
 	int err = 0;
 
-	if (sbi->FAT2_start_sector != sbi->FAT1_start_sector) {
-		sec2 = sec - sbi->FAT1_start_sector + sbi->FAT2_start_sector;
-		c_bh = sb_getblk(sb, sec2);
-		if (!c_bh)
-			return -ENOMEM;
-		memcpy(c_bh->b_data, bh->b_data, sb->s_blocksize);
-		err = exfat_update_bh(c_bh, sb->s_flags & SB_SYNCHRONOUS);
-		brelse(c_bh);
-	}
+	if (sbi->FAT2_start_sector == sbi->FAT1_start_sector)
+		return 0;
+
+	sec2 = sec - sbi->FAT1_start_sector + sbi->FAT2_start_sector;
+	c_bh = sb_getblk(sb, sec2);
+	if (!c_bh)
+		return -ENOMEM;
+
+	lock_buffer(c_bh);
+	memcpy(c_bh->b_data, bh->b_data, sb->s_blocksize);
+	exfat_update_bh(c_bh, false);
+	unlock_buffer(c_bh);
+
+	if (sb->s_flags & SB_SYNCHRONOUS)
+		err = sync_dirty_buffer(c_bh);
+	brelse(c_bh);
 
 	return err;
 }
@@ -404,9 +411,10 @@ int exfat_zeroed_cluster(struct inode *dir, unsigned int clu)
 		if (!bh)
 			return -ENOMEM;
 
+		lock_buffer(bh);
 		memset(bh->b_data, 0, sb->s_blocksize);
-		set_buffer_uptodate(bh);
-		mark_buffer_dirty(bh);
+		exfat_update_bh(bh, false);
+		unlock_buffer(bh);
 		brelse(bh);
 	}
 
