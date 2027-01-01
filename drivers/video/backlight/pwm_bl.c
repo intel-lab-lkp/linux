@@ -379,7 +379,7 @@ static bool pwm_backlight_is_linear(struct platform_pwm_backlight_data *data)
 	 * as (max_val - min_val) == nlevels the error at max_val is less
 	 * than 1%.
 	 */
-	unsigned int slope = (128 * (max_val - min_val)) / nlevels;
+	unsigned int slope = (128 * (max_val - min_val)) / (nlevels - 1 ?: 1);
 	unsigned int margin = (max_val - min_val) / 20; /* 5% */
 	int i;
 
