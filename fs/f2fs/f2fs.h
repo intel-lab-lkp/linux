@@ -399,6 +399,7 @@ enum {
 	UPDATE_INO,		/* for update ino list */
 	TRANS_DIR_INO,		/* for transactions dir ino list */
 	XATTR_DIR_INO,		/* for xattr updated dir ino list */
+	TRUNC_NODE_INO,		/* for ino list of truncated node blocks */
 	MAX_INO_ENTRY,		/* max. list */
 };
 
@@ -1321,6 +1322,7 @@ enum cp_reason_type {
 	CP_SPEC_LOG_NUM,
 	CP_RECOVER_DIR,
 	CP_XATTR_DIR,
+	CP_TRUNC_NODE,
 };
 
 enum iostat_type {

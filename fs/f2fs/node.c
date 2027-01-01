@@ -1016,6 +1016,16 @@ static int truncate_node(struct dnode_of_data *dn)
 		f2fs_remove_orphan_inode(sbi, dn->nid);
 		dec_valid_inode_count(sbi);
 		f2fs_inode_synced(dn->inode);
+	} else if (ni.blk_addr != NEW_ADDR &&
+			dn->nid != F2FS_I(dn->inode)->i_xattr_nid) {
+		/*
+		 * Roll-forward recovery replays node blocks that were written.
+		 * It cannot see that a node block which is on disk was removed,
+		 * and would keep it with all the data blocks it points to.  Let
+		 * the next fsync of this inode write a checkpoint.  The xattr
+		 * node block is released by f2fs_recover_inline_xattr().
+		 */
+		f2fs_add_ino_entry(sbi, dn->inode->i_ino, TRUNC_NODE_INO);
 	}
 
 	f2fs_drop_cache_dirty(dn->node_entry);

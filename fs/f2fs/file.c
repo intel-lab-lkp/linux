@@ -369,6 +369,8 @@ static inline enum cp_reason_type need_do_checkpoint(struct inode *inode)
 	else if (f2fs_exist_written_data(sbi, F2FS_I(inode)->i_pino,
 							XATTR_DIR_INO))
 		cp_reason = CP_XATTR_DIR;
+	else if (f2fs_exist_written_data(sbi, inode->i_ino, TRUNC_NODE_INO))
+		cp_reason = CP_TRUNC_NODE;
 
 	return cp_reason;
 }
