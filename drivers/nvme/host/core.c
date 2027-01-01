@@ -4321,40 +4321,70 @@ out_unlock:
 
 struct nvme_ns *nvme_find_get_ns(struct nvme_ctrl *ctrl, unsigned nsid)
 {
-	struct nvme_ns *ns, *ret = NULL;
+	struct nvme_ns *ns;
 	int srcu_idx;
 
+	if (unlikely(!nsid))
+		return NULL;
+
+	/*
+	 * xa_load() acquires regular RCU internally for xa_node traversal,
+	 * while ctrl->srcu protects struct nvme_ns lifetime up through
+	 * nvme_get_ns() against synchronize_srcu() before kfree(ns).
+	 */
 	srcu_idx = srcu_read_lock(&ctrl->srcu);
-	list_for_each_entry_srcu(ns, &ctrl->namespaces, list,
-				 srcu_read_lock_held(&ctrl->srcu)) {
-		if (ns->head->ns_id == nsid) {
-			if (!nvme_get_ns(ns))
-				continue;
-			ret = ns;
-			break;
-		}
-		if (ns->head->ns_id > nsid)
-			break;
-	}
+	ns = xa_load(&ctrl->namespaces_xa, nsid - 1);
+	if (ns && !nvme_get_ns(ns))
+		ns = NULL;
 	srcu_read_unlock(&ctrl->srcu, srcu_idx);
-	return ret;
+	return ns;
 }
 EXPORT_SYMBOL_NS_GPL(nvme_find_get_ns, "NVME_TARGET_PASSTHRU");
 
 /*
- * Add the namespace to the controller list while keeping the list ordered.
+ * Add the namespace to the controller XArray and ordered list.
+ * Index namespaces_xa by nsid - 1 so single-namespace controllers
+ * (nsid == 1) use XArray's zero-node xa_head fast path.
  */
-static void nvme_ns_add_to_ctrl_list(struct nvme_ns *ns)
+static int nvme_ns_add_to_ctrl_list(struct nvme_ctrl *ctrl, struct nvme_ns *ns)
+	__must_hold(&ctrl->namespaces_lock)
 {
 	struct nvme_ns *tmp;
+	int ret;
 
-	list_for_each_entry_reverse(tmp, &ns->ctrl->namespaces, list) {
+	lockdep_assert_held(&ctrl->namespaces_lock);
+	if (WARN_ON_ONCE(!ns->head->ns_id))
+		return -EINVAL;
+
+	ret = xa_insert(&ctrl->namespaces_xa, ns->head->ns_id - 1, ns,
+			GFP_KERNEL);
+	if (ret)
+		return ret;
+
+	list_for_each_entry_reverse(tmp, &ctrl->namespaces, list) {
 		if (tmp->head->ns_id < ns->head->ns_id) {
 			list_add_rcu(&ns->list, &tmp->list);
-			return;
+			return 0;
 		}
 	}
-	list_add_rcu(&ns->list, &ns->ctrl->namespaces);
+	list_add_rcu(&ns->list, &ctrl->namespaces);
+	return 0;
+}
+
+static void nvme_ns_del_from_ctrl_list(struct nvme_ctrl *ctrl,
+				       struct nvme_ns *ns)
+	__must_hold(&ctrl->namespaces_lock)
+{
+	lockdep_assert_held(&ctrl->namespaces_lock);
+
+	/*
+	 * Use pointer-matched xa_cmpxchg() with gfp=0: storing NULL never
+	 * allocates, and double removal from nvme_ns_remove() after
+	 * nvme_remove_nsid_range() / nvme_remove_namespaces() is a safe no-op
+	 * that cannot erase a newer ns reusing the same nsid.
+	 */
+	xa_cmpxchg(&ctrl->namespaces_xa, ns->head->ns_id - 1, ns, NULL, 0);
+	list_del_rcu(&ns->list);
 }
 
 static void nvme_alloc_ns(struct nvme_ctrl *ctrl, struct nvme_ns_info *info)
@@ -4364,6 +4394,7 @@ static void nvme_alloc_ns(struct nvme_ctrl *ctrl, struct nvme_ns_info *info)
 	struct gendisk *disk;
 	int node = ctrl->numa_node;
 	bool last_path = false;
+	int ret;
 
 	ns = kzalloc_node(sizeof(*ns), GFP_KERNEL, node);
 	if (!ns)
@@ -4425,7 +4456,14 @@ static void nvme_alloc_ns(struct nvme_ctrl *ctrl, struct nvme_ns_info *info)
 		goto out_unlink_ns;
 	}
 	blk_queue_rq_timeout(ns->queue, ctrl->io_timeout);
-	nvme_ns_add_to_ctrl_list(ns);
+	ret = nvme_ns_add_to_ctrl_list(ctrl, ns);
+	if (ret) {
+		mutex_unlock(&ctrl->namespaces_lock);
+		dev_warn(ctrl->device,
+			 "failed to add nsid %u to controller namespaces: %d\n",
+			 ns->head->ns_id, ret);
+		goto out_unlink_ns;
+	}
 	mutex_unlock(&ctrl->namespaces_lock);
 	synchronize_srcu(&ctrl->srcu);
 	nvme_get_ctrl(ctrl);
@@ -4444,7 +4482,7 @@ static void nvme_alloc_ns(struct nvme_ctrl *ctrl, struct nvme_ns_info *info)
  out_cleanup_ns_from_list:
 	nvme_put_ctrl(ctrl);
 	mutex_lock(&ctrl->namespaces_lock);
-	list_del_rcu(&ns->list);
+	nvme_ns_del_from_ctrl_list(ctrl, ns);
 	mutex_unlock(&ctrl->namespaces_lock);
 	synchronize_srcu(&ctrl->srcu);
  out_unlink_ns:
@@ -4511,7 +4549,7 @@ static void nvme_ns_remove(struct nvme_ns *ns)
 	del_gendisk(ns->disk);
 
 	mutex_lock(&ns->ctrl->namespaces_lock);
-	list_del_rcu(&ns->list);
+	nvme_ns_del_from_ctrl_list(ns->ctrl, ns);
 	mutex_unlock(&ns->ctrl->namespaces_lock);
 	synchronize_srcu(&ns->ctrl->srcu);
 
@@ -4637,7 +4675,7 @@ static void nvme_remove_nsid_range(struct nvme_ctrl *ctrl, u32 start, u32 end)
 		if (ns->head->ns_id >= end)
 			break;
 		if (ns->head->ns_id > start) {
-			list_del_rcu(&ns->list);
+			nvme_ns_del_from_ctrl_list(ctrl, ns);
 			synchronize_srcu(&ctrl->srcu);
 			list_add_tail_rcu(&ns->list, &rm_list);
 		}
@@ -4840,6 +4878,8 @@ void nvme_remove_namespaces(struct nvme_ctrl *ctrl)
 	nvme_change_ctrl_state(ctrl, NVME_CTRL_DELETING_NOIO);
 
 	mutex_lock(&ctrl->namespaces_lock);
+	/* Destroy before list_splice_init_srcu() so its SRCU GP covers xa. */
+	xa_destroy(&ctrl->namespaces_xa);
 	list_splice_init_srcu(&ctrl->namespaces, &ns_list, &ctrl->srcu);
 	mutex_unlock(&ctrl->namespaces_lock);
 
@@ -5309,6 +5349,8 @@ static void nvme_free_ctrl(struct device *dev)
 	if (!subsys || ctrl->instance != subsys->instance)
 		ida_free(&nvme_instance_ida, ctrl->instance);
 	nvme_mpath_uninit(ctrl);
+	WARN_ON_ONCE(!xa_empty(&ctrl->namespaces_xa));
+	xa_destroy(&ctrl->namespaces_xa);
 	cleanup_srcu_struct(&ctrl->srcu);
 	nvme_auth_stop(ctrl);
 	nvme_auth_free(ctrl);
@@ -5353,6 +5395,7 @@ int nvme_init_ctrl(struct nvme_ctrl *ctrl, struct device *dev,
 
 	mutex_init(&ctrl->scan_lock);
 	INIT_LIST_HEAD(&ctrl->namespaces);
+	xa_init(&ctrl->namespaces_xa);
 	ctrl->dev = dev;
 	ctrl->ops = ops;
 	ctrl->quirks = quirks;

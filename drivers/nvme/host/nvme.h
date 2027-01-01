@@ -17,6 +17,7 @@
 #include <linux/wait.h>
 #include <linux/t10-pi.h>
 #include <linux/ratelimit_types.h>
+#include <linux/xarray.h>
 
 #include <trace/events/block.h>
 
@@ -409,6 +410,7 @@ struct nvme_ctrl {
 	struct blk_mq_tag_set *admin_tagset;
 	struct list_head namespaces;
 	struct mutex namespaces_lock;
+	struct xarray namespaces_xa;
 	struct srcu_struct srcu;
 	struct device ctrl_device;
 	struct device *device;	/* char device */
