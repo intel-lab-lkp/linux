@@ -2780,7 +2780,7 @@ static int set_lock_args(int mode, struct dlm_lksb *lksb, uint32_t flags,
 	if (!(flags & DLM_LKF_CONVERT) && (namelen > DLM_RESNAME_MAXLEN))
 		goto out;
 
-	if (flags & DLM_LKF_CANCEL)
+	if (flags & (DLM_LKF_CANCEL | DLM_LKF_FORCEUNLOCK))
 		goto out;
 
 	if (flags & DLM_LKF_QUECVT && !(flags & DLM_LKF_CONVERT))
@@ -3025,13 +3025,17 @@ static int validate_unlock_args(struct dlm_lkb *lkb, struct dlm_args *args)
 	case 0:
 		break;
 	case -EINVAL:
-		/* annoy the user because dlm usage is wrong */
-		WARN_ON(1);
-		log_error(ls, "%s %d %x %x %x %x %d %s", __func__, rv,
-			  lkb->lkb_id, dlm_iflags_val(lkb), lkb->lkb_exflags,
-			  args->flags, lkb->lkb_wait_type,
-			  lkb->lkb_resource->res_name);
-		break;
+		if (!test_bit(DLM_DFL_USER_BIT, &lkb->lkb_dflags)) {
+			/* annoy the user because dlm usage is wrong */
+			WARN_ON(1);
+			log_error(ls, "%s %d %x %x %x %x %d %s", __func__, rv,
+				  lkb->lkb_id, dlm_iflags_val(lkb),
+				  lkb->lkb_exflags, args->flags,
+				  lkb->lkb_wait_type,
+				  lkb->lkb_resource->res_name);
+			break;
+		}
+		fallthrough;
 	default:
 		log_debug(ls, "%s %d %x %x %x %x %d %s", __func__, rv,
 			  lkb->lkb_id, dlm_iflags_val(lkb), lkb->lkb_exflags,
@@ -6072,7 +6076,7 @@ int dlm_user_deadlock(struct dlm_ls *ls, uint32_t flags, uint32_t lkid)
 
 	ua = lkb->lkb_ua;
 
-	error = set_unlock_args(flags, ua, &args);
+	error = set_unlock_args(flags | DLM_LKF_CANCEL, ua, &args);
 	if (error)
 		goto out_put;
 
