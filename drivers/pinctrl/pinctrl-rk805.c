@@ -469,7 +469,7 @@ static int _rk805_pinctrl_set_mux(struct pinctrl_dev *pctldev,
 	if (ret)
 		dev_err(pci->dev, "set gpio%d func%d failed\n", offset, mux);
 
-	return 0;
+	return ret;
 }
 
 static int rk805_pinctrl_set_mux(struct pinctrl_dev *pctldev,
