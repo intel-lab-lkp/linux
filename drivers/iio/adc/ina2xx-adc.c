@@ -61,7 +61,7 @@
  * bit masks for reading the settings in the configuration register
  * FIXME: use regmap_fields.
  */
-#define INA2XX_MODE_MASK	GENMASK(3, 0)
+#define INA2XX_MODE_MASK	GENMASK(2, 0)
 
 /* Gain for VShunt: 1/8 (default), 1/4, 1/2, 1 */
 #define INA219_PGA_MASK		GENMASK(12, 11)
