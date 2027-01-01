@@ -39,6 +39,14 @@ static int start_prepare_run(struct hantro_ctx *ctx, const struct v4l2_ctrl_vp9_
 		return -EINVAL;
 	*dec_params = ctrl->p_cur.p;
 
+	/*
+	 * The decoder writes the frame into a buffer laid out for the
+	 * decoded format, so the frame has to fit in that format.
+	 */
+	if ((*dec_params)->frame_width_minus_1 >= ctx->ref_fmt.width ||
+	    (*dec_params)->frame_height_minus_1 >= ctx->ref_fmt.height)
+		return -EINVAL;
+
 	ctrl = v4l2_ctrl_find(&ctx->ctrl_handler, V4L2_CID_STATELESS_VP9_COMPRESSED_HDR);
 	if (WARN_ON(!ctrl))
 		return -EINVAL;
