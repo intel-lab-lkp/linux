@@ -883,6 +883,27 @@ static void pcie_pme_root_status_cleanup(struct pci_dev *pci_dev)
 		pcie_clear_root_pme_status(pci_dev);
 }
 
+/*
+ * Firmware power-up methods may access devices below a bridge, which they
+ * find through its bus numbers, so put those back before powering it up.
+ */
+static void pci_pm_restore_busnrs(struct pci_dev *pci_dev)
+{
+	u32 saved, val;
+
+	if (pci_dev->hdr_type != PCI_HEADER_TYPE_BRIDGE || !pci_dev->state_saved)
+		return;
+
+	/* No power yet, pci_restore_state() restores it after power-up */
+	if (pci_dev->current_state == PCI_D3cold)
+		return;
+
+	saved = pci_dev->saved_config_space[PCI_PRIMARY_BUS / 4];
+	pci_read_config_dword(pci_dev, PCI_PRIMARY_BUS, &val);
+	if (val != saved && !PCI_POSSIBLE_ERROR(val))
+		pci_write_config_dword(pci_dev, PCI_PRIMARY_BUS, saved);
+}
+
 static int pci_pm_suspend(struct device *dev)
 {
 	struct pci_dev *pci_dev = to_pci_dev(dev);
@@ -1041,8 +1062,10 @@ static int pci_pm_resume_noirq(struct device *dev)
 	 * configuration here and attempting to put them into D0 again is
 	 * pointless, so avoid doing that.
 	 */
-	if (!(skip_bus_pm && pm_suspend_no_platform()))
+	if (!(skip_bus_pm && pm_suspend_no_platform())) {
+		pci_pm_restore_busnrs(pci_dev);
 		pci_pm_default_resume_early(pci_dev);
+	}
 
 	pci_fixup_device(pci_fixup_resume_early, pci_dev);
 	pcie_pme_root_status_cleanup(pci_dev);
