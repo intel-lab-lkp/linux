@@ -476,7 +476,7 @@ mt7925_nan_handle_dw_ind(struct mt792x_dev *dev, struct tlv *tlv)
 		return;
 	}
 
-	cfg80211_next_nan_dw_notif(wdev, chan, GFP_KERNEL);
+	cfg80211_next_nan_dw_notif(wdev, chan, GFP_ATOMIC);
 }
 
 static void
@@ -627,7 +627,7 @@ mt7925_nan_handle_ulw_update(struct mt792x_dev *dev, struct tlv *tlv)
 	attr.ulw_overwrite = evt->ulw_overwrite;
 
 	cfg80211_nan_ulw_update(wdev, (const u8 *)&attr, sizeof(attr),
-				GFP_KERNEL);
+				GFP_ATOMIC);
 }
 
 static void
