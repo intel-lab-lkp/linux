@@ -3303,6 +3303,7 @@ enum netdev_cmd {
 	NETDEV_OFFLOAD_XSTATS_REPORT_USED,
 	NETDEV_OFFLOAD_XSTATS_REPORT_DELTA,
 	NETDEV_XDP_FEAT_CHANGE,
+	NETDEV_XSK_POOL_DISABLE,
 };
 const char *netdev_cmd_to_name(enum netdev_cmd cmd);
 
