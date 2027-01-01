@@ -69,6 +69,7 @@ struct slim7x11_ec {
 
 static int slim7x11_ec_command(struct slim7x11_ec *ec, u8 cmd, u8 arg0, u8 arg1,
 			       u8 resp[SLIM7X11_EC_RESP_LEN])
+	__must_hold(&ec->lock)
 {
 	u8 req[SLIM7X11_EC_REQ_LEN] = { cmd, arg0, arg1 };
 	int ret;
@@ -92,6 +93,7 @@ static int slim7x11_ec_command(struct slim7x11_ec *ec, u8 cmd, u8 arg0, u8 arg1,
 }
 
 static int slim7x11_ec_ram_read(struct slim7x11_ec *ec, u8 addr, u8 *val)
+	__must_hold(&ec->lock)
 {
 	u8 resp[SLIM7X11_EC_RESP_LEN];
 	int ret;
@@ -105,6 +107,7 @@ static int slim7x11_ec_ram_read(struct slim7x11_ec *ec, u8 addr, u8 *val)
 }
 
 static int slim7x11_ec_ram_write(struct slim7x11_ec *ec, u8 addr, u8 val)
+	__must_hold(&ec->lock)
 {
 	u8 resp[SLIM7X11_EC_RESP_LEN];
 
@@ -112,6 +115,7 @@ static int slim7x11_ec_ram_write(struct slim7x11_ec *ec, u8 addr, u8 val)
 }
 
 static int slim7x11_ec_fan_read(struct slim7x11_ec *ec, long *rpm)
+	__must_hold(&ec->lock)
 {
 	u8 resp[SLIM7X11_EC_RESP_LEN];
 	int ret;
@@ -211,6 +215,7 @@ static enum led_brightness slim7x11_ec_kbd_led_get(struct led_classdev *led)
 }
 
 static int slim7x11_ec_kbd_led_level(struct slim7x11_ec *ec, u8 level, u8 *old)
+	__must_hold(&ec->lock)
 {
 	u8 raw;
 	int ret;
@@ -294,6 +299,7 @@ static const struct hwmon_chip_info slim7x11_ec_chip_info = {
 };
 
 static int slim7x11_ec_fn_lock_toggle(struct slim7x11_ec *ec)
+	__must_hold(&ec->lock)
 {
 	u8 raw;
 	int ret;
