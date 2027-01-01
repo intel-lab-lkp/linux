@@ -2515,7 +2515,11 @@ static int em28xx_v4l2_close(struct file *filp)
 
 	mutex_lock(&dev->lock);
 	last_user = v4l2_fh_is_singular_file(filp);
-	_vb2_fop_release(filp, vdev->queue->lock);
+	/* The radio node has no vb2 queue */
+	if (vdev->queue)
+		_vb2_fop_release(filp, vdev->queue->lock);
+	else
+		v4l2_fh_release(filp);
 
 	if (last_user) {
 		struct usb_device *udev;
