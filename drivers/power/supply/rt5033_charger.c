@@ -44,12 +44,14 @@ static int rt5033_get_charger_state(struct rt5033_charger *charger)
 {
 	struct regmap *regmap = charger->regmap;
 	unsigned int reg_data;
-	int state;
+	int state, ret;
 
 	if (!regmap)
 		return POWER_SUPPLY_STATUS_UNKNOWN;
 
-	regmap_read(regmap, RT5033_REG_CHG_STAT, &reg_data);
+	ret = regmap_read(regmap, RT5033_REG_CHG_STAT, &reg_data);
+	if (ret)
+		return ret;
 
 	switch (reg_data & RT5033_CHG_STAT_MASK) {
 	case RT5033_CHG_STAT_DISCHARGING:
@@ -79,9 +81,11 @@ static int rt5033_get_charger_type(struct rt5033_charger *charger)
 {
 	struct regmap *regmap = charger->regmap;
 	unsigned int reg_data;
-	int state;
+	int state, ret;
 
-	regmap_read(regmap, RT5033_REG_CHG_STAT, &reg_data);
+	ret = regmap_read(regmap, RT5033_REG_CHG_STAT, &reg_data);
+	if (ret)
+		return ret;
 
 	switch (reg_data & RT5033_CHG_STAT_TYPE_MASK) {
 	case RT5033_CHG_STAT_TYPE_FAST:
@@ -101,8 +105,11 @@ static int rt5033_get_charger_current_limit(struct rt5033_charger *charger)
 {
 	struct regmap *regmap = charger->regmap;
 	unsigned int state, reg_data, data;
+	int ret;
 
-	regmap_read(regmap, RT5033_REG_CHG_CTRL5, &reg_data);
+	ret = regmap_read(regmap, RT5033_REG_CHG_CTRL5, &reg_data);
+	if (ret)
+		return ret;
 
 	state = (reg_data & RT5033_CHGCTRL5_ICHG_MASK)
 		 >> RT5033_CHGCTRL5_ICHG_SHIFT;
@@ -117,8 +124,11 @@ static int rt5033_get_charger_const_voltage(struct rt5033_charger *charger)
 {
 	struct regmap *regmap = charger->regmap;
 	unsigned int state, reg_data, data;
+	int ret;
 
-	regmap_read(regmap, RT5033_REG_CHG_CTRL2, &reg_data);
+	ret = regmap_read(regmap, RT5033_REG_CHG_CTRL2, &reg_data);
+	if (ret)
+		return ret;
 
 	state = (reg_data & RT5033_CHGCTRL2_CV_MASK)
 		 >> RT5033_CHGCTRL2_CV_SHIFT;
@@ -520,32 +530,36 @@ static int rt5033_charger_get_property(struct power_supply *psy,
 			union power_supply_propval *val)
 {
 	struct rt5033_charger *charger = power_supply_get_drvdata(psy);
+	int result;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
-		val->intval = rt5033_get_charger_state(charger);
+		result = rt5033_get_charger_state(charger);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
-		val->intval = rt5033_get_charger_type(charger);
+		result = rt5033_get_charger_type(charger);
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
-		val->intval = rt5033_get_charger_current_limit(charger);
+		result = rt5033_get_charger_current_limit(charger);
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
-		val->intval = rt5033_get_charger_const_voltage(charger);
+		result = rt5033_get_charger_const_voltage(charger);
 		break;
 	case POWER_SUPPLY_PROP_MODEL_NAME:
 		val->strval = RT5033_CHARGER_MODEL;
-		break;
+		return 0;
 	case POWER_SUPPLY_PROP_MANUFACTURER:
 		val->strval = RT5033_MANUFACTURER;
-		break;
+		return 0;
 	case POWER_SUPPLY_PROP_ONLINE:
-		val->intval = charger->online;
+		result = charger->online;
 		break;
 	default:
 		return -EINVAL;
 	}
+	if (result < 0)
+		return result;
+	val->intval = result;
 
 	return 0;
 }
