@@ -2874,7 +2874,17 @@ static void rt5682s_remove(struct snd_soc_component *component)
 {
 	struct rt5682s_priv *rt5682s = snd_soc_component_get_drvdata(component);
 
-	rt5682s_reset(rt5682s);
+	/*
+	 * Don't reset the codec here. It's set up in the i2c probe, and that
+	 * doesn't run again for the next card.
+	 */
+	rt5682s_set_jack_detect(component, NULL, NULL);
+	cancel_delayed_work_sync(&rt5682s->jd_check_work);
+	if (rt5682s->jack_type)
+		rt5682s->jack_type = rt5682s_headset_detect(component, 0);
+
+	/* jd_check_work or the IRQ may have queued this again */
+	cancel_delayed_work_sync(&rt5682s->jack_detect_work);
 }
 
 #ifdef CONFIG_PM
