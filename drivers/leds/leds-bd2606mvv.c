@@ -73,7 +73,7 @@ static int bd2606mvv_probe(struct i2c_client *client)
 	struct fwnode_handle *led_fwnodes[BD2606_MAX_LEDS] = { 0 };
 	int active_pairs[BD2606_MAX_LEDS / 2] = { 0 };
 	int err, reg;
-	int i, j;
+	int i;
 
 	if (!dev_fwnode(dev))
 		return -ENODEV;
@@ -96,10 +96,12 @@ static int bd2606mvv_probe(struct i2c_client *client)
 
 		err = fwnode_property_read_u32(child, "reg", &reg);
 		if (err)
-			return err;
+			goto err_put_fwnodes;
 
-		if (reg < 0 || reg >= BD2606_MAX_LEDS || led_fwnodes[reg])
-			return -EINVAL;
+		if (reg < 0 || reg >= BD2606_MAX_LEDS || led_fwnodes[reg]) {
+			err = -EINVAL;
+			goto err_put_fwnodes;
+		}
 
 		led = &priv->leds[reg];
 		led_fwnodes[reg] = fwnode_handle_get(child);
@@ -124,15 +126,22 @@ static int bd2606mvv_probe(struct i2c_client *client)
 		err = devm_led_classdev_register_ext(dev,
 						     &priv->leds[i].ldev,
 						     &init_data);
+		fwnode_handle_put(led_fwnodes[i]);
+		led_fwnodes[i] = NULL;
 		if (err < 0) {
-			for (j = i; j < BD2606_MAX_LEDS; j++)
-				fwnode_handle_put(led_fwnodes[j]);
-			return dev_err_probe(dev, err,
-					     "couldn't register LED %s\n",
-					     priv->leds[i].ldev.name);
+			err = dev_err_probe(dev, err,
+					    "couldn't register LED %s\n",
+					    priv->leds[i].ldev.name);
+			goto err_put_fwnodes;
 		}
 	}
 	return 0;
+
+err_put_fwnodes:
+	for (i = 0; i < BD2606_MAX_LEDS; i++)
+		fwnode_handle_put(led_fwnodes[i]);
+
+	return err;
 }
 
 static const struct of_device_id __maybe_unused of_bd2606mvv_leds_match[] = {
