@@ -722,14 +722,43 @@ mplsip6_err(struct sk_buff *skb, struct inet6_skb_parm *opt,
 	return err;
 }
 
+/* Copy the outer DSCP to the inner IP header for "dscp inherit".
+ *
+ * The helper is selected from the tunnel protocol, which for TEB and ERSPAN
+ * does not tell whether the inner packet is IPv4 or IPv6, so decide from
+ * skb->protocol. Do not use skb_protocol(skb, true) here: for VLAN-tagged
+ * inner frames on ARPHRD_ETHER tunnel devices, eth_type_trans() has pulled
+ * the inner Ethernet header while skb->mac_len still describes the outer
+ * frame, so the VLAN walk starts at the wrong offset and neither the
+ * returned protocol nor the network header set by skb_vlan_inet_prepare()
+ * can be trusted. skb->protocol itself is the inner EtherType, so skip such
+ * frames instead of writing at a wrong offset.
+ */
+static void ip6_tnl_dscp_copy(const struct ip6_tnl *t,
+			      const struct ipv6hdr *ipv6h,
+			      struct sk_buff *skb)
+{
+	__u8 dsfield = ipv6_get_dsfield(ipv6h) & ~INET_ECN_MASK;
+
+	if (!(t->parms.flags & IP6_TNL_F_RCV_DSCP_COPY) ||
+	    eth_type_vlan(skb->protocol))
+		return;
+
+	switch (skb->protocol) {
+	case htons(ETH_P_IP):
+		ipv4_change_dsfield(ip_hdr(skb), INET_ECN_MASK, dsfield);
+		break;
+	case htons(ETH_P_IPV6):
+		ipv6_copy_dscp(ipv6_get_dsfield(ipv6h), ipv6_hdr(skb));
+		break;
+	}
+}
+
 static int ip4ip6_dscp_ecn_decapsulate(const struct ip6_tnl *t,
 				       const struct ipv6hdr *ipv6h,
 				       struct sk_buff *skb)
 {
-	__u8 dsfield = ipv6_get_dsfield(ipv6h) & ~INET_ECN_MASK;
-
-	if (t->parms.flags & IP6_TNL_F_RCV_DSCP_COPY)
-		ipv4_change_dsfield(ip_hdr(skb), INET_ECN_MASK, dsfield);
+	ip6_tnl_dscp_copy(t, ipv6h, skb);
 
 	return IP6_ECN_decapsulate(ipv6h, skb);
 }
@@ -738,8 +767,7 @@ static int ip6ip6_dscp_ecn_decapsulate(const struct ip6_tnl *t,
 				       const struct ipv6hdr *ipv6h,
 				       struct sk_buff *skb)
 {
-	if (t->parms.flags & IP6_TNL_F_RCV_DSCP_COPY)
-		ipv6_copy_dscp(ipv6_get_dsfield(ipv6h), ipv6_hdr(skb));
+	ip6_tnl_dscp_copy(t, ipv6h, skb);
 
 	return IP6_ECN_decapsulate(ipv6h, skb);
 }
