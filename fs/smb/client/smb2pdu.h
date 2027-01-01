@@ -175,8 +175,9 @@ struct network_resiliency_req {
  * Maximum number of iovs we need for an ioctl request.
  * [0] : struct smb2_ioctl_req
  * [1] : in_data
+ * [2] : compound alignment padding
  */
-#define SMB2_IOCTL_IOV_SIZE 2
+#define SMB2_IOCTL_IOV_SIZE 3
 
 /* extra iov for the alignment padding smb2_set_next_command() may add */
 #define SMB2_QUERY_INFO_IOV_SIZE 2
