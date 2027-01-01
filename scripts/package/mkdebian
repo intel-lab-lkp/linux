@@ -197,11 +197,14 @@ echo $debarch > debian/arch
 
 host_gnu=$(dpkg-architecture -a "${debarch}" -q DEB_HOST_GNU_TYPE | sed 's/_/-/g')
 
+changelog_msg=${KDEB_CHANGELOG_MSG:-Custom built Linux kernel.}
+homepage=${KDEB_HOMEPAGE:-https://www.kernel.org/}
+
 # Generate a simple changelog template
 cat <<EOF > debian/changelog
 $sourcename ($packageversion) $distribution; urgency=low
 
-  * Custom built Linux kernel.
+  * $changelog_msg
 
  -- $maintainer  $(date -R)
 EOF
@@ -219,7 +222,7 @@ Build-Depends-Arch: bc, bison, flex,
  kmod, libdw-dev:native, libelf-dev:native,
  libssl-dev:native, libssl-dev <!pkg.${sourcename}.nokernelheaders>,
  python3:native, rsync
-Homepage: https://www.kernel.org/
+Homepage: $homepage
 
 Package: $packagename-${packagenameversion}
 Architecture: $debarch
