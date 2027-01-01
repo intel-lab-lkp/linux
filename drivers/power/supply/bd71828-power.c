@@ -362,7 +362,7 @@ static int bd71828_bat_inserted(struct bd71828_power *pwr)
 	ret = regmap_read(pwr->regmap, pwr->regs->conf, &val);
 	if (ret) {
 		dev_err(pwr->dev, "Failed to read CONF register\n");
-		return 0;
+		return ret;
 	}
 	ret = val & BD7182x_MASK_CONF_PON;
 
