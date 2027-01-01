@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/adc/canaan,k230-adc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Canaan Kendryte K230 Low-Speed SAR ADC
+
+maintainers:
+  - Albert Wong <nanami@yosoro.hk>
+
+description:
+  The Canaan Kendryte K230 integrates a 6-channel 12-bit Successive
+  Approximation Register (SAR) low-speed ADC (LSADC).
+
+properties:
+  compatible:
+    const: canaan,k230-adc
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    items:
+      - description: APB bus clock
+      - description: ADC sampling clock
+
+  clock-names:
+    items:
+      - const: apb
+      - const: adc
+
+  resets:
+    items:
+      - description: APB interface reset
+      - description: ADC core reset
+
+  reset-names:
+    items:
+      - const: apb
+      - const: adc
+
+  avdd-supply:
+    description:
+      Analog power supply (AVDD1P8_ADC), also used as the external reference
+      voltage.
+
+  '#io-channel-cells':
+    const: 1
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - clock-names
+  - resets
+  - reset-names
+  - avdd-supply
+  - '#io-channel-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/canaan,k230-clk.h>
+    #include <dt-bindings/reset/canaan,k230-rst.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        adc@9140d000 {
+            compatible = "canaan,k230-adc";
+            reg = <0x0 0x9140d000 0x0 0x1000>;
+            clocks = <&sysclk K230_LS_ADC_APB_GATE>,
+                     <&sysclk K230_LS_ADC_RATE>;
+            clock-names = "apb", "adc";
+            resets = <&rst RST_ADC_APB>,
+                     <&rst RST_ADC>;
+            reset-names = "apb", "adc";
+            avdd-supply = <&vdd_1v8>;
+            #io-channel-cells = <1>;
+        };
+    };
