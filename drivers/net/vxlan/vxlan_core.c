@@ -2302,6 +2302,7 @@ static void vxlan_encap_bypass(struct sk_buff *skb, struct vxlan_dev *src_vxlan,
 	unsigned int len = skb->len;
 	struct net_device *dev = dst_vxlan->dev;
 
+	nf_reset_ct(skb);
 	skb->pkt_type = PACKET_HOST;
 	skb->encapsulation = 0;
 	skb->dev = dev;
