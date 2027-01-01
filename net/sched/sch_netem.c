@@ -26,6 +26,7 @@
 #include <net/netlink.h>
 #include <net/pkt_sched.h>
 #include <net/inet_ecn.h>
+#include <net/netfilter/nf_conntrack.h>
 
 /*	Network Emulation Queuing algorithm.
 	====================================
@@ -429,6 +430,18 @@ static void tfifo_enqueue(struct sk_buff *nskb, struct Qdisc *sch)
 	qdisc_qlen_inc(sch);
 }
 
+/* Netfilter changes a conntrack entry without a lock until it is confirmed, so
+ * only one packet can have it.
+ */
+static void netem_drop_unconfirmed_ct(struct sk_buff *skb)
+{
+	enum ip_conntrack_info ctinfo;
+	struct nf_conn *ct = nf_ct_get(skb, &ctinfo);
+
+	if (ct && !nf_ct_is_confirmed(ct))
+		nf_reset_ct(skb);
+}
+
 /* netem can't properly corrupt a megapacket (like we get from GSO), so instead
  * when we statistically choose to corrupt one, we instead segment it, returning
  * the first packet to be corrupted, and re-enqueue the remaining frames
@@ -508,6 +521,10 @@ static int netem_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 		if (!skb2)
 			WRITE_ONCE(q->allocation_errors, q->allocation_errors + 1);
 	}
+
+	/* skb2 is queued first, so leave an unconfirmed entry to it */
+	if (skb2)
+		netem_drop_unconfirmed_ct(skb);
 
 	/*
 	 * Randomized packet corruption.
