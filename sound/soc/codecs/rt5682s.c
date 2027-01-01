@@ -3054,7 +3054,7 @@ static void rt5682s_calibrate(struct rt5682s_priv *rt5682s)
 	}
 
 	if (count >= 60)
-		dev_err(rt5682s->component->dev, "HP Calibration Failure\n");
+		dev_err(regmap_get_device(rt5682s->regmap), "HP Calibration Failure\n");
 
 	/* restore settings */
 	regmap_write(rt5682s->regmap, RT5682S_MICBIAS_2, 0x0180);
