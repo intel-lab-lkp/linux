@@ -3,6 +3,7 @@ dnotify_test
 devpts_pts
 fclog
 anon_inode_test
+stat_empty_path
 kernfs_test
 idmapped_tmpfile
 ustat_test

@@ -5,6 +5,8 @@ TEST_GEN_PROGS := devpts_pts anon_inode_test kernfs_test fclog ustat_test rw_hin
 TEST_GEN_PROGS += idmapped_tmpfile
 TEST_GEN_PROGS_EXTENDED := dnotify_test
 
+TEST_GEN_PROGS += stat_empty_path
+
 include ../lib.mk
 
 $(OUTPUT)/idmapped_tmpfile: LDLIBS += -lcap
