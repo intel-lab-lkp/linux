@@ -7,6 +7,7 @@
  * Copyright (C) 2009 EF Johnson Technologies
  */
 
+#include <linux/atomic.h>
 #include <linux/cleanup.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -26,14 +27,19 @@
  * Ethernet link.
  */
 
+/* Maximum echo responses awaiting bulk IN completion. */
+#define EEM_MAX_ECHO_PENDING	8
+
 struct f_eem {
 	struct gether			port;
 	u8				ctrl_id;
+	atomic_t			echo_pending;
 };
 
 struct in_context {
 	struct sk_buff	*skb;
 	struct usb_ep	*ep;
+	struct f_eem	*eem;
 };
 
 static inline struct f_eem *func_to_eem(struct usb_function *f)
@@ -320,6 +326,7 @@ static void eem_cmd_complete(struct usb_ep *ep, struct usb_request *req)
 {
 	struct in_context *ctx = req->context;
 
+	atomic_dec(&ctx->eem->echo_pending);
 	dev_kfree_skb_any(ctx->skb);
 	kfree(req->buf);
 	usb_ep_free_request(ctx->ep, req);
@@ -389,6 +396,7 @@ static int eem_unwrap(struct gether *port,
 			struct sk_buff_head *list)
 {
 	struct usb_composite_dev	*cdev = port->func.config->cdev;
+	struct f_eem			*eem = func_to_eem(&port->func);
 	int				status = 0;
 
 	do {
@@ -434,6 +442,14 @@ static int eem_unwrap(struct gether *port,
 					goto error;
 				}
 
+				/*
+				 * Each echo costs an IN request that can remain
+				 * queued while the host is not reading bulk IN.
+				 */
+				if (atomic_read(&eem->echo_pending) >=
+				    EEM_MAX_ECHO_PENDING)
+					goto next;
+
 				skb2 = skb_clone(skb, GFP_ATOMIC);
 				if (unlikely(!skb2)) {
 					DBG(cdev, "EEM echo response error\n");
@@ -466,14 +482,17 @@ static int eem_unwrap(struct gether *port,
 				}
 				ctx->skb = skb2;
 				ctx->ep = ep;
+				ctx->eem = eem;
 
 				skb_copy_bits(skb2, 0, req->buf, skb2->len);
 				req->length = skb2->len;
 				req->complete = eem_cmd_complete;
 				req->zero = 1;
 				req->context = ctx;
+				atomic_inc(&eem->echo_pending);
 				if (usb_ep_queue(port->in_ep, req, GFP_ATOMIC)) {
 					DBG(cdev, "echo response queue fail\n");
+					atomic_dec(&eem->echo_pending);
 					kfree(ctx);
 					kfree(req->buf);
 					usb_ep_free_request(ep, req);
