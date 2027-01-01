@@ -1042,10 +1042,88 @@ static inline int hlist_empty(const struct hlist_head *h)
 	return !READ_ONCE(h->first);
 }
 
+#ifdef CONFIG_LIST_HARDENED
+/*
+ * Performs the full set of hlist corruption checks before a node is added.
+ * On corruption reports a warning, and returns false.
+ */
+bool __list_valid_slowpath __hlist_add_valid_or_report(struct hlist_node *new,
+						       struct hlist_node **pprev,
+						       struct hlist_node *next);
+
+/*
+ * Performs hlist corruption checks before @new is added between @pprev, which
+ * is the address of the pointer to @next, and @next. Returns false if a
+ * corruption is detected, true otherwise.
+ *
+ * With CONFIG_LIST_HARDENED only, the inline part leaves out the checks for
+ * NULL and for the poison values, since the dereference of these pointers
+ * results in a fault.
+ */
+static __always_inline bool __hlist_add_valid(struct hlist_node *new,
+					      struct hlist_node **pprev,
+					      struct hlist_node *next)
+{
+	bool ret = true;
+
+	if (!IS_ENABLED(CONFIG_DEBUG_LIST)) {
+		if (likely(*pprev == next && (!next || next->pprev == pprev) &&
+			   new != next && pprev != &new->next))
+			return true;
+		ret = false;
+	}
+
+	ret &= __hlist_add_valid_or_report(new, pprev, next);
+	return ret;
+}
+
+/*
+ * Performs the full set of hlist corruption checks before __hlist_del().
+ * On corruption reports a warning, and returns false.
+ */
+bool __list_valid_slowpath __hlist_del_valid_or_report(struct hlist_node *node);
+
+/*
+ * Performs hlist corruption checks before __hlist_del(). Returns false if a
+ * corruption is detected, true otherwise. Nodes from hlist_add_fake() are
+ * valid, but they always take the slow path.
+ */
+static __always_inline bool __hlist_del_valid(struct hlist_node *node)
+{
+	bool ret = true;
+
+	if (!IS_ENABLED(CONFIG_DEBUG_LIST)) {
+		struct hlist_node *next = node->next;
+
+		if (likely(*node->pprev == node &&
+			   (!next || next->pprev == &node->next)))
+			return true;
+		ret = false;
+	}
+
+	ret &= __hlist_del_valid_or_report(node);
+	return ret;
+}
+#else
+static inline bool __hlist_add_valid(struct hlist_node *new,
+				     struct hlist_node **pprev,
+				     struct hlist_node *next)
+{
+	return true;
+}
+static inline bool __hlist_del_valid(struct hlist_node *node)
+{
+	return true;
+}
+#endif
+
 static inline void __hlist_del(struct hlist_node *n)
 {
 	struct hlist_node *next = n->next;
 	struct hlist_node **pprev = n->pprev;
+
+	if (!__hlist_del_valid(n))
+		return;
 
 	WRITE_ONCE(*pprev, next);
 	if (next)
@@ -1091,6 +1169,10 @@ static inline void hlist_del_init(struct hlist_node *n)
 static inline void hlist_add_head(struct hlist_node *n, struct hlist_head *h)
 {
 	struct hlist_node *first = h->first;
+
+	if (!__hlist_add_valid(n, &h->first, first))
+		return;
+
 	WRITE_ONCE(n->next, first);
 	if (first)
 		WRITE_ONCE(first->pprev, &n->next);
@@ -1106,6 +1188,9 @@ static inline void hlist_add_head(struct hlist_node *n, struct hlist_head *h)
 static inline void hlist_add_before(struct hlist_node *n,
 				    struct hlist_node *next)
 {
+	if (!__hlist_add_valid(n, next->pprev, next))
+		return;
+
 	WRITE_ONCE(n->pprev, next->pprev);
 	WRITE_ONCE(n->next, next);
 	WRITE_ONCE(next->pprev, &n->next);
@@ -1120,6 +1205,9 @@ static inline void hlist_add_before(struct hlist_node *n,
 static inline void hlist_add_behind(struct hlist_node *n,
 				    struct hlist_node *prev)
 {
+	if (!__hlist_add_valid(n, &prev->next, prev->next))
+		return;
+
 	WRITE_ONCE(n->next, prev->next);
 	WRITE_ONCE(prev->next, n);
 	WRITE_ONCE(n->pprev, &prev->next);
