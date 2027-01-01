@@ -81,8 +81,8 @@ struct usbio_fwver {
  * @cli_list: device's client list
  * @nr_gpio_banks: Number of GPIO banks
  * @gpios: GPIO bank descriptors
- * @nr_gpio_banks: Number of I2C busses
- * @gpios: I2C bank descriptors
+ * @nr_i2c_buses: Number of I2C buses
+ * @i2cs: I2C bus descriptors
  */
 struct usbio_device {
 	struct device *dev;
