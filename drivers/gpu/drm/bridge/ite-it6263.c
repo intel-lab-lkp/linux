@@ -529,13 +529,21 @@ static int it6263_read_edid(void *data, u8 *buf, unsigned int block, size_t len)
 	unsigned int count, val;
 	int ret;
 
-	regmap_write(regmap, HDMI_REG_DDC_MASTER_CTRL, MASTER_SEL_HOST);
-	regmap_write(regmap, HDMI_REG_DDC_HEADER, DDC_ADDR << 1);
-	regmap_write(regmap, HDMI_REG_DDC_EDIDSEG, segment);
+	ret = regmap_write(regmap, HDMI_REG_DDC_MASTER_CTRL, MASTER_SEL_HOST);
+	if (ret)
+		return ret;
+	ret = regmap_write(regmap, HDMI_REG_DDC_HEADER, DDC_ADDR << 1);
+	if (ret)
+		return ret;
+	ret = regmap_write(regmap, HDMI_REG_DDC_EDIDSEG, segment);
+	if (ret)
+		return ret;
 
 	while (len) {
 		/* clear DDC FIFO */
-		regmap_write(regmap, HDMI_REG_DDC_CMD, DDC_CMD_FIFO_CLR);
+		ret = regmap_write(regmap, HDMI_REG_DDC_CMD, DDC_CMD_FIFO_CLR);
+		if (ret)
+			return ret;
 
 		ret = regmap_read_poll_timeout(regmap, HDMI_REG_DDC_STATUS,
 					       val, val & DDC_DONE,
@@ -548,9 +556,15 @@ static int it6263_read_edid(void *data, u8 *buf, unsigned int block, size_t len)
 		count = len > HDMI_DDC_FIFO_BYTES ? HDMI_DDC_FIFO_BYTES : len;
 
 		/* fire the read command */
-		regmap_write(regmap, HDMI_REG_DDC_REQOFF, start);
-		regmap_write(regmap, HDMI_REG_DDC_REQCOUNT, count);
-		regmap_write(regmap, HDMI_REG_DDC_CMD, DDC_CMD_EDID_READ);
+		ret = regmap_write(regmap, HDMI_REG_DDC_REQOFF, start);
+		if (ret)
+			return ret;
+		ret = regmap_write(regmap, HDMI_REG_DDC_REQCOUNT, count);
+		if (ret)
+			return ret;
+		ret = regmap_write(regmap, HDMI_REG_DDC_CMD, DDC_CMD_EDID_READ);
+		if (ret)
+			return ret;
 
 		start += count;
 		len -= count;
@@ -558,7 +572,7 @@ static int it6263_read_edid(void *data, u8 *buf, unsigned int block, size_t len)
 		ret = regmap_read_poll_timeout(regmap, HDMI_REG_DDC_STATUS, val,
 					       val & (DDC_DONE | DDC_ERROR),
 					       20000, 250000);
-		if (ret && !(val & DDC_ERROR)) {
+		if (ret) {
 			dev_err(it->dev, "failed to read EDID:%d\n", ret);
 			return ret;
 		}
@@ -570,7 +584,9 @@ static int it6263_read_edid(void *data, u8 *buf, unsigned int block, size_t len)
 
 		/* cache to buffer */
 		for (; count > 0; count--) {
-			regmap_read(regmap, HDMI_REG_DDC_READFIFO, &val);
+			ret = regmap_read(regmap, HDMI_REG_DDC_READFIFO, &val);
+			if (ret)
+				return ret;
 			*(buf++) = val;
 		}
 	}
