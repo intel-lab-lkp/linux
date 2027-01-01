@@ -25887,6 +25887,7 @@ M:	Suraj Sonawane <surajsonawane0215@gmail.com>
 L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/media/i2c/smartsens,sc2336.yaml
+F:	drivers/media/i2c/sc2336.c
 
 SMBDIRECT (RDMA Stream Transport with Read/Write-Offload, MS-SMBD)
 M:	Namjae Jeon <linkinjeon@kernel.org>
