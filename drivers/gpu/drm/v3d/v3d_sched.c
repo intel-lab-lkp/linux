@@ -424,7 +424,9 @@ v3d_rewrite_csd_job_wg_counts_from_indirect(struct v3d_cpu_job *job)
 	u32 num_batches, *wg_counts;
 
 	v3d_get_bo_vaddr(bo);
-	v3d_get_bo_vaddr(indirect);
+	/* Userspace may pass the same BO twice. Map it only once. */
+	if (indirect != bo)
+		v3d_get_bo_vaddr(indirect);
 
 	wg_counts = (uint32_t *)(bo->vaddr + indirect_csd->offset);
 
@@ -455,7 +457,8 @@ v3d_rewrite_csd_job_wg_counts_from_indirect(struct v3d_cpu_job *job)
 	}
 
 unmap_bo:
-	v3d_put_bo_vaddr(indirect);
+	if (indirect != bo)
+		v3d_put_bo_vaddr(indirect);
 	v3d_put_bo_vaddr(bo);
 }
 
@@ -533,7 +536,9 @@ v3d_copy_query_results(struct v3d_cpu_job *job)
 	int i;
 
 	v3d_get_bo_vaddr(bo);
-	v3d_get_bo_vaddr(timestamp);
+	/* Userspace may pass the same BO twice. Map it only once. */
+	if (timestamp != bo)
+		v3d_get_bo_vaddr(timestamp);
 
 	data = ((u8 *)bo->vaddr) + copy->offset;
 
@@ -555,7 +560,8 @@ v3d_copy_query_results(struct v3d_cpu_job *job)
 		dma_fence_put(fence);
 	}
 
-	v3d_put_bo_vaddr(timestamp);
+	if (timestamp != bo)
+		v3d_put_bo_vaddr(timestamp);
 	v3d_put_bo_vaddr(bo);
 }
 
