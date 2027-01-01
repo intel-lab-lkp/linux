@@ -652,6 +652,10 @@ struct igb_adapter {
 	u32 tx_hwtstamp_skipped;
 	u32 rx_hwtstamp_cleared;
 	bool pps_sys_wrap_on;
+	struct timespec64 prev_ptp_time;
+	ktime_t ptp_reset_start;
+	bool ptp_time_saved;
+	bool ptp_time_lost;
 
 	struct ptp_pin_desc sdp_config[IGB_N_SDP];
 	struct {
@@ -781,6 +785,7 @@ void igb_set_fw_version(struct igb_adapter *);
 void igb_ptp_init(struct igb_adapter *adapter);
 void igb_ptp_stop(struct igb_adapter *adapter);
 void igb_ptp_reset(struct igb_adapter *adapter);
+void igb_ptp_time_save(struct igb_adapter *adapter);
 void igb_ptp_suspend(struct igb_adapter *adapter);
 void igb_ptp_rx_hang(struct igb_adapter *adapter);
 void igb_ptp_tx_hang(struct igb_adapter *adapter);

@@ -1485,6 +1485,34 @@ void igb_ptp_stop(struct igb_adapter *adapter)
 }
 
 /**
+ * igb_ptp_time_save - Read the clock that a reset is about to clear.
+ * @adapter: Board private structure.
+ **/
+void igb_ptp_time_save(struct igb_adapter *adapter)
+{
+	struct e1000_hw *hw = &adapter->hw;
+	unsigned long flags;
+
+	/* After a suspend or a PCI slot reset the clock counts as lost. */
+	if (adapter->ptp_time_lost) {
+		adapter->ptp_time_lost = false;
+		return;
+	}
+
+	if (!(adapter->ptp_flags & IGB_PTP_ENABLED))
+		return;
+
+	if (hw->mac.type != e1000_i210 && hw->mac.type != e1000_i211)
+		return;
+
+	spin_lock_irqsave(&adapter->tmreg_lock, flags);
+	adapter->ptp_reset_start = ktime_get();
+	igb_ptp_read_i210(adapter, &adapter->prev_ptp_time);
+	adapter->ptp_time_saved = true;
+	spin_unlock_irqrestore(&adapter->tmreg_lock, flags);
+}
+
+/**
  * igb_ptp_reset - Re-enable the adapter for PTP following a reset.
  * @adapter: Board private structure.
  *
@@ -1525,8 +1553,17 @@ void igb_ptp_reset(struct igb_adapter *adapter)
 	/* Re-initialize the timer. */
 	if ((hw->mac.type == e1000_i210) || (hw->mac.type == e1000_i211)) {
 		struct timespec64 ts;
+		ktime_t delta;
 
-		ktime_get_real_ts64(&ts);
+		if (adapter->ptp_time_saved) {
+			delta = ktime_sub(ktime_get(),
+					  adapter->ptp_reset_start);
+			ts = adapter->prev_ptp_time;
+			timespec64_add_ns(&ts, ktime_to_ns(delta));
+			adapter->ptp_time_saved = false;
+		} else {
+			ktime_get_real_ts64(&ts);
+		}
 		igb_ptp_write_i210(adapter, &ts);
 	} else {
 		timecounter_init(&adapter->tc, &adapter->cc,
