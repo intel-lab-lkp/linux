@@ -295,6 +295,9 @@ static int ath_reset_internal(struct ath_softc *sc, struct ath9k_channel *hchan)
 	tasklet_disable(&sc->bcon_tasklet);
 	spin_lock_bh(&sc->sc_pcu_lock);
 
+	/* A reset that ran since the caller set the flag has cleared it. */
+	set_bit(ATH_OP_HW_RESET, &common->op_flags);
+
 	if (!sc->cur_chan->offchannel) {
 		fastcc = false;
 		caldata = &sc->cur_chan->caldata;
