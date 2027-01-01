@@ -2487,10 +2487,6 @@ static void mt8196_afe_pcm_dev_remove(struct platform_device *pdev)
 
 	if (!pm_runtime_status_suspended(dev))
 		mt8196_afe_runtime_suspend(dev);
-
-	mt8196_afe_disable_main_clock(afe);
-	/* disable afe clock */
-	mt8196_afe_disable_reg_rw_clk(afe);
 }
 
 static const struct of_device_id mt8196_afe_pcm_dt_match[] = {
