@@ -453,7 +453,7 @@ static int suspend_common(struct device *dev, pm_message_t msg)
 		if (do_wakeup && hcd->shared_hcd &&
 				HCD_WAKEUP_PENDING(hcd->shared_hcd))
 			return -EBUSY;
-		retval = hcd->driver->pci_suspend(hcd, do_wakeup);
+		retval = hcd->driver->pci_suspend(hcd, msg, do_wakeup);
 		suspend_report_result(dev, hcd->driver->pci_suspend, retval);
 
 		/* Check again in case wakeup raced with pci_suspend */

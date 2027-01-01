@@ -171,7 +171,8 @@ static void uhci_shutdown(struct pci_dev *pdev)
 
 static int uhci_pci_resume(struct usb_hcd *hcd, pm_message_t state);
 
-static int uhci_pci_suspend(struct usb_hcd *hcd, bool do_wakeup)
+static int uhci_pci_suspend(struct usb_hcd *hcd, pm_message_t msg,
+			    bool do_wakeup)
 {
 	struct uhci_hcd *uhci = hcd_to_uhci(hcd);
 	struct pci_dev *pdev = to_pci_dev(uhci_dev(uhci));

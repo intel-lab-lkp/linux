@@ -373,6 +373,12 @@ done:
  * Also they depend on separate root hub suspend/resume.
  */
 
+static int ehci_pci_suspend(struct usb_hcd *hcd, pm_message_t msg,
+			    bool do_wakeup)
+{
+	return ehci_suspend(hcd, do_wakeup);
+}
+
 static int ehci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
 {
 	struct ehci_hcd		*ehci = hcd_to_ehci(hcd);
@@ -386,7 +392,7 @@ static int ehci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
 
 #else
 
-#define ehci_suspend		NULL
+#define ehci_pci_suspend	NULL
 #define ehci_pci_resume		NULL
 #endif	/* CONFIG_PM */
 
@@ -447,7 +453,7 @@ static int __init ehci_pci_init(void)
 	ehci_init_driver(&ehci_pci_hc_driver, &pci_overrides);
 
 	/* Entries for the PCI suspend/resume callbacks are special */
-	ehci_pci_hc_driver.pci_suspend = ehci_suspend;
+	ehci_pci_hc_driver.pci_suspend = ehci_pci_suspend;
 	ehci_pci_hc_driver.pci_resume = ehci_pci_resume;
 
 	return pci_register_driver(&ehci_pci_driver);
