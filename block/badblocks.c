@@ -12,6 +12,7 @@
 #include <linux/device.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/overflow.h>
 #include <linux/stddef.h>
 #include <linux/types.h>
 #include <linux/slab.h>
@@ -1362,8 +1363,16 @@ retry:
 	 * On retry, we recompute the requested range from s and sectors.
 	 */
 	if (rv) {
-		bb_start <<= bb->shift;
-		bb_length <<= bb->shift;
+		/*
+		 * Convert under the seqlock so the table walk and the
+		 * sector conversion use the same bb->shift. Reject
+		 * wrapped results so callers never observe a zero or
+		 * truncated length. Keep the converted values in locals
+		 * until the snapshot is validated.
+		 */
+		if (check_shl_overflow(bb_start, bb->shift, &bb_start) ||
+		    check_shl_overflow(bb_length, bb->shift, &bb_length))
+			rv = 0;
 	}
 
 	if (read_seqretry(&bb->lock, seq))
