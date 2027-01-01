@@ -156,8 +156,20 @@ int pkcs7_get_digest(struct pkcs7_message *pkcs7, const u8 **buf, u32 *len,
 				 * intermediate digest. */
 	}
 
-	*buf = sinfo->sig->m;
-	*len = sinfo->sig->m_size;
+	/*
+	 * For a signature algorithm that digests the data itself (e.g.
+	 * ML-DSA), ->m holds the signed data rather than a digest of the
+	 * content.  With authenticatedAttrs, the content digest has already
+	 * been checked against the messageDigest attribute, so return that
+	 * instead of the signed data.
+	 */
+	if (sinfo->sig->algo_takes_data && sinfo->msgdigest) {
+		*buf = sinfo->msgdigest;
+		*len = sinfo->msgdigest_len;
+	} else {
+		*buf = sinfo->sig->m;
+		*len = sinfo->sig->m_size;
+	}
 
 	i = match_string(hash_algo_name, HASH_ALGO__LAST,
 			 sinfo->sig->hash_algo);
