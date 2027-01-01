@@ -77,6 +77,8 @@ quiet_cmd_btf_ko = BTF [M] $@
 		$(CONFIG_SHELL) $(srctree)/scripts/gen-btf.sh --btf_base $(objtree)/vmlinux $@; \
 	fi;
 
+ko-deps += $(srctree)/scripts/gen-btf.sh
+
 # Re-generate module BTFs if either module's .ko or vmlinux changed
 ko-deps += $(if $(KBUILD_BUILTIN),$(objtree)/vmlinux)
 endif
