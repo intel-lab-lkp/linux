@@ -10100,7 +10100,7 @@ static int slab_debugfs_show(struct seq_file *seq, void *v)
 
 		if (l->sum_time != l->min_time) {
 			seq_printf(seq, " age=%ld/%llu/%ld",
-				l->min_time, div_u64(l->sum_time, l->count),
+				l->min_time, div64_ul(l->sum_time, l->count),
 				l->max_time);
 		} else
 			seq_printf(seq, " age=%ld", l->min_time);
