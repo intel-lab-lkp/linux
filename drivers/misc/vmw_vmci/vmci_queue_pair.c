@@ -2575,7 +2575,10 @@ static ssize_t qp_enqueue_locked(struct vmci_queue *produce_q,
 		return (ssize_t) free_space;
 
 	written = (size_t) (free_space > buf_size ? buf_size : free_space);
+	/* The header is shared with the peer, so check what we use. */
 	tail = vmci_q_header_producer_tail(produce_q->q_header);
+	if (unlikely(tail >= produce_q_size))
+		return VMCI_ERROR_INVALID_SIZE;
 	if (likely(tail + written < produce_q_size)) {
 		result = qp_memcpy_to_queue_iter(produce_q, tail, from, written);
 	} else {
@@ -2648,7 +2651,10 @@ static ssize_t qp_dequeue_locked(struct vmci_queue *produce_q,
 	virt_rmb();
 
 	read = (size_t) (buf_ready > buf_size ? buf_size : buf_ready);
+	/* The header is shared with the peer, so check what we use. */
 	head = vmci_q_header_consumer_head(produce_q->q_header);
+	if (unlikely(head >= consume_q_size))
+		return VMCI_ERROR_INVALID_SIZE;
 	if (likely(head + read < consume_q_size)) {
 		result = qp_memcpy_from_queue_iter(to, consume_q, head, read);
 	} else {
