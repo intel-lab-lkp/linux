@@ -121,7 +121,7 @@ static int __hfsplus_ext_write_extent(struct inode *inode,
 	 * We can't just use hfsplus_mark_inode_dirty here, because we
 	 * also get called from hfsplus_write_inode, which should not
 	 * redirty the inode.  Instead the callers have to be careful
-	 * to explicily mark the inode dirty, too.
+	 * to explicitly mark the inode dirty, too.
 	 */
 	set_bit(HFSPLUS_I_EXT_DIRTY,
 		&HFSPLUS_I(HFSPLUS_EXT_TREE_I(inode->i_sb))->flags);
