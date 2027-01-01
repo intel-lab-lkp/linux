@@ -843,33 +843,33 @@ static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 	struct badblocks_context bad;
 	int prev = -1, hint = -1;
 	unsigned long flags;
+	sector_t bb_start, bb_length;
 	u64 *p;
-
-	if (bb->shift < 0)
-		/* badblocks are disabled */
-		return false;
 
 	if (sectors == 0)
 		/* Invalid sectors number */
 		return false;
 
-	if (bb->shift) {
-		/* round the start down, and the end up */
-		sector_t next = s + sectors;
-
-		rounddown(s, 1 << bb->shift);
-		roundup(next, 1 << bb->shift);
-		sectors = next - s;
+	write_seqlock_irqsave(&bb->lock, flags);
+	if (bb->shift < 0) {
+		write_sequnlock_irqrestore(&bb->lock, flags);
+		return false;
 	}
 
-	write_seqlock_irqsave(&bb->lock, flags);
+	/*
+	 * Convert the requested sector range to block units according
+	 * to the badblocks block size. Include every block touched by
+	 * the requested range.
+	 */
+	bb_start = s >> bb->shift;
+	bb_length = ((s + sectors - 1) >> bb->shift) - bb_start + 1;
 
 	bad.ack = acknowledged;
 	p = bb->page;
 
 re_insert:
-	bad.start = s;
-	bad.len = sectors;
+	bad.start = bb_start;
+	bad.len = bb_length;
 	len = 0;
 
 	if (badblocks_full(bb))
@@ -919,8 +919,8 @@ re_insert:
 			if (extra > 0)
 				goto out;
 
-			len = min_t(sector_t,
-				    BB_END(p[prev]) - s, sectors);
+			len = min_t(sector_t, BB_END(p[prev]) - bb_start,
+				    bb_length);
 			hint = prev;
 			goto update_sectors;
 		}
@@ -950,10 +950,10 @@ re_insert:
 	hint = ++prev;
 
 update_sectors:
-	s += len;
-	sectors -= len;
+	bb_start += len;
+	bb_length -= len;
 
-	if (sectors > 0)
+	if (bb_length > 0)
 		goto re_insert;
 
 	/*
@@ -975,7 +975,7 @@ out:
 
 	write_sequnlock_irqrestore(&bb->lock, flags);
 
-	return sectors == 0;
+	return bb_length == 0;
 }
 
 /*
