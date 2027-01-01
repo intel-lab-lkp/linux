@@ -1166,7 +1166,7 @@ pvr_vm_find_gem_object(struct pvr_vm_context *vm_ctx, u64 device_addr,
 	mutex_lock(&vm_ctx->lock);
 
 	va = drm_gpuva_find_first(&vm_ctx->gpuvm_mgr, device_addr, 1);
-	if (!va)
+	if (!va || va->va.addr != device_addr)
 		goto err_unlock;
 
 	pvr_obj = gem_to_pvr_gem(va->gem.obj);

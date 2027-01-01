@@ -53,6 +53,7 @@ free_list_create_kernel_structure(struct pvr_file *pvr_file,
 {
 	struct pvr_gem_object *free_list_obj;
 	struct pvr_vm_context *vm_ctx;
+	u64 free_list_offset;
 	u64 free_list_size;
 	int err;
 
@@ -74,14 +75,20 @@ free_list_create_kernel_structure(struct pvr_file *pvr_file,
 		return -EINVAL;
 
 	free_list_obj = pvr_vm_find_gem_object(vm_ctx, args->free_list_gpu_addr,
-					       NULL, &free_list_size);
+					       &free_list_offset, &free_list_size);
 	if (!free_list_obj) {
 		err = -EINVAL;
 		goto err_put_vm_context;
 	}
 
+	/*
+	 * The pages are written from the start of the object, and the
+	 * firmware reads them from free_list_gpu_addr, so the mapping has to
+	 * start at the beginning of the object.
+	 */
 	if ((free_list_obj->flags & DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS) ||
 	    !(free_list_obj->flags & DRM_PVR_BO_PM_FW_PROTECT) ||
+	    free_list_offset ||
 	    free_list_size < (args->max_num_pages * FREE_LIST_ENTRY_SIZE)) {
 		err = -EINVAL;
 		goto err_put_free_list_obj;
