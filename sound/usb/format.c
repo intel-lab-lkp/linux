@@ -805,6 +805,26 @@ static int parse_audio_format_i(struct snd_usb_audio *chip,
 		return -EINVAL;
 	}
 
+	/* The HP-A4BL shares its clock with the PCM and DoP settings. */
+	if (!ret && chip->usb_id == USB_ID(0x1019, 0x0013) &&
+	    fp->altsetting == 3 && fp->formats == SNDRV_PCM_FMTBIT_DSD_U32_BE) {
+		unsigned int i, n = 0;
+
+		if (!fp->rate_table || (fp->rates & SNDRV_PCM_RATE_CONTINUOUS))
+			return -EINVAL;
+
+		for (i = 0; i < fp->nr_rates; i++) {
+			unsigned int rate = fp->rate_table[i];
+
+			if (rate == 88200 || rate == 176400 || rate == 352800)
+				fp->rate_table[n++] = rate;
+		}
+		fp->nr_rates = n;
+		if (!n)
+			return -EINVAL;
+		set_rate_table_min_max(fp);
+	}
+
 	return ret;
 }
 

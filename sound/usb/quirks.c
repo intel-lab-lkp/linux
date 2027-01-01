@@ -2337,6 +2337,14 @@ u64 snd_usb_interface_dsd_format_quirks(struct snd_usb_audio *chip,
 			return SNDRV_PCM_FMTBIT_DSD_U32_BE;
 		break;
 
+	case USB_ID(0x1019, 0x0013): /* Fostex HP-A4BL */
+		if (fp->protocol == UAC_VERSION_2 && fp->iface == 1 &&
+		    !(fp->endpoint & USB_DIR_IN) && fp->channels == 2 &&
+		    sample_bytes == 4 && fp->fmt_bits == 32 &&
+		    fp->altsetting == 3)
+			return SNDRV_PCM_FMTBIT_DSD_U32_BE;
+		return 0;
+
 	default:
 		break;
 	}
@@ -2707,6 +2715,10 @@ static const struct usb_audio_quirk_flags_table quirk_flags_table[] = {
 		   QUIRK_FLAG_GENERIC_IMPLICIT_FB),
 	DEVICE_FLG(0x0fd9, 0x00a6, /* Elgato XLR Dock */
 		   QUIRK_FLAG_GENERIC_IMPLICIT_FB),
+	DEVICE_FLG(0x1019, 0x0013, /* Fostex HP-A4BL */
+		   QUIRK_FLAG_ITF_USB_DSD_DAC |
+		   QUIRK_FLAG_SKIP_IFACE_SETUP |
+		   QUIRK_FLAG_ALWAYS_SET_RATE),
 	DEVICE_FLG(0x1038, 0x1294, /* SteelSeries Arctis Pro Wireless */
 		   QUIRK_FLAG_MIXER_PLAYBACK_MIN_MUTE),
 	DEVICE_FLG(0x1101, 0x0003, /* Audioengine D1 */
