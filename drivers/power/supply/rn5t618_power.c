@@ -755,8 +755,11 @@ static int rn5t618_power_probe(struct platform_device *pdev)
 		 */
 		dev_info(&pdev->dev, "Fuel gauge not enabled, enabling now\n");
 		dev_info(&pdev->dev, "Expect imprecise results\n");
-		regmap_update_bits(info->rn5t618->regmap, RN5T618_CONTROL,
-				   FG_ENABLE, FG_ENABLE);
+		ret = regmap_update_bits(info->rn5t618->regmap, RN5T618_CONTROL,
+				 FG_ENABLE, FG_ENABLE);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "Failed to enable fuel gauge\n");
 	}
 
 	psy_cfg.drv_data = info;
