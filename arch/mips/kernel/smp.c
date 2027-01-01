@@ -436,9 +436,21 @@ static void stop_this_cpu(void *dummy)
 	while (1);
 }
 
+static DEFINE_PER_CPU(call_single_data_t, stop_csd) = CSD_INIT(stop_this_cpu, NULL);
+
+/*
+ * panic() comes here with interrupts off, and the CPU to stop may be the one
+ * that hangs. smp_call_function() would wait for that CPU to finish an earlier
+ * call, for ever, and the panic would never reach kmsg_dump().
+ */
 void smp_send_stop(void)
 {
-	smp_call_function(stop_this_cpu, NULL, 0);
+	int cpu, self = get_cpu();
+
+	for_each_online_cpu(cpu)
+		if (cpu != self)
+			smp_call_function_single_async(cpu, &per_cpu(stop_csd, cpu));
+	put_cpu();
 }
 
 void __init smp_cpus_done(unsigned int max_cpus)
