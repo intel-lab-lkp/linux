@@ -533,8 +533,10 @@ CONFIGFS_ATTR(nullb_device_, power);
 static ssize_t nullb_device_badblocks_show(struct config_item *item, char *page)
 {
 	struct nullb_device *t_dev = to_nullb_device(item);
+	ssize_t len;
 
-	return badblocks_show(&t_dev->badblocks, page, 0);
+	len = badblocks_show(&t_dev->badblocks, page, 0);
+	return min_t(ssize_t, len, SZ_4K);
 }
 
 static ssize_t nullb_device_badblocks_store(struct config_item *item,
