@@ -2072,6 +2072,7 @@ enum {
 	EXT4_STATE_DISKSIZE_GROW_PENDING,
 					/* Has zeroed EOF block straddles
 					 * i_disksize awaiting writeback */
+	EXT4_STATE_INLINE_CONVERTING,	/* inline data may be restored */
 };
 
 #define EXT4_INODE_BIT_FNS(name, field, offset)				\

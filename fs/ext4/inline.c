@@ -585,6 +585,28 @@ int ext4_readpage_inline(struct inode *inode, struct folio *folio)
 	return ret >= 0 ? 0 : ret;
 }
 
+/*
+ * Like ext4_has_inline_data(), but if a conversion has dropped the inline data
+ * and may still restore it, wait for the outcome.
+ */
+static bool ext4_has_inline_data_wait(struct inode *inode)
+{
+	bool ret;
+
+	if (ext4_has_inline_data(inode))
+		return true;
+
+	/* Pairs with the barrier after setting EXT4_STATE_INLINE_CONVERTING. */
+	smp_rmb();
+	if (!ext4_test_inode_state(inode, EXT4_STATE_INLINE_CONVERTING))
+		return false;
+
+	down_read(&EXT4_I(inode)->xattr_sem);
+	ret = ext4_has_inline_data(inode);
+	up_read(&EXT4_I(inode)->xattr_sem);
+	return ret;
+}
+
 static int ext4_convert_inline_data_to_extent(struct address_space *mapping,
 					      struct inode *inode)
 {
@@ -595,7 +617,7 @@ static int ext4_convert_inline_data_to_extent(struct address_space *mapping,
 	unsigned from, to;
 	struct ext4_iloc iloc;
 
-	if (!ext4_has_inline_data(inode)) {
+	if (!ext4_has_inline_data_wait(inode)) {
 		/*
 		 * clear the flag so that no new write
 		 * will trap here again.
@@ -644,6 +666,10 @@ retry:
 	}
 
 	ext4_fc_track_inode(handle, inode);
+	/* The inline data may be restored until the conversion succeeds. */
+	ext4_set_inode_state(inode, EXT4_STATE_INLINE_CONVERTING);
+	/* Pairs with the barrier in ext4_has_inline_data_wait(). */
+	smp_mb__after_atomic();
 	ret = ext4_destroy_inline_data_nolock(handle, inode);
 	if (ret)
 		goto out;
@@ -688,6 +714,8 @@ retry:
 	if (folio)
 		block_commit_write(folio, from, to);
 out:
+	if (!ret)
+		ext4_clear_inode_state(inode, EXT4_STATE_INLINE_CONVERTING);
 	if (folio) {
 		folio_unlock(folio);
 		folio_put(folio);
@@ -1155,6 +1183,10 @@ static int ext4_convert_inline_data_nolock(handle_t *handle,
 			goto out;
 	}
 
+	/* The inline data may be restored until the conversion succeeds. */
+	ext4_set_inode_state(inode, EXT4_STATE_INLINE_CONVERTING);
+	/* Pairs with the barrier in ext4_has_inline_data_wait(). */
+	smp_mb__after_atomic();
 	error = ext4_destroy_inline_data_nolock(handle, inode);
 	if (error)
 		goto out;
@@ -1209,6 +1241,8 @@ static int ext4_convert_inline_data_nolock(handle_t *handle,
 out_restore:
 	if (error)
 		ext4_restore_inline_data(handle, inode, iloc, buf, inline_size);
+	else
+		ext4_clear_inode_state(inode, EXT4_STATE_INLINE_CONVERTING);
 
 out:
 	brelse(data_bh);
@@ -2007,7 +2041,7 @@ int ext4_convert_inline_data(struct inode *inode)
 	handle_t *handle;
 	struct ext4_iloc iloc;
 
-	if (!ext4_has_inline_data(inode)) {
+	if (!ext4_has_inline_data_wait(inode)) {
 		ext4_clear_inode_state(inode, EXT4_STATE_MAY_INLINE_DATA);
 		return 0;
 	} else if (!ext4_test_inode_state(inode, EXT4_STATE_MAY_INLINE_DATA)) {
@@ -2020,7 +2054,7 @@ int ext4_convert_inline_data(struct inode *inode)
 		error = filemap_flush(inode->i_mapping);
 		if (error)
 			return error;
-		if (!ext4_has_inline_data(inode))
+		if (!ext4_has_inline_data_wait(inode))
 			return 0;
 	}
 
