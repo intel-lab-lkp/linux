@@ -19,6 +19,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/poll.h>
+#include <linux/rcupdate.h>
 #include <linux/sizes.h>
 #include <linux/thunderbolt.h>
 #include <linux/uaccess.h>
@@ -431,11 +432,22 @@ static inline struct tbstream_dev *to_tbstream_dev(struct miscdevice *misc)
 	return container_of(misc, struct tbstream_dev, misc);
 }
 
+/*
+ * Can be called without sdev->lock (from wait conditions and the busy
+ * poll loop). tbstream_dev_detach_stream() waits for an RCU grace period
+ * before dropping its reference, so the stream stays valid here.
+ */
 static inline int tbstream_dev_valid(const struct tbstream_dev *sdev)
 {
-	const struct tbstream *stream = sdev->stream;
+	const struct tbstream *stream;
+	bool valid;
 
-	if (!tbstream_valid(stream))
+	rcu_read_lock();
+	stream = READ_ONCE(sdev->stream);
+	valid = tbstream_valid(stream);
+	rcu_read_unlock();
+
+	if (!valid)
 		return -ENXIO;
 	if (!sdev->in_hopid_alloc || !sdev->out_hopid_alloc)
 		return -EINVAL;
@@ -1691,7 +1703,7 @@ tbstream_dev_attach_stream(struct tbstream_dev *sdev, struct tbstream_group *sg)
 		return;
 
 	scoped_guard(mutex, &sdev->lock) {
-		sdev->stream = stream;
+		WRITE_ONCE(sdev->stream, stream);
 		/*
 		 * If there is no existing configuration (or automatic
 		 * configuration is being used) check if the other side
@@ -1724,7 +1736,7 @@ static void tbstream_dev_detach_stream(struct tbstream_dev *sdev)
 		stream = sdev->stream;
 		if (!stream)
 			return;
-		sdev->stream = NULL;
+		WRITE_ONCE(sdev->stream, NULL);
 		xd = tb_service_parent(stream->svc);
 		if (sdev->out_hopid_alloc) {
 			tb_xdomain_release_out_hopid(xd, sdev->out_hopid_alloc);
@@ -1739,6 +1751,8 @@ static void tbstream_dev_detach_stream(struct tbstream_dev *sdev)
 	service_update_properties(stream->svc, name, 0, 0);
 	tb_service_properties_changed(stream->svc);
 
+	/* Wait for lockless tbstream_dev_valid() callers */
+	synchronize_rcu();
 	tbstream_put(stream);
 
 	/* Notify any task that the stream is not valid anymore */
