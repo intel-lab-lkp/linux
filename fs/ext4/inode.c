@@ -1888,6 +1888,30 @@ struct mpage_da_data {
 	unsigned int journalled_more_data:1;
 };
 
+static void mpage_submit_folio(struct mpage_da_data *mpd, struct folio *folio);
+
+/*
+ * Blocks for the folio cannot be allocated and we give up on writing it. Make
+ * its buffers look like holes so that there is nothing to submit and writeback
+ * only cleans the folio. Do not invalidate the folio: it may have other users,
+ * who have it mapped or hold a reference from GUP and can dirty it again.
+ */
+static void mpage_discard_folio(struct mpage_da_data *mpd, struct folio *folio)
+{
+	struct buffer_head *head = folio_buffers(folio);
+	struct buffer_head *bh = head;
+
+	do {
+		clear_buffer_mapped(bh);
+		clear_buffer_new(bh);
+		clear_buffer_delay(bh);
+		clear_buffer_unwritten(bh);
+	} while ((bh = bh->b_this_page) != head);
+
+	mpd->start_pos = folio_pos(folio);
+	mpage_submit_folio(mpd, folio);
+}
+
 static void mpage_release_unused_pages(struct mpage_da_data *mpd,
 				       bool invalidate)
 {
@@ -1932,27 +1956,8 @@ static void mpage_release_unused_pages(struct mpage_da_data *mpd,
 				continue;
 			BUG_ON(!folio_test_locked(folio));
 			BUG_ON(folio_test_writeback(folio));
-			if (invalidate) {
-				if (folio_mapped(folio)) {
-					folio_clear_dirty_for_io(folio);
-					/*
-					 * Unmap folio from page
-					 * tables to prevent
-					 * subsequent accesses through
-					 * stale PTEs. This ensures
-					 * future accesses trigger new
-					 * page faults rather than
-					 * reusing the invalidated
-					 * folio.
-					 */
-					unmap_mapping_pages(folio->mapping,
-						folio->index,
-						folio_nr_pages(folio), false);
-				}
-				block_invalidate_folio(folio, 0,
-						folio_size(folio));
-				folio_clear_uptodate(folio);
-			}
+			if (invalidate)
+				mpage_discard_folio(mpd, folio);
 			folio_unlock(folio);
 		}
 		folio_batch_release(&fbatch);
