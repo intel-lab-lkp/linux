@@ -100,9 +100,7 @@ this table marked with no it means default is without **no**.
        NTFS partition. By default, all meta-files are hidden.
 
    * - prealloc
-     - Preallocate space for files excessively when file size is increasing on
-       writes. Decreases fragmentation in case of parallel write operations to
-       different files.
+     - Deprecated. Accepted for compatibility and ignored.
 
    * - acl
      - Support POSIX ACLs (Access Control Lists). Effective if supported by

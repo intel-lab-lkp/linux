@@ -276,6 +276,7 @@ enum Opt {
 	Opt_acl,
 	Opt_acl_bool,
 	Opt_iocharset,
+	Opt_prealloc,
 	Opt_nocase,
 	Opt_delalloc,
 	Opt_delalloc_bool,
@@ -305,6 +306,9 @@ static const struct fs_parameter_spec ntfs_fs_parameters[] = {
 	fsparam_flag("acl",		Opt_acl),
 	fsparam_bool("acl",		Opt_acl_bool),
 	fsparam_string("iocharset",	Opt_iocharset),
+	__fsparam(NULL, "prealloc",	Opt_prealloc, fs_param_deprecated, NULL),
+	__fsparam(fs_param_is_bool, "prealloc", Opt_prealloc,
+		  fs_param_deprecated, NULL),
 	fsparam_flag("nocase",		Opt_nocase),
 	fsparam_flag("delalloc",	Opt_delalloc),
 	fsparam_bool("delalloc",	Opt_delalloc_bool),
@@ -431,6 +435,8 @@ static int ntfs_fs_parse_param(struct fs_context *fc,
 		kfree(opts->nls_name);
 		opts->nls_name = param->string;
 		param->string = NULL;
+		break;
+	case Opt_prealloc:
 		break;
 	case Opt_nocase:
 		opts->nocase = 1;
