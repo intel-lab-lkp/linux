@@ -564,8 +564,12 @@ lt9611_bridge_detect(struct drm_bridge *bridge, struct drm_connector *connector)
 	struct lt9611 *lt9611 = bridge_to_lt9611(bridge);
 	unsigned int reg_val = 0;
 	int connected = 0;
+	int ret;
 
-	regmap_read(lt9611->regmap, 0x825e, &reg_val);
+	ret = regmap_read(lt9611->regmap, 0x825e, &reg_val);
+	if (ret)
+		return connector_status_unknown;
+
 	connected  = (reg_val & (BIT(2) | BIT(0)));
 
 	lt9611->status = connected ?  connector_status_connected :
