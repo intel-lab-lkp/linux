@@ -685,6 +685,11 @@ static int ubi_attach_fastmap(struct ubi_device *ubi,
 			goto fail;
 	}
 
+	if (!ai->ec_count) {
+		ubi_err(ubi, "bad fastmap: no PEBs in EC lists");
+		goto fail_bad;
+	}
+
 	ai->mean_ec = div_u64(ai->ec_sum, ai->ec_count);
 	ai->bad_peb_count = be32_to_cpu(fmhdr->bad_peb_count);
 
