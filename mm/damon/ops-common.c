@@ -165,18 +165,38 @@ void damon_hugetlb_mkold(pte_t *pte, struct mm_struct *mm,
 #define DAMON_MAX_SUBSCORE	(100)
 #define DAMON_MAX_AGE_IN_LOG	(32)
 
+/* Return whether hits of the given probe mean the memory is idle. */
+static bool damon_probe_finds_idle(struct damon_probe *p)
+{
+	struct damon_filter *f;
+
+	damon_for_each_filter(f, p) {
+		if (f->type == DAMON_FILTER_TYPE_PGIDLE_SET)
+			return f->matching == f->allow;
+	}
+	return false;
+}
+
 static int damon_freq_subscore(struct damon_ctx *c,
 		struct damon_region *r)
 {
-	unsigned int num, denom, samples_per_aggr;
+	unsigned int num, denom, samples_per_aggr, hits;
 	struct damon_probe *p;
+	int i = 0;
 
 	samples_per_aggr = damon_nr_samples_per_aggr(&c->attrs);
 	if (damon_has_probe_weights(c)) {
-		num = damon_probe_hits_wsum(r, false, true, c);
+		num = 0;
 		denom = 0;
-		damon_for_each_probe(p, c)
+		damon_for_each_probe(p, c) {
+			hits = damon_probe_hits_mvsum(i++, r, c);
+			/* More idle hits mean colder, but this is for hotness */
+			if (damon_probe_finds_idle(p))
+				hits = samples_per_aggr -
+					min(hits, samples_per_aggr);
+			num += hits * p->weight;
 			denom += samples_per_aggr * p->weight;
+		}
 	} else {
 		num = damon_nr_accesses_mvsum(r, c);
 		denom = samples_per_aggr;
