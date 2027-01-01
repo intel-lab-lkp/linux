@@ -1636,6 +1636,21 @@ void phylink_mac_interrupt(struct phylink *pl)
 }
 EXPORT_SYMBOL_GPL(phylink_mac_interrupt);
 
+/* Called with pl->state_mutex held */
+static void phylink_change_interface(struct phylink *pl,
+				     struct phylink_link_state *config)
+{
+	/* We need to force the link down, then change the interface */
+	if (pl->old_link_state) {
+		phylink_link_down(pl);
+		pl->old_link_state = false;
+	}
+	if (!test_bit(PHYLINK_DISABLE_STOPPED, &pl->phylink_disable_state))
+		phylink_major_config(pl, false, config);
+	pl->link_config.interface = config->interface;
+	linkmode_copy(pl->link_config.advertising, config->advertising);
+}
+
 static void phylink_resolve(struct work_struct *w)
 {
 	struct phylink *pl = container_of(w, struct phylink, resolve);
@@ -3350,16 +3365,7 @@ int phylink_ethtool_ksettings_set(struct phylink *pl,
 
 	if (pl->link_config.interface != config.interface) {
 		/* The interface changed, e.g. 1000base-X <-> 2500base-X */
-		/* We need to force the link down, then change the interface */
-		if (pl->old_link_state) {
-			phylink_link_down(pl);
-			pl->old_link_state = false;
-		}
-		if (!test_bit(PHYLINK_DISABLE_STOPPED,
-			      &pl->phylink_disable_state))
-			phylink_major_config(pl, false, &config);
-		pl->link_config.interface = config.interface;
-		linkmode_copy(pl->link_config.advertising, config.advertising);
+		phylink_change_interface(pl, &config);
 	} else if (!linkmode_equal(pl->link_config.advertising,
 				   config.advertising)) {
 		linkmode_copy(pl->link_config.advertising, config.advertising);
