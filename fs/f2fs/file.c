@@ -1538,6 +1538,10 @@ static int f2fs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
 	loff_t off_start, off_end;
 	int ret;
 
+	/* an inode with inline data has no blocks to free beyond i_size */
+	if (offset >= i_size_read(inode) && f2fs_has_inline_data(inode))
+		return 0;
+
 	ret = f2fs_convert_inline_inode(inode);
 	if (ret)
 		return ret;
@@ -2393,9 +2397,6 @@ static long f2fs_fallocate(struct file *file, int mode,
 	inode_dio_wait(inode);
 
 	if (mode & FALLOC_FL_PUNCH_HOLE) {
-		if (offset >= inode->i_size)
-			goto out;
-
 		ret = f2fs_punch_hole(inode, offset, len);
 	} else if (mode & FALLOC_FL_COLLAPSE_RANGE) {
 		ret = f2fs_collapse_range(inode, offset, len);
