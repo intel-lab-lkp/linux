@@ -372,8 +372,11 @@ static struct siw_wqe *siw_rqe_get(struct siw_qp *qp)
 				wqe->mem[i] = NULL;
 				i++;
 			}
-			/* can be re-used by appl */
-			smp_store_mb(rqe->flags, 0);
+			/*
+			 * Order reads of rqe fields before releasing the slot.
+			 * Pairs with READ_ONCE() in siw_post_receive().
+			 */
+			smp_store_release(&rqe->flags, 0);
 		} else {
 			siw_dbg_qp(qp, "too many sge's: %d\n", rqe->num_sge);
 			if (srq)
