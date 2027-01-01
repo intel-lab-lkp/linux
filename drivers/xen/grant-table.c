@@ -286,7 +286,10 @@ static int get_free_entries_seq(unsigned int count)
 		ret = get_free_seq(count);
 		if (ret >= 0)
 			goto out;
-		ret = gnttab_expand(count - get_seq_entry_count());
+		if (gnttab_last_free == gnttab_size - 1)
+			ret = gnttab_expand(count - get_seq_entry_count());
+		else
+			ret = gnttab_expand(count);
 		if (ret < 0)
 			goto out;
 	}
@@ -756,6 +759,7 @@ static int grow_gnttab_list(unsigned int more_frames)
 	unsigned int new_nr_grant_frames, extra_entries, i;
 	unsigned int nr_glist_frames, new_nr_glist_frames;
 	unsigned int grefs_per_frame;
+	grant_ref_t last_free = gnttab_last_free;
 
 	grefs_per_frame = gnttab_interface->grefs_per_grant_frame;
 
@@ -773,7 +777,7 @@ static int grow_gnttab_list(unsigned int more_frames)
 	gnttab_set_free(gnttab_size, extra_entries);
 
 	if (!gnttab_free_tail_ptr)
-		gnttab_free_tail_ptr = __gnttab_entry(gnttab_size);
+		gnttab_free_tail_ptr = __gnttab_entry(last_free);
 
 	nr_grant_frames = new_nr_grant_frames;
 	gnttab_size += extra_entries;
