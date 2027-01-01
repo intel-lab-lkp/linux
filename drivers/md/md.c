@@ -1867,6 +1867,46 @@ static __le32 calc_sb_1_csum(struct mdp_superblock_1 *sb)
 	return cpu_to_le32(csum);
 }
 
+enum md_bbl_src {
+	MD_BBL_SB,
+	MD_BBL_EXT,
+};
+
+static int md_set_badblocks_shift(struct md_rdev *rdev, int shift,
+				  enum md_bbl_src source)
+{
+	struct badblocks *bb = &rdev->badblocks;
+	unsigned long flags;
+	int ret = 0;
+
+	/*
+	 * Match badblocks_shift_valid(): BB_MAX_LEN << shift must fit
+	 * in sector_t.
+	 */
+	if (shift < 0 ||
+	    shift >= (BITS_PER_TYPE(sector_t) - ilog2(BB_MAX_LEN))) {
+		pr_err("md: %pg: bogus bblog_shift %d for badblocks.\n",
+		       rdev->bdev, shift);
+		return -EINVAL;
+	}
+
+	/* A local write error may have added a record during log I/O. */
+	write_seqlock_irqsave(&bb->lock, flags);
+
+	if (bb->shift != shift) {
+		if (badblocks_empty(bb))
+			WRITE_ONCE(bb->shift, shift);
+		else
+			ret = -EINVAL;
+	}
+	if (!ret && source == MD_BBL_EXT)
+		set_bit(ExternalBbl, &rdev->flags);
+
+	write_sequnlock_irqrestore(&bb->lock, flags);
+
+	return ret;
+}
+
 static int super_1_load(struct md_rdev *rdev, struct md_rdev *refdev, int minor_version)
 {
 	struct mdp_superblock_1 *sb;
@@ -1999,13 +2039,9 @@ static int super_1_load(struct md_rdev *rdev, struct md_rdev *refdev, int minor_
 			return -EIO;
 		bbp = (__le64 *)page_address(rdev->bb_page);
 
-		/* check for badblocks api. */
-		if (sb->bblog_shift >= BITS_PER_TYPE(sector_t)) {
-			pr_err("md: %pg: bogus bblog_shift %u for badblocks.\n",
-			       rdev->bdev, sb->bblog_shift);
-			return -EINVAL;
-		}
-		rdev->badblocks.shift = sb->bblog_shift;
+		ret = md_set_badblocks_shift(rdev, sb->bblog_shift, MD_BBL_SB);
+		if (ret)
+			return ret;
 		for (i = 0 ; i < (sectors << (9-3)) ; i++, bbp++) {
 			u64 bb = le64_to_cpu(*bbp);
 			int count = bb & (0x3ff);
@@ -2020,7 +2056,16 @@ static int super_1_load(struct md_rdev *rdev, struct md_rdev *refdev, int minor_
 	} else if (sb->bblog_offset != 0) {
 		if (le16_to_cpu(sb->bblog_size) > (PAGE_SIZE / 512))
 			return -EINVAL;
-		rdev->badblocks.shift = 0;
+		/*
+		 * Log space is reserved but we are not loading entries
+		 * (already loaded, or feature not set yet). Do not force
+		 * shift to 0: on reload that reinterprets existing table
+		 * entries. Keep/apply the superblock shift under the
+		 * badblocks lock instead.
+		 */
+		ret = md_set_badblocks_shift(rdev, sb->bblog_shift, MD_BBL_SB);
+		if (ret)
+			return ret;
 	}
 
 	if ((le32_to_cpu(sb->feature_map) &
@@ -3346,9 +3391,7 @@ state_store(struct md_rdev *rdev, const char *buf, size_t len)
 		} else
 			err = -EBUSY;
 	} else if (cmd_match(buf, "external_bbl") && (rdev->mddev->external)) {
-		set_bit(ExternalBbl, &rdev->flags);
-		rdev->badblocks.shift = 0;
-		err = 0;
+		err = md_set_badblocks_shift(rdev, 0, MD_BBL_EXT);
 	} else if (cmd_match(buf, "-external_bbl") && (rdev->mddev->external)) {
 		clear_bit(ExternalBbl, &rdev->flags);
 		err = 0;
