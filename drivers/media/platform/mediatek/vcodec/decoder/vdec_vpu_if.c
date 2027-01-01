@@ -4,15 +4,27 @@
  * Author: PC Chen <pc.chen@mediatek.com>
  */
 
+#include <linux/cleanup.h>
+#include <linux/dev_printk.h>
+#include <linux/lockdep.h>
+#include <linux/printk.h>
+#include <linux/stddef.h>
+
 #include "mtk_vcodec_dec_drv.h"
 #include "vdec_drv_if.h"
 #include "vdec_ipi_msg.h"
 #include "vdec_vpu_if.h"
 
-static void handle_init_ack_msg(const struct vdec_vpu_ipi_init_ack *msg)
+static void handle_init_ack_msg(struct vdec_vpu_inst *vpu, const void *data,
+				unsigned int len)
 {
-	struct vdec_vpu_inst *vpu = (struct vdec_vpu_inst *)
-					(unsigned long)msg->ap_inst_addr;
+	const struct vdec_vpu_ipi_init_ack *msg = data;
+
+	if (len < offsetofend(typeof(*msg), vpu_inst_addr)) {
+		mtk_vdec_err(vpu->ctx, "invalid init ack len=%u", len);
+		vpu->failure = -EINVAL;
+		return;
+	}
 
 	mtk_vdec_debug(vpu->ctx, "+ ap_inst_addr = 0x%llx", msg->ap_inst_addr);
 
@@ -36,6 +48,12 @@ static void handle_init_ack_msg(const struct vdec_vpu_ipi_init_ack *msg)
 	if (mtk_vcodec_fw_get_type(vpu->ctx->dev->fw_handler) == VPU)
 		return;
 
+	if (len < offsetofend(typeof(*msg), vdec_abi_version)) {
+		mtk_vdec_err(vpu->ctx, "invalid init ack len=%u", len);
+		vpu->failure = -EINVAL;
+		return;
+	}
+
 	/* Check firmware version. */
 	vpu->fw_abi_version = msg->vdec_abi_version;
 	mtk_vdec_debug(vpu->ctx, "firmware version 0x%x\n", vpu->fw_abi_version);
@@ -43,6 +61,11 @@ static void handle_init_ack_msg(const struct vdec_vpu_ipi_init_ack *msg)
 	case 1:
 		break;
 	case 2:
+		if (len < offsetofend(typeof(*msg), inst_id)) {
+			mtk_vdec_err(vpu->ctx, "invalid init ack len=%u", len);
+			vpu->failure = -EINVAL;
+			return;
+		}
 		vpu->inst_id = msg->inst_id;
 		break;
 	default:
@@ -52,10 +75,16 @@ static void handle_init_ack_msg(const struct vdec_vpu_ipi_init_ack *msg)
 	}
 }
 
-static void handle_get_param_msg_ack(const struct vdec_vpu_ipi_get_param_ack *msg)
+static void handle_get_param_msg_ack(struct vdec_vpu_inst *vpu,
+				     const void *data, unsigned int len)
 {
-	struct vdec_vpu_inst *vpu = (struct vdec_vpu_inst *)
-					(unsigned long)msg->ap_inst_addr;
+	const struct vdec_vpu_ipi_get_param_ack *msg = data;
+
+	if (len < offsetofend(typeof(*msg), param_type)) {
+		mtk_vdec_err(vpu->ctx, "invalid get param ack len=%u", len);
+		vpu->failure = -EINVAL;
+		return;
+	}
 
 	mtk_vdec_debug(vpu->ctx, "+ ap_inst_addr = 0x%llx", msg->ap_inst_addr);
 
@@ -72,22 +101,19 @@ static void handle_get_param_msg_ack(const struct vdec_vpu_ipi_get_param_ack *ms
 	}
 }
 
-static bool vpu_dec_check_ap_inst(struct mtk_vcodec_dec_dev *dec_dev, struct vdec_vpu_inst *vpu)
+static bool vpu_dec_check_ap_inst(struct mtk_vcodec_dec_dev *dec_dev,
+				  struct vdec_vpu_inst *vpu)
 {
 	struct mtk_vcodec_dec_ctx *ctx;
-	unsigned long flags;
-	int ret = false;
 
-	spin_lock_irqsave(&dec_dev->dev_ctx_lock, flags);
+	lockdep_assert_held(&dec_dev->dev_ctx_lock);
+
 	list_for_each_entry(ctx, &dec_dev->ctx_list, list) {
-		if (!IS_ERR_OR_NULL(ctx) && ctx->vpu_inst == vpu) {
-			ret = true;
-			break;
-		}
+		if (!IS_ERR_OR_NULL(ctx) && ctx->vpu_inst == vpu)
+			return true;
 	}
-	spin_unlock_irqrestore(&dec_dev->dev_ctx_lock, flags);
 
-	return ret;
+	return false;
 }
 
 /*
@@ -102,31 +128,54 @@ static bool vpu_dec_check_ap_inst(struct mtk_vcodec_dec_dev *dec_dev, struct vde
  */
 static void vpu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 {
-	struct mtk_vcodec_dec_dev *dec_dev;
 	const struct vdec_vpu_ipi_ack *msg = data;
+	struct mtk_vcodec_dec_dev *dec_dev;
 	struct vdec_vpu_inst *vpu;
+	struct device *dev;
 
-	dec_dev = (struct mtk_vcodec_dec_dev *)priv;
-	vpu = (struct vdec_vpu_inst *)(unsigned long)msg->ap_inst_addr;
-	if (!priv || !vpu) {
-		pr_err(MTK_DBG_V4L2_STR "ap_inst_addr is NULL, did the SCP hang or crash?");
+	if (!priv || !data || len < sizeof(*msg)) {
+		pr_err_ratelimited(MTK_DBG_V4L2_STR
+				   "invalid decoder IPI message (len=%u)\n",
+				   len);
 		return;
 	}
 
-	if (!vpu_dec_check_ap_inst(dec_dev, vpu) || msg->msg_id < VPU_IPIMSG_DEC_INIT_ACK ||
+	dec_dev = priv;
+	dev = &dec_dev->plat_dev->dev;
+	vpu = (struct vdec_vpu_inst *)(unsigned long)msg->ap_inst_addr;
+	if (!vpu) {
+		dev_err_ratelimited(dev,
+				    "ap_inst_addr is NULL, did the SCP hang or crash?\n");
+		return;
+	}
+
+	guard(spinlock_irqsave)(&dec_dev->dev_ctx_lock);
+
+	if (!vpu_dec_check_ap_inst(dec_dev, vpu)) {
+		dev_err_ratelimited(dev,
+				    "invalid decoder instance for msg_id 0x%x\n",
+				    msg->msg_id);
+		return;
+	}
+
+	if (msg->msg_id < VPU_IPIMSG_DEC_INIT_ACK ||
 	    msg->msg_id > VPU_IPIMSG_DEC_GET_PARAM_ACK) {
-		mtk_v4l2_vdec_err(vpu->ctx, "vdec msg id not correctly => 0x%x", msg->msg_id);
+		mtk_v4l2_vdec_err(vpu->ctx, "vdec msg id not correctly => 0x%x",
+				  msg->msg_id);
 		vpu->failure = -EINVAL;
-		goto error;
+		vpu->signaled = 1;
+		return;
 	}
 
 	vpu->failure = msg->status;
-	if (msg->status != 0)
-		goto error;
+	if (msg->status != 0) {
+		vpu->signaled = 1;
+		return;
+	}
 
 	switch (msg->msg_id) {
 	case VPU_IPIMSG_DEC_INIT_ACK:
-		handle_init_ack_msg(data);
+		handle_init_ack_msg(vpu, data, len);
 		break;
 
 	case VPU_IPIMSG_DEC_START_ACK:
@@ -138,14 +187,13 @@ static void vpu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 		break;
 
 	case VPU_IPIMSG_DEC_GET_PARAM_ACK:
-		handle_get_param_msg_ack(data);
+		handle_get_param_msg_ack(vpu, data, len);
 		break;
 	default:
 		mtk_vdec_err(vpu->ctx, "invalid msg=%X", msg->msg_id);
 		break;
 	}
 
-error:
 	vpu->signaled = 1;
 }
 
@@ -201,27 +249,31 @@ static int vcodec_send_ap_ipi(struct vdec_vpu_inst *vpu, unsigned int msg_id)
 
 int vpu_dec_init(struct vdec_vpu_inst *vpu)
 {
+	struct mtk_vcodec_dec_dev *dec_dev = vpu->ctx->dev;
 	struct vdec_ap_ipi_init msg = { };
 	int err;
 
 	init_waitqueue_head(&vpu->wq);
 	vpu->handler = vpu_dec_ipi_handler;
-	vpu->ctx->vpu_inst = vpu;
+	scoped_guard(spinlock_irqsave, &dec_dev->dev_ctx_lock)
+		vpu->ctx->vpu_inst = vpu;
 
-	err = mtk_vcodec_fw_ipi_register(vpu->ctx->dev->fw_handler, vpu->id,
-					 vpu->handler, "vdec", vpu->ctx->dev);
+	err = mtk_vcodec_fw_ipi_register(dec_dev->fw_handler, vpu->id,
+					 vpu->handler, "vdec", dec_dev);
 	if (err) {
 		mtk_vdec_err(vpu->ctx, "vpu_ipi_register fail status=%d", err);
-		return err;
+		goto err_clear_inst;
 	}
 
-	if (vpu->ctx->dev->vdec_pdata->hw_arch == MTK_VDEC_LAT_SINGLE_CORE) {
-		err = mtk_vcodec_fw_ipi_register(vpu->ctx->dev->fw_handler,
+	if (dec_dev->vdec_pdata->hw_arch == MTK_VDEC_LAT_SINGLE_CORE) {
+		err = mtk_vcodec_fw_ipi_register(dec_dev->fw_handler,
 						 vpu->core_id, vpu->handler,
-						 "vdec", vpu->ctx->dev);
+						 "vdec", dec_dev);
 		if (err) {
-			mtk_vdec_err(vpu->ctx, "vpu_ipi_register core fail status=%d", err);
-			return err;
+			mtk_vdec_err(vpu->ctx,
+				     "vpu_ipi_register core fail status=%d",
+				     err);
+			goto err_clear_inst;
 		}
 	}
 
@@ -235,10 +287,19 @@ int vpu_dec_init(struct vdec_vpu_inst *vpu)
 
 	if (IS_ERR_OR_NULL(vpu->vsi)) {
 		mtk_vdec_err(vpu->ctx, "invalid vdec vsi, status=%d", err);
-		return -EINVAL;
+		err = -EINVAL;
+		goto err_clear_inst;
 	}
 
+	if (err)
+		goto err_clear_inst;
+
 	mtk_vdec_debug(vpu->ctx, "- ret=%d", err);
+	return 0;
+
+err_clear_inst:
+	scoped_guard(spinlock_irqsave, &dec_dev->dev_ctx_lock)
+		vpu->ctx->vpu_inst = NULL;
 	return err;
 }
 
@@ -307,7 +368,15 @@ int vpu_dec_core_end(struct vdec_vpu_inst *vpu)
 
 int vpu_dec_deinit(struct vdec_vpu_inst *vpu)
 {
-	return vcodec_send_ap_ipi(vpu, AP_IPIMSG_DEC_DEINIT);
+	struct mtk_vcodec_dec_dev *dec_dev = vpu->ctx->dev;
+	int err;
+
+	err = vcodec_send_ap_ipi(vpu, AP_IPIMSG_DEC_DEINIT);
+
+	scoped_guard(spinlock_irqsave, &dec_dev->dev_ctx_lock)
+		vpu->ctx->vpu_inst = NULL;
+
+	return err;
 }
 
 int vpu_dec_reset(struct vdec_vpu_inst *vpu)
