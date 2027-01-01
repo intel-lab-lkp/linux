@@ -46,22 +46,22 @@ struct chagall_battery_data {
 	u16 last_state;
 };
 
-static void chagall_led_set_brightness_amber(struct led_classdev *led,
-					     enum led_brightness brightness)
+static int chagall_led_set_brightness_amber(struct led_classdev *led,
+					    enum led_brightness brightness)
 {
 	struct chagall_battery_data *cg =
 		container_of(led, struct chagall_battery_data, amber_led);
 
-	regmap_write(cg->regmap, CHAGALL_REG_LED_AMBER, brightness);
+	return regmap_write(cg->regmap, CHAGALL_REG_LED_AMBER, brightness);
 }
 
-static void chagall_led_set_brightness_white(struct led_classdev *led,
-					     enum led_brightness brightness)
+static int chagall_led_set_brightness_white(struct led_classdev *led,
+					    enum led_brightness brightness)
 {
 	struct chagall_battery_data *cg =
 		container_of(led, struct chagall_battery_data, white_led);
 
-	regmap_write(cg->regmap, CHAGALL_REG_LED_WHITE, brightness);
+	return regmap_write(cg->regmap, CHAGALL_REG_LED_WHITE, brightness);
 }
 
 static const enum power_supply_property chagall_battery_properties[] = {
@@ -217,7 +217,7 @@ static int chagall_battery_probe(struct i2c_client *client)
 	cg->amber_led.name = "power::amber";
 	cg->amber_led.max_brightness = 1;
 	cg->amber_led.flags = LED_CORE_SUSPENDRESUME;
-	cg->amber_led.brightness_set = chagall_led_set_brightness_amber;
+	cg->amber_led.brightness_set_blocking = chagall_led_set_brightness_amber;
 	cg->amber_led.default_trigger = "chagall-battery-charging";
 
 	ret = devm_led_classdev_register(dev, &cg->amber_led);
@@ -227,7 +227,7 @@ static int chagall_battery_probe(struct i2c_client *client)
 	cg->white_led.name = "power::white";
 	cg->white_led.max_brightness = 1;
 	cg->white_led.flags = LED_CORE_SUSPENDRESUME;
-	cg->white_led.brightness_set = chagall_led_set_brightness_white;
+	cg->white_led.brightness_set_blocking = chagall_led_set_brightness_white;
 	cg->white_led.default_trigger = "chagall-battery-full";
 
 	ret = devm_led_classdev_register(dev, &cg->white_led);
