@@ -34,8 +34,12 @@ ieee80211_uhr_cap_ie_to_sta_uhr_cap(struct ieee80211_sub_if_data *sdata,
 	if (!dbe)
 		return;
 
-	/* must have EHT as well, EHT function must be called first */
-	if (WARN_ON(!link_sta->pub->eht_cap.has_eht))
+	/*
+	 * Must have EHT as well, EHT function must be called first. The AP's
+	 * EHT capabilities can still have been rejected there (e.g. for PPE
+	 * thresholds that are too large), so this isn't a driver bug.
+	 */
+	if (!link_sta->pub->eht_cap.has_eht)
 		return;
 
 	if (dbe->cap & IEEE80211_UHR_MAC_CAP_DBE_EHT_MCS_MAP_160_PRES) {
