@@ -1050,44 +1050,70 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 {
 	struct badblocks_context bad;
 	int prev = -1, hint = -1;
+	sector_t bb_start, bb_end, bb_length;
 	sector_t len = 0;
 	int cleared = 0;
 	u64 *p;
-
-	if (bb->shift < 0)
-		/* badblocks are disabled */
-		return false;
 
 	if (sectors == 0)
 		/* Invalid sectors number */
 		return false;
 
-	if (bb->shift) {
-		sector_t target;
-
-		/* When clearing we round the start up and the end down.
-		 * This should not matter as the shift should align with
-		 * the block size and no rounding should ever be needed.
-		 * However it is better the think a block is bad when it
-		 * isn't than to think a block is not bad when it is.
-		 */
-		target = s + sectors;
-		roundup(s, 1 << bb->shift);
-		rounddown(target, 1 << bb->shift);
-		sectors = target - s;
+	write_seqlock_irq(&bb->lock);
+	if (bb->shift < 0) {
+		/* badblocks are disabled */
+		write_sequnlock_irq(&bb->lock);
+		return false;
 	}
 
-	write_seqlock_irq(&bb->lock);
+	/*
+	 * The badblocks table can only clear whole blocks. Round the
+	 * start up and the exclusive end down when converting the
+	 * sector range to block units. Otherwise, clearing a partially
+	 * covered block could make bad sectors outside the requested
+	 * range appear good.
+	 */
+	bb_start = s ? ((s - 1) >> bb->shift) + 1 : 0;
+	bb_end = (s + sectors) >> bb->shift;
+
+	/*
+	 * If the clearing range covers no complete block, the following
+	 * two cases are possible.
+	 * (Assume bb->shift is 3 in both examples)
+	 *
+	 * 1) The converted bb_end < bb_start
+	 *	Sector:     0 1 2 3 4 5 6 7 | 8 9 10 11 12 13 14 15
+	 *	Badblock:  [       0       ] [          1          ]
+	 *	Clear:         [=======]
+	 *		bb_start = ((2 - 1) >> 3) + 1 = 1;
+	 *		bb_end = (2 + 4) >> 3 = 0;
+	 * 2) The converted bb_end == bb_start
+	 *	Sector:     0 1 2 3 4 5 6 7 | 8 9 10 11 12 13 14 15
+	 *	Badblock:  [       0       ] [          1          ]
+	 *	Clear:             [==================]
+	 *		bb_start = ((4 - 1) >> 3) + 1 = 1;
+	 *		bb_end = (4 + 8) >> 3 = 1;
+	 *
+	 * In both cases there is no complete block to clear. Return
+	 * true before calculating bb_length to avoid unsigned
+	 * underflow when bb_end < bb_start.
+	 */
+	if (bb_end <= bb_start) {
+		write_sequnlock_irq(&bb->lock);
+		return true;
+	}
+
+	bb_length = bb_end - bb_start;
 
 	bad.ack = true;
 	p = bb->page;
 
 re_clear:
-	bad.start = s;
-	bad.len = sectors;
+	bad.start = bb_start;
+	bad.len = bb_length;
 
 	if (badblocks_empty(bb)) {
-		len = sectors;
+		len = bb_length;
 		cleared++;
 		goto update_sectors;
 	}
@@ -1098,10 +1124,10 @@ re_clear:
 	/* Start before all badblocks */
 	if (prev < 0) {
 		if (overlap_behind(bb, &bad, 0)) {
-			len = BB_OFFSET(p[0]) - s;
+			len = BB_OFFSET(p[0]) - bb_start;
 			hint = 0;
 		} else {
-			len = sectors;
+			len = bb_length;
 		}
 		/*
 		 * Both situations are to clear non-bad range,
@@ -1113,15 +1139,15 @@ re_clear:
 
 	/* Start after all badblocks */
 	if ((prev + 1) >= bb->count && !overlap_front(bb, prev, &bad)) {
-		len = sectors;
+		len = bb_length;
 		cleared++;
 		goto update_sectors;
 	}
 
 	/* Clear will split a bad record but the table is full */
 	if (badblocks_full(bb) && (BB_OFFSET(p[prev]) < bad.start) &&
-	    (BB_END(p[prev]) > (bad.start + sectors))) {
-		len = sectors;
+	    (BB_END(p[prev]) > (bad.start + bad.len))) {
+		len = bb_length;
 		goto update_sectors;
 	}
 
@@ -1135,7 +1161,7 @@ re_clear:
 				cleared++;
 			} else {
 				/* No space to split, give up */
-				len = sectors;
+				len = bb_length;
 			}
 		} else {
 			int deleted = 0;
@@ -1159,15 +1185,15 @@ re_clear:
 	}
 
 	/* Not cover any badblocks range in the table */
-	len = sectors;
+	len = bb_length;
 	/* Clear non-bad range should be treated as successful */
 	cleared++;
 
 update_sectors:
-	s += len;
-	sectors -= len;
+	bb_start += len;
+	bb_length -= len;
 
-	if (sectors > 0)
+	if (bb_length > 0)
 		goto re_clear;
 
 	if (cleared) {
