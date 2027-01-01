@@ -97,6 +97,10 @@ static_assert(!(EPT_SPTE_MMU_WRITABLE & SPTE_TDP_AD_MASK));
 static_assert(!(EPT_SPTE_HOST_WRITABLE & SHADOW_ACC_TRACK_SAVED_MASK));
 static_assert(!(EPT_SPTE_MMU_WRITABLE & SHADOW_ACC_TRACK_SAVED_MASK));
 
+/* Bit 60 is the EPT supervisor shadow-stack bit, see is_sss_spte(). */
+static_assert(!(VMX_EPT_SSS_MASK & (SPTE_TDP_AD_MASK | SHADOW_ACC_TRACK_SAVED_MASK |
+				    EPT_SPTE_HOST_WRITABLE | EPT_SPTE_MMU_WRITABLE)));
+
 /* Defined only to keep the above static asserts readable. */
 #undef SHADOW_ACC_TRACK_SAVED_MASK
 
@@ -445,6 +449,10 @@ static __always_inline bool is_rsvd_spte(struct kvm_page_format *fmt,
  *   1                         | 0                        | 0       (case 2)
  *   0                         | 0                        | 0       (case 3)
  *
+ * The same rules apply to the EPT supervisor shadow-stack bit (is_sss_spte()).
+ * SPTEs that only have that bit look like case 1, but fast_page_fault() never
+ * handles them because they only exist for nested EPT.
+ *
  * The valid combinations of these bits are checked by
  * check_spte_writable_invariants() whenever an SPTE is modified.
  *
@@ -470,6 +478,12 @@ static inline bool is_writable_pte(unsigned long pte)
 	return pte & PT_WRITABLE_MASK;
 }
 
+/* Bit 60 lets L2 write supervisor shadow stacks even if PT_WRITABLE_MASK is clear. */
+static inline bool is_sss_spte(u64 spte)
+{
+	return spte & VMX_EPT_SSS_MASK;
+}
+
 /* Note: spte must be a shadow-present leaf SPTE. */
 static inline void check_spte_writable_invariants(u64 spte)
 {
@@ -478,7 +492,7 @@ static inline void check_spte_writable_invariants(u64 spte)
 			  KBUILD_MODNAME ": MMU-writable SPTE is not Host-writable: %llx",
 			  spte);
 	else
-		WARN_ONCE(is_writable_pte(spte),
+		WARN_ONCE(is_writable_pte(spte) || is_sss_spte(spte),
 			  KBUILD_MODNAME ": Writable SPTE is not MMU-writable: %llx", spte);
 }
 

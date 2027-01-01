@@ -83,7 +83,9 @@ on the spte:
 - Host-writable means the gfn is writable in the host kernel page tables and in
   its KVM memslot.
 - MMU-writable means the gfn is writable in the guest's mmu and it is not
-  write-protected by shadow page write-protection.
+  write-protected by shadow page write-protection.  For nested EPT it can also
+  mean that L1 allows only supervisor shadow-stack accesses to the gfn.  The
+  fast page fault path never handles nested EPT faults.
 
 On fast page fault path, we will use cmpxchg to atomically set the spte W
 bit if spte.HOST_WRITEABLE = 1 and spte.WRITE_PROTECT = 1, to restore the saved
