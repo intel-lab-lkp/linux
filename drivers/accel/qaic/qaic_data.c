@@ -927,9 +927,11 @@ static int qaic_prepare_bo(struct qaic_device *qdev, struct qaic_bo *bo,
 		ret = qaic_prepare_import_bo(bo, hdr);
 	else
 		ret = qaic_prepare_export_bo(qdev, bo, hdr);
-	bo->dir = hdr->dir;
-	bo->dbc = &qdev->dbc[hdr->dbc_id];
-	bo->nr_slice = hdr->count;
+	if (!ret) {
+		bo->dir = hdr->dir;
+		bo->dbc = &qdev->dbc[hdr->dbc_id];
+		bo->nr_slice = hdr->count;
+	}
 
 	return ret;
 }
