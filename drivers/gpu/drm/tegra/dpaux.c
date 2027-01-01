@@ -560,15 +560,15 @@ static int tegra_dpaux_probe(struct platform_device *pdev)
 	tegra_dpaux_writel(dpaux, value, DPAUX_INTR_EN_AUX);
 	tegra_dpaux_writel(dpaux, value, DPAUX_INTR_AUX);
 
-	mutex_lock(&dpaux_lock);
-	list_add_tail(&dpaux->list, &dpaux_list);
-	mutex_unlock(&dpaux_lock);
-
 	err = devm_of_dp_aux_populate_ep_devices(&dpaux->aux);
 	if (err < 0) {
 		dev_err(dpaux->dev, "failed to populate AUX bus: %d\n", err);
 		goto err_pm_disable;
 	}
+
+	mutex_lock(&dpaux_lock);
+	list_add_tail(&dpaux->list, &dpaux_list);
+	mutex_unlock(&dpaux_lock);
 
 	return 0;
 
