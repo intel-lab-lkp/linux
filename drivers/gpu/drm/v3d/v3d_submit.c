@@ -1494,6 +1494,32 @@ err_range:
 	return -EINVAL;
 }
 
+/*
+ * The CPU job executors map their BOs with vmap() on the shmem pages. A BO
+ * imported from another device has no shmem pages, only the exporter's
+ * sg_table, so reject it here instead of crashing in vmap() later.
+ */
+static int
+v3d_cpu_job_check_imported(struct v3d_cpu_job *job)
+{
+	u32 i;
+
+	for (i = 0; i < job->base.bo_count; i++) {
+		if (drm_gem_is_imported(job->base.bo[i]))
+			goto err_imported;
+	}
+
+	if (job->indirect_csd.indirect &&
+	    drm_gem_is_imported(job->indirect_csd.indirect))
+		goto err_imported;
+
+	return 0;
+
+err_imported:
+	drm_dbg(&job->base.v3d->drm, "CPU job BOs can't be imported dma-bufs.\n");
+	return -EINVAL;
+}
+
 /**
  * v3d_submit_cpu_ioctl() - Submits a CPU job to the V3D.
  * @dev: DRM device
@@ -1559,6 +1585,10 @@ v3d_submit_cpu_ioctl(struct drm_device *dev, void *data,
 			goto fail;
 
 		ret = v3d_cpu_job_bounds_check(cpu_job);
+		if (ret)
+			goto fail;
+
+		ret = v3d_cpu_job_check_imported(cpu_job);
 		if (ret)
 			goto fail;
 	}
