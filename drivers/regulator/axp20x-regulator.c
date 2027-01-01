@@ -1768,19 +1768,14 @@ static int axp20x_set_dcdc_workmode(struct regulator_dev *rdev, int id, u32 work
  * This function checks whether a regulator is part of a poly-phase
  * output setup based on the registers settings. Returns true if it is.
  */
-static bool axp20x_is_polyphase_slave(struct axp20x_dev *axp20x, int id)
+static bool axp20x_is_polyphase_slave(struct axp20x_dev *axp20x, int id, u32 reg)
 {
-	u32 reg = 0;
-
 	/*
-	 * Currently in our supported AXP variants, only AXP803, AXP806,
-	 * AXP813 and AXP15060 have polyphase regulators.
+	 * Only some AXP variants have polyphase regulators.
 	 */
 	switch (axp20x->variant) {
 	case AXP803_ID:
 	case AXP813_ID:
-		regmap_read(axp20x->regmap, AXP803_POLYPHASE_CTRL, &reg);
-
 		switch (id) {
 		case AXP803_DCDC3:
 			return !!(reg & AXP803_DCDC23_POLYPHASE_DUAL);
@@ -1790,8 +1785,6 @@ static bool axp20x_is_polyphase_slave(struct axp20x_dev *axp20x, int id)
 		break;
 
 	case AXP806_ID:
-		regmap_read(axp20x->regmap, AXP806_DCDC_MODE_CTRL2, &reg);
-
 		switch (id) {
 		case AXP806_DCDCB:
 			return (((reg & AXP806_DCDCABC_POLYPHASE_MASK) ==
@@ -1807,8 +1800,6 @@ static bool axp20x_is_polyphase_slave(struct axp20x_dev *axp20x, int id)
 		break;
 
 	case AXP15060_ID:
-		regmap_read(axp20x->regmap, AXP15060_DCDC_MODE_CTRL1, &reg);
-
 		switch (id) {
 		case AXP15060_DCDC3:
 			return !!(reg & AXP15060_DCDC23_POLYPHASE_DUAL_MASK);
@@ -1818,8 +1809,6 @@ static bool axp20x_is_polyphase_slave(struct axp20x_dev *axp20x, int id)
 		break;
 
 	case AXP323_ID:
-		regmap_read(axp20x->regmap, AXP323_DCDC_MODE_CTRL2, &reg);
-
 		switch (id) {
 		case AXP313A_DCDC2:
 			return !!(reg & BIT(1));
@@ -1827,8 +1816,6 @@ static bool axp20x_is_polyphase_slave(struct axp20x_dev *axp20x, int id)
 		break;
 
 	case AXP318_ID:
-		regmap_read(axp20x->regmap, AXP318_DCDC_MODE_CTRL1, &reg);
-
 		switch (id) {
 		case AXP318_DCDC3:
 			return !!(reg & AXP318_DCDC23_POLYPHASE_CTRL);
@@ -1855,7 +1842,8 @@ static int axp20x_regulator_probe(struct platform_device *pdev)
 		.driver_data = axp20x,
 	};
 	int ret, i, nregulators;
-	u32 workmode;
+	int polyphase_reg = -1;
+	u32 workmode, polyphase = 0;
 	const char *dcdc1_name = axp22x_regulators[AXP22X_DCDC1].name;
 	const char *dcdc5_name = axp22x_regulators[AXP22X_DCDC5].name;
 	const char *aldo1_name = axp15060_regulators[AXP15060_ALDO1].name;
@@ -1878,10 +1866,13 @@ static int axp20x_regulator_probe(struct platform_device *pdev)
 	case AXP323_ID:
 		regulators = axp313a_regulators;
 		nregulators = AXP313A_REG_ID_MAX;
+		if (axp20x->variant == AXP323_ID)
+			polyphase_reg = AXP323_DCDC_MODE_CTRL2;
 		break;
 	case AXP318_ID:
 		regulators = axp318_regulators;
 		nregulators = AXP318_REG_ID_MAX;
+		polyphase_reg = AXP318_DCDC_MODE_CTRL1;
 		break;
 	case AXP717_ID:
 		regulators = axp717_regulators;
@@ -1890,12 +1881,14 @@ static int axp20x_regulator_probe(struct platform_device *pdev)
 	case AXP803_ID:
 		regulators = axp803_regulators;
 		nregulators = AXP803_REG_ID_MAX;
+		polyphase_reg = AXP803_POLYPHASE_CTRL;
 		drivevbus = of_property_read_bool(pdev->dev.parent->of_node,
 						  "x-powers,drive-vbus-en");
 		break;
 	case AXP806_ID:
 		regulators = axp806_regulators;
 		nregulators = AXP806_REG_ID_MAX;
+		polyphase_reg = AXP806_DCDC_MODE_CTRL2;
 		break;
 	case AXP809_ID:
 		regulators = axp809_regulators;
@@ -1904,17 +1897,26 @@ static int axp20x_regulator_probe(struct platform_device *pdev)
 	case AXP813_ID:
 		regulators = axp813_regulators;
 		nregulators = AXP813_REG_ID_MAX;
+		polyphase_reg = AXP803_POLYPHASE_CTRL;
 		drivevbus = of_property_read_bool(pdev->dev.parent->of_node,
 						  "x-powers,drive-vbus-en");
 		break;
 	case AXP15060_ID:
 		regulators = axp15060_regulators;
 		nregulators = AXP15060_REG_ID_MAX;
+		polyphase_reg = AXP15060_DCDC_MODE_CTRL1;
 		break;
 	default:
 		dev_err(&pdev->dev, "Unsupported AXP variant: %d\n",
 			axp20x->variant);
 		return -EINVAL;
+	}
+
+	if (polyphase_reg >= 0) {
+		ret = regmap_read(axp20x->regmap, polyphase_reg, &polyphase);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "Failed to read polyphase configuration\n");
 	}
 
 	/* This only sets the dcdc freq. Ignore any errors */
@@ -1929,7 +1931,7 @@ static int axp20x_regulator_probe(struct platform_device *pdev)
 		 * skip it, as its controls are bound to the master
 		 * regulator and won't work.
 		 */
-		if (axp20x_is_polyphase_slave(axp20x, i))
+		if (axp20x_is_polyphase_slave(axp20x, i, polyphase))
 			continue;
 
 		/* Support for AXP813's FLDO3 is not implemented */
