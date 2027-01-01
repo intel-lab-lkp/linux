@@ -223,8 +223,6 @@ xfs_fs_map_blocks(
 				offset_fsb);
 	seq = xfs_iomap_inode_sequence(ip, 0);
 
-	ASSERT(!nimaps || imap.br_startblock != DELAYSTARTBLOCK);
-
 	if (write && (!nimaps || imap.br_startblock == HOLESTARTBLOCK)) {
 		if (offset + length > XFS_ISIZE(ip))
 			end_fsb = xfs_iomap_eof_align_last_fsb(ip, end_fsb);
@@ -259,6 +257,23 @@ xfs_fs_map_blocks(
 		if (error)
 			goto out_unlock;
 	}
+
+	/*
+	 * Writeback can leave delalloc past EOF. It has no disk address, so let
+	 * the client do its I/O through the server. Delalloc inside EOF is a
+	 * bug, so leave it to the warnings below and in nfsd.
+	 *
+	 * Test only after marking the inode above: without the mark, blockgc
+	 * can free allocated blocks that a store through an existing mmap needs
+	 * once a direct append has moved EOF over them. That problem does not
+	 * need pNFS.
+	 */
+	if (imap.br_startblock == DELAYSTARTBLOCK &&
+	    imap.br_startoff >= XFS_B_TO_FSB(mp, XFS_ISIZE(ip))) {
+		error = -ENXIO;
+		goto out_unlock;
+	}
+	ASSERT(imap.br_startblock != DELAYSTARTBLOCK);
 	xfs_iunlock(ip, XFS_IOLOCK_EXCL | XFS_MMAPLOCK_EXCL);
 
 	error = xfs_bmbt_to_iomap(ip, iomap, &imap, 0, 0, seq);
