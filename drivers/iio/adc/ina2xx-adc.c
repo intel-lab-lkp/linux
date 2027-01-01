@@ -43,8 +43,7 @@
 
 #define INA226_MASK_ENABLE		0x06
 #define INA226_CVRF			BIT(3)
-
-#define INA2XX_MAX_REGISTERS            8
+#define INA226_ALERT_LIMIT		0x07
 
 /* settings - depend on use case */
 #define INA219_CONFIG_DEFAULT           0x399F	/* PGA=1/8, BRNG=32V */
@@ -111,10 +110,18 @@ static inline bool is_signed_reg(unsigned int reg)
 	return (reg == INA2XX_SHUNT_VOLTAGE) || (reg == INA2XX_CURRENT);
 }
 
-static const struct regmap_config ina2xx_regmap_config = {
+static const struct regmap_config ina219_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 16,
-	.max_register = INA2XX_MAX_REGISTERS,
+	.max_register = INA2XX_CALIBRATION,
+	.writeable_reg = ina2xx_is_writeable_reg,
+	.volatile_reg = ina2xx_is_volatile_reg,
+};
+
+static const struct regmap_config ina226_regmap_config = {
+	.reg_bits = 8,
+	.val_bits = 16,
+	.max_register = INA226_ALERT_LIMIT,
 	.writeable_reg = ina2xx_is_writeable_reg,
 	.volatile_reg = ina2xx_is_volatile_reg,
 };
@@ -131,6 +138,7 @@ struct ina2xx_config {
 	/* fixed relation between current and power lsb, uW/uA */
 	int power_lsb_factor;
 	enum ina2xx_ids chip_id;
+	const struct regmap_config *regmap_config;
 };
 
 struct ina2xx_chip_info {
@@ -162,6 +170,7 @@ static const struct ina2xx_config ina2xx_config[] = {
 		.bus_voltage_lsb = 4000,
 		.power_lsb_factor = 20,
 		.chip_id = ina219,
+		.regmap_config = &ina219_regmap_config,
 	},
 	[ina226] = {
 		.name = "ina226",
@@ -172,6 +181,7 @@ static const struct ina2xx_config ina2xx_config[] = {
 		.bus_voltage_lsb = 1250,
 		.power_lsb_factor = 25,
 		.chip_id = ina226,
+		.regmap_config = &ina226_regmap_config,
 	},
 	[ina236] = {
 		.name = "ina236",
@@ -182,6 +192,7 @@ static const struct ina2xx_config ina2xx_config[] = {
 		.bus_voltage_lsb = 1600,
 		.power_lsb_factor = 32,
 		.chip_id = ina236,
+		.regmap_config = &ina226_regmap_config,
 	},
 };
 
@@ -986,17 +997,17 @@ static int ina2xx_probe(struct i2c_client *client)
 	/* This is only used for device removal purposes. */
 	i2c_set_clientdata(client, indio_dev);
 
-	chip->regmap = devm_regmap_init_i2c(client, &ina2xx_regmap_config);
-	if (IS_ERR(chip->regmap)) {
-		dev_err(&client->dev, "failed to allocate register map\n");
-		return PTR_ERR(chip->regmap);
-	}
-
 	if (client->dev.of_node)
 		type = (uintptr_t)of_device_get_match_data(&client->dev);
 	else
 		type = id->driver_data;
 	chip->config = &ina2xx_config[type];
+
+	chip->regmap = devm_regmap_init_i2c(client, chip->config->regmap_config);
+	if (IS_ERR(chip->regmap)) {
+		dev_err(&client->dev, "failed to allocate register map\n");
+		return PTR_ERR(chip->regmap);
+	}
 
 	mutex_init(&chip->state_lock);
 
