@@ -612,13 +612,13 @@ static int int3400_thermal_probe(struct platform_device *pdev)
 	if (acpi_has_method(priv->adev->handle, "IMOK")) {
 		result = sysfs_create_group(&pdev->dev.kobj, &imok_attribute_group);
 		if (result)
-			goto free_imok;
+			goto free_uuid;
 	}
 
 	if (!ZERO_OR_NULL_PTR(priv->data_vault)) {
 		result = device_create_bin_file(&pdev->dev, &bin_attr_data_vault);
 		if (result)
-			goto free_uuid;
+			goto free_imok;
 	}
 
 	result = acpi_install_notify_handler(
@@ -637,20 +637,19 @@ free_notify:
 	acpi_remove_notify_handler(priv->adev->handle, ACPI_DEVICE_NOTIFY,
 				   int3400_notify);
 free_sysfs:
-	if (!ZERO_OR_NULL_PTR(priv->data_vault)) {
+	if (!ZERO_OR_NULL_PTR(priv->data_vault))
 		device_remove_bin_file(&pdev->dev, &bin_attr_data_vault);
-		kfree(priv->data_vault);
-	}
-free_uuid:
-	sysfs_remove_group(&pdev->dev.kobj, &uuid_attribute_group);
 free_imok:
 	sysfs_remove_group(&pdev->dev.kobj, &imok_attribute_group);
+free_uuid:
+	sysfs_remove_group(&pdev->dev.kobj, &uuid_attribute_group);
 free_rel_misc:
 	if (!priv->rel_misc_dev_res)
 		acpi_thermal_rel_misc_device_remove(priv->adev->handle);
 	thermal_zone_device_unregister(priv->thermal);
 free_art_trt:
 	cleanup_odvp(priv);
+	kfree(priv->data_vault);
 	kfree(priv->trts);
 	kfree(priv->arts);
 free_priv:
