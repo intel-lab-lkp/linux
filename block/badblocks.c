@@ -1548,16 +1548,23 @@ ssize_t badblocks_store(struct badblocks *bb, const char *page, size_t len,
 			int unack)
 {
 	unsigned long long sector;
-	int length;
+	sector_t length;
 	char newline;
+	int fields;
 
-	switch (sscanf(page, "%llu %d%c", &sector, &length, &newline)) {
+	fields = sscanf(page, "%llu %llu%c", &sector, &length, &newline);
+	switch (fields) {
 	case 3:
 		if (newline != '\n')
 			return -EINVAL;
 		fallthrough;
 	case 2:
-		if (length <= 0)
+		/*
+		 * sscanf() stores ULLONG_MAX when %llu overflows.
+		 * Reject it here because adding it to a starting
+		 * sector of zero does not overflow.
+		 */
+		if (length == 0 || length > (ULLONG_MAX - 1))
 			return -EINVAL;
 		break;
 	default:
