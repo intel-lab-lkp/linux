@@ -92,11 +92,14 @@ static void adv7511_cec_rx(struct adv7511 *adv7511, int rx_buf)
 	struct cec_msg msg = {};
 	unsigned int len;
 	unsigned int val;
+	bool valid = false;
+	int ret, clear_ret;
 	u8 i;
 
-	if (regmap_read(adv7511->regmap_cec,
-			ADV7511_REG_CEC_RX_FRAME_LEN[rx_buf] + offset, &len))
-		return;
+	ret = regmap_read(adv7511->regmap_cec,
+			  ADV7511_REG_CEC_RX_FRAME_LEN[rx_buf] + offset, &len);
+	if (ret)
+		goto clear_rx;
 
 	msg.len = len & 0x1f;
 
@@ -104,21 +107,31 @@ static void adv7511_cec_rx(struct adv7511 *adv7511, int rx_buf)
 		msg.len = 16;
 
 	if (!msg.len)
-		return;
+		goto clear_rx;
 
 	for (i = 0; i < msg.len; i++) {
-		regmap_read(adv7511->regmap_cec,
-			    i + ADV7511_REG_CEC_RX_FRAME_HDR[rx_buf] + offset,
-			    &val);
+		ret = regmap_read(adv7511->regmap_cec,
+				  i + ADV7511_REG_CEC_RX_FRAME_HDR[rx_buf] + offset,
+				  &val);
+		if (ret)
+			goto clear_rx;
 		msg.msg[i] = val;
 	}
+	valid = true;
+
+clear_rx:
+	if (ret)
+		dev_warn_ratelimited(&adv7511->i2c_main->dev,
+				     "CEC RX read failed: %d\n", ret);
 
 	/* Toggle RX Ready Clear bit to re-enable this RX buffer */
-	regmap_update_bits(adv7511->regmap_cec,
-			   ADV7511_REG_CEC_RX_BUFFERS + offset, BIT(rx_buf),
-			   BIT(rx_buf));
-	regmap_update_bits(adv7511->regmap_cec,
-			   ADV7511_REG_CEC_RX_BUFFERS + offset, BIT(rx_buf), 0);
+	ret = regmap_update_bits(adv7511->regmap_cec,
+				 ADV7511_REG_CEC_RX_BUFFERS + offset, BIT(rx_buf),
+				 BIT(rx_buf));
+	clear_ret = regmap_update_bits(adv7511->regmap_cec,
+				 ADV7511_REG_CEC_RX_BUFFERS + offset, BIT(rx_buf), 0);
+	if (ret || clear_ret || !valid)
+		return;
 
 	drm_connector_hdmi_cec_received_msg(adv7511->cec_connector, &msg);
 }
