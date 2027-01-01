@@ -327,7 +327,6 @@ static void destroy_attribute_objs(struct kset *kset)
  */
 static void release_attributes_data(void)
 {
-	mutex_lock(&wmi_priv.mutex);
 	exit_enum_attributes();
 	exit_int_attributes();
 	exit_str_attributes();
@@ -344,7 +343,6 @@ static void release_attributes_data(void)
 		kset_unregister(wmi_priv.main_dir_kset);
 		wmi_priv.main_dir_kset = NULL;
 	}
-	mutex_unlock(&wmi_priv.mutex);
 }
 
 /**
