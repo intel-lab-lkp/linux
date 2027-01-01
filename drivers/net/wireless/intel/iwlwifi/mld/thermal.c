@@ -74,7 +74,7 @@ void iwl_mld_handle_temp_notif(struct iwl_mld *mld, struct iwl_rx_packet *pkt)
 
 #ifdef CONFIG_THERMAL
 	if (mld->tzone)
-		thermal_zone_device_update(mld->tzone, THERMAL_TRIP_VIOLATED);
+		schedule_work(&mld->tzone_update_wk);
 #endif /* CONFIG_THERMAL */
 }
 
@@ -239,11 +239,35 @@ static  struct thermal_zone_device_ops tzone_ops = {
 	.set_trip_temp = iwl_mld_tzone_set_trip_temp,
 };
 
+static void iwl_mld_tzone_update_wk(struct work_struct *wk)
+{
+	struct iwl_mld *mld = container_of(wk, struct iwl_mld, tzone_update_wk);
+	struct thermal_zone_device *tzone;
+
+	tzone = READ_ONCE(mld->tzone);
+	if (tzone)
+		thermal_zone_device_update(tzone, THERMAL_TRIP_VIOLATED);
+}
+
+static void iwl_mld_thermal_zone_unregister(struct iwl_mld *mld)
+{
+	struct thermal_zone_device *tzone;
+
+	wiphy_lock(mld->wiphy);
+	tzone = mld->tzone;
+	WRITE_ONCE(mld->tzone, NULL);
+	wiphy_unlock(mld->wiphy);
+
+	if (!tzone)
+		return;
+
+	cancel_work_sync(&mld->tzone_update_wk);
+	IWL_DEBUG_TEMP(mld, "Thermal zone device unregister\n");
+	thermal_zone_device_unregister(tzone);
+}
+
 static void iwl_mld_thermal_zone_register(struct iwl_mld *mld)
 {
-	int ret;
-	char name[16];
-	static atomic_t counter = ATOMIC_INIT(0);
 	struct thermal_trip trips[IWL_MAX_DTS_TRIPS] = {
 		[0 ... IWL_MAX_DTS_TRIPS - 1] = {
 			.temperature = THERMAL_TEMP_INVALID,
@@ -251,28 +275,35 @@ static void iwl_mld_thermal_zone_register(struct iwl_mld *mld)
 			.flags = THERMAL_TRIP_FLAG_RW_TEMP,
 		},
 	};
+	static atomic_t counter = ATOMIC_INIT(0);
+	struct thermal_zone_device *tzone;
+	char name[16];
+	int ret;
 
 	BUILD_BUG_ON(ARRAY_SIZE(name) >= THERMAL_NAME_LENGTH);
 
+	INIT_WORK(&mld->tzone_update_wk, iwl_mld_tzone_update_wk);
+
 	sprintf(name, "iwlwifi_%u", atomic_inc_return(&counter) & 0xFF);
-	mld->tzone =
-		thermal_zone_device_register_with_trips(name, trips,
+	tzone = thermal_zone_device_register_with_trips(name, trips,
 							IWL_MAX_DTS_TRIPS,
 							mld, &tzone_ops,
 							NULL, 0, 0);
-	if (IS_ERR(mld->tzone)) {
+	if (IS_ERR(tzone)) {
 		IWL_DEBUG_TEMP(mld,
 			       "Failed to register to thermal zone (err = %ld)\n",
-			       PTR_ERR(mld->tzone));
-		mld->tzone = NULL;
+			       PTR_ERR(tzone));
 		return;
 	}
 
-	ret = thermal_zone_device_enable(mld->tzone);
+	wiphy_lock(mld->wiphy);
+	WRITE_ONCE(mld->tzone, tzone);
+	wiphy_unlock(mld->wiphy);
+
+	ret = thermal_zone_device_enable(tzone);
 	if (ret) {
 		IWL_DEBUG_TEMP(mld, "Failed to enable thermal zone\n");
-		thermal_zone_device_unregister(mld->tzone);
-		mld->tzone = NULL;
+		iwl_mld_thermal_zone_unregister(mld);
 	}
 }
 
@@ -378,16 +409,6 @@ static void iwl_mld_cooling_device_register(struct iwl_mld *mld)
 		mld->cooling_dev.cdev = NULL;
 		return;
 	}
-}
-
-static void iwl_mld_thermal_zone_unregister(struct iwl_mld *mld)
-{
-	if (!mld->tzone)
-		return;
-
-	IWL_DEBUG_TEMP(mld, "Thermal zone device unregister\n");
-	thermal_zone_device_unregister(mld->tzone);
-	mld->tzone = NULL;
 }
 
 static void iwl_mld_cooling_device_unregister(struct iwl_mld *mld)

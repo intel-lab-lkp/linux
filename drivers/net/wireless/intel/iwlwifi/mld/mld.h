@@ -214,6 +214,7 @@ struct iwl_mld_monitor {
  * @set_rx_ant: stores the last RX antenna bitmask set by user space (if any)
  * @low_latency: low-latency manager.
  * @tzone: thermal zone device's data
+ * @tzone_update_wk: worker to update the thermal zone without wiphy_lock
  * @cooling_dev: cooling device's related data
  * @ibss_manager: in IBSS mode (only one vif can be active), indicates what
  *	firmware indicated about having transmitted the last beacon, i.e.
@@ -312,6 +313,7 @@ struct iwl_mld {
 	bool ibss_manager;
 #ifdef CONFIG_THERMAL
 	struct thermal_zone_device *tzone;
+	struct work_struct tzone_update_wk;
 	struct iwl_mld_cooling_device cooling_dev;
 #endif
 
