@@ -189,6 +189,8 @@ struct trace_fprobe {
 	struct dyn_event	devent;
 	struct fprobe		fp;
 	const char		*symbol;
+	char			*filter;
+	char			*nofilter;
 	bool			tprobe;
 	struct tracepoint_user	*tuser;
 	struct trace_probe	tp;
@@ -565,6 +567,8 @@ static void free_trace_fprobe(struct trace_fprobe *tf)
 		trace_probe_cleanup(&tf->tp);
 		if (tf->tuser)
 			tracepoint_user_put(tf->tuser);
+		kfree(tf->filter);
+		kfree(tf->nofilter);
 		kfree(tf->symbol);
 		kfree(tf);
 	}
@@ -579,6 +583,7 @@ DEFINE_FREE(free_trace_fprobe, struct trace_fprobe *, if (!IS_ERR_OR_NULL(_T)) f
 static struct trace_fprobe *alloc_trace_fprobe(const char *group,
 					       const char *event,
 					       const char *symbol,
+					       char *filter, char *nofilter,
 					       int nargs, bool is_return,
 					       bool is_tracepoint)
 {
@@ -603,6 +608,9 @@ static struct trace_fprobe *alloc_trace_fprobe(const char *group,
 	ret = trace_probe_init(&tf->tp, event, group, false, nargs);
 	if (ret < 0)
 		return ERR_PTR(ret);
+
+	tf->filter = filter;
+	tf->nofilter = nofilter;
 
 	dyn_event_init(&tf->devent, &trace_fprobe_ops);
 	return_ptr(tf);
@@ -844,7 +852,8 @@ static int __register_trace_fprobe(struct trace_fprobe *tf)
 	if (trace_fprobe_is_tracepoint(tf))
 		return __register_tracepoint_fprobe(tf);
 
-	/* TODO: handle filter, nofilter or symbol list */
+	if (tf->filter || tf->nofilter)
+		return register_fprobe(&tf->fp, tf->filter, tf->nofilter);
 	return register_fprobe(&tf->fp, tf->symbol, NULL);
 }
 
@@ -1163,59 +1172,153 @@ static struct notifier_block tprobe_event_module_nb = {
 };
 #endif /* CONFIG_MODULES */
 
-static int parse_symbol_and_return(int argc, const char *argv[],
-				   char **symbol, bool *is_return,
-				   bool is_tracepoint)
+static bool has_wildcard(const char *s)
 {
-	char *tmp = strchr(argv[1], '%');
-	int i;
+	return s && (strchr(s, '*') || strchr(s, '?'));
+}
 
-	if (tmp) {
-		int len = tmp - argv[1];
+static int parse_fprobe_list(const char *b, char **filter, char **nofilter)
+{
+	char *copy __free(kfree) = NULL;
+	char *f __free(kfree) = NULL;
+	char *nf __free(kfree) = NULL;
+	char *tmp, *tok;
+	size_t sz;
 
-		if (!is_tracepoint && !strcmp(tmp, "%return")) {
-			*is_return = true;
-		} else {
-			trace_probe_log_err(len, BAD_ADDR_SUFFIX);
-			return -EINVAL;
-		}
-		*symbol = kmemdup_nul(argv[1], len, GFP_KERNEL);
-	} else
-		*symbol = kstrdup(argv[1], GFP_KERNEL);
-	if (!*symbol)
+	sz = strlen(b) + 1;
+	copy = kstrdup(b, GFP_KERNEL);
+	f = kzalloc(sz, GFP_KERNEL);
+	nf = kzalloc(sz, GFP_KERNEL);
+	if (!copy || !f || !nf)
 		return -ENOMEM;
 
-	if (*is_return)
-		return 0;
+	tmp = copy;
+	while ((tok = strsep(&tmp, ",")) != NULL) {
+		bool neg = (*tok == '!');
+		char *dst;
 
-	if (is_tracepoint) {
-		tmp = *symbol;
-		while (*tmp && (isalnum(*tmp) || *tmp == '_'))
-			tmp++;
-		if (*tmp) {
-			/* find a wrong character. */
-			trace_probe_log_err(tmp - *symbol, BAD_TP_NAME);
-			kfree(*symbol);
-			*symbol = NULL;
+		if (neg)
+			tok++;
+		if (*tok == '\0') {
+			trace_probe_log_err(tok - copy, BAD_PROBE_ADDR);
 			return -EINVAL;
 		}
+		dst = neg ? nf : f;
+		if (dst[0] != '\0')
+			strcat(dst, ",");
+		strcat(dst, tok);
 	}
 
-	/* If there is $retval, this should be a return fprobe. */
-	for (i = 2; i < argc; i++) {
-		tmp = strstr(argv[i], "$retval");
-		if (tmp && !isalnum(tmp[7]) && tmp[7] != '_') {
-			if (is_tracepoint) {
-				trace_probe_log_set_index(i);
-				trace_probe_log_err(tmp - argv[i], RETVAL_ON_PROBE);
-				kfree(*symbol);
-				*symbol = NULL;
+	if (f[0] == '\0') {
+		trace_probe_log_err(0, BAD_PROBE_ADDR);
+		return -EINVAL;
+	}
+
+	*filter = no_free_ptr(f);
+	if (nf[0] != '\0')
+		*nofilter = no_free_ptr(nf);
+
+	return 0;
+}
+
+static int parse_fprobe_spec(int argc, const char *argv[],
+			     bool is_tracepoint, char **base,
+			     bool *is_return, char **filter, char **nofilter)
+{
+	char *work __free(kfree) = NULL;
+	char *b __free(kfree) = NULL;
+	char *f __free(kfree) = NULL;
+	char *nf __free(kfree) = NULL;
+	bool legacy_ret = false;
+	const char *in = argv[1];
+	char *p;
+	int i, ret = 0;
+
+	if (!in || !base || !is_return || !filter || !nofilter)
+		return -EINVAL;
+
+	*base = NULL;
+	*filter = NULL;
+	*nofilter = NULL;
+	*is_return = false;
+
+	if (is_tracepoint) {
+		const char *c;
+
+		for (c = in; *c; c++) {
+			if (!isalnum(*c) && *c != '_') {
+				trace_probe_log_err(c - in, BAD_TP_NAME);
 				return -EINVAL;
 			}
-			*is_return = true;
-			break;
+		}
+		b = kstrdup(in, GFP_KERNEL);
+		if (!b)
+			return -ENOMEM;
+	} else {
+		work = kstrdup(in, GFP_KERNEL);
+		if (!work)
+			return -ENOMEM;
+
+		p = strchr(work, '%');
+		if (p) {
+			if (!strcmp(p, "%return")) {
+				*is_return = true;
+				legacy_ret = true;
+				*p = '\0';
+			} else {
+				trace_probe_log_err(p - work, BAD_ADDR_SUFFIX);
+				return -EINVAL;
+			}
+		} else {
+			p = strrchr(work, ':');
+			if (p) {
+				if (!strcmp(p, ":exit")) {
+					*is_return = true;
+					*p = '\0';
+				} else if (!strcmp(p, ":entry")) {
+					*p = '\0';
+				} else {
+					trace_probe_log_err(p - work, BAD_ADDR_SUFFIX);
+					return -EINVAL;
+				}
+			}
+		}
+
+		if (strchr(work, ',')) {
+			if (legacy_ret) {
+				trace_probe_log_err(strlen(work), BAD_ADDR_SUFFIX);
+				return -EINVAL;
+			}
+			ret = parse_fprobe_list(work, &f, &nf);
+			if (ret)
+				return ret;
+		}
+
+		b = no_free_ptr(work);
+	}
+
+	if (!*is_return) {
+		/* If there is $retval, this should be a return fprobe. */
+		for (i = 2; i < argc; i++) {
+			char *tmp = strstr(argv[i], "$retval");
+
+			if (tmp && !isalnum(tmp[7]) && tmp[7] != '_') {
+				if (is_tracepoint) {
+					trace_probe_log_set_index(i);
+					trace_probe_log_err(tmp - argv[i],
+							    RETVAL_ON_PROBE);
+					return -EINVAL;
+				}
+				*is_return = true;
+				break;
+			}
 		}
 	}
+
+	*base = no_free_ptr(b);
+	*filter = no_free_ptr(f);
+	*nofilter = no_free_ptr(nf);
+
 	return 0;
 }
 
@@ -1250,6 +1353,8 @@ static int trace_fprobe_create_internal(int argc, const char *argv[],
 	const char *event = NULL, *group = FPROBE_EVENT_SYSTEM;
 	struct module *mod __free(module_put) = NULL;
 	const char **new_argv __free(kfree) = NULL;
+	char *nofilter __free(kfree) = NULL;
+	char *filter __free(kfree) = NULL;
 	char *symbol __free(kfree) = NULL;
 	char *ebuf __free(kfree) = NULL;
 	char *gbuf __free(kfree) = NULL;
@@ -1280,7 +1385,8 @@ static int trace_fprobe_create_internal(int argc, const char *argv[],
 	trace_probe_log_set_index(1);
 
 	/* a symbol(or tracepoint) must be specified */
-	ret = parse_symbol_and_return(argc, argv, &symbol, &is_return, is_tracepoint);
+	ret = parse_fprobe_spec(argc, argv, is_tracepoint, &symbol, &is_return,
+				&filter, &nofilter);
 	if (ret < 0)
 		return ret;
 
@@ -1296,6 +1402,15 @@ static int trace_fprobe_create_internal(int argc, const char *argv[],
 	}
 
 	if (!event) {
+		/*
+		 * Event name rules:
+		 * - For list/wildcard: require explicit [GROUP/]EVENT
+		 * - For single literal: autogenerate symbol__entry/symbol__exit
+		 */
+		if (filter || nofilter || has_wildcard(symbol)) {
+			trace_probe_log_err(0, NO_EVENT_NAME);
+			return -EINVAL;
+		}
 		ebuf = kmalloc(MAX_EVENT_NAME_LEN, GFP_KERNEL);
 		if (!ebuf)
 			return -ENOMEM;
@@ -1331,7 +1446,7 @@ static int trace_fprobe_create_internal(int argc, const char *argv[],
 							NULL, NULL, NULL, sbuf);
 		}
 	}
-	if (!ctx->funcname)
+	if (!ctx->funcname && !filter && !nofilter && !has_wildcard(symbol))
 		ctx->funcname = symbol;
 
 	abuf = kmalloc(MAX_BTF_ARGS_LEN, GFP_KERNEL);
@@ -1357,13 +1472,16 @@ static int trace_fprobe_create_internal(int argc, const char *argv[],
 		return ret;
 
 	/* setup a probe */
-	tf = alloc_trace_fprobe(group, event, symbol, argc, is_return, is_tracepoint);
+	tf = alloc_trace_fprobe(group, event, symbol, filter, nofilter, argc,
+				is_return, is_tracepoint);
 	if (IS_ERR(tf)) {
 		ret = PTR_ERR(tf);
 		/* This must return -ENOMEM, else there is a bug */
 		WARN_ON_ONCE(ret != -ENOMEM);
 		return ret;
 	}
+	filter = NULL;
+	nofilter = NULL;
 
 	/* parse arguments */
 	for (i = 0; i < argc; i++) {
@@ -1451,8 +1569,9 @@ static int trace_fprobe_show(struct seq_file *m, struct dyn_event *ev)
 	seq_printf(m, ":%s/%s", trace_probe_group_name(&tf->tp),
 				trace_probe_name(&tf->tp));
 
-	seq_printf(m, " %s%s", trace_fprobe_symbol(tf),
-			       trace_fprobe_is_return(tf) ? "%return" : "");
+	seq_printf(m, " %s", trace_fprobe_symbol(tf));
+	if (!trace_fprobe_is_tracepoint(tf) && trace_fprobe_is_return(tf))
+		seq_puts(m, ":exit");
 
 	for (i = 0; i < tf->tp.nr_args; i++)
 		seq_printf(m, " %s=%s", tf->tp.args[i].name, tf->tp.args[i].comm);
