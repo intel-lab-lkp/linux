@@ -639,6 +639,7 @@ static ssize_t ext4_dio_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	handle_t *handle;
 	struct inode *inode = file_inode(iocb->ki_filp);
 	loff_t offset = iocb->ki_pos;
+	loff_t old_size = 0;
 	size_t count = iov_iter_count(from);
 	bool extend = false;
 	bool ilock_shared = true;
@@ -694,6 +695,23 @@ static ssize_t ext4_dio_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	count = ret;
 
 	if (extend) {
+		/*
+		 * If the write starts beyond EOF, zero out the partial block
+		 * beyond the existing EOF, as it may contain stale data
+		 * written through mmap. iomap_dio_rw() writes back and
+		 * invalidates the page cache only over the range being
+		 * written, which does not reach the old EOF block here.
+		 */
+		old_size = i_size_read(inode);
+		if (offset > old_size) {
+			ret = ext4_block_zero_eof(inode, old_size, offset);
+			if (!ret)
+				ret = ext4_iomap_sync_zeroed_eof(inode, 0,
+								 LLONG_MAX);
+			if (ret)
+				goto out;
+		}
+
 		handle = ext4_journal_start(inode, EXT4_HT_INODE, 2);
 		if (IS_ERR(handle)) {
 			ret = PTR_ERR(handle);
@@ -719,6 +737,13 @@ static ssize_t ext4_dio_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		 */
 		WARN_ON_ONCE(ret == -EIOCBQUEUED);
 		ext4_inode_extension_cleanup(inode, ret < 0);
+		/*
+		 * i_size now covers the gap between the old EOF and the start
+		 * of the write, so do for the folio straddling the old EOF
+		 * what the buffered write path does.
+		 */
+		if (ret > 0 && offset > old_size)
+			pagecache_isize_extended(inode, old_size, offset);
 	}
 
 out:
