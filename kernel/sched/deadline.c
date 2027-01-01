@@ -1269,6 +1269,9 @@ static enum hrtimer_restart dl_server_timer(struct hrtimer *timer, struct sched_
 	scoped_guard (rq_lock, rq) {
 		struct rq_flags *rf = &scope.rf;
 
+		if (hrtimer_is_queued(timer))
+			return HRTIMER_NORESTART;
+
 		if (!dl_se->dl_throttled || !dl_se->dl_runtime)
 			return HRTIMER_NORESTART;
 
@@ -1281,6 +1284,14 @@ static enum hrtimer_restart dl_server_timer(struct hrtimer *timer, struct sched_
 		 * friends.
 		 */
 		rq->donor->sched_class->update_curr(rq);
+
+		/*
+		 * If update_curr() depleted the server's runtime in background,
+		 * update_curr_dl_se() already replenished a new period and
+		 * re-armed @timer via start_dl_timer().
+		 */
+		if (hrtimer_is_queued(timer))
+			return HRTIMER_NORESTART;
 
 		if (dl_se->dl_defer_idle) {
 			dl_server_stop(dl_se);
