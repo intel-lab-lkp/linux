@@ -151,10 +151,8 @@ static int pit_get_out(struct kvm_pit *pit, int channel)
 	switch (c->mode) {
 	default:
 	case 0:
-		out = (d >= c->count);
-		break;
 	case 1:
-		out = (d < c->count);
+		out = (d >= c->count);
 		break;
 	case 2:
 		out = ((mod_64(d, c->count) == 0) && (d != 0));
@@ -378,7 +376,19 @@ static void pit_load_count(struct kvm_pit *pit, int channel, u32 val)
 	ps->channels[channel].count = val;
 
 	if (channel != 0) {
-		ps->channels[channel].count_load_time = ktime_get();
+		if (ps->channels[channel].mode == 1) {
+			/*
+			 * Don't start counting immediately for one-shot.
+			 * Set the initial count_load_time to 0 so the output is computed on
+			 * a pre-expired timer until the gate triggers it to start counting.
+			 */
+			ps->channels[channel].count_load_time = 0;
+		} else {
+			/*
+			 * All other timer modes start counting immediately.
+			 */
+			ps->channels[channel].count_load_time = ktime_get();
+		}
 		return;
 	}
 
