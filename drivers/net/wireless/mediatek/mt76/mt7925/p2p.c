@@ -167,11 +167,15 @@ mt7925_rx_drop_p2p_probe_resp(struct mt792x_dev *dev, struct sk_buff *skb,
 	    !test_bit(MT76_STATE_ROC, &dev->mphy.state))
 		return false;
 
-	if (skb->len <= hdr_len)
+	/*
+	 * Large frames are received into page fragments, so only the linear
+	 * part can be walked through skb->data.
+	 */
+	if (skb_headlen(skb) <= hdr_len)
 		return false;
 
 	ies = mgmt->u.probe_resp.variable;
-	ies_len = skb->len - hdr_len;
+	ies_len = skb_headlen(skb) - hdr_len;
 
 	if (!cfg80211_find_vendor_ie(WLAN_OUI_WFA, WLAN_OUI_TYPE_WFA_P2P,
 				     ies, ies_len))
@@ -253,7 +257,8 @@ mt7925_p2p_rx_drop_chan_mismatch(struct mt792x_dev *dev, struct sk_buff *skb)
 	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
 
-	if (skb->len < sizeof(struct ieee80211_hdr_3addr) || !status->freq)
+	if (skb_headlen(skb) < sizeof(struct ieee80211_hdr_3addr) ||
+	    !status->freq)
 		return false;
 
 	if (ieee80211_is_probe_resp(hdr->frame_control))
