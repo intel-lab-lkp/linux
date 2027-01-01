@@ -1148,7 +1148,8 @@ static int ath_max_framelen(int usec, int mcs, bool ht40, bool sgi)
 	if (bytes > 65532)
 		bytes = 65532;
 
-	return bytes;
+	/* negative for a TXOP limit shorter than the preamble */
+	return max(bytes, 0);
 }
 
 void ath_update_max_aggr_framelen(struct ath_softc *sc, int queue, int txop)
