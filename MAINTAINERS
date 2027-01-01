@@ -4752,6 +4752,13 @@ F:	drivers/video/backlight/
 F:	include/linux/backlight.h
 F:	include/linux/pwm_backlight.h
 
+BADBLOCKS
+M:	Coly Li <colyli@fygo.io>
+L:	linux-block@vger.kernel.org
+S:	Maintained
+F:	block/badblocks.c
+F:	include/linux/badblocks.h
+
 BARCO P50 GPIO DRIVER
 M:	Santosh Kumar Yadav <santoshkumar.yadav@barco.com>
 M:	Peter Korsgaard <peter.korsgaard@barco.com>
