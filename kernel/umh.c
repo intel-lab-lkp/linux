@@ -296,8 +296,13 @@ int __usermodehelper_disable(enum umh_disable_depth depth)
 		return -EINVAL;
 
 	down_write(&umhelper_sem);
-	usermodehelper_disabled = depth;
+	WRITE_ONCE(usermodehelper_disabled, depth);
 	up_write(&umhelper_sem);
+	/*
+	 * Order usermodehelper_disabled store before running_helpers fast-path load;
+	 * pairs with smp_mb__after_atomic() in helper_lock().
+	 */
+	smp_mb();
 
 	/*
 	 * From now on call_usermodehelper_exec() won't start any new
