@@ -220,7 +220,8 @@ static unsigned int cpcap_regulator_get_mode(struct regulator_dev *rdev)
 {
 	int value;
 
-	regmap_read(rdev->regmap, rdev->desc->enable_reg, &value);
+	if (regmap_read(rdev->regmap, rdev->desc->enable_reg, &value))
+		return REGULATOR_MODE_INVALID;
 
 	if (value & CPCAP_BIT_AUDIO_LOW_PWR)
 		return REGULATOR_MODE_STANDBY;
