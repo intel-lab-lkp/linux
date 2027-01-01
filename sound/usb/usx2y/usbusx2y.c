@@ -231,8 +231,8 @@ static void i_usx2y_in04_int(struct urb *urb)
 		       us428ctls->p4out_last != us428ctls->p4out_sent) {
 			for (j = 0; j < URBS_ASYNC_SEQ && !err; ++j) {
 				if (!usx2y->as04.urb[j]->status) {
-					send = us428ctls->p4out_sent + 1;
-					if (send >= N_US428_P4OUT_BUFS)
+					send = READ_ONCE(us428ctls->p4out_sent) + 1;
+					if (send < 0 || send >= N_US428_P4OUT_BUFS)
 						send = 0;
 
 					p4out = us428ctls->p4out + send;
