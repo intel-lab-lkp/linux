@@ -283,8 +283,15 @@ static inline void wdev_put(struct wireless_dev *wdev)
 {
 	if (wdev->netdev)
 		dev_put(wdev->netdev);
-	else if (refcount_dec_and_test(&wdev->refcnt))
+	else if (refcount_dec_and_test(&wdev->refcnt)) {
+		/*
+		 * Order the refcnt drop to zero before waitqueue_active() inside
+		 * wake_up_var(); pairs with prepare_to_wait_event() in
+		 * _cfg80211_unregister_wdev().
+		 */
+		smp_mb();
 		wake_up_var(&wdev->refcnt);
+	}
 }
 
 static inline bool cfg80211_has_monitors_only(struct cfg80211_registered_device *rdev)
