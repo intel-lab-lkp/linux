@@ -480,6 +480,24 @@ static void ath_tx_count_frames(struct ath_buf *bf, struct ath_tx_status *ts,
 	}
 }
 
+static void ath9k_set_eosp(struct ath_softc *sc, struct ath_buf *bf, bool val)
+{
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)bf->bf_mpdu->data;
+	u8 *qc;
+
+	if (!ieee80211_is_data_qos(hdr->frame_control))
+		return;
+
+	qc = ieee80211_get_qos_ctl(hdr);
+	if (val)
+		*qc |= IEEE80211_QOS_CTL_EOSP;
+	else
+		*qc &= ~IEEE80211_QOS_CTL_EOSP;
+
+	dma_sync_single_for_device(sc->dev, bf->bf_buf_addr,
+				   ieee80211_hdrlen(hdr->frame_control),
+				   DMA_TO_DEVICE);
+}
 
 static void ath_tx_complete_aggr(struct ath_softc *sc, struct ath_txq *txq,
 				 struct ath_buf *bf, struct list_head *bf_q,
@@ -635,6 +653,7 @@ static void ath_tx_complete_aggr(struct ath_softc *sc, struct ath_txq *txq,
 		} else {
 			if (tx_info->flags & IEEE80211_TX_STATUS_EOSP) {
 				tx_info->flags &= ~IEEE80211_TX_STATUS_EOSP;
+				ath9k_set_eosp(sc, bf, false);
 				ieee80211_sta_eosp(sta);
 			}
 			/* retry the un-acked ones */
@@ -1763,6 +1782,9 @@ void ath9k_release_buffered_frames(struct ieee80211_hw *hw,
 
 	if (!more_data)
 		ath9k_set_moredata(sc, bf_tail, false);
+
+	if (reason == IEEE80211_FRAME_RELEASE_UAPSD)
+		ath9k_set_eosp(sc, bf_tail, true);
 
 	info = IEEE80211_SKB_CB(bf_tail->bf_mpdu);
 	info->flags |= IEEE80211_TX_STATUS_EOSP;
