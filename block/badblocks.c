@@ -8,6 +8,8 @@
  */
 
 #include <linux/badblocks.h>
+#include <linux/bits.h>
+#include <linux/log2.h>
 #include <linux/seqlock.h>
 #include <linux/device.h>
 #include <linux/kernel.h>
@@ -836,6 +838,17 @@ static bool try_adjacent_combine(struct badblocks *bb, int prev)
 	return false;
 }
 
+
+static bool badblocks_shift_valid(const struct badblocks *bb)
+{
+	/*
+	 * A table entry length is at most BB_MAX_LEN blocks. Converting
+	 * that length to sectors must not overflow sector_t.
+	 */
+	return (bb->shift >= 0 &&
+		bb->shift < (BITS_PER_TYPE(sector_t) - ilog2(BB_MAX_LEN)));
+}
+
 /* Do exact work to set bad block range into the bad block table */
 static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 			   int acknowledged)
@@ -856,7 +869,7 @@ static bool _badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 		return false;
 
 	write_seqlock_irqsave(&bb->lock, flags);
-	if (bb->shift < 0) {
+	if (!badblocks_shift_valid(bb)) {
 		write_sequnlock_irqrestore(&bb->lock, flags);
 		return false;
 	}
@@ -1069,7 +1082,7 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 		return false;
 
 	write_seqlock_irq(&bb->lock);
-	if (bb->shift < 0) {
+	if (!badblocks_shift_valid(bb)) {
 		/* badblocks are disabled */
 		write_sequnlock_irq(&bb->lock);
 		return false;
@@ -1351,7 +1364,7 @@ int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 
 retry:
 	seq = read_seqbegin(&bb->lock);
-	if (bb->shift < 0) {
+	if (!badblocks_shift_valid(bb)) {
 		if (read_seqretry(&bb->lock, seq))
 			goto retry;
 		WARN(1, "badblocks_check: invalid shift\n");
@@ -1497,7 +1510,7 @@ ssize_t badblocks_show(struct badblocks *bb, char *page, int unack)
 
 retry:
 	seq = read_seqbegin(&bb->lock);
-	if (bb->shift < 0) {
+	if (!badblocks_shift_valid(bb)) {
 		if (read_seqretry(&bb->lock, seq))
 			goto retry;
 		return 0;
