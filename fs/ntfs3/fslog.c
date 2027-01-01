@@ -2753,7 +2753,7 @@ static inline bool check_attr(const struct MFT_REC *rec,
 	u32 asize = le32_to_cpu(attr->size);
 	u32 rsize = 0;
 	u64 dsize, svcn, evcn;
-	u16 run_off;
+	u16 run_off, min_run_off;
 
 	/* Check the fixed part of the attribute record header. */
 	if (asize >= sbi->record_size ||
@@ -2779,8 +2779,12 @@ static inline bool check_attr(const struct MFT_REC *rec,
 		svcn = le64_to_cpu(attr->nres.svcn);
 		evcn = le64_to_cpu(attr->nres.evcn);
 		run_off = le16_to_cpu(attr->nres.run_off);
+		min_run_off = (!svcn && is_attr_ext(attr)) ?
+				      SIZEOF_NONRESIDENT_EX :
+				      SIZEOF_NONRESIDENT;
 
-		if (svcn > evcn + 1 || run_off >= asize ||
+		if (svcn > evcn + 1 || run_off < min_run_off ||
+		    run_off >= asize ||
 		    le64_to_cpu(attr->nres.valid_size) > dsize ||
 		    dsize > le64_to_cpu(attr->nres.alloc_size)) {
 			return false;
