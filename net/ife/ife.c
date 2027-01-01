@@ -24,6 +24,8 @@
 #include <net/netlink.h>
 #include <net/pkt_sched.h>
 #include <linux/etherdevice.h>
+#include <net/gso.h>
+#include <net/ip_tunnels.h>
 #include <net/ife.h>
 
 struct ifeheadr {
@@ -170,6 +172,80 @@ int ife_tlv_meta_encode(void *skbdata, u16 attrtype, u16 dlen, const void *dval)
 	return totlen;
 }
 EXPORT_SYMBOL_GPL(ife_tlv_meta_encode);
+
+static struct sk_buff *ife_gso_segment(struct sk_buff *skb,
+				       netdev_features_t features)
+{
+	unsigned int outer_hlen, mac_len, ife_len;
+	struct sk_buff *segs = ERR_PTR(-EINVAL);
+	u16 mac_offset = skb->mac_header;
+	struct ifeheadr *ifehdr;
+
+	skb_reset_network_header(skb);
+
+	/* IFE can carry IFE in its inner Ethernet frame: limit the recursion,
+	 * as IPv4 and IPv6 do.
+	 */
+	if (unlikely(gso_recursion_inc_test(skb, IP_TUNNEL_RECURSION_LIMIT)))
+		goto out;
+
+	outer_hlen = skb_mac_header_len(skb);
+	mac_len = skb->mac_len;
+
+	if (unlikely(!pskb_may_pull(skb, IFE_METAHDRLEN)))
+		goto out;
+	ifehdr = (struct ifeheadr *)skb->data;
+	ife_len = ntohs(ifehdr->metalen);
+	if (unlikely(ife_len < IFE_METAHDRLEN ||
+		     !pskb_may_pull(skb, ife_len + ETH_HLEN)))
+		goto out;
+
+	__skb_pull(skb, ife_len);
+	skb_reset_mac_header(skb);
+	skb->mac_len = ETH_HLEN;
+	skb->protocol = htons(ETH_P_TEB);
+
+	features &= NETIF_F_SG;
+	segs = skb_mac_gso_segment(skb, features);
+	if (IS_ERR_OR_NULL(segs)) {
+		skb_gso_error_unwind(skb, htons(ETH_P_IFE), ife_len,
+				     mac_offset, mac_len);
+		goto out;
+	}
+
+	for (skb = segs; skb; skb = skb->next) {
+		skb->protocol = htons(ETH_P_IFE);
+		__skb_push(skb, ife_len + outer_hlen);
+		skb_reset_mac_header(skb);
+		skb_set_network_header(skb, outer_hlen);
+		skb->mac_len = mac_len;
+	}
+
+out:
+	return segs;
+}
+
+static struct packet_offload ife_packet_offload __read_mostly = {
+	.type = htons(ETH_P_IFE),
+	.priority = 15,
+	.callbacks = {
+		.gso_segment = ife_gso_segment,
+	},
+};
+
+static int __init ife_init_module(void)
+{
+	dev_add_offload(&ife_packet_offload);
+	return 0;
+}
+
+static void __exit ife_cleanup_module(void)
+{
+	dev_remove_offload(&ife_packet_offload);
+}
+
+module_init(ife_init_module);
+module_exit(ife_cleanup_module);
 
 MODULE_AUTHOR("Jamal Hadi Salim <jhs@mojatatu.com>");
 MODULE_AUTHOR("Yotam Gigi <yotam.gi@gmail.com>");

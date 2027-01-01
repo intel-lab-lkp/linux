@@ -872,6 +872,15 @@ drop:
 	if (skb_at_tc_ingress(skb))
 		skb_pull(skb, ETH_HLEN);
 
+	/* This is an IFE packet now, the old headers are only payload. Use
+	 * ETH_P_IFE for every p->eth_type, ife_gso_segment() needs that.
+	 */
+	skb_set_network_header(skb, skb_mac_offset(skb) + ETH_HLEN);
+	skb->protocol = htons(ETH_P_IFE);
+	/* Devices can't find the TCP header behind IFE: segment in software */
+	if (skb_is_gso(skb))
+		skb_shinfo(skb)->gso_type |= SKB_GSO_DODGY;
+
 	return action;
 }
 
