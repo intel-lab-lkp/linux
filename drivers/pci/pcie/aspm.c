@@ -1128,16 +1128,16 @@ static void pcie_config_aspm_link(struct pcie_link_state *link, u32 state)
 	if (link->aspm_capable & PCIE_LINK_STATE_L1SS)
 		pcie_config_aspm_l1ss(link, state);
 
+	/* Also update latest ASPM configuration in saved context */
 	pcie_config_aspm_dev(parent, upstream);
-	list_for_each_entry(child, &linkbus->devices, bus_list)
+	pci_update_aspm_saved_state(parent, PCI_EXP_LNKCTL_ASPMC, upstream);
+	list_for_each_entry(child, &linkbus->devices, bus_list) {
 		pcie_config_aspm_dev(child, dwstream);
+		pci_update_aspm_saved_state(child, PCI_EXP_LNKCTL_ASPMC,
+					    dwstream);
+	}
 
 	link->aspm_enabled = state;
-
-	/* Update latest ASPM configuration in saved context */
-	pci_update_aspm_saved_state(link->downstream, PCI_EXP_LNKCTL_ASPMC,
-				    dwstream);
-	pci_update_aspm_saved_state(parent, PCI_EXP_LNKCTL_ASPMC, upstream);
 }
 
 static void pcie_config_aspm_path(struct pcie_link_state *link)
