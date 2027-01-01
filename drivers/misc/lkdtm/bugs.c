@@ -650,6 +650,60 @@ static void lkdtm_CORRUPT_LIST_DEL(void)
 	}
 }
 
+static void lkdtm_CORRUPT_HLIST_ADD(void)
+{
+	HLIST_HEAD(test_head);
+	struct hlist_node good, bad;
+	void *target[2] = { };
+	void *redirection = &target;
+
+	pr_info("attempting good hlist addition\n");
+	hlist_add_head(&good, &test_head);
+
+	pr_info("attempting corrupted hlist addition\n");
+	/*
+	 * hlist_add_head() writes the address of bad.next to
+	 * test_head.first->pprev, here target[1].
+	 */
+	test_head.first = redirection;
+	hlist_add_head(&bad, &test_head);
+
+	if (target[0] == NULL && target[1] == NULL)
+		pr_err("Overwrite did not happen, but no BUG?!\n");
+	else {
+		pr_err("hlist_add_head() corruption not detected!\n");
+		pr_expected_config(CONFIG_LIST_HARDENED);
+	}
+}
+
+static void lkdtm_CORRUPT_HLIST_DEL(void)
+{
+	HLIST_HEAD(test_head);
+	struct hlist_node first, second;
+	void *target[2] = { };
+	void *redirection = &target;
+
+	hlist_add_head(&second, &test_head);
+	hlist_add_head(&first, &test_head);
+
+	pr_info("attempting good hlist removal\n");
+	hlist_del(&first);
+
+	pr_info("attempting corrupted hlist removal\n");
+	hlist_add_head(&first, &test_head);
+
+	/* hlist_del() writes the address of "second" to *first.pprev. */
+	first.pprev = redirection;
+	hlist_del(&first);
+
+	if (target[0] == NULL && target[1] == NULL)
+		pr_err("Overwrite did not happen, but no BUG?!\n");
+	else {
+		pr_err("hlist_del() corruption not detected!\n");
+		pr_expected_config(CONFIG_LIST_HARDENED);
+	}
+}
+
 /* Test that VMAP_STACK is actually allocating with a leading guard page */
 static void lkdtm_STACK_GUARD_PAGE_LEADING(void)
 {
@@ -904,6 +958,8 @@ static struct crashtype crashtypes[] = {
 	CRASHTYPE(PTR_BOUNDS),
 	CRASHTYPE(CORRUPT_LIST_ADD),
 	CRASHTYPE(CORRUPT_LIST_DEL),
+	CRASHTYPE(CORRUPT_HLIST_ADD),
+	CRASHTYPE(CORRUPT_HLIST_DEL),
 	CRASHTYPE(STACK_GUARD_PAGE_LEADING),
 	CRASHTYPE(STACK_GUARD_PAGE_TRAILING),
 	CRASHTYPE(UNSET_SMEP),
