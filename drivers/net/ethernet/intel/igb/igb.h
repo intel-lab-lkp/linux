@@ -656,6 +656,7 @@ struct igb_adapter {
 	ktime_t ptp_reset_start;
 	bool ptp_time_saved;
 	bool ptp_time_lost;
+	long ptp_delta;
 
 	struct ptp_pin_desc sdp_config[IGB_N_SDP];
 	struct {
