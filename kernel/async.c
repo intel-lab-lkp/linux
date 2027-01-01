@@ -269,6 +269,34 @@ bool async_schedule_dev_nocall(async_func_t func, struct device *dev)
 }
 
 /**
+ * async_schedule_domain_nocall - A simplified variant of async_schedule_domain
+ * @func: function to execute asynchronously
+ * @data: data pointer to pass to the function
+ * @domain: the domain
+ *
+ * If the asynchronous execution of @func is scheduled successfully, return
+ * true. Otherwise, do nothing and return false, unlike async_schedule_domain()
+ * that will run the function synchronously then.
+ */
+bool async_schedule_domain_nocall(async_func_t func, void *data,
+				  struct async_domain *domain)
+{
+	struct async_entry *entry;
+
+	entry = kzalloc_obj(struct async_entry, GFP_ATOMIC);
+
+	/* Give up if there is no memory or too much work. */
+	if (!entry || atomic_read(&entry_count) > MAX_WORK) {
+		kfree(entry);
+		return false;
+	}
+
+	__async_schedule_node_domain(func, data, NUMA_NO_NODE, domain, entry);
+	return true;
+}
+EXPORT_SYMBOL_GPL(async_schedule_domain_nocall);
+
+/**
  * async_synchronize_full - synchronize all asynchronous function calls
  *
  * This function waits until all asynchronous function calls have been done.

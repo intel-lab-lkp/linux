@@ -91,6 +91,8 @@ async_schedule_dev(async_func_t func, struct device *dev)
 }
 
 bool async_schedule_dev_nocall(async_func_t func, struct device *dev);
+bool async_schedule_domain_nocall(async_func_t func, void *data,
+				  struct async_domain *domain);
 
 /**
  * async_schedule_dev_domain - A device specific version of async_schedule_domain
