@@ -29,6 +29,7 @@
 #include <net/sch_generic.h>
 #include <net/pkt_sched.h>
 #include <net/dst.h>
+#include <net/netfilter/nf_conntrack.h>
 #include <net/hotdata.h>
 #include <trace/events/net.h>
 #include <net/xfrm.h>
@@ -82,6 +83,21 @@ static void qdisc_maybe_clear_missed(struct Qdisc *q,
 	else
 		set_bit(__QDISC_STATE_DRAINING, &q->state);
 }
+
+/* Netfilter changes a conntrack entry without a lock until it is confirmed, so
+ * only one packet can have it. Leave it to the first segment.
+ */
+void qdisc_segs_drop_unconfirmed_ct(struct sk_buff *segs)
+{
+	enum ip_conntrack_info ctinfo;
+	struct nf_conn *ct = nf_ct_get(segs, &ctinfo);
+
+	if (!ct || nf_ct_is_confirmed(ct))
+		return;
+	while ((segs = segs->next))
+		nf_reset_ct(segs);
+}
+EXPORT_SYMBOL_GPL(qdisc_segs_drop_unconfirmed_ct);
 
 /* Main transmission queue. */
 

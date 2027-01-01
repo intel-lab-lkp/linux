@@ -463,6 +463,7 @@ static int dualpi2_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 		nskb = skb_gso_segment(skb, features & ~NETIF_F_GSO_MASK);
 		if (IS_ERR_OR_NULL(nskb))
 			return qdisc_drop(skb, sch, to_free);
+		qdisc_segs_drop_unconfirmed_ct(nskb);
 
 		cnt = 0;
 		byte_len = 0;

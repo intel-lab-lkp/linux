@@ -113,6 +113,7 @@ bool sch_direct_xmit(struct sk_buff *skb, struct Qdisc *q,
 		     struct net_device *dev, struct netdev_queue *txq,
 		     spinlock_t *root_lock, bool validate);
 
+void qdisc_segs_drop_unconfirmed_ct(struct sk_buff *segs);
 void __qdisc_run(struct Qdisc *q);
 
 static inline struct sk_buff *qdisc_run(struct Qdisc *q)

@@ -459,6 +459,7 @@ static struct sk_buff *netem_segment(struct sk_buff *skb, struct Qdisc *sch,
 		qdisc_drop(skb, sch, to_free);
 		return NULL;
 	}
+	qdisc_segs_drop_unconfirmed_ct(segs);
 	consume_skb(skb);
 	return segs;
 }

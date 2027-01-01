@@ -220,6 +220,7 @@ static int tbf_segment(struct sk_buff *skb, struct Qdisc *sch,
 
 	if (IS_ERR_OR_NULL(segs))
 		return qdisc_drop(skb, sch, to_free);
+	qdisc_segs_drop_unconfirmed_ct(segs);
 
 	nb = 0;
 	skb_list_walk_safe(segs, segs, nskb) {
