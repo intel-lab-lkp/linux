@@ -1850,6 +1850,12 @@ static noinline_for_stack bool rcu_gp_init(void)
 	 * the rcu_state's gp_seq, for a reason. See the Quick-Quiz on
 	 * Single-node systems for more details (in Data-Structures.rst).
 	 */
+	/*
+	 * Order record_gp_stall_check_time()'s jiffies_stall write before
+	 * starting gp_seq when rcu_sr_normal_gp_init() takes the empty path.
+	 * Pairs with smp_rmb() in check_cpu_stall().
+	 */
+	smp_wmb();
 	rcu_seq_start(&rcu_state.gp_seq);
 	/* Ensure that rcu_seq_done_exact() guardband doesn't give false positives. */
 	WARN_ON_ONCE(IS_ENABLED(CONFIG_PROVE_RCU) &&
