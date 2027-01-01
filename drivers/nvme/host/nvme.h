@@ -301,7 +301,7 @@ static inline struct nvme_request *nvme_req(struct request *req)
 
 static inline u16 nvme_req_qid(struct request *req)
 {
-	if (!req->q->queuedata)
+	if (!req->q->queuedata || !req->mq_hctx)
 		return 0;
 
 	return req->mq_hctx->queue_num + 1;
