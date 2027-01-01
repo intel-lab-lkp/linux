@@ -163,5 +163,19 @@
 			resets = <&rst RST_UART4>;
 			status = "disabled";
 		};
+
+		adc: adc@9140d000 {
+			compatible = "canaan,k230-adc";
+			reg = <0x0 0x9140d000 0x0 0x1000>;
+			clocks = <&sysclk K230_LS_ADC_APB_GATE>,
+				 <&sysclk K230_LS_ADC_RATE>;
+			clock-names = "apb", "adc";
+			resets = <&rst RST_ADC_APB>,
+				 <&rst RST_ADC>;
+			reset-names = "apb", "adc";
+			#io-channel-cells = <1>;
+
+			status = "disabled";
+		};
 	};
 };
