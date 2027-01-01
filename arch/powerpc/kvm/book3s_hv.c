@@ -4143,20 +4143,39 @@ static DEFINE_PER_CPU(u64, l1_to_l2_cs);
 static DEFINE_PER_CPU(u64, l2_to_l1_cs);
 static DEFINE_PER_CPU(u64, l2_runtime_agg);
 
+struct l2_counters_ctrl {
+	raw_spinlock_t lock;
+	unsigned int refcnt;
+};
+
+static DEFINE_PER_CPU(struct l2_counters_ctrl, l2_counters_ctrl) = {
+	.lock = __RAW_SPIN_LOCK_UNLOCKED(l2_counters_ctrl.lock),
+};
+
 int kvmhv_get_l2_counters_status(void)
 {
 	return firmware_has_feature(FW_FEATURE_LPAR) &&
-		get_lppaca()->l2_counters_enable;
+		READ_ONCE(get_lppaca()->l2_counters_enable);
 }
 
 void kvmhv_set_l2_counters_status(int cpu, bool status)
 {
+	struct l2_counters_ctrl *ctrl;
+	unsigned long flags;
+
 	if (!firmware_has_feature(FW_FEATURE_LPAR))
 		return;
-	if (status)
-		lppaca_of(cpu).l2_counters_enable = 1;
-	else
-		lppaca_of(cpu).l2_counters_enable = 0;
+
+	ctrl = per_cpu_ptr(&l2_counters_ctrl, cpu);
+	raw_spin_lock_irqsave(&ctrl->lock, flags);
+	if (status) {
+		if (ctrl->refcnt++ == 0)
+			WRITE_ONCE(lppaca_of(cpu).l2_counters_enable, 1);
+	} else {
+		if (ctrl->refcnt > 0 && --ctrl->refcnt == 0)
+			WRITE_ONCE(lppaca_of(cpu).l2_counters_enable, 0);
+	}
+	raw_spin_unlock_irqrestore(&ctrl->lock, flags);
 }
 EXPORT_SYMBOL(kvmhv_set_l2_counters_status);
 
