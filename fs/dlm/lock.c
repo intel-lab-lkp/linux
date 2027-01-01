@@ -6298,16 +6298,22 @@ int dlm_user_purge(struct dlm_ls *ls, struct dlm_user_proc *proc,
 {
 	int error = 0;
 
+	if (nodeid < 0)
+		return -EINVAL;
+
+	dlm_lock_recovery(ls);
 	if (nodeid && (nodeid != dlm_our_nodeid())) {
-		error = send_purge(ls, nodeid, pid);
+		if (!dlm_is_member(ls, nodeid))
+			error = -EINVAL;
+		else
+			error = send_purge(ls, nodeid, pid);
 	} else {
-		dlm_lock_recovery(ls);
 		if (pid == current->pid)
 			purge_proc_locks(ls, proc);
 		else
 			do_purge(ls, nodeid, pid);
-		dlm_unlock_recovery(ls);
 	}
+	dlm_unlock_recovery(ls);
 	return error;
 }
 
