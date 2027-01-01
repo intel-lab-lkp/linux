@@ -6,6 +6,8 @@
  *  Copyright (c) 2020 Dell Inc.
  */
 
+#include <linux/cleanup.h>
+#include <linux/mutex.h>
 #include "dell-wmi-sysman.h"
 
 enum po_properties {IS_PASS_SET = 1, MIN_PASS_LEN, MAX_PASS_LEN};
@@ -61,6 +63,8 @@ static ssize_t current_password_store(struct kobject *kobj,
 		target = wmi_priv.current_system_password;
 	if (!target)
 		return -EIO;
+
+	guard(mutex)(&wmi_priv.mutex);
 	memcpy(target, buf, length);
 	target[length] = '\0';
 
