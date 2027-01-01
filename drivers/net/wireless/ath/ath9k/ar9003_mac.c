@@ -377,6 +377,8 @@ static int ar9003_hw_proc_txdesc(struct ath_hw *ah, void *ds,
 	if ((status & AR_TxDone) == 0)
 		return -EINPROGRESS;
 
+	/* read the status only after the done bit */
+	dma_rmb();
 	ah->ts_tail = (ah->ts_tail + 1) % ah->ts_size;
 
 	if ((MS(ads->ds_info, AR_DescId) != ATHEROS_VENDOR_ID) ||
@@ -497,9 +499,11 @@ int ath9k_hw_process_rxdesc_edma(struct ath_hw *ah, struct ath_rx_status *rxs,
 	struct ar9003_rxs *rxsp = buf_addr;
 	unsigned int phyerr;
 
-	if ((rxsp->status11 & AR_RxDone) == 0)
+	if ((READ_ONCE(rxsp->status11) & AR_RxDone) == 0)
 		return -EINPROGRESS;
 
+	/* read the status only after the done bit */
+	dma_rmb();
 	if (MS(rxsp->ds_info, AR_DescId) != 0x168c)
 		return -EINVAL;
 

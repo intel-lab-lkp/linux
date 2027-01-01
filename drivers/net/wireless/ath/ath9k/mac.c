@@ -528,9 +528,11 @@ int ath9k_hw_rxprocdesc(struct ath_hw *ah, struct ath_desc *ds,
 	struct ar5416_desc *adsp = AR5416DESC(ds);
 	u32 phyerr;
 
-	if ((adsp->ds_rxstatus8 & AR_RxDone) == 0)
+	if ((READ_ONCE(adsp->ds_rxstatus8) & AR_RxDone) == 0)
 		return -EINPROGRESS;
 
+	/* read the status only after the done bit */
+	dma_rmb();
 	ads.u.rx = adsp->u.rx;
 
 	rs->rs_status = 0;
