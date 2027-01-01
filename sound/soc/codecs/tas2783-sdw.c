@@ -46,6 +46,8 @@
 #define TAS2783_PROBE_TIMEOUT 5000
 #define TAS2783_CALI_GUID EFI_GUID(0x1f52d2a1, 0xbb3a, 0x457d, 0xbc, \
 				   0x09, 0x43, 0xa3, 0xf4, 0x31, 0x0a, 0x92)
+#define TAS2783_HP_CALI_GUID EFI_GUID(0x53559579, 0x8753, 0x4f5c, 0x91, \
+				      0x30, 0xe8, 0x2a, 0xcf, 0xb8, 0xd8, 0x93)
 #define TAS2783_SPKID_GUID EFI_GUID(0xaa61eaaf, 0x6e83, 0x7523, 0xb0, \
 				    0xd0, 0x7d, 0xf7, 0x4b, 0xb2, 0x4a, 0x81)
 
@@ -672,13 +674,18 @@ static void tas2783_set_calib_params_to_device(struct tas2783_prv *tas_dev, u32 
 
 static s32 tas2783_update_calibdata(struct tas2783_prv *tas_dev)
 {
-	efi_guid_t efi_guid = TAS2783_CALI_GUID;
 	u32 attr, i, *tmp_val;
 	unsigned long size;
 	s32 ret;
 	efi_status_t status;
-	static efi_char16_t efi_names[][32] = {
-		L"SmartAmpCalibrationData", L"CALI_DATA"};
+	static struct {
+		efi_char16_t name[32];
+		efi_guid_t guid;
+	} efi_vars[] = {
+		{ L"SmartAmpCalibrationData", TAS2783_CALI_GUID },
+		{ L"CALI_DATA", TAS2783_CALI_GUID },
+		{ L"SmartAmpCalibrationData", TAS2783_HP_CALI_GUID },
+	};
 
 	tmp_val = (u32 *)tas_dev->cali_data.data;
 	attr = 0;
@@ -687,10 +694,10 @@ static s32 tas2783_update_calibdata(struct tas2783_prv *tas_dev)
 	 * In some cases, the calibration is performed in Windows,
 	 * and data was saved in UEFI. Linux can access it.
 	 */
-	for (i = 0; i < ARRAY_SIZE(efi_names); i++) {
+	for (i = 0; i < ARRAY_SIZE(efi_vars); i++) {
 		size = 0;
-		status = efi.get_variable(efi_names[i], &efi_guid, &attr,
-					  &size, NULL);
+		status = efi.get_variable(efi_vars[i].name, &efi_vars[i].guid,
+					  &attr, &size, NULL);
 		if (size > TAS2783_CALIB_DATA_SZ) {
 			dev_err(tas_dev->dev, "cali data too large\n");
 			break;
@@ -698,9 +705,10 @@ static s32 tas2783_update_calibdata(struct tas2783_prv *tas_dev)
 
 		tas_dev->cali_data.read_sz = size;
 		if (status == EFI_BUFFER_TOO_SMALL) {
-			status = efi.get_variable(efi_names[i], &efi_guid, &attr,
-							&tas_dev->cali_data.read_sz,
-							tas_dev->cali_data.data);
+			status = efi.get_variable(efi_vars[i].name,
+						  &efi_vars[i].guid, &attr,
+						  &tas_dev->cali_data.read_sz,
+						  tas_dev->cali_data.data);
 			dev_dbg(tas_dev->dev, "cali get %lu bytes result:%ld\n",
 				tas_dev->cali_data.read_sz, status);
 		}
