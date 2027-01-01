@@ -18,6 +18,7 @@
 #include <linux/kfifo.h>
 #include <linux/list.h>
 #include <linux/lockdep.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
@@ -733,6 +734,25 @@ static int acpi_battery_get_state(struct acpi_battery *battery)
 		((s16)(battery->rate_now) < 0 || battery->rate_now < 0)) {
 		battery->rate_now = abs((s16)battery->rate_now);
 		pr_warn_once(FW_BUG "(dis)charge rate invalid.\n");
+	}
+
+	/* Some ECs (e.g. HP OmniBook 5 14-mh0xxx) report power in mW but
+	 * compute mA * mV from an unsigned 16-bit two's-complement mA reading,
+	 * producing bogus ~765 W spikes when the underlying signed 16-bit
+	 * current is negative.
+	 */
+	if (!battery->power_unit &&
+	    battery->rate_now != ACPI_BATTERY_VALUE_UNKNOWN &&
+	    battery->voltage_now > 0 && battery->rate_now > 500000) {
+		u32 raw_ma = div_u64((u64)battery->rate_now * 1000 +
+				     battery->voltage_now / 2,
+				     battery->voltage_now);
+		if ((s16)raw_ma < 0) {
+			battery->rate_now = div_u64((u64)abs((s16)raw_ma) *
+						    battery->voltage_now,
+						    1000);
+			pr_warn_once(FW_BUG "(dis)charge power rate invalid (signed16 mA*mV).\n");
+		}
 	}
 
 	if (test_bit(ACPI_BATTERY_QUIRK_PERCENTAGE_CAPACITY, &battery->flags)
