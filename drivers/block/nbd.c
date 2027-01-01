@@ -1369,12 +1369,18 @@ static int nbd_genl_reconnect_sock_cb(struct nbd_device *nbd, unsigned long arg)
 		if (!nsock->dead)
 			continue;
 
+		/*
+		 * This takes cpu_hotplug_lock, so it must not nest inside
+		 * tx_lock.  config_lock keeps nsock->dead set until we
+		 * clear it below, so @sock is always installed.
+		 */
+		sk_set_memalloc(sock->sk);
+
 		mutex_lock(&nsock->tx_lock);
 		if (!nsock->dead) {
 			mutex_unlock(&nsock->tx_lock);
 			continue;
 		}
-		sk_set_memalloc(sock->sk);
 		if (nbd->tag_set.timeout)
 			sock->sk->sk_sndtimeo = nbd->tag_set.timeout;
 		atomic_inc(&config->recv_threads);
