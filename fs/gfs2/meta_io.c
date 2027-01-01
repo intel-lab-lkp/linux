@@ -473,7 +473,7 @@ int gfs2_meta_buffer(struct gfs2_inode *ip, u32 mtype, u64 num,
  * @dblock: the starting disk block
  * @extlen: the number of blocks in the extent
  *
- * returns: the first buffer in the extent
+ * returns: the first buffer in the extent, or NULL on error
  */
 
 struct buffer_head *gfs2_meta_ra(struct gfs2_glock *gl, u64 dblock, u32 extlen)
@@ -484,6 +484,9 @@ struct buffer_head *gfs2_meta_ra(struct gfs2_glock *gl, u64 dblock, u32 extlen)
 			  sdp->sd_sb.sb_bsize_shift;
 
 	BUG_ON(!extlen);
+
+	if (gfs2_withdrawn(sdp))
+		return NULL;
 
 	if (max_ra < 1)
 		max_ra = 1;
@@ -510,7 +513,10 @@ struct buffer_head *gfs2_meta_ra(struct gfs2_glock *gl, u64 dblock, u32 extlen)
 			goto out;
 	}
 
-	wait_on_buffer(first_bh);
+	if (unlikely(gfs2_meta_wait(sdp, first_bh))) {
+		brelse(first_bh);
+		return NULL;
+	}
 out:
 	return first_bh;
 }
