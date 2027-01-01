@@ -784,8 +784,15 @@ static void nested_vmcb02_prepare_save(struct vcpu_svm *svm)
 
 	kvm_set_rflags(vcpu, save->rflags | X86_EFLAGS_FIXED);
 
-	/* SVM ignores EFER.LMA if EFER.LME=0 (instead of failing VMRUN). */
-	if (!(svm->nested.save.efer & EFER_LME))
+	/*
+	 * VMRUN ignores EFER.LMA in the VMCB and derives it from EFER.LME and
+	 * CR0.PG.  Do the same here: svm_set_cr0() only updates EFER.LMA when
+	 * CR0.PG changes, and L1 is already paging when it executes VMRUN.
+	 */
+	if ((svm->nested.save.efer & EFER_LME) &&
+	    (svm->nested.save.cr0 & X86_CR0_PG))
+		svm->nested.save.efer |= EFER_LMA;
+	else
 		svm->nested.save.efer &= ~EFER_LMA;
 
 	svm_set_efer(vcpu, svm->nested.save.efer);
