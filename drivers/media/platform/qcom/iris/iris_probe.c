@@ -269,9 +269,15 @@ static void iris_sys_error_handler(struct work_struct *work)
 {
 	struct iris_core *core =
 			container_of(work, struct iris_core, sys_error_handler.work);
+	int ret;
 
 	iris_core_deinit(core);
+	ret = pm_runtime_resume_and_get(core->dev);
+	if (ret < 0)
+		return;
+
 	iris_core_init(core);
+	pm_runtime_put_sync(core->dev);
 }
 
 static int iris_probe(struct platform_device *pdev)
