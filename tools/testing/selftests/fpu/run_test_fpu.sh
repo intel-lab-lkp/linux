@@ -3,44 +3,61 @@
 #
 # Load kernel module for FPU tests
 
-uid=$(id -u)
-if [ $uid -ne 0 ]; then
+ksft_skip=4
+test_file=/sys/kernel/debug/selftest_helpers/test_fpu
+loaded=0
+mounted=0
+
+if (( EUID != 0 )); then
 	echo "$0: Must be run as root"
-	exit 1
+	exit "$ksft_skip"
 fi
 
-if ! which modprobe > /dev/null 2>&1; then
-	echo "$0: You need modprobe installed"
-        exit 4
-fi
+cleanup()
+{
+	local ret=$?
 
-if ! modinfo test_fpu > /dev/null 2>&1; then
-	echo "$0: You must have the following enabled in your kernel:"
-	echo "CONFIG_TEST_FPU=m"
-	exit 4
-fi
-
-NR_CPUS=$(getconf _NPROCESSORS_ONLN)
-if [ ! $NR_CPUS ]; then
-	NR_CPUS=1
-fi
-
-modprobe test_fpu
-
-if [ ! -e /sys/kernel/debug/selftest_helpers/test_fpu ]; then
-	mount -t debugfs none /sys/kernel/debug
-
-	if [ ! -e /sys/kernel/debug/selftest_helpers/test_fpu ]; then
-		echo "$0: Error mounting debugfs"
-		exit 4
+	# A signal may have interrupted a batch.
+	wait
+	if (( loaded )); then
+		rmmod test_fpu || ret=1
 	fi
+	if (( mounted )); then
+		umount /sys/kernel/debug || ret=1
+	fi
+	exit "$ret"
+}
+trap cleanup EXIT
+
+if ! grep -qs ' /sys/kernel/debug debugfs ' /proc/mounts; then
+	mount -t debugfs none /sys/kernel/debug || exit "$ksft_skip"
+	mounted=1
 fi
 
-echo "Running 1000 iterations on all CPUs... "
-for i in $(seq 1 1000); do
-	for c in $(seq 1 $NR_CPUS); do
-		./test_fpu &
-	done
-done
+if [[ ! -e $test_file && ! -d /sys/module/test_fpu ]]; then
+	modprobe test_fpu || exit "$ksft_skip"
+	loaded=1
+fi
 
-rmmod test_fpu
+if [[ ! -r $test_file ]]; then
+	echo "$0: Cannot access $test_file"
+	exit "$ksft_skip"
+fi
+
+cpus=$(getconf _NPROCESSORS_ONLN)
+(( cpus > 0 )) || cpus=1
+echo "Running 1000 iterations with $cpus workers each..."
+
+ret=0
+for ((i = 0; i < 1000; i++)); do
+	pids=()
+	for ((c = 0; c < cpus; c++)); do
+		./test_fpu &
+		pids+=("$!")
+	done
+
+	for pid in "${pids[@]}"; do
+		wait "$pid" || ret=1
+	done
+	(( ret == 0 )) || exit 1
+done
