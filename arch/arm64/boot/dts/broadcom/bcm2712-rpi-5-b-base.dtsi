@@ -69,6 +69,21 @@
 		};
 	};
 
+	leds {
+		compatible = "gpio-leds";
+
+		led-pwr {
+			label = "PWR";
+			gpios =  <&rp1_gpio 44 GPIO_ACTIVE_LOW>;
+		};
+
+		led-stat {
+			label = "STAT";
+			gpios = <&gio_aon 9 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "mmc0";
+		};
+	};
+
 	sd_io_1v8_reg: sd-io-1v8-reg {
 		compatible = "regulator-gpio";
 		regulator-name = "vdd-sd-io";
