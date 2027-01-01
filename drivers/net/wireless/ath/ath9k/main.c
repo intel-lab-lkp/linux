@@ -295,6 +295,11 @@ static int ath_reset_internal(struct ath_softc *sc, struct ath9k_channel *hchan)
 	tasklet_disable(&sc->bcon_tasklet);
 	spin_lock_bh(&sc->sc_pcu_lock);
 
+	if (test_bit(ATH_OP_INVALID, &common->op_flags)) {
+		r = -EIO;
+		goto out;
+	}
+
 	/* A reset that ran since the caller set the flag has cleared it. */
 	set_bit(ATH_OP_HW_RESET, &common->op_flags);
 
@@ -969,6 +974,9 @@ static void ath9k_stop(struct ieee80211_hw *hw, bool suspend)
 	ath9k_hw_configpcipowersave(ah, true);
 
 	spin_unlock_bh(&sc->sc_pcu_lock);
+
+	/* a reset since the cancel above may have started them again */
+	ath_cancel_work(sc);
 
 	for (i = 0; i < ATH_KEYMAX; i++)
 		ath9k_pending_key_del(sc, i);
