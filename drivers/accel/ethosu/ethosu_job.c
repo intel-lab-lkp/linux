@@ -6,6 +6,7 @@
 #include <linux/genalloc.h>
 #include <linux/interrupt.h>
 #include <linux/iopoll.h>
+#include <linux/overflow.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 
@@ -523,7 +524,7 @@ int ethosu_ioctl_submit(struct drm_device *dev, void *data, struct drm_file *fil
 
 	if (copy_from_user(jobs,
 			   (void __user *)(uintptr_t)args->jobs,
-			   args->job_count * sizeof(*jobs))) {
+			   array_size(args->job_count, sizeof(*jobs)))) {
 		drm_dbg(dev, "Failed to copy incoming job array\n");
 		return -EFAULT;
 	}
