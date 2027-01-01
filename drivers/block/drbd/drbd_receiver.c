@@ -2757,6 +2757,11 @@ static int receive_DataRequest(struct drbd_connection *connection, struct packet
 		break;
 
 	case P_OV_REQUEST:
+		if (!connection->verify_tfm) {
+			drbd_err(device, "peer requested online verify, but no verify-alg is configured\n");
+			goto out_free_e;
+		}
+
 		if (device->ov_start_sector == ~(sector_t)0 &&
 		    peer_device->connection->agreed_pro_version >= 90) {
 			unsigned long now = jiffies;
