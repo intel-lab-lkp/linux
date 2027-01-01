@@ -937,7 +937,8 @@ static int ath_compute_num_delims(struct ath_softc *sc, struct ath_atx_tid *tid,
 
 static int
 ath_tx_get_tid_subframe(struct ath_softc *sc, struct ath_txq *txq,
-			struct ath_atx_tid *tid, struct ath_buf **buf)
+			struct ath_atx_tid *tid, struct ath_buf **buf,
+			bool *dropped)
 {
 	struct ieee80211_tx_info *tx_info;
 	struct ath_frame_info *fi;
@@ -959,6 +960,8 @@ ath_tx_get_tid_subframe(struct ath_softc *sc, struct ath_txq *txq,
 			bf->bf_state.stale = false;
 
 		if (!bf) {
+			if (dropped)
+				*dropped = true;
 			ath_txq_skb_done(sc, skb);
 			ieee80211_free_txskb(sc->hw, skb);
 			continue;
@@ -1083,7 +1086,7 @@ ath_tx_form_aggr(struct ath_softc *sc, struct ath_txq *txq,
 
 		bf_prev = bf;
 
-		ret = ath_tx_get_tid_subframe(sc, txq, tid, &bf);
+		ret = ath_tx_get_tid_subframe(sc, txq, tid, &bf, NULL);
 		if (ret < 0)
 			break;
 	}
@@ -1513,7 +1516,7 @@ ath_tx_form_burst(struct ath_softc *sc, struct ath_txq *txq,
 		if (nframes >= 2)
 			break;
 
-		ret = ath_tx_get_tid_subframe(sc, txq, tid, &bf);
+		ret = ath_tx_get_tid_subframe(sc, txq, tid, &bf, NULL);
 		if (ret < 0)
 			break;
 
@@ -1538,7 +1541,7 @@ static int ath_tx_sched_aggr(struct ath_softc *sc, struct ath_txq *txq,
 
 	INIT_LIST_HEAD(&bf_q);
 
-	ret = ath_tx_get_tid_subframe(sc, txq, tid, &bf);
+	ret = ath_tx_get_tid_subframe(sc, txq, tid, &bf, NULL);
 	if (ret < 0)
 		return ret;
 
@@ -1698,6 +1701,7 @@ void ath9k_release_buffered_frames(struct ieee80211_hw *hw,
 	struct ath_node *an = (struct ath_node *)sta->drv_priv;
 	struct ath_txq *txq = sc->tx.uapsdq;
 	struct ieee80211_tx_info *info;
+	struct ieee80211_hdr *hdr;
 	struct list_head bf_q;
 	struct ath_buf *bf_tail = NULL, *bf = NULL;
 	int i, ret;
@@ -1705,6 +1709,7 @@ void ath9k_release_buffered_frames(struct ieee80211_hw *hw,
 	INIT_LIST_HEAD(&bf_q);
 	for (i = 0; tids && nframes; i++, tids >>= 1) {
 		struct ath_atx_tid *tid;
+		bool frags = false;
 
 		if (!(tids & 1))
 			continue;
@@ -1712,11 +1717,29 @@ void ath9k_release_buffered_frames(struct ieee80211_hw *hw,
 		tid = ATH_AN_2_TID(an, i);
 
 		ath_txq_lock(sc, tid->txq);
-		while (nframes > 0) {
+		/* an MSDU counts as one frame and is finished once begun */
+		while (nframes > 0 || frags) {
+			bool dropped = false;
+
 			ret = ath_tx_get_tid_subframe(sc, sc->tx.uapsdq,
-						      tid, &bf);
+						      tid, &bf, &dropped);
 			if (ret < 0)
 				break;
+
+			/* a frame after a dropped one counts for itself */
+			hdr = (struct ieee80211_hdr *)bf->bf_mpdu->data;
+			if (dropped || ieee80211_is_first_frag(hdr->seq_ctrl))
+				frags = false;
+			/* no room for it: keep it for the next release */
+			if (!frags && !nframes) {
+				__skb_queue_head(&tid->retry_q, bf->bf_mpdu);
+				ieee80211_sta_set_buffered(sta, i, true);
+				more_data = true;
+				break;
+			}
+			if (!frags)
+				nframes--;
+			frags = ieee80211_has_morefrags(hdr->frame_control);
 
 			ath9k_set_moredata(sc, bf, true);
 			list_add_tail(&bf->list, &bf_q);
@@ -1727,7 +1750,6 @@ void ath9k_release_buffered_frames(struct ieee80211_hw *hw,
 				bf_tail->bf_next = bf;
 
 			bf_tail = bf;
-			nframes--;
 			TX_STAT_INC(sc, txq->axq_qnum, a_queued_hw);
 
 			if (an->sta && skb_queue_empty(&tid->retry_q))
