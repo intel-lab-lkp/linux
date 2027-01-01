@@ -20,6 +20,7 @@
 #include <linux/acpi.h>
 #include <linux/module.h>
 #include <linux/syscore_ops.h>
+#include <linux/platform_data/x86/apple.h>
 #include <asm/io.h>
 #include <trace/events/power.h>
 
@@ -1056,6 +1057,10 @@ static const struct platform_hibernation_ops acpi_hibernation_ops_old = {
 static void acpi_sleep_hibernate_setup(void)
 {
 	if (!acpi_sleep_state_supported(ACPI_STATE_S4))
+		return;
+
+	/* Like macOS, power off (S5) after hibernation instead of using S4. */
+	if (x86_apple_machine)
 		return;
 
 	hibernation_set_ops(old_suspend_ordering ?
