@@ -352,12 +352,21 @@ int mtk_afe_resume(struct snd_soc_component *component)
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
 	struct device *dev = afe->dev;
 	struct regmap *regmap = afe->regmap;
-	int i;
+	int i, ret;
 
 	if (pm_runtime_status_suspended(dev) || !afe->suspended)
 		return 0;
 
-	afe->runtime_resume(dev);
+	ret = afe->runtime_resume(dev);
+	if (ret) {
+		/* The AFE is off, so stop runtime PM from turning it off again */
+		pm_runtime_disable(dev);
+		pm_runtime_set_suspended(dev);
+		pm_runtime_enable(dev);
+
+		afe->suspended = false;
+		return ret;
+	}
 
 	if (!afe->reg_back_up) {
 		dev_dbg(dev, "%s no reg_backup\n", __func__);
