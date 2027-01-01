@@ -26,6 +26,7 @@
 struct pwm_gpio {
 	struct hrtimer gpio_timer;
 	struct gpio_desc *gpio;
+	bool is_output;
 	struct pwm_state state;
 	struct pwm_state next_state;
 
@@ -97,6 +98,33 @@ static enum hrtimer_restart pwm_gpio_timer(struct hrtimer *gpio_timer)
 	return next_toggle ? HRTIMER_RESTART : HRTIMER_NORESTART;
 }
 
+static int pwm_gpio_request(struct pwm_chip *chip, struct pwm_device *pwm)
+{
+	struct pwm_gpio *gpwm = pwmchip_get_drvdata(chip);
+	int level, ret;
+
+	/* The PWM may still be running if it is requested again. */
+	if (gpwm->is_output)
+		return 0;
+
+	/*
+	 * Setting the direction can sleep, so it can't be done in .apply().
+	 * The polarity isn't known yet: keep the level that is read, or use 0
+	 * if it can't be read.
+	 */
+	level = gpiod_get_value(gpwm->gpio);
+	if (level < 0)
+		level = 0;
+
+	ret = gpiod_direction_output(gpwm->gpio, level);
+	if (ret)
+		return ret;
+
+	gpwm->is_output = true;
+
+	return 0;
+}
+
 static int pwm_gpio_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 			  const struct pwm_state *state)
 {
@@ -116,10 +144,10 @@ static int pwm_gpio_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 		int ret;
 
 		/*
-		 * This just enables the output, but pwm_gpio_toggle()
-		 * really starts the duty cycle.
+		 * This just sets the inactive level and catches errors,
+		 * pwm_gpio_toggle() really starts the duty cycle.
 		 */
-		ret = gpiod_direction_output(gpwm->gpio, invert);
+		ret = gpiod_set_value(gpwm->gpio, invert);
 		if (ret)
 			return ret;
 	}
@@ -166,6 +194,7 @@ static int pwm_gpio_get_state(struct pwm_chip *chip, struct pwm_device *pwm,
 }
 
 static const struct pwm_ops pwm_gpio_ops = {
+	.request = pwm_gpio_request,
 	.apply = pwm_gpio_apply,
 	.get_state = pwm_gpio_get_state,
 };
