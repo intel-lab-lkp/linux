@@ -108,6 +108,9 @@ static inline void hlist_nulls_add_head_rcu(struct hlist_nulls_node *n,
 {
 	struct hlist_nulls_node *first = h->first;
 
+	if (!__hlist_nulls_add_valid(n, &h->first, first))
+		return;
+
 	WRITE_ONCE(n->next, first);
 	WRITE_ONCE(n->pprev, &h->first);
 	rcu_assign_pointer(hlist_nulls_first_rcu(h), n);
@@ -137,6 +140,9 @@ static inline void hlist_nulls_add_head_rcu(struct hlist_nulls_node *n,
 static inline void hlist_nulls_add_behind_last_rcu(struct hlist_nulls_node *n,
 						   struct hlist_nulls_node *last)
 {
+	if (!__hlist_nulls_add_valid(n, &last->next, last->next))
+		return;
+
 	WRITE_ONCE(n->next, last->next);
 	WRITE_ONCE(n->pprev, &last->next);
 	rcu_assign_pointer(hlist_nulls_next_rcu(last), n);

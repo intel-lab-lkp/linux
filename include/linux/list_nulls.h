@@ -89,10 +89,70 @@ static inline int hlist_nulls_empty(const struct hlist_nulls_head *h)
 	return is_a_nulls(READ_ONCE(h->first));
 }
 
+#ifdef CONFIG_LIST_HARDENED
+/* The same checks as __hlist_add_valid() and __hlist_del_valid(). */
+bool __list_valid_slowpath
+__hlist_nulls_add_valid_or_report(struct hlist_nulls_node *new,
+				  struct hlist_nulls_node **pprev,
+				  struct hlist_nulls_node *next);
+
+static __always_inline bool __hlist_nulls_add_valid(struct hlist_nulls_node *new,
+						    struct hlist_nulls_node **pprev,
+						    struct hlist_nulls_node *next)
+{
+	bool ret = true;
+
+	if (!IS_ENABLED(CONFIG_DEBUG_LIST)) {
+		if (likely(*pprev == next &&
+			   (is_a_nulls(next) || next->pprev == pprev) &&
+			   new != next && pprev != &new->next))
+			return true;
+		ret = false;
+	}
+
+	ret &= __hlist_nulls_add_valid_or_report(new, pprev, next);
+	return ret;
+}
+
+bool __list_valid_slowpath
+__hlist_nulls_del_valid_or_report(struct hlist_nulls_node *node);
+
+static __always_inline bool __hlist_nulls_del_valid(struct hlist_nulls_node *node)
+{
+	bool ret = true;
+
+	if (!IS_ENABLED(CONFIG_DEBUG_LIST)) {
+		struct hlist_nulls_node *next = node->next;
+
+		if (likely(*node->pprev == node &&
+			   (is_a_nulls(next) || next->pprev == &node->next)))
+			return true;
+		ret = false;
+	}
+
+	ret &= __hlist_nulls_del_valid_or_report(node);
+	return ret;
+}
+#else
+static inline bool __hlist_nulls_add_valid(struct hlist_nulls_node *new,
+					   struct hlist_nulls_node **pprev,
+					   struct hlist_nulls_node *next)
+{
+	return true;
+}
+static inline bool __hlist_nulls_del_valid(struct hlist_nulls_node *node)
+{
+	return true;
+}
+#endif
+
 static inline void hlist_nulls_add_head(struct hlist_nulls_node *n,
 					struct hlist_nulls_head *h)
 {
 	struct hlist_nulls_node *first = h->first;
+
+	if (!__hlist_nulls_add_valid(n, &h->first, first))
+		return;
 
 	n->next = first;
 	WRITE_ONCE(n->pprev, &h->first);
@@ -105,6 +165,9 @@ static inline void __hlist_nulls_del(struct hlist_nulls_node *n)
 {
 	struct hlist_nulls_node *next = n->next;
 	struct hlist_nulls_node **pprev = n->pprev;
+
+	if (!__hlist_nulls_del_valid(n))
+		return;
 
 	WRITE_ONCE(*pprev, next);
 	if (!is_a_nulls(next))
