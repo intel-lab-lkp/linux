@@ -364,6 +364,28 @@ class KUnitParserTest(unittest.TestCase):
 			kunit_parser.parse_run_tests(file.readlines(), stdout)
 		self.print_mock.assert_any_call(StrContains('suite (1 subtest)'))
 
+	def test_diagnostic_between_version_and_subtest_header(self):
+		output = [
+			'KTAP version 1',
+			'1..2',
+			'    KTAP version 1',
+			'clocksource: tsc: mask: 0xffffffffffffffff',
+			'    # Subtest: resource',
+			'    1..1',
+			'    ok 1 resource_test_union',
+			'ok 1 resource',
+			'    KTAP version 1',
+			'    # Subtest: sysctl_test',
+			'    1..1',
+			'    ok 1 sysctl_test_api_dointvec_null_tbl_data',
+			'ok 2 sysctl_test',
+		]
+		result = kunit_parser.parse_run_tests(output, stdout)
+		self.assertEqual(result.status, kunit_parser.TestStatus.SUCCESS)
+		self.assertEqual(result.counts, kunit_parser.TestCounts(passed=2))
+		self.assertEqual([t.name for t in result.subtests], ['resource', 'sysctl_test'])
+		self.assertContains('clocksource: tsc:', result.subtests[0].log)
+
 	def test_parse_attributes(self):
 		ktap_log = _test_data_path('test_parse_attributes.log')
 		with open(ktap_log) as file:

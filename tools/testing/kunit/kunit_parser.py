@@ -777,6 +777,8 @@ def parse_test(lines: LineStream, expected_num: int, log: List[str], is_subtest:
 		# If not the main test, attempt to parse a test header containing
 		# the KTAP version line and/or subtest header line
 		ktap_line = parse_ktap_header(lines, test, printer)
+		if ktap_line:
+			test.log.extend(parse_diagnostic(lines))
 		subtest_line = parse_test_header(lines, test)
 		test.log.extend(parse_diagnostic(lines))
 		parse_test_plan(lines, test)
