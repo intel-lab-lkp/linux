@@ -2726,7 +2726,7 @@ static sector_t raid1_sync_request(struct mddev *mddev, sector_t sector_nr,
 	sector_t sync_blocks;
 	bool still_degraded = false;
 	int good_sectors = RESYNC_SECTORS;
-	int min_bad = 0; /* number of sectors that are bad in all devices */
+	sector_t min_bad = 0; /* number of sectors that are bad in all devices */
 	int idx = sector_to_idx(sector_nr);
 	int page_idx = 0;
 
