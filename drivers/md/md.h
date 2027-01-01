@@ -300,11 +300,20 @@ static inline int is_badblock(struct md_rdev *rdev, sector_t s, sector_t sectors
 			      sector_t *first_bad, sector_t *bad_sectors)
 {
 	if (unlikely(rdev->badblocks.count)) {
-		int rv = badblocks_check(&rdev->badblocks, rdev->data_offset + s,
-					sectors,
-					first_bad, bad_sectors);
-		if (rv)
-			*first_bad -= rdev->data_offset;
+		sector_t data_offset = READ_ONCE(rdev->data_offset);
+		int rv;
+
+		rv = badblocks_check(&rdev->badblocks, data_offset + s,
+				    sectors,
+				    first_bad, bad_sectors);
+		if (rv) {
+			/* The bad range can start before data_offset */
+			if (*first_bad < data_offset) {
+				*bad_sectors -= data_offset - *first_bad;
+				*first_bad = data_offset;
+			}
+			*first_bad -= data_offset;
+		}
 		return rv;
 	}
 	return 0;
