@@ -1154,10 +1154,16 @@ static void acpi_ec_event_processor(struct work_struct *work)
 
 	ec_dbg_evt("Query(0x%02x) started", handler->query_bit);
 
-	if (handler->func)
+	if (handler->func) {
 		handler->func(handler->data);
-	else if (handler->handle)
-		acpi_evaluate_object(handler->handle, NULL, NULL, NULL);
+	} else if (handler->handle) {
+		acpi_status status;
+
+		status = acpi_evaluate_object(handler->handle, NULL, NULL, NULL);
+		if (ACPI_FAILURE(status))
+			ec_dbg_evt("Query(0x%02x) AML evaluation failed: %s",
+				   handler->query_bit, acpi_format_exception(status));
+	}
 
 	ec_dbg_evt("Query(0x%02x) stopped", handler->query_bit);
 
