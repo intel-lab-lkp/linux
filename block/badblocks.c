@@ -1354,10 +1354,15 @@ update_sectors:
  * then see if it ends after the given start.
  *
  * Return:
- *  0: there are no known bad blocks in the range
- *  1: there are known bad block which are all acknowledged
- * -1: there are bad blocks which have not yet been acknowledged in metadata.
- * plus the start/length of the first bad section we overlap.
+ *  0: No known bad blocks overlap the requested range, the input
+ *     is invalid, or the lookup result cannot be represented in
+ *     sectors.
+ *  1: All overlapping bad blocks are acknowledged.
+ * -1: At least one overlapping bad block is unacknowledged.
+ *
+ * If the return value is nonzero, @first_bad and @bad_sectors
+ * contain the starting sector and length of the first overlapping
+ * bad range. Otherwise, both output parameters remain unchanged.
  */
 int badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 			sector_t *first_bad, sector_t *bad_sectors)
@@ -1435,9 +1440,11 @@ EXPORT_SYMBOL_GPL(badblocks_check);
  * decide how best to handle it.
  *
  * Return:
- *  true: success
- *  false: failed to set badblocks (out of space). Parital setting will be
- *  treated as failure.
+ *  true: The entire request was processed successfully.
+ *  false: Badblocks are disabled, the shift is invalid, the
+ *         requested range is invalid or cannot be represented
+ *         in the table, or the table has insufficient space.
+ *         A partially processed request is treated as failure.
  */
 bool badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 		   int acknowledged)
@@ -1447,18 +1454,22 @@ bool badblocks_set(struct badblocks *bb, sector_t s, sector_t sectors,
 EXPORT_SYMBOL_GPL(badblocks_set);
 
 /**
- * badblocks_clear() - Remove a range of bad blocks to the table.
+ * badblocks_clear() - Remove a range of bad blocks from the table.
  * @bb:		the badblocks structure that holds all badblock information
- * @s:		first sector to mark as bad
- * @sectors:	number of sectors to mark as bad
+ * @s:		first sector to clear
+ * @sectors:	number of sectors to clear
  *
- * This may involve extending the table if we spilt a region,
- * but it must not fail.  So if the table becomes full, we just
- * drop the remove request.
+ * Only clear blocks fully covered by the requested sector range.
+ * Clearing part of an existing record may require an additional
+ * table entry to split the record into two.
  *
  * Return:
- *  true: success
- *  false: failed to clear badblocks
+ *  true: The request was processed successfully, including when
+ *        there are no bad blocks to clear or the requested range
+ *        covers no complete block.
+ *  false: Badblocks are disabled, the shift is invalid, the
+ *         requested sector range is invalid, or the table has
+ *         insufficient space to split an existing record.
  */
 bool badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 {
