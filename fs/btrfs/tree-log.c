@@ -4332,7 +4332,10 @@ static noinline int log_dir_items(struct btrfs_trans_handle *trans,
 search:
 	ret = btrfs_search_slot(NULL, root, &min_key, path, 0, 0);
 	if (ret > 0) {
-		ret = btrfs_next_item(root, path);
+		/* The path is already at the next key, do not skip it. */
+		ret = 0;
+		if (path->slots[0] >= btrfs_header_nritems(path->nodes[0]))
+			ret = btrfs_next_leaf(root, path);
 		if (ret > 0) {
 			/* There are no more keys in the inode's root. */
 			ret = 0;
