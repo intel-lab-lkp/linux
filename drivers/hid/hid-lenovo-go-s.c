@@ -41,6 +41,7 @@ struct gos_cfg_drvdata {
 	struct hid_device *hdev;
 	bool orphan_ack_pending;
 	struct mutex cfg_mutex; /*ensure single synchronous output report*/
+	bool suspending; /* suspend drain in flight */
 	int cmd_status;
 	bool suspended; /* protected by cfg_mutex */
 
@@ -474,10 +475,17 @@ static int mcu_property_out(struct hid_device *hdev, u8 command, u8 index,
 	if (header_size + len > GO_S_PACKET_SIZE)
 		return -EINVAL;
 
+	/* Wake before locking cfg_mutex to avoid deadlock */
+	ret = hid_hw_power(hdev, PM_HINT_FULLON);
+	if (ret < 0)
+		return ret;
+
 	guard(mutex)(&drvdata->cfg_mutex);
 
-	if (drvdata->suspended)
-		return -EBUSY;
+	if (drvdata->suspended) {
+		ret = -EBUSY;
+		goto put_power;
+	}
 
 	/*
 	 * A reply to the previous command may still be in flight. Give it a
@@ -493,8 +501,10 @@ static int mcu_property_out(struct hid_device *hdev, u8 command, u8 index,
 
 	/* We can't use a devm_alloc reusable buffer without side effects during suspend */
 	dmabuf = kzalloc(GO_S_PACKET_SIZE, GFP_KERNEL);
-	if (!dmabuf)
-		return -ENOMEM;
+	if (!dmabuf) {
+		ret = -ENOMEM;
+		goto put_power;
+	}
 
 	memcpy(dmabuf, header, header_size);
 	memcpy(dmabuf + header_size, data, len);
@@ -504,22 +514,29 @@ static int mcu_property_out(struct hid_device *hdev, u8 command, u8 index,
 
 	ret = hid_hw_output_report(hdev, dmabuf, GO_S_PACKET_SIZE);
 	if (ret < 0)
-		return ret;
+		goto put_power;
 
 	ret = ret == GO_S_PACKET_SIZE ? 0 : -EINVAL;
 	if (ret)
-		return ret;
+		goto put_power;
 
 	/* PL_TEST commands can take longer because they go out to another device */
 	timeout = (command == GET_PL_TEST) ? 200 : 5;
 	t_remaining = wait_for_completion_interruptible_timeout(&drvdata->send_cmd_complete,
 								msecs_to_jiffies(timeout));
-	if (t_remaining > 0)
-		return drvdata->cmd_status;
+	if (t_remaining > 0) {
+		ret = drvdata->cmd_status;
+		goto put_power;
+	}
 
 	drvdata->orphan_ack_pending = true;
 
-	return t_remaining ?: -ETIMEDOUT;
+	ret = t_remaining ?: -ETIMEDOUT;
+
+put_power:
+	hid_hw_power(hdev, PM_HINT_NORMAL);
+
+	return ret;
 }
 
 static ssize_t gamepad_property_store(struct device *dev,
@@ -1721,13 +1738,17 @@ static int hid_gos_cfg_resume(struct hid_device *hdev)
 	if (!drvdata)
 		return -ENODEV;
 
-	guard(mutex)(&drvdata->cfg_mutex);
-	drvdata->suspended = false;
+	scoped_guard(mutex, &drvdata->cfg_mutex) {
+		/* A wake dispatched during the drain must not reopen the gate */
+		if (drvdata->suspending)
+			return 0;
+		drvdata->suspended = false;
+	}
 
 	if (cfg_registered(drvdata))
 		return 0;
 
-	schedule_delayed_work(&drvdata->gos_cfg_setup, msecs_to_jiffies(2));
+	mod_delayed_work(system_wq, &drvdata->gos_cfg_setup, msecs_to_jiffies(2));
 	return 0;
 }
 
@@ -1740,11 +1761,13 @@ static int hid_gos_cfg_reset_resume(struct hid_device *hdev)
 	if (!drvdata)
 		return -ENODEV;
 
-	if (!cfg_registered(drvdata))
-		return hid_gos_cfg_resume(hdev);
-
 	scoped_guard(mutex, &drvdata->cfg_mutex)
 		drvdata->suspended = false;
+
+	if (!cfg_registered(drvdata)) {
+		schedule_delayed_work(&drvdata->gos_cfg_setup, msecs_to_jiffies(2));
+		return 0;
+	}
 
 	os_mode = drvdata->os_mode;
 
@@ -1862,9 +1885,16 @@ static int hid_gos_cfg_suspend(struct hid_device *hdev)
 	if (!drvdata)
 		return -ENODEV;
 
-	scoped_guard(mutex, &drvdata->cfg_mutex)
+	/* Keep the gate closed while the drain waits for an in-flight pass */
+	scoped_guard(mutex, &drvdata->cfg_mutex) {
+		drvdata->suspending = true;
 		drvdata->suspended = true;
+	}
+
 	cancel_delayed_work_sync(&drvdata->gos_cfg_setup);
+
+	scoped_guard(mutex, &drvdata->cfg_mutex)
+		drvdata->suspending = false;
 
 	return 0;
 }
@@ -1873,6 +1903,9 @@ static int hid_gos_suspend(struct hid_device *hdev, pm_message_t msg)
 {
 	int ret;
 	u8 ep;
+
+	if (PMSG_IS_AUTO(msg))
+		return 0;
 
 	/* Safe assumption. SET_INTERFACE ioctl can't be used while driver is bound */
 	ret = get_endpoint_address(hdev);
