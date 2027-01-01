@@ -858,14 +858,25 @@ DEFINE_IOMAP_ITER_NEXT_END(ntfs_dio_iomap_next, ntfs_dio_iomap_begin,
 static ssize_t ntfs_writeback_range(struct iomap_writepage_ctx *wpc,
 		struct folio *folio, u64 offset, unsigned int len, u64 end_pos)
 {
+	struct ntfs_inode *ni = NTFS_I(wpc->inode);
+
 	if (offset < wpc->iomap.offset ||
 	    offset >= wpc->iomap.offset + wpc->iomap.length) {
+		unsigned long flags;
+		loff_t length;
 		int error;
 
-		error = __ntfs_write_iomap_begin(wpc->inode, offset,
-				NTFS_I(wpc->inode)->allocated_size - offset,
-				IOMAP_WRITE, &wpc->iomap,
-				NTFS_IOMAP_FLAGS_WRITEBACK);
+		read_lock_irqsave(&ni->size_lock, flags);
+		length = ni->allocated_size - offset;
+		read_unlock_irqrestore(&ni->size_lock, flags);
+
+		/* The request is clamped to the run found, one cluster is enough. */
+		if (length < ni->vol->cluster_size)
+			length = ni->vol->cluster_size;
+
+		error = __ntfs_write_iomap_begin(wpc->inode, offset, length,
+						 IOMAP_WRITE, &wpc->iomap,
+						 NTFS_IOMAP_FLAGS_WRITEBACK);
 		if (error)
 			return error;
 	}
