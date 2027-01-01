@@ -1380,6 +1380,8 @@ __acquires(ci->lock)
 			num  = le16_to_cpu(req.wIndex);
 			dir = (num & USB_ENDPOINT_DIR_MASK) ? TX : RX;
 			num &= USB_ENDPOINT_NUMBER_MASK;
+			if (num >= ci->hw_ep_max / 2)
+				break;
 			if (dir == TX)
 				num += ci->hw_ep_max / 2;
 			if (!ci->ci_hw_ep[num].wedge) {
@@ -1432,6 +1434,8 @@ __acquires(ci->lock)
 			num  = le16_to_cpu(req.wIndex);
 			dir = (num & USB_ENDPOINT_DIR_MASK) ? TX : RX;
 			num &= USB_ENDPOINT_NUMBER_MASK;
+			if (num >= ci->hw_ep_max / 2)
+				break;
 			if (dir == TX)
 				num += ci->hw_ep_max / 2;
 
