@@ -164,6 +164,18 @@ xfs_qm_dquot_logitem_push(
 	}
 
 	/*
+	 * If the buffer is pinned, abort the push and let the AIL
+	 * infrastructure force the log rather than issuing a log force while
+	 * holding the buffer locked.
+	 */
+	if (xfs_buf_ispinned(bp)) {
+		xfs_buf_relse(bp);
+		xfs_dqfunlock(dqp);
+		rval = XFS_ITEM_PINNED;
+		goto out_relock_ail;
+	}
+
+	/*
 	 * dqflush completes dqflock on error, and the delwri ioend does it on
 	 * success.
 	 */

@@ -25,6 +25,7 @@
 #include "xfs_error.h"
 #include "xfs_ag.h"
 #include "xfs_ialloc.h"
+#include "xfs_log.h"
 #include "xfs_log_priv.h"
 #include "xfs_health.h"
 #include "xfs_da_format.h"
@@ -203,6 +204,12 @@ static void
 xfs_qm_dqpurge_all(
 	struct xfs_mount	*mp)
 {
+	/*
+	 * Unpin any dquot buffers before purging so xfs_qm_dqpurge() does not
+	 * force the log while holding a dquot buffer lock.
+	 */
+	xfs_log_force(mp, XFS_LOG_SYNC);
+
 	xfs_qm_dquot_walk(mp, XFS_DQTYPE_USER, xfs_qm_dqpurge, NULL);
 	xfs_qm_dquot_walk(mp, XFS_DQTYPE_GROUP, xfs_qm_dqpurge, NULL);
 	xfs_qm_dquot_walk(mp, XFS_DQTYPE_PROJ, xfs_qm_dqpurge, NULL);
@@ -1465,6 +1472,17 @@ xfs_qm_flush_one(
 		goto out_dqflock;
 	}
 
+	if (xfs_buf_ispinned(bp)) {
+		struct xfs_mount	*mp = dqp->q_mount;
+
+		xfs_buf_relse(bp);
+		xfs_dqfunlock(dqp);
+		mutex_unlock(&dqp->q_qlock);
+		xfs_qm_dqrele(dqp);
+		error = xfs_log_force(mp, XFS_LOG_SYNC);
+		return error ? error : -EAGAIN;
+	}
+
 	error = xfs_qm_dqflush(dqp, bp);
 	if (!error)
 		xfs_buf_delwri_queue(bp, buffer_list);
@@ -1542,6 +1560,16 @@ xfs_qm_quotacheck(
 	 * caches.  We must purge them before disabling quota and tearing down
 	 * the quotainfo, or else the dquots will leak.
 	 */
+	if (error)
+		goto error_purge;
+
+	/*
+	 * Newly allocated dquot buffers from xfs_qm_dqusage_adjust() may still
+	 * be pinned in the CIL. Force the log synchronously before flushing
+	 * dquots so we neither force the log under bp->b_sema nor wait on
+	 * pinned buffers in xfs_buf_delwri_submit().
+	 */
+	error = xfs_log_force(mp, XFS_LOG_SYNC);
 	if (error)
 		goto error_purge;
 
