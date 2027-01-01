@@ -263,6 +263,23 @@ static inline void kvm_mmu_refresh_passthrough_bits(struct kvm_vcpu *vcpu,
 	__kvm_mmu_refresh_passthrough_bits(vcpu, w);
 }
 
+/* The kind of access, used as the index into kvm_page_format.permissions[]. */
+#define KVM_PF_WRITE_MASK	BIT(0)
+#define KVM_PF_USER_MASK	BIT(1)
+/* SMAP does not apply to the access, see permission_fault(). */
+#define KVM_PF_NOT_SMAP_MASK	BIT(2)
+#define KVM_PF_FETCH_MASK	BIT(3)
+
+/* Convert the W, U and F bits of a page fault error code to KVM_PF_* flags. */
+static inline unsigned int kvm_pferr_to_pf(u64 pfec)
+{
+	BUILD_BUG_ON((PFERR_WRITE_MASK >> 1) != KVM_PF_WRITE_MASK);
+	BUILD_BUG_ON((PFERR_USER_MASK >> 1) != KVM_PF_USER_MASK);
+	BUILD_BUG_ON((PFERR_FETCH_MASK >> 1) != KVM_PF_FETCH_MASK);
+
+	return (pfec & (PFERR_WRITE_MASK | PFERR_USER_MASK | PFERR_FETCH_MASK)) >> 1;
+}
+
 /*
  * Check if a given access (described through the I/D, W/R and U/S bits of a
  * page fault error code pfec) causes a permission fault with the given PTE
@@ -296,14 +313,11 @@ static inline u8 permission_fault(struct kvm_vcpu *vcpu, struct kvm_pagewalk *w,
 	 * SMAP works on supervisor accesses only, and not_smap can
 	 * be set or not set when user access with neither has any bearing
 	 * on the result.
-	 *
-	 * We put the SMAP checking bit in place of the PFERR_RSVD_MASK bit;
-	 * this bit will always be zero in pfec, but it will be one in index
-	 * if SMAP checks are being disabled.
 	 */
 	u64 implicit_access = access & PFERR_IMPLICIT_ACCESS;
 	bool not_smap = ((rflags & X86_EFLAGS_AC) | implicit_access) == X86_EFLAGS_AC;
-	int index = (pfec | (not_smap ? PFERR_RSVD_MASK : 0)) >> 1;
+	unsigned int index = kvm_pferr_to_pf(pfec) |
+			     (not_smap ? KVM_PF_NOT_SMAP_MASK : 0);
 	struct kvm_page_format *fmt = &w->fmt;
 	u32 errcode = PFERR_PRESENT_MASK;
 	bool fault;

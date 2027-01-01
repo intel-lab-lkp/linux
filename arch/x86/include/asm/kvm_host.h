@@ -452,10 +452,10 @@ struct kvm_page_format {
 
 	/*
 	 * Bitmap; bit set = permission fault
-	 * Array index: page fault error code [4:1]
+	 * Array index: kind of access as KVM_PF_* flags
 	 * Bit index: pte permissions in ACC_* format
 	 */
-	u16 permissions[16];
+	u32 permissions[16];
 };
 
 struct kvm_mmu_root_info {

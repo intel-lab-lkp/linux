@@ -491,7 +491,7 @@ static inline bool is_mmu_writable_spte(u64 spte)
 static inline bool spte_permission_fault(struct kvm_mmu *mmu, u64 spte,
 					 struct kvm_page_fault *fault)
 {
-	unsigned pfec, pte_access;
+	unsigned int pte_access;
 
 	if (!is_shadow_present_pte(spte))
 		return true;
@@ -512,13 +512,11 @@ static inline bool spte_permission_fault(struct kvm_mmu *mmu, u64 spte,
 	}
 
 	/*
-	 * RSVD is handled elsewhere, and is used for SMAP in the context
-	 * of accessing fmt.permissions[].  SPTEs never use PK or SS, as
-	 * they are not supported for shadow paging and irrelevant for TDP.
+	 * RSVD is handled elsewhere, and SMAP does not apply to SPTEs.
+	 * SPTEs never use PK or SS, as they are not supported for shadow
+	 * paging and irrelevant for TDP.
 	 */
-	pfec = fault->error_code & (
-		PFERR_WRITE_MASK | PFERR_USER_MASK | PFERR_FETCH_MASK);
-	return (mmu->fmt.permissions[pfec >> 1] >> pte_access) & 1;
+	return (mmu->fmt.permissions[kvm_pferr_to_pf(fault->error_code)] >> pte_access) & 1;
 }
 
 /*

@@ -5773,8 +5773,8 @@ reset_ept_shadow_zero_bits_mask(struct kvm_mmu *context, bool execonly)
  * By mixing and matching multiple masks returned by ACC_BITS_MASK,
  * update_permission_bitmask() builds what is effectively a
  * two-dimensional array of bools.  The second dimension is
- * provided by individual bits of permissions[pfec >> 1], and
- * logical &, | and ~ operations operate on all the 16 possible
+ * provided by individual bits of permissions[index], and
+ * logical &, | and ~ operations operate on all the 32 possible
  * combinations of ACC_* bits.
  */
 #define ACC_BITS_MASK(access) \
@@ -5792,7 +5792,23 @@ reset_ept_shadow_zero_bits_mask(struct kvm_mmu *context, bool execonly)
 	 (12 & (access) ? 1 << 12 : 0) | \
 	 (13 & (access) ? 1 << 13 : 0) | \
 	 (14 & (access) ? 1 << 14 : 0) | \
-	 (15 & (access) ? 1 << 15 : 0))
+	 (15 & (access) ? 1 << 15 : 0) | \
+	 (16 & (access) ? 1 << 16 : 0) | \
+	 (17 & (access) ? 1 << 17 : 0) | \
+	 (18 & (access) ? 1 << 18 : 0) | \
+	 (19 & (access) ? 1 << 19 : 0) | \
+	 (20 & (access) ? 1 << 20 : 0) | \
+	 (21 & (access) ? 1 << 21 : 0) | \
+	 (22 & (access) ? 1 << 22 : 0) | \
+	 (23 & (access) ? 1 << 23 : 0) | \
+	 (24 & (access) ? 1 << 24 : 0) | \
+	 (25 & (access) ? 1 << 25 : 0) | \
+	 (26 & (access) ? 1 << 26 : 0) | \
+	 (27 & (access) ? 1 << 27 : 0) | \
+	 (28 & (access) ? 1 << 28 : 0) | \
+	 (29 & (access) ? 1 << 29 : 0) | \
+	 (30 & (access) ? 1 << 30 : 0) | \
+	 (31 & (access) ? 1u << 31 : 0))
 
 static void __update_permission_bitmask(struct kvm_page_format *fmt, bool tdp,
 					bool ept, bool cr4_smep, bool cr4_smap,
@@ -5800,75 +5816,65 @@ static void __update_permission_bitmask(struct kvm_page_format *fmt, bool tdp,
 {
 	unsigned index;
 
-	const u16 w = ACC_BITS_MASK(ACC_WRITE_MASK);
-	const u16 r = ACC_BITS_MASK(ACC_READ_MASK);
+	const u32 w = ACC_BITS_MASK(ACC_WRITE_MASK);
+	const u32 r = ACC_BITS_MASK(ACC_READ_MASK);
 
-	/*
-	 * In hardware, page fault error codes are generated (as the name
-	 * suggests) on any kind of page fault.  permission_fault() and
-	 * paging_tmpl.h already use the same bits after a successful page
-	 * table walk, to indicate the kind of access being performed.
-	 *
-	 * However, PFERR_PRESENT_MASK and PFERR_RSVD_MASK are never set here,
-	 * exactly because the page walk is successful.  PFERR_PRESENT_MASK is
-	 * removed by the shift, while PFERR_RSVD_MASK is repurposed in
-	 * permission_fault() to indicate accesses that are *not* subject to
-	 * SMAP restrictions.
-	 */
+	BUILD_BUG_ON(ARRAY_SIZE(fmt->permissions) != 2 * KVM_PF_FETCH_MASK);
+	BUILD_BUG_ON(BITS_PER_TYPE(fmt->permissions[0]) <= ACC_ALL);
+
+	/* permission_fault() computes the index from the access, see KVM_PF_*_MASK. */
 	for (index = 0; index < ARRAY_SIZE(fmt->permissions); ++index) {
-		unsigned pfec = index << 1;
-
 		/*
 		 * Each "*f" variable has a 1 bit for each ACC_* combo
-		 * that causes a fault with the given PFEC.
+		 * that causes a fault with the given kind of access.
 		 */
 
 		/* Faults from reads to non-readable pages */
-		u16 rf = (pfec & (PFERR_WRITE_MASK|PFERR_FETCH_MASK)) ? 0 : (u16)~r;
+		u32 rf = (index & (KVM_PF_WRITE_MASK | KVM_PF_FETCH_MASK)) ? 0 : ~r;
 		/* Faults from writes to non-writable pages */
-		u16 wf = (pfec & PFERR_WRITE_MASK) ? (u16)~w : 0;
+		u32 wf = (index & KVM_PF_WRITE_MASK) ? ~w : 0;
 		/* Faults from user mode accesses to supervisor pages */
-		u16 uf = 0;
+		u32 uf = 0;
 		/* Faults from fetches of non-executable pages */
-		u16 ff = 0;
+		u32 ff = 0;
 		/* Faults from kernel mode accesses of user pages */
-		u16 smapf = 0;
+		u32 smapf = 0;
 
 		if (ept) {
-			const u16 xs = ACC_BITS_MASK(ACC_EXEC_MASK);
-			const u16 xu = ACC_BITS_MASK(ACC_USER_EXEC_MASK);
+			const u32 xs = ACC_BITS_MASK(ACC_EXEC_MASK);
+			const u32 xu = ACC_BITS_MASK(ACC_USER_EXEC_MASK);
 
-			if (pfec & PFERR_FETCH_MASK) {
+			if (index & KVM_PF_FETCH_MASK) {
 				/* Ignore XU unless MBEC is enabled.  */
 				if (cr4_smep)
-					ff = pfec & PFERR_USER_MASK ? (u16)~xu : (u16)~xs;
+					ff = index & KVM_PF_USER_MASK ? ~xu : ~xs;
 				else
-					ff = (u16)~xs;
+					ff = ~xs;
 			}
 		} else {
-			const u16 x = ACC_BITS_MASK(ACC_EXEC_MASK);
-			const u16 u = ACC_BITS_MASK(ACC_USER_MASK);
+			const u32 x = ACC_BITS_MASK(ACC_EXEC_MASK);
+			const u32 u = ACC_BITS_MASK(ACC_USER_MASK);
 
 			/* Faults from kernel mode accesses to user pages */
-			u16 kf = (pfec & PFERR_USER_MASK) ? 0 : u;
+			u32 kf = (index & KVM_PF_USER_MASK) ? 0 : u;
 
 			/*
 			 * For NPT GMET, U=0 does not affect reads and writes.  Fetches
 			 * are handled below via cr4_smep.
 			 */
 			if (!(tdp && cr4_smep))
-				uf = (pfec & PFERR_USER_MASK) ? (u16)~u : 0;
+				uf = (index & KVM_PF_USER_MASK) ? ~u : 0;
 
 			if (efer_nx)
-				ff |= (pfec & PFERR_FETCH_MASK) ? (u16)~x : 0;
+				ff |= (index & KVM_PF_FETCH_MASK) ? ~x : 0;
 
 			/* Allow supervisor writes if !cr0.wp */
 			if (!cr0_wp)
-				wf = (pfec & PFERR_USER_MASK) ? wf : 0;
+				wf = (index & KVM_PF_USER_MASK) ? wf : 0;
 
 			/* Disallow supervisor fetches of user code if cr4.smep */
 			if (cr4_smep)
-				ff |= (pfec & PFERR_FETCH_MASK) ? kf : 0;
+				ff |= (index & KVM_PF_FETCH_MASK) ? kf : 0;
 
 			/*
 			 * SMAP:kernel-mode data accesses from user-mode
@@ -5883,10 +5889,10 @@ static void __update_permission_bitmask(struct kvm_page_format *fmt, bool tdp,
 			 *
 			 * Here, we cover the first four conditions.  The fifth
 			 * is computed dynamically in permission_fault() and
-			 * communicated by setting PFERR_RSVD_MASK.
+			 * communicated by setting KVM_PF_NOT_SMAP_MASK.
 			 */
-			if (cr4_smap)
-				smapf = (pfec & (PFERR_RSVD_MASK|PFERR_FETCH_MASK)) ? 0 : kf;
+			if (cr4_smap && !(index & (KVM_PF_NOT_SMAP_MASK | KVM_PF_FETCH_MASK)))
+				smapf = kf;
 		}
 
 		fmt->permissions[index] = ff | uf | wf | rf | smapf;
@@ -5942,7 +5948,8 @@ static void update_pkru_bitmask(struct kvm_pagewalk *w)
 
 	wp = is_cr0_wp(w);
 
-	for (bit = 0; bit < ARRAY_SIZE(w->fmt.permissions); ++bit) {
+	/* pkru_mask has two bits for each of the 16 values of PFEC[4:1]. */
+	for (bit = 0; bit < BITS_PER_TYPE(w->fmt.pkru_mask) / 2; ++bit) {
 		unsigned pfec, pkey_bits;
 		bool check_pkey, check_write, ff, uf, wf, pte_user;
 
