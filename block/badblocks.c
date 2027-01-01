@@ -1483,18 +1483,21 @@ ssize_t badblocks_show(struct badblocks *bb, char *page, int unack)
 	u64 *p = bb->page;
 	unsigned seq;
 
-	if (bb->shift < 0)
-		return 0;
-
 retry:
 	seq = read_seqbegin(&bb->lock);
+	if (bb->shift < 0) {
+		if (read_seqretry(&bb->lock, seq))
+			goto retry;
+		return 0;
+	}
 
 	len = 0;
 	i = 0;
 
 	while (len < PAGE_SIZE && i < bb->count) {
-		sector_t s = BB_OFFSET(p[i]);
-		unsigned int length = BB_LEN(p[i]);
+		sector_t bb_start = BB_OFFSET(p[i]);
+		sector_t bb_length = BB_LEN(p[i]);
+		sector_t start_sect, len_sect;
 		int ack = BB_ACK(p[i]);
 
 		i++;
@@ -1502,9 +1505,24 @@ retry:
 		if (unack && ack)
 			continue;
 
-		len += snprintf(page+len, PAGE_SIZE-len, "%llu %u\n",
-				(unsigned long long)s << bb->shift,
-				length << bb->shift);
+		/*
+		 * Skip records whose sector offset or length would wrap
+		 * when converting from blocks.
+		 */
+		if (check_shl_overflow(bb_start, bb->shift, &start_sect) ||
+		    check_shl_overflow(bb_length, bb->shift, &len_sect)) {
+			if (read_seqretry(&bb->lock, seq))
+				goto retry;
+
+			pr_err("%s: corrupt record: bb_start=%llu, bb_length=%llu\n",
+			       __func__, (unsigned long long)bb_start,
+			       (unsigned long long)bb_length);
+			continue;
+		}
+
+		len += snprintf(page + len, PAGE_SIZE - len, "%llu %llu\n",
+				(unsigned long long)start_sect,
+				(unsigned long long)len_sect);
 	}
 	if (unack && len == 0)
 		bb->unacked_exist = 0;
