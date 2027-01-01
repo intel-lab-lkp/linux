@@ -240,6 +240,22 @@ static inline bool has_pferr_fetch(struct kvm_pagewalk *w)
 	return w->cpu_role.ext.has_pferr_fetch;
 }
 
+static inline bool is_ept_sss(struct kvm_pagewalk *w)
+{
+	return w->cpu_role.base.ept_sss;
+}
+
+/*
+ * L2 can write every page that allows supervisor shadow-stack accesses, so KVM only
+ * allows them for writable host pages.  Handle even a shadow-stack read as a write,
+ * because it would fault again and again on a read-only host page.
+ */
+static bool is_write_access(struct kvm_pagewalk *w, u64 access)
+{
+	return (access & PFERR_WRITE_MASK) ||
+	       (is_ept_sss(w) && is_ss_access(access) && !(access & PFERR_USER_MASK));
+}
+
 static inline bool is_cr0_pg(struct kvm_pagewalk *w)
 {
         return w->cpu_role.base.level > 0;
@@ -2100,7 +2116,7 @@ static bool kvm_sync_page_check(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp)
 	 */
 	const union kvm_mmu_page_role sync_role_ign = {
 		.level = 0xf,
-		.access = ACC_ALL,
+		.access = ACC_ALL | ACC_SSS_MASK,
 		.quadrant = 0x3,
 		.passthrough = 0x1,
 	};
@@ -5067,7 +5083,7 @@ static int kvm_mmu_do_page_fault(struct kvm_vcpu *vcpu, gpa_t cr2_or_gpa,
 		.addr = cr2_or_gpa,
 		.error_code = err,
 		.exec = err & PFERR_FETCH_MASK,
-		.write = err & PFERR_WRITE_MASK,
+		.write = is_write_access(vcpu->arch.mmu->w, err),
 		.present = err & PFERR_PRESENT_MASK,
 		.rsvd = err & PFERR_RSVD_MASK,
 		.user = err & PFERR_USER_MASK,
@@ -5811,16 +5827,16 @@ reset_ept_shadow_zero_bits_mask(struct kvm_mmu *context, bool execonly)
 	 (31 & (access) ? 1u << 31 : 0))
 
 static void __update_permission_bitmask(struct kvm_page_format *fmt, bool tdp,
-					bool ept, bool cr4_smep, bool cr4_smap,
-					bool cr0_wp, bool efer_nx)
+					bool ept, bool ept_sss, bool cr4_smep,
+					bool cr4_smap, bool cr0_wp, bool efer_nx)
 {
 	unsigned index;
 
 	const u32 w = ACC_BITS_MASK(ACC_WRITE_MASK);
 	const u32 r = ACC_BITS_MASK(ACC_READ_MASK);
 
-	BUILD_BUG_ON(ARRAY_SIZE(fmt->permissions) != 2 * KVM_PF_FETCH_MASK);
-	BUILD_BUG_ON(BITS_PER_TYPE(fmt->permissions[0]) <= ACC_ALL);
+	BUILD_BUG_ON(ARRAY_SIZE(fmt->permissions) != 2 * KVM_PF_SS_MASK);
+	BUILD_BUG_ON(BITS_PER_TYPE(fmt->permissions[0]) <= (ACC_ALL | ACC_SSS_MASK));
 
 	/* permission_fault() computes the index from the access, see KVM_PF_*_MASK. */
 	for (index = 0; index < ARRAY_SIZE(fmt->permissions); ++index) {
@@ -5839,6 +5855,8 @@ static void __update_permission_bitmask(struct kvm_page_format *fmt, bool tdp,
 		u32 ff = 0;
 		/* Faults from kernel mode accesses of user pages */
 		u32 smapf = 0;
+		/* Faults from supervisor shadow-stack accesses */
+		u32 sssf = 0;
 
 		if (ept) {
 			const u32 xs = ACC_BITS_MASK(ACC_EXEC_MASK);
@@ -5850,6 +5868,15 @@ static void __update_permission_bitmask(struct kvm_page_format *fmt, bool tdp,
 					ff = index & KVM_PF_USER_MASK ? ~xu : ~xs;
 				else
 					ff = ~xs;
+			}
+
+			/* The CPU checks bit 60 of the leaf in place of its write bit. */
+			if (ept_sss && (index & KVM_PF_SS_MASK) &&
+			    !(index & KVM_PF_USER_MASK)) {
+				const u32 sss = ACC_BITS_MASK(ACC_SSS_MASK);
+
+				sssf = ~sss | ~r;
+				wf = 0;
 			}
 		} else {
 			const u32 x = ACC_BITS_MASK(ACC_EXEC_MASK);
@@ -5895,20 +5922,21 @@ static void __update_permission_bitmask(struct kvm_page_format *fmt, bool tdp,
 				smapf = kf;
 		}
 
-		fmt->permissions[index] = ff | uf | wf | rf | smapf;
+		fmt->permissions[index] = ff | uf | wf | rf | smapf | sssf;
 	}
 }
 
 static void update_permission_bitmask(struct kvm_pagewalk *w, bool tdp, bool ept)
 {
-	__update_permission_bitmask(&w->fmt, tdp, ept,
+	__update_permission_bitmask(&w->fmt, tdp, ept, is_ept_sss(w),
 				    is_cr4_smep(w), is_cr4_smap(w),
 				    is_cr0_wp(w), is_efer_nx(w));
 }
 
 static void update_spte_permission_bitmask(struct kvm_mmu *mmu, bool tdp, bool ept)
 {
-	__update_permission_bitmask(&mmu->fmt, tdp, ept,
+	/* spte_permission_fault() ignores PFERR_SS_MASK, so ept_sss does not matter. */
+	__update_permission_bitmask(&mmu->fmt, tdp, ept, false,
 				    mmu->root_role.cr4_smep, false, true, true);
 }
 
@@ -6228,7 +6256,7 @@ EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_init_shadow_npt_mmu);
 
 static union kvm_cpu_role
 kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
-				   bool execonly, u8 level, bool mbec)
+				   bool execonly, u8 level, bool mbec, bool sss)
 {
 	union kvm_cpu_role role = {0};
 
@@ -6239,6 +6267,7 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
 	WARN_ON_ONCE(is_smm(vcpu));
 	role.base.level = level;
 	role.base.cr4_smep = mbec;
+	role.base.ept_sss = sss;
 	role.base.has_4_byte_gpte = false;
 	role.base.direct = false;
 	role.base.ad_disabled = !accessed_dirty;
@@ -6260,7 +6289,8 @@ void kvm_init_shadow_ept_mmu(struct kvm_vcpu *vcpu, bool execonly,
 	u8 level = vmx_eptp_page_walk_level(new_eptp);
 	union kvm_cpu_role new_mode =
 		kvm_calc_shadow_ept_root_page_role(vcpu, accessed_dirty,
-						   execonly, level, mbec);
+						   execonly, level, mbec,
+						   new_eptp & VMX_EPTP_SSS_BIT);
 
 	struct kvm_pagewalk *ngpa_walk = &vcpu->arch.ngpa_walk;
 

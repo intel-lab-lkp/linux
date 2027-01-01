@@ -319,14 +319,18 @@ extern struct kvm_host_values kvm_host;
  * the number of unique SPs that can theoretically be created is 2^n, where n
  * is the number of bits that are used to compute the role.
  *
- * But, even though there are 21 bits in the mask below, not all combinations
+ * But, even though there are 23 bits in the mask below, not all combinations
  * of modes and flags are possible:
  *
  *   - invalid shadow pages are not accounted, mirror pages are not shadowed,
- *     so the bits are effectively 19.
+ *     so the bits are effectively 21.
+ *
+ *   - only shadow pages that have gptes are tracked, so direct, passthrough
+ *     and ACC_SSS_MASK in access (which only direct pages can have) are
+ *     always 0, leaving 18 bits.
  *
  *   - quadrant will only be used if has_4_byte_gpte=1 (non-PAE paging);
- *     execonly and ad_disabled are only used for nested EPT which has
+ *     ad_disabled and ept_sss are only used for nested EPT which has
  *     has_4_byte_gpte=0.  Therefore, 2 bits are always unused.
  *
  *   - the 4 bits of level are effectively limited to the values 2/3/4/5,
@@ -347,7 +351,7 @@ union kvm_mmu_page_role {
 		unsigned has_4_byte_gpte:1;
 		unsigned quadrant:2;
 		unsigned direct:1;
-		unsigned access:4;
+		unsigned access:5;
 		unsigned invalid:1;
 		unsigned efer_nx:1;
 		unsigned cr0_wp:1;
@@ -366,7 +370,15 @@ union kvm_mmu_page_role {
 		 */
 		unsigned cr4_smep:1;
 
-		unsigned:3;
+		/*
+		 * Set if L1's EPTP sets bit 7.  The CPU then uses bit 60 of a leaf
+		 * as the permission for supervisor shadow-stack accesses and
+		 * ignores the bit otherwise, so the same shadow page cannot be
+		 * used for both.
+		 */
+		unsigned ept_sss:1;
+
+		unsigned:1;
 
 		/*
 		 * This is left at the top of the word so that
@@ -455,7 +467,7 @@ struct kvm_page_format {
 	 * Array index: kind of access as KVM_PF_* flags
 	 * Bit index: pte permissions in ACC_* format
 	 */
-	u32 permissions[16];
+	u32 permissions[32];
 };
 
 struct kvm_mmu_root_info {

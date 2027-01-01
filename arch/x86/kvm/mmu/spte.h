@@ -529,9 +529,9 @@ static inline bool spte_permission_fault(struct kvm_mmu *mmu, u64 spte,
 	}
 
 	/*
-	 * RSVD is handled elsewhere, and SMAP does not apply to SPTEs.
-	 * SPTEs never use PK or SS, as they are not supported for shadow
-	 * paging and irrelevant for TDP.
+	 * RSVD is handled elsewhere, and SMAP does not apply to SPTEs.  PK and
+	 * SS can be ignored, because the SPTEs of direct MMUs never restrict an
+	 * access by its protection key or because it uses a shadow stack.
 	 */
 	return (mmu->fmt.permissions[kvm_pferr_to_pf(fault->error_code)] >> pte_access) & 1;
 }

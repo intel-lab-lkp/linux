@@ -189,15 +189,35 @@ static inline unsigned FNAME(gpte_access)(u64 gpte)
 	return access;
 }
 
+/*
+ * L2 can make supervisor shadow-stack accesses if bit 60 of the leaf @gpte is set,
+ * every entry is readable and every non-leaf entry is writable.  Add ACC_SSS_MASK
+ * to @access in that case.  @pt_access holds the flags of the non-leaf entries.
+ */
+static inline unsigned int FNAME(leaf_gpte_access)(struct kvm_pagewalk *w,
+						   unsigned int access,
+						   unsigned int pt_access, u64 gpte)
+{
+#if PTTYPE == PTTYPE_EPT
+	if (is_ept_sss(w) && (gpte & VMX_EPT_SSS_MASK) &&
+	    (access & ACC_READ_MASK) && (pt_access & ACC_WRITE_MASK))
+		access |= ACC_SSS_MASK;
+#endif
+
+	return access;
+}
+
 /* Return the ACC_*_MASK flags for the SPTE of @gpte, a leaf gPTE that @sp shadows. */
 static inline unsigned int FNAME(sp_gpte_access)(struct kvm_pagewalk *w,
 						 struct kvm_mmu_page *sp, u64 gpte)
 {
 	unsigned int access = sp->role.access & FNAME(gpte_access)(gpte);
 
+	access = FNAME(leaf_gpte_access)(w, access, sp->role.access, gpte);
+
 	/* The first write to a clean gPTE must fault so that KVM sets the Dirty flag. */
 	if (PT_HAVE_ACCESSED_DIRTY(w) && !(gpte & PT_GUEST_DIRTY_MASK))
-		access &= ~ACC_WRITE_MASK;
+		access &= ~(ACC_WRITE_MASK | ACC_SSS_MASK);
 
 	return access;
 }
@@ -322,7 +342,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
 	bool have_ad;
 	int offset;
 	u64 walk_nx_mask = 0;
-	const int write_fault = access & PFERR_WRITE_MASK;
+	const int write_fault = is_write_access(w, access);
 	const int fetch_fault = access & PFERR_FETCH_MASK;
 	/*
 	 * Note! Track the error_code that's common to legacy shadow paging
@@ -447,6 +467,9 @@ retry_walk:
 
 	/* Convert to ACC_*_MASK flags for struct guest_walker.  */
 	walker->pte_access = FNAME(gpte_access)(pte_access ^ walk_nx_mask);
+	walker->pte_access = FNAME(leaf_gpte_access)(w, walker->pte_access,
+						     walker->pt_access[walker->level - 1],
+						     pte);
 	errcode = permission_fault(vcpu, w, walker->pte_access, pte_pkey, access);
 	if (unlikely(errcode))
 		goto error;
@@ -470,7 +493,7 @@ retry_walk:
 	if (!write_fault) {
 		/* The first write to a clean gPTE must fault so that KVM sets the Dirty flag. */
 		if (have_ad && !(pte & PT_GUEST_DIRTY_MASK))
-			walker->pte_access &= ~ACC_WRITE_MASK;
+			walker->pte_access &= ~(ACC_WRITE_MASK | ACC_SSS_MASK);
 	} else {
 		/*
 		 * On a write fault, fold the dirty bit into accessed_dirty.
@@ -515,13 +538,17 @@ error:
 	 * [5:3] - Calculated by the page walk of the guest EPT page tables
 	 * [7:8] - Derived from "fault stage" access bits
 	 * [9:11] - Derived from [9:11] of real exit_qualification
+	 * [13] - Set if the access was a shadow-stack access
+	 * [14] - Set if the leaf allows supervisor shadow-stack accesses,
+	 *        undefined if the walk stopped before the leaf
 	 *
 	 * The other bits are set to 0.
 	 */
 	if (!(errcode & PFERR_RSVD_MASK)) {
 		walker->fault.exit_qualification = 0;
 
-		if (write_fault)
+		/* write_fault can be a shadow-stack read, see is_write_access(). */
+		if (access & PFERR_WRITE_MASK)
 			walker->fault.exit_qualification |= EPT_VIOLATION_ACC_WRITE;
 		else if (fetch_fault)
 			walker->fault.exit_qualification |= EPT_VIOLATION_ACC_INSTR;
@@ -554,6 +581,10 @@ error:
 		if (is_cr4_smep(w))
 			walker->fault.exit_qualification |=
 				EPT_VIOLATION_USER_EXEC_TO_PROT(pte_access);
+		if (access & PFERR_SS_MASK)
+			walker->fault.exit_qualification |= EPT_VIOLATION_SHADOW_STACK;
+		if (is_ept_sss(w) && (pte & VMX_EPT_SSS_MASK))
+			walker->fault.exit_qualification |= EPT_VIOLATION_SSS_PAGE;
 	}
 #endif
 	walker->fault.address = addr;

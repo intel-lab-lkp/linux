@@ -271,6 +271,8 @@ static inline void kvm_mmu_refresh_passthrough_bits(struct kvm_vcpu *vcpu,
 /* SMAP does not apply to the access, see permission_fault(). */
 #define KVM_PF_NOT_SMAP_MASK	BIT(2)
 #define KVM_PF_FETCH_MASK	BIT(3)
+/* Shadow-stack access, see is_ss_access(). */
+#define KVM_PF_SS_MASK		BIT(4)
 
 /* Convert the W, U and F bits of a page fault error code to KVM_PF_* flags. */
 static inline unsigned int kvm_pferr_to_pf(u64 pfec)
@@ -280,6 +282,12 @@ static inline unsigned int kvm_pferr_to_pf(u64 pfec)
 	BUILD_BUG_ON((PFERR_FETCH_MASK >> 1) != KVM_PF_FETCH_MASK);
 
 	return (pfec & (PFERR_WRITE_MASK | PFERR_USER_MASK | PFERR_FETCH_MASK)) >> 1;
+}
+
+/* The CPU can also set SS for accesses to guest paging structures, so ignore it there. */
+static inline bool is_ss_access(u64 access)
+{
+	return (access & PFERR_SS_MASK) && !(access & PFERR_GUEST_PAGE_MASK);
 }
 
 /*
@@ -296,9 +304,9 @@ static inline u8 permission_fault(struct kvm_vcpu *vcpu, struct kvm_pagewalk *w,
 {
 	/*
 	 * Of the error codes that do not contribute to the index in
-	 * fmt->permissions, PK and SS are not supported by shadow paging.
-	 * The NPT exit code and EPT violations can include SS, which is
-	 * ignored here.  RSVD faults are handled elsewhere.
+	 * fmt->permissions, PK is not supported by shadow paging and RSVD
+	 * faults are handled elsewhere.  SS comes from the NPT exit code and
+	 * EPT violations, and is_ss_access() decides whether it contributes.
 	 */
 	unsigned int pfec = access & ~PFERR_SS_MASK;
 	if (WARN_ON_ONCE(pfec & ~(PFERR_PRESENT_MASK | PFERR_WRITE_MASK |
@@ -319,7 +327,8 @@ static inline u8 permission_fault(struct kvm_vcpu *vcpu, struct kvm_pagewalk *w,
 	u64 implicit_access = access & PFERR_IMPLICIT_ACCESS;
 	bool not_smap = ((rflags & X86_EFLAGS_AC) | implicit_access) == X86_EFLAGS_AC;
 	unsigned int index = kvm_pferr_to_pf(pfec) |
-			     (not_smap ? KVM_PF_NOT_SMAP_MASK : 0);
+			     (not_smap ? KVM_PF_NOT_SMAP_MASK : 0) |
+			     (is_ss_access(access) ? KVM_PF_SS_MASK : 0);
 	struct kvm_page_format *fmt = &w->fmt;
 	u32 errcode = PFERR_PRESENT_MASK;
 	bool fault;

@@ -3364,6 +3364,13 @@ static u64 construct_eptp(hpa_t root_hpa)
 	if (enable_ept_ad_bits && !root->role.ad_disabled)
 		eptp |= VMX_EPTP_AD_ENABLE_BIT;
 
+	/*
+	 * L1 enabled supervisor shadow-stack control.  Set EPTP bit 7 here as
+	 * well, because the CPU only checks bit 60 of the SPTEs if it is set.
+	 */
+	if (root->role.ept_sss)
+		eptp |= VMX_EPTP_SSS_BIT;
+
 	return eptp;
 }
 

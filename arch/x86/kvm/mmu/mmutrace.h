@@ -32,14 +32,15 @@
 								        \
 	role.word = __entry->role;					\
 									\
-	trace_seq_printf(p, "sp gen %u gfn %llx l%u %u-byte q%u%s %s%s"	\
+	trace_seq_printf(p, "sp gen %u gfn %llx l%u %u-byte q%u%s %s%s%s"	\
 			 " %snxe %sad root %u %s%c",			\
 			 __entry->mmu_valid_gen,			\
 			 __entry->gfn, role.level,			\
 			 role.has_4_byte_gpte ? 4 : 8,			\
 			 role.quadrant,					\
 			 role.direct ? " direct" : "",			\
-			 access_str[role.access],			\
+			 access_str[role.access & ACC_ALL],		\
+			 role.access & ACC_SSS_MASK ? "s" : "",	\
 			 role.invalid ? " invalid" : "",		\
 			 role.efer_nx ? "" : "!",			\
 			 role.ad_disabled ? "!" : "",			\
