@@ -303,8 +303,26 @@ static inline int is_badblock(struct md_rdev *rdev, sector_t s, sector_t sectors
 		int rv = badblocks_check(&rdev->badblocks, rdev->data_offset + s,
 					sectors,
 					first_bad, bad_sectors);
-		if (rv)
+		if (rv) {
+			/*
+			 * badblocks_check() reports the entire overlapping
+			 * bad range in device sectors. With a positive
+			 * badblocks shift that range can start before
+			 * data_offset when data_offset is not block-aligned.
+			 * Clamp to the device data area before converting
+			 * to array-relative sectors.
+			 */
+			if (*first_bad < rdev->data_offset) {
+				sector_t delta = rdev->data_offset - *first_bad;
+
+				*first_bad = rdev->data_offset;
+				if (*bad_sectors > delta)
+					*bad_sectors -= delta;
+				else
+					*bad_sectors = 0;
+			}
 			*first_bad -= rdev->data_offset;
+		}
 		return rv;
 	}
 	return 0;
