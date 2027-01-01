@@ -208,7 +208,7 @@ EXPORT_SYMBOL(pci_bus_set_ops);
  * space when it's unsafe to do so.  Some devices require this during BIST and
  * we're required to prevent it during D-state transitions.
  *
- * We have a bit per device to indicate it's blocked and a global wait queue
+ * We have a flag per device to indicate it's blocked and a global wait queue
  * for callers to sleep on until devices are unblocked.
  */
 static DECLARE_WAIT_QUEUE_HEAD(pci_cfg_wait);
@@ -218,7 +218,7 @@ static noinline void pci_wait_cfg(struct pci_dev *dev)
 {
 	do {
 		raw_spin_unlock_irq(&pci_lock);
-		wait_event(pci_cfg_wait, !dev->block_cfg_access);
+		wait_event(pci_cfg_wait, !READ_ONCE(dev->block_cfg_access));
 		raw_spin_lock_irq(&pci_lock);
 	} while (dev->block_cfg_access);
 }
@@ -295,7 +295,7 @@ void pci_cfg_access_lock(struct pci_dev *dev)
 	raw_spin_lock_irq(&pci_lock);
 	if (dev->block_cfg_access)
 		pci_wait_cfg(dev);
-	dev->block_cfg_access = 1;
+	WRITE_ONCE(dev->block_cfg_access, true);
 	raw_spin_unlock_irq(&pci_lock);
 }
 EXPORT_SYMBOL_GPL(pci_cfg_access_lock);
@@ -317,7 +317,7 @@ bool pci_cfg_access_trylock(struct pci_dev *dev)
 	if (dev->block_cfg_access)
 		locked = false;
 	else
-		dev->block_cfg_access = 1;
+		WRITE_ONCE(dev->block_cfg_access, true);
 	raw_spin_unlock_irqrestore(&pci_lock, flags);
 
 	return locked;
@@ -342,7 +342,7 @@ void pci_cfg_access_unlock(struct pci_dev *dev)
 	 */
 	WARN_ON(!dev->block_cfg_access);
 
-	dev->block_cfg_access = 0;
+	WRITE_ONCE(dev->block_cfg_access, false);
 	raw_spin_unlock_irqrestore(&pci_lock, flags);
 
 	wake_up_all(&pci_cfg_wait);
