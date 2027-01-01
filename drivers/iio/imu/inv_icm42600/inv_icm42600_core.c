@@ -812,51 +812,56 @@ static int inv_icm42600_suspend(struct device *dev)
 {
 	struct inv_icm42600_state *st = dev_get_drvdata(dev);
 	struct device *accel_dev;
-	bool wakeup;
 	int accel_conf;
+	bool wakeup;
 	int ret;
 
-	guard(mutex)(&st->lock);
+	scoped_guard(mutex, &st->lock) {
+		st->suspended.gyro = st->conf.gyro.mode;
+		st->suspended.accel = st->conf.accel.mode;
+		if (pm_runtime_suspended(dev))
+			return 0;
 
-	st->suspended.gyro = st->conf.gyro.mode;
-	st->suspended.accel = st->conf.accel.mode;
-	if (pm_runtime_suspended(dev))
-		return 0;
-
-	/* disable FIFO data streaming */
-	if (st->fifo.on) {
-		ret = regmap_write(st->map, INV_ICM42600_REG_FIFO_CONFIG,
-				   INV_ICM42600_FIFO_CONFIG_BYPASS);
-		if (ret)
-			return ret;
-	}
-
-	/* keep chip on and wake-up capable if APEX and wakeup on */
-	accel_dev = &st->indio_accel->dev;
-	wakeup = st->apex.on && device_may_wakeup(accel_dev);
-	if (wakeup) {
-		/* keep accel on and setup irq for wakeup */
-		accel_conf = st->conf.accel.mode;
-		enable_irq_wake(st->irq);
-		disable_irq(st->irq);
-	} else {
-		/* disable APEX features and accel if wakeup disabled */
-		if (st->apex.wom.enable) {
-			ret = inv_icm42600_disable_wom(st);
+		/* disable FIFO data streaming */
+		if (st->fifo.on) {
+			ret = regmap_write(st->map,
+					   INV_ICM42600_REG_FIFO_CONFIG,
+					   INV_ICM42600_FIFO_CONFIG_BYPASS);
 			if (ret)
 				return ret;
 		}
-		accel_conf = INV_ICM42600_SENSOR_MODE_OFF;
+
+		/* keep chip on and wake-up capable if APEX and wakeup on */
+		accel_dev = &st->indio_accel->dev;
+		wakeup = st->apex.on && device_may_wakeup(accel_dev);
+		if (wakeup) {
+			/* keep accel on for wakeup */
+			accel_conf = st->conf.accel.mode;
+		} else {
+			/* disable APEX features and accel if wakeup disabled */
+			if (st->apex.wom.enable) {
+				ret = inv_icm42600_disable_wom(st);
+				if (ret)
+					return ret;
+			}
+			accel_conf = INV_ICM42600_SENSOR_MODE_OFF;
+		}
+
+		ret = inv_icm42600_set_pwr_mgmt0(st,
+						 INV_ICM42600_SENSOR_MODE_OFF,
+						 accel_conf, NULL);
+		if (ret)
+			return ret;
+
+		/* disable vddio regulator if chip is sleeping */
+		if (!wakeup)
+			regulator_disable(st->vddio_supply);
 	}
 
-	ret = inv_icm42600_set_pwr_mgmt0(st, INV_ICM42600_SENSOR_MODE_OFF,
-					 accel_conf, NULL);
-	if (ret)
-		return ret;
-
-	/* disable vddio regulator if chip is sleeping */
-	if (!wakeup)
-		regulator_disable(st->vddio_supply);
+	if (wakeup) {
+		enable_irq_wake(st->irq);
+		disable_irq(st->irq);
+	}
 
 	return 0;
 }
