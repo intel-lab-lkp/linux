@@ -366,9 +366,6 @@ static int sbs_read_string_data_fallback(struct i2c_client *client, u8 address, 
 	retries_length = chip->i2c_retry_count;
 	retries_block = chip->i2c_retry_count;
 
-	dev_warn_once(&client->dev, "I2C adapter does not support I2C_FUNC_SMBUS_READ_BLOCK_DATA.\n"
-				    "Fallback method does not support PEC.\n");
-
 	/* Adapter needs to support these two functions */
 	if (!i2c_check_functionality(client->adapter,
 				     I2C_FUNC_SMBUS_BYTE_DATA |
@@ -433,6 +430,11 @@ static int sbs_read_string_data(struct i2c_client *client, u8 address,
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_READ_BLOCK_DATA)) {
 		bool pec = client->flags & I2C_CLIENT_PEC;
+
+		if (pec)
+			dev_warn_once(&client->dev,
+				      "I2C adapter does not support SMBus block reads, reading strings without PEC\n");
+
 		client->flags &= ~I2C_CLIENT_PEC;
 		ret = sbs_read_string_data_fallback(client, address, values);
 		if (pec)
