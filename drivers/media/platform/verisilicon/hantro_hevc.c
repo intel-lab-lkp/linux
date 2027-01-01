@@ -224,8 +224,10 @@ int hantro_hevc_dec_init(struct hantro_ctx *ctx)
 	 */
 	size = round_up(MAX_TILE_COLS * MAX_TILE_ROWS * 4 * sizeof(u16) + 16, 16);
 	ret = hantro_allocate_aux_buf(ctx, &hevc_dec->tile_sizes, size);
-	ret = hantro_allocate_aux_buf(ctx, &hevc_dec->scaling_lists, SCALING_LIST_SIZE);
+	if (ret)
+		goto error;
 
+	ret = hantro_allocate_aux_buf(ctx, &hevc_dec->scaling_lists, SCALING_LIST_SIZE);
 	if (ret)
 		goto error;
 
