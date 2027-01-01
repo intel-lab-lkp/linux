@@ -591,6 +591,85 @@ TEST_F(user, print_fmt) {
 	ASSERT_EQ(0, ret);
 }
 
+static int set_filter(const char *filter)
+{
+	const char *path = "/sys/kernel/tracing/events/user_events/__test_event/filter";
+	int fd, ret, saved_errno;
+
+	fd = open(path, O_WRONLY);
+	if (fd == -1)
+		return -1;
+
+	ret = write(fd, filter, strlen(filter));
+	saved_errno = errno;
+	close(fd);
+	errno = saved_errno;
+
+	return ret;
+}
+
+TEST_F(user, filter_struct_names) {
+	static const char * const names[] = {
+		"struct __data_loc_char",
+		"struct __rel_loc_char",
+		"struct prefix__data_loc_char_suffix",
+		"struct prefix__rel_loc_char_suffix",
+	};
+	struct user_reg reg = {0};
+	char command[128];
+	unsigned int i;
+
+	reg.size = sizeof(reg);
+	reg.enable_bit = 31;
+	reg.enable_addr = (__u64)(uintptr_t)&self->check;
+	reg.enable_size = sizeof(self->check);
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		snprintf(command, sizeof(command), "__test_event %s data 4", names[i]);
+		reg.name_args = (__u64)(uintptr_t)command;
+		ASSERT_EQ(0, ioctl(self->data_fd, DIAG_IOCSREG, &reg));
+
+		/* A struct name must not turn the field into a string locator. */
+		ASSERT_EQ(-1, set_filter("data == \"Test\""));
+		ASSERT_EQ(EINVAL, errno);
+		ASSERT_EQ(strlen("data == 0"), set_filter("data == 0"));
+
+		close(self->data_fd);
+		self->data_fd = -1;
+		ASSERT_EQ(0, clear(&self->check));
+		self->data_fd = open(data_file, O_RDWR);
+		ASSERT_NE(-1, self->data_fd);
+	}
+}
+
+TEST_F(user, filter_dynamic_strings) {
+	static const char * const types[] = {
+		"__data_loc char[]",
+		"__rel_loc char[]",
+	};
+	struct user_reg reg = {0};
+	char command[128];
+	unsigned int i;
+
+	reg.size = sizeof(reg);
+	reg.enable_bit = 31;
+	reg.enable_addr = (__u64)(uintptr_t)&self->check;
+	reg.enable_size = sizeof(self->check);
+
+	for (i = 0; i < ARRAY_SIZE(types); i++) {
+		snprintf(command, sizeof(command), "__test_event %s data", types[i]);
+		reg.name_args = (__u64)(uintptr_t)command;
+		ASSERT_EQ(0, ioctl(self->data_fd, DIAG_IOCSREG, &reg));
+		ASSERT_EQ(strlen("data == \"Test\""), set_filter("data == \"Test\""));
+
+		close(self->data_fd);
+		self->data_fd = -1;
+		ASSERT_EQ(0, clear(&self->check));
+		self->data_fd = open(data_file, O_RDWR);
+		ASSERT_NE(-1, self->data_fd);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	return test_harness_run(argc, argv);

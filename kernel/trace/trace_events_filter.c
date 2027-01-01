@@ -1481,14 +1481,14 @@ static void filter_free_subsystem_filters(struct trace_subsystem_dir *dir,
 
 int filter_assign_type(const char *type)
 {
-	if (strstr(type, "__data_loc")) {
+	if (str_has_prefix(type, "__data_loc ")) {
 		if (strstr(type, "char"))
 			return FILTER_DYN_STRING;
 		if (strstr(type, "cpumask_t"))
 			return FILTER_CPUMASK;
 	}
 
-	if (strstr(type, "__rel_loc") && strstr(type, "char"))
+	if (str_has_prefix(type, "__rel_loc ") && strstr(type, "char"))
 		return FILTER_RDYN_STRING;
 
 	if (strchr(type, '[') && strstr(type, "char"))
