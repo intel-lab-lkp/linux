@@ -967,7 +967,7 @@ int nilfs_search_super_root(struct the_nilfs *nilfs,
 			goto failed;
 		}
 
-		if (pseg_start == seg_start) {
+		if (pseg_start == seg_start && nextnum < nilfs->ns_nsegments) {
 			nilfs_get_segment_range(nilfs, nextnum, &b, &end);
 			while (b <= end)
 				__breadahead(nilfs->ns_bdev, b++,
