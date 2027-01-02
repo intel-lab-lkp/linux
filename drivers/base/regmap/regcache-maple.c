@@ -6,7 +6,6 @@
 //
 // Author: Mark Brown <broonie@kernel.org>
 
-#include <linux/debugfs.h>
 #include <linux/device.h>
 #include <linux/maple_tree.h>
 #include <linux/slab.h>
