@@ -8346,8 +8346,8 @@ int btrfs_read_chunk_tree(struct btrfs_fs_info *fs_info)
 		return -ENOMEM;
 
 	/*
-	 * uuid_mutex is needed only if we are mounting a sprout FS
-	 * otherwise we don't need it.
+	 * uuid_mutex is needed if we are mounting a sprout FS, and for the
+	 * check of missing_devices below.
 	 */
 	mutex_lock(&uuid_mutex);
 
@@ -8445,6 +8445,9 @@ int btrfs_read_chunk_tree(struct btrfs_fs_info *fs_info)
 		ret = -EINVAL;
 		goto error;
 	}
+	/* Only valid under the uuid_mutex, a device scan changes the counter. */
+	if (fs_info->fs_devices->missing_devices)
+		set_bit(BTRFS_FS_MISSED_SUPER_WRITE, &fs_info->flags);
 	ret = 0;
 error:
 	mutex_unlock(&uuid_mutex);

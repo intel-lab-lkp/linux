@@ -211,6 +211,9 @@ int btrfs_init_dev_replace(struct btrfs_fs_info *fs_info)
 			set_bit(BTRFS_DEV_STATE_IN_FS_METADATA,
 				&dev_replace->tgtdev->dev_state);
 		}
+		/* missing_devices doesn't count the target, it has no device item. */
+		if (!dev_replace->tgtdev || !dev_replace->tgtdev->bdev)
+			set_bit(BTRFS_FS_MISSED_SUPER_WRITE, &fs_info->flags);
 		break;
 	}
 

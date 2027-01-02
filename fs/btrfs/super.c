@@ -2503,6 +2503,7 @@ static int btrfs_remove_bdev(struct super_block *sb, struct block_device *bdev)
 	}
 
 	device->fs_devices->missing_devices++;
+	set_bit(BTRFS_FS_MISSED_SUPER_WRITE, &fs_info->flags);
 	if (test_and_clear_bit(BTRFS_DEV_STATE_WRITEABLE, &device->dev_state)) {
 		list_del_init(&device->dev_alloc_list);
 		WARN_ON(device->fs_devices->rw_devices < 1);
