@@ -170,6 +170,8 @@ struct ceph_fs_client {
 	bool write_congested;
 
 	struct workqueue_struct *inode_wq;
+	/* dirties the pages of AIO direct reads: may wait for writeback */
+	struct workqueue_struct *aio_dirty_wq;
 	struct workqueue_struct *cap_wq;
 
 	DECLARE_HASHTABLE(async_unlink_conflict, CEPH_ASYNC_CREATE_CONFLICT_BITS);
