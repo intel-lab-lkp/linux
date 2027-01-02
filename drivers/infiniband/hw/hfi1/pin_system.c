@@ -4,6 +4,8 @@
  */
 
 #include <linux/types.h>
+#include <linux/mm.h>
+#include <linux/sched/signal.h>
 
 #include "hfi.h"
 #include "common.h"
@@ -111,32 +113,94 @@ static struct sdma_mmu_node *find_system_node(struct mmu_rb_handler *handler,
 	return container_of(rb_node, struct sdma_mmu_node, rb);
 }
 
+static u64 hfi1_try_reserve_memlock(struct mm_struct *mm,
+				    unsigned int npages, u64 ulimit_pages)
+{
+	s64 cur, new_val;
+
+	if (npages > ulimit_pages)
+		return npages - ulimit_pages;
+
+	cur = atomic64_read(&mm->pinned_vm);
+	do {
+		u64 base = cur > 0 ? cur : 0;
+
+		if (base > ulimit_pages - npages)
+			return base - (ulimit_pages - npages);
+		new_val = cur + npages;
+	} while (!atomic64_try_cmpxchg(&mm->pinned_vm, &cur, new_val));
+
+	return 0;
+}
+
 static int pin_system_pages(struct user_sdma_request *req,
 			    uintptr_t start_address, size_t length,
 			    struct sdma_mmu_node *node, int npages)
 {
 	struct hfi1_user_sdma_pkt_q *pq = req->pq;
-	int pinned, cleared;
+	bool cap_ipc_lock = capable(CAP_IPC_LOCK);
+	bool enforce_memlock = false;
+	u64 ulimit_pages = 0;
 	struct page **pages;
+	u64 deficit = 0;
+	bool need_evict;
+	int pinned;
+
+	if (!cap_ipc_lock) {
+		unsigned long rlim = rlimit(RLIMIT_MEMLOCK);
+
+		if (rlim != RLIM_INFINITY) {
+			enforce_memlock = true;
+			ulimit_pages = DIV_ROUND_DOWN_ULL(rlim, PAGE_SIZE);
+			if ((u64)npages > ulimit_pages)
+				return -ENOMEM;
+		}
+	}
 
 	pages = kzalloc_objs(*pages, npages);
 	if (!pages)
 		return -ENOMEM;
 
-retry:
-	if (!hfi1_can_pin_pages(pq->dd, current->mm, atomic_read(&pq->n_locked),
-				npages)) {
+	need_evict = !hfi1_can_pin_pages(pq->dd, current->mm,
+					 atomic_read(&pq->n_locked), npages);
+	if (enforce_memlock)
+		deficit = hfi1_try_reserve_memlock(current->mm, npages,
+						   ulimit_pages);
+
+	if (need_evict || deficit) {
+		u32 evict_target = max_t(u64, npages,
+					 min_t(u64, deficit, U32_MAX));
+
 		SDMA_DBG(req, "Evicting: nlocked %u npages %u",
 			 atomic_read(&pq->n_locked), npages);
-		cleared = sdma_cache_evict(pq, npages);
-		if (cleared >= npages)
-			goto retry;
+		sdma_cache_evict(pq, evict_target);
+	}
+
+	if (deficit) {
+		deficit = hfi1_try_reserve_memlock(current->mm, npages,
+						   ulimit_pages);
+		if (deficit) {
+			flush_work(&pq->handler->del_work);
+			if (hfi1_try_reserve_memlock(current->mm, npages,
+						     ulimit_pages)) {
+				kfree(pages);
+				return -ENOMEM;
+			}
+		}
 	}
 
 	SDMA_DBG(req, "Acquire user pages start_address %lx node->npages %u npages %u",
 		 start_address, node->npages, npages);
-	pinned = hfi1_acquire_user_pages(current->mm, start_address, npages, 0,
-					 pages);
+	if (enforce_memlock) {
+		pinned = pin_user_pages_fast(start_address, npages,
+					     FOLL_LONGTERM, pages);
+		if (pinned < npages)
+			atomic64_sub(npages - (pinned > 0 ? pinned : 0),
+				     &current->mm->pinned_vm);
+	} else {
+		pinned = hfi1_acquire_user_pages(current->mm, start_address,
+						 npages, 0, pages);
+	}
 
 	if (pinned < 0) {
 		kfree(pages);
