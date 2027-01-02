@@ -1891,6 +1891,268 @@ bool ksmbd_ca_open_live(struct ksmbd_ca_store *cas, struct ksmbd_file *fp,
 	return live;
 }
 
+/*
+ * Only ids from the CA range are accepted, so that a journal cannot take an
+ * id the allocator for ordinary persistent ids hands out.  Any slice of it
+ * is: shares that export one directory through different paths share a
+ * journal, but allocate from different slices.
+ */
+static bool ca_persistent_id_valid(u64 id)
+{
+	return id >= KSMBD_CA_FID_BASE && id < INT_MAX - 1;
+}
+
+/* Reserve one exact persistent id from the CA range for @fp. */
+static int __open_id_exact(struct ksmbd_file *fp, u64 id)
+{
+	int ret;
+
+	if (!ca_persistent_id_valid(id))
+		return -EINVAL;
+
+	idr_preload(KSMBD_DEFAULT_GFP);
+	write_lock(&global_ft.lock);
+	ret = idr_alloc(global_ft.idr, fp, id, id + 1, GFP_NOWAIT);
+	/*
+	 * The id is taken.  Only ksmbd_reserve_ca_persistent_id() leaves an
+	 * id allocated with no open behind it: an earlier recovery kept this
+	 * record and reserved its id.  Take the reservation over.
+	 */
+	if (ret == -ENOSPC && !idr_find(global_ft.idr, id))
+		ret = IS_ERR(idr_replace(global_ft.idr, fp, id)) ? -ENOSPC : 0;
+	write_unlock(&global_ft.lock);
+	idr_preload_end();
+	if (ret == -ENOSPC)
+		return -EEXIST;
+	if (ret < 0)
+		return ret;
+
+	fp->persistent_id = id;
+	return 0;
+}
+
+/**
+ * ksmbd_reserve_ca_persistent_id() - keep a journalled id from being reused
+ * @id:		persistent id of a record that recovery kept but could not
+ *		rebuild
+ *
+ * The id stays allocated, with no open behind it, until a later recovery
+ * puts the handle back under it (__open_id_exact() takes the reservation
+ * over) or drops the record (ksmbd_release_ca_persistent_id()), or until
+ * ksmbd is unloaded.
+ *
+ * Return: 0 on success, otherwise a negative error.
+ */
+int ksmbd_reserve_ca_persistent_id(u64 id)
+{
+	int ret;
+
+	if (!ca_persistent_id_valid(id))
+		return -EINVAL;
+
+	idr_preload(KSMBD_DEFAULT_GFP);
+	write_lock(&global_ft.lock);
+	ret = idr_alloc(global_ft.idr, NULL, id, id + 1, GFP_NOWAIT);
+	/* Already reserved by an earlier recovery that kept the record. */
+	if (ret == -ENOSPC && !idr_find(global_ft.idr, id))
+		ret = 0;
+	write_unlock(&global_ft.lock);
+	idr_preload_end();
+	return ret < 0 ? ret : 0;
+}
+
+/**
+ * ksmbd_release_ca_persistent_id() - drop the reservation of a journalled id
+ * @id:		persistent id of a record that recovery dropped
+ *
+ * Nothing is done unless @id is reserved with no open behind it.
+ */
+void ksmbd_release_ca_persistent_id(u64 id)
+{
+	if (!ca_persistent_id_valid(id))
+		return;
+
+	write_lock(&global_ft.lock);
+	if (!idr_find(global_ft.idr, id))
+		idr_remove(global_ft.idr, id);
+	write_unlock(&global_ft.lock);
+}
+
+/**
+ * ksmbd_recover_durable_fd() - rebuild a disconnected persistent open
+ * @filp:	file re-opened from the path recorded in the CA journal
+ * @cas:	journal the open is recorded in; a reference is taken
+ * @share:	share the journal belongs to; a reference is taken
+ * @r:		state decoded from the on-disk record
+ *
+ * Produces the state session_fd_check() would have left behind had the
+ * server merely lost the connection: published in the global (persistent) file
+ * table under its original id, linked on the inode's open list, carrying its
+ * oplock or lease in detached form, with no connection and no volatile id.  A
+ * DH2C reconnect then resumes it through the existing
+ * smb2_check_durable_oplock() / ksmbd_reopen_durable_fd() path, with no
+ * knowledge that a restart happened in between.
+ *
+ * Return: the open on success, ERR_PTR on failure.  @filp is left to the
+ * caller on failure.
+ */
+struct ksmbd_file *
+ksmbd_recover_durable_fd(struct file *filp, struct ksmbd_ca_store *cas,
+			 struct ksmbd_share_config *share,
+			 const struct ksmbd_durable_recovery *r)
+{
+	struct ksmbd_file *fp;
+	int ret;
+
+	/*
+	 * A recovered open occupies a file slot for as long as it lives, just
+	 * like the durable-preserved open it stands in for; __ksmbd_close_fd()
+	 * gives the slot back.
+	 */
+	if (fd_limit_depleted())
+		return ERR_PTR(-EMFILE);
+
+	fp = kmem_cache_zalloc(filp_cache, KSMBD_DEFAULT_GFP);
+	if (!fp) {
+		ret = -ENOMEM;
+		goto err_fd_limit;
+	}
+
+	INIT_LIST_HEAD(&fp->blocked_works);
+	INIT_LIST_HEAD(&fp->node);
+	INIT_LIST_HEAD(&fp->lock_list);
+	spin_lock_init(&fp->f_lock);
+	mutex_init(&fp->readdir_lock);
+	atomic_set(&fp->refcount, 1);
+
+	fp->filp		= filp;
+	fp->conn		= NULL;
+	fp->tcon		= NULL;
+	/*
+	 * Every open holds its share config; smb2_check_durable_oplock() and
+	 * ksmbd_reopen_durable_fd() compare and swap it on reconnect.
+	 */
+	fp->share_conf		= share;
+	atomic_inc(&share->refcount);
+	fp->volatile_id		= KSMBD_NO_FID;
+	fp->persistent_id	= KSMBD_NO_FID;
+	fp->durable_volatile_id	= r->volatile_id;
+	fp->f_state		= FP_NEW;
+
+	fp->daccess		= r->daccess;
+	fp->saccess		= r->saccess;
+	fp->coption		= r->coption;
+	fp->cdoption		= r->cdoption;
+	fp->create_file_attributes = r->create_file_attributes;
+	fp->create_action	= r->create_action;
+	fp->create_time		= r->create_time;
+	fp->change_time		= r->change_time;
+	fp->itime		= r->itime;
+	fp->allocation_size	= r->allocation_size;
+	fp->is_durable		= true;
+	fp->is_persistent	= true;
+	fp->durable_timeout	= r->durable_timeout;
+	fp->durable_replay_consumed = r->replay_consumed;
+	fp->attrib_only		= r->attrib_only;
+	fp->implied_write	= r->implied_write;
+	fp->implied_delete	= r->implied_delete;
+	fp->is_posix_ctxt	= r->posix;
+	fp->posix_append	= r->posix_append;
+	fp->app_instance_version_valid = r->app_version_valid;
+	fp->app_instance_version_high = r->app_version_high;
+	fp->app_instance_version_low = r->app_version_low;
+	fp->ca_persistent_id	= r->persistent_id;
+	/*
+	 * Same deadline form as session_fd_check(), so that the scavenger and
+	 * ksmbd_lookup_durable_fd() expire the handle when the remainder of
+	 * its journalled timeout runs out.  Set before the id is published:
+	 * the scavenger may see fp from then on.
+	 */
+	if (fp->durable_timeout)
+		fp->durable_scavenger_timeout =
+			get_jiffies_64() + msecs_to_jiffies(r->remaining_ms);
+	memcpy(fp->create_guid, r->create_guid, sizeof(fp->create_guid));
+	memcpy(fp->client_guid, r->client_guid, sizeof(fp->client_guid));
+	memcpy(fp->app_instance_id, r->app_instance_id,
+	       sizeof(fp->app_instance_id));
+	if (!mem_is_zero(r->app_instance_id, sizeof(r->app_instance_id)))
+		fp->has_app_instance_id = true;
+
+	fp->owner.uid = r->uid;
+	fp->owner.gid = r->gid;
+	if (r->owner_name) {
+		fp->owner.name = kstrdup(r->owner_name, KSMBD_DEFAULT_GFP);
+		if (!fp->owner.name) {
+			ret = -ENOMEM;
+			goto err_free;
+		}
+	}
+
+	fp->f_ci = ksmbd_inode_get(fp);
+	if (!fp->f_ci) {
+		ret = -ENOMEM;
+		goto err_owner;
+	}
+
+	ret = __open_id_exact(fp, r->persistent_id);
+	if (ret) {
+		pr_err("CA recovery: persistent id %llu unavailable: %d\n",
+		       r->persistent_id, ret);
+		goto err_inode;
+	}
+
+	down_write(&fp->f_ci->m_lock);
+	list_add(&fp->node, &fp->f_ci->m_fp_list);
+	ksmbd_fp_set_fence(fp, true);
+	up_write(&fp->f_ci->m_lock);
+
+	/*
+	 * Rebuild the oplock/lease in the same detached shape a disconnect
+	 * leaves behind, so is_reconnectable() and the DH2C oplock checks see
+	 * what they expect.  An open that had none gets none.
+	 */
+	if (r->has_oplock) {
+		ret = ksmbd_oplock_recover(fp, r->oplock_level, r->is_lease,
+					   r->lctx);
+		if (ret)
+			goto err_unlink;
+	}
+
+	/* Only once nothing can fail: the inode flags have no undo here. */
+	if (r->delete_on_close)
+		ksmbd_fd_set_delete_on_close(fp, 0);
+	if (r->delete_pending)
+		ksmbd_set_inode_pending_delete(fp);
+
+	fp->ca_store = ksmbd_ca_store_get(cas);
+	/* Its record is on disk, and a handle that held locks is not here. */
+	fp->ca_recorded = true;
+	fp->ca_locked = false;
+	write_lock(&global_ft.lock);
+	fp->f_state = FP_INITED;
+	write_unlock(&global_ft.lock);
+	return fp;
+
+err_unlink:
+	down_write(&fp->f_ci->m_lock);
+	list_del_init(&fp->node);
+	ksmbd_fp_set_fence(fp, false);
+	up_write(&fp->f_ci->m_lock);
+	write_lock(&global_ft.lock);
+	__ksmbd_remove_durable_fd(fp);
+	write_unlock(&global_ft.lock);
+err_inode:
+	ksmbd_inode_put(fp->f_ci);
+err_owner:
+	kfree(fp->owner.name);
+err_free:
+	ksmbd_share_config_put(share);
+	kmem_cache_free(filp_cache, fp);
+err_fd_limit:
+	fd_limit_close();
+	return ERR_PTR(ret);
+}
+
 /**
  * ksmbd_update_fstate() - update an fp state under the file-table lock
  * @ft: file table that publishes @fp's volatile id
@@ -2225,7 +2487,13 @@ again:
 				unsigned long durable_timeout;
 				u64 now;
 
-				if (!fp->durable_timeout || fp->conn)
+				/*
+				 * An fp that is still being set up, such as one
+				 * CA recovery is rebuilding, is not the
+				 * scavenger's to dispose of.
+				 */
+				if (!fp->durable_timeout || fp->conn ||
+				    fp->f_state == FP_NEW)
 					continue;
 
 				/*
@@ -2513,6 +2781,29 @@ void ksmbd_free_global_file_table(void)
 	unsigned int		id;
 
 	cancel_delayed_work_sync(&oplock_break_timer_work);
+
+	/*
+	 * Every persistent handle in this table is one the client expects to
+	 * find again after a restart, so stop journalling before tearing them
+	 * down: the on-disk records must be left alone.
+	 */
+	ksmbd_ca_store_shutdown();
+
+	/*
+	 * Nor may their files be deleted: the closes below would unlink them
+	 * now, losing the surviving persistent handles.  Delete-on-close and
+	 * delete-pending state of the persistent handles themselves stays in
+	 * the journal for their close after restart; any unpromoted
+	 * delete-on-close on a separate non-persistent open is dropped here,
+	 * matching crash semantics.
+	 */
+	idr_for_each_entry(global_ft.idr, fp, id) {
+		if (!fp->is_persistent)
+			continue;
+		down_write(&fp->f_ci->m_lock);
+		fp->f_ci->m_flags &= ~(S_DEL_ON_CLS | S_DEL_PENDING);
+		up_write(&fp->f_ci->m_lock);
+	}
 
 	idr_for_each_entry(global_ft.idr, fp, id) {
 		ksmbd_remove_durable_fd(fp);

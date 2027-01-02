@@ -1720,14 +1720,18 @@ out:
 	return err;
 }
 
-static void add_lease_global_list(struct lease *lease, struct ksmbd_conn *conn,
-				  struct lease_table *new_lb)
+/*
+ * Add @lease to the lease table of the client whose GUID @new_lb carries,
+ * using @new_lb if that client has none yet, and freeing it otherwise.
+ */
+static void add_lease_table_by_guid(struct lease *lease,
+				    struct lease_table *new_lb)
 {
 	struct lease_table *lb;
 
 	write_lock(&lease_list_lock);
 	list_for_each_entry(lb, &lease_table_list, l_entry) {
-		if (!memcmp(lb->client_guid, conn->ClientGUID,
+		if (!memcmp(lb->client_guid, new_lb->client_guid,
 			    SMB2_CLIENT_GUID_SIZE)) {
 			lease_add_table(lease, lb);
 			write_unlock(&lease_list_lock);
@@ -2051,7 +2055,7 @@ out:
 	opinfo_add(opinfo, fp);
 
 	if (new_lease)
-		add_lease_global_list(opinfo->o_lease, opinfo->conn, new_lb);
+		add_lease_table_by_guid(opinfo->o_lease, new_lb);
 	if (opinfo->is_lease)
 		lease_add_open(opinfo->o_lease, opinfo);
 
@@ -2062,6 +2066,165 @@ err_out:
 	kfree(new_lb);
 	opinfo_put(opinfo);
 	return err;
+}
+
+/*
+ * An open of the same client and inode that already holds the lease with
+ * @lease_key.  Opens that shared one lease before the restart have to share
+ * it again, or a break of one would not reach the others.
+ * Caller holds ci->m_lock.
+ */
+static struct lease *ksmbd_recovered_lease_locked(struct ksmbd_inode *ci,
+						  const char *client_guid,
+						  const char *lease_key,
+						  struct oplock_info *new_op)
+{
+	struct oplock_info *opinfo;
+
+	list_for_each_entry(opinfo, &ci->m_op_list, op_entry) {
+		struct lease *lease;
+
+		/*
+		 * Connected opens too: the client may have opened the file
+		 * again with the same lease key, through another share, before
+		 * this one was recovered.  One client has one lease per key.
+		 */
+		if (!opinfo->is_lease || !opinfo->o_lease)
+			continue;
+		if (memcmp(opinfo->o_fp->client_guid, client_guid,
+			   SMB2_CLIENT_GUID_SIZE) ||
+		    memcmp(opinfo->o_lease->lease_key, lease_key,
+			   SMB2_LEASE_KEY_SIZE))
+			continue;
+
+		lease = opinfo->o_lease;
+		/*
+		 * opinfo_del() unlinks a lease from the table via
+		 * lease_del_open() before taking ci->m_lock.  Only reuse a
+		 * lease that still has an open on open_list, and initialize
+		 * @new_op's lease fields and level under lease->lock before
+		 * adding it to open_list so a concurrent lease break sees a
+		 * complete open and its level update cannot be overwritten.
+		 */
+		spin_lock(&lease->lock);
+		if (!list_empty(&lease->open_list)) {
+			lease_get(lease);
+			new_op->o_lease = lease;
+			new_op->is_lease = true;
+			/* A shared lease can hold more than the journalled state. */
+			new_op->level = smb2_map_lease_to_oplock(lease->state);
+			list_add(&new_op->lease_entry, &lease->open_list);
+			spin_unlock(&lease->lock);
+			return lease;
+		}
+		spin_unlock(&lease->lock);
+	}
+	return NULL;
+}
+
+/**
+ * ksmbd_oplock_recover() - rebuild a detached oplock/lease for a recovered open
+ * @fp:		persistent open rebuilt from the CA journal
+ * @level:	oplock level the handle was granted
+ * @is_lease:	true when the handle held a lease rather than an oplock
+ * @lctx:	lease state decoded from the journal, NULL for an oplock
+ *
+ * The result matches what session_fd_check() leaves behind on a disconnect:
+ * the opinfo is on the inode's open list and reachable through fp->f_opinfo,
+ * but has no connection or session, and a lease is in the lease table of the
+ * client that holds it.  ksmbd_reopen_durable_fd() rebinds the opinfo to the
+ * new connection on reconnect.
+ *
+ * Return: 0 on success, -ENOMEM on allocation failure.
+ */
+int ksmbd_oplock_recover(struct ksmbd_file *fp, int level, bool is_lease,
+			 struct lease_ctx_info *lctx)
+{
+	struct oplock_info *opinfo;
+	struct lease *new_lease = NULL;
+	struct lease_table *new_lb = NULL;
+
+	opinfo = kzalloc_obj(struct oplock_info, KSMBD_DEFAULT_GFP);
+	if (!opinfo)
+		return -ENOMEM;
+
+	opinfo->sess = NULL;
+	opinfo->conn = NULL;
+	opinfo->level = level;
+	opinfo->op_state = OPLOCK_STATE_NONE;
+	spin_lock_init(&opinfo->state_lock);
+	opinfo->pending_break = 0;
+	opinfo->fid = fp->persistent_id;
+	opinfo->Tid = 0;
+	INIT_LIST_HEAD(&opinfo->op_entry);
+	INIT_LIST_HEAD(&opinfo->lease_entry);
+	init_waitqueue_head(&opinfo->oplock_q);
+	init_waitqueue_head(&opinfo->oplock_brk);
+	atomic_set(&opinfo->refcount, 1);
+	atomic_set(&opinfo->breaking_cnt, 0);
+	opinfo->o_fp = fp;
+
+	if (is_lease && lctx) {
+		new_lb = kmalloc_obj(struct lease_table, KSMBD_DEFAULT_GFP);
+		if (!new_lb) {
+			kfree(opinfo);
+			return -ENOMEM;
+		}
+		new_lease = alloc_lease(lctx, fp->f_ci);
+		if (!new_lease) {
+			kfree(new_lb);
+			kfree(opinfo);
+			return -ENOMEM;
+		}
+		/*
+		 * alloc_lease() bumps the epoch of a v2 lease, as it does for
+		 * a fresh grant.  This lease was granted before the restart,
+		 * so keep the epoch the client last saw.
+		 */
+		new_lease->epoch = le16_to_cpu(lctx->epoch);
+		memcpy(new_lb->client_guid, fp->client_guid,
+		       SMB2_CLIENT_GUID_SIZE);
+		INIT_LIST_HEAD(&new_lb->lease_list);
+		spin_lock_init(&new_lb->lb_lock);
+	}
+
+	opinfo_count_inc(fp);
+
+	/*
+	 * Look up an existing live lease, or insert the new lease into its
+	 * client's lease table, attach @opinfo to its open_list, and publish
+	 * @opinfo on ci->m_op_list all under one ci->m_lock.  That closes
+	 * both races: a closing open cannot unlink a reused lease before
+	 * @opinfo joins open_list, and compare_guid_key() never sees a new
+	 * lease on ci->m_op_list with l_lb == NULL.
+	 */
+	down_write(&fp->f_ci->m_lock);
+	if (is_lease && lctx) {
+		if (!ksmbd_recovered_lease_locked(fp->f_ci, fp->client_guid,
+						  lctx->lease_key, opinfo)) {
+			/*
+			 * Put the lease in its client's lease table, where a
+			 * lease that lost its connection stays too: a break
+			 * waits for an ack only for a lease in a table, and
+			 * the ack is looked up there.
+			 */
+			opinfo->o_lease = new_lease;
+			opinfo->is_lease = true;
+			opinfo->level = smb2_map_lease_to_oplock(new_lease->state);
+			lease_add_open(new_lease, opinfo);
+			add_lease_table_by_guid(new_lease, new_lb);
+			new_lease = NULL;
+			new_lb = NULL;
+		}
+	}
+	list_add(&opinfo->op_entry, &fp->f_ci->m_op_list);
+	up_write(&fp->f_ci->m_lock);
+
+	kfree(new_lease);
+	kfree(new_lb);
+	rcu_assign_pointer(fp->f_opinfo, opinfo);
+
+	return 0;
 }
 
 /**

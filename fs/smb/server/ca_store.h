@@ -177,8 +177,12 @@ struct ksmbd_ca_store {
 	unsigned int		compact_retry;	/* no compaction before this */
 	unsigned int		nr_live;	/* persistent handles recorded */
 	bool			broken;		/* journal state unknown, no appends */
+	bool			ready;		/* journal open and replayed */
 };
 
+void ksmbd_ca_store_shutdown(void);
+
+int ksmbd_ca_share_enable(struct ksmbd_share_config *share);
 void ksmbd_ca_share_release(struct ksmbd_share_config *share);
 bool ksmbd_ca_share_ready(struct ksmbd_share_config *share);
 bool ksmbd_ca_name_vetoed(const char *name, size_t len);

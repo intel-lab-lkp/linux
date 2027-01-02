@@ -3355,6 +3355,23 @@ int smb2_tree_connect(struct ksmbd_work *work)
 			status.ret = KSMBD_TREE_CONN_STATUS_ERROR;
 			goto out_err1;
 		}
+
+		/*
+		 * Open the persistent handle journal and recover the handles
+		 * it records before the share is used.  Persistent handles are
+		 * durable handles, so this needs "durable handles = yes".  If
+		 * the journal cannot be opened, the share grants no persistent
+		 * handles and otherwise works as an ordinary one.
+		 */
+		if (server_conf.flags & KSMBD_GLOBAL_FLAG_DURABLE_HANDLE &&
+		    test_share_config_flag(share,
+					   KSMBD_SHARE_FLAG_CONTINUOUS_AVAILABILITY)) {
+			int ca_ret = ksmbd_ca_share_enable(share);
+
+			if (ca_ret)
+				pr_warn_ratelimited("share '%s': continuous availability disabled: %d\n",
+						    share->name, ca_ret);
+		}
 	} else
 		goto out_err1;
 
@@ -4118,11 +4135,11 @@ out:
 	return compressed;
 }
 
-static void smb2_update_xattrs(struct ksmbd_tree_connect *tcon,
+static void smb2_update_xattrs(struct ksmbd_share_config *share,
 			       const struct path *path, struct ksmbd_file *fp)
 {
 	struct xattr_dos_attrib da = {};
-	bool store_dos_attrs = test_share_config_flag(tcon->share_conf,
+	bool store_dos_attrs = test_share_config_flag(share,
 						      KSMBD_SHARE_FLAG_STORE_DOS_ATTRS);
 	int rc;
 
@@ -4152,6 +4169,29 @@ static void smb2_update_xattrs(struct ksmbd_tree_connect *tcon,
 					     FILE_ATTRIBUTE_SPARSE_FILE));
 		}
 	}
+}
+
+/**
+ * smb2_load_fattr() - set the DOS attributes of an open's inode
+ * @share:	share the open belongs to
+ * @fp:		an open that no CREATE made, such as one CA recovery rebuilt
+ *
+ * The same attributes a CREATE of the existing file sets, so that queries,
+ * the reconnect response and attribute checks on the handle see the file's
+ * attributes, not zero.  Nothing is done if another open of the file has
+ * set them already.
+ */
+void smb2_load_fattr(struct ksmbd_share_config *share, struct ksmbd_file *fp)
+{
+	const struct path *path = &fp->filp->f_path;
+	struct kstat stat;
+
+	if (fp->f_ci->m_fattr || ksmbd_vfs_getattr(path, &stat))
+		return;
+
+	fp->f_ci->m_fattr = cpu_to_le32(smb2_get_dos_mode(&stat, 0));
+	smb2_update_xattrs(share, path, fp);
+	ksmbd_vfs_update_compressed_fattr(path->dentry, &fp->f_ci->m_fattr);
 }
 
 /*
@@ -5952,7 +5992,7 @@ resolve_path:
 		fp->f_ci->m_fattr = cpu_to_le32(smb2_get_dos_mode(&stat, 0));
 
 	if (!created)
-		smb2_update_xattrs(tcon, &path, fp);
+		smb2_update_xattrs(tcon->share_conf, &path, fp);
 	if (need_truncate && req->FileAttributes) {
 		dos_attr = le32_to_cpu(req->FileAttributes);
 		fp->f_ci->m_fattr =

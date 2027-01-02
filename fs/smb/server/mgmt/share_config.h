@@ -31,6 +31,8 @@ struct ksmbd_share_config {
 	 * share is Continuously Available and its journal is open.
 	 */
 	struct ksmbd_ca_store	*ca_store;
+	/* Non-transient ksmbd_ca_share_enable() error, to avoid retrying. */
+	int			ca_err;
 
 	atomic_t		refcount;
 #ifdef CONFIG_PROC_FS

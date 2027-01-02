@@ -53,6 +53,52 @@ struct ksmbd_ca_store;
 struct ksmbd_conn;
 struct ksmbd_session;
 struct ksmbd_file;
+struct ksmbd_share_config;
+struct lease_ctx_info;
+
+/*
+ * State needed to rebuild a disconnected persistent open after a server
+ * restart.  Filled in from the on-disk CA record (see ca_store.c) so that
+ * vfs_cache.c does not have to know the on-disk layout.
+ */
+struct ksmbd_durable_recovery {
+	u64			persistent_id;
+	u64			volatile_id;
+	__le32			daccess;
+	__le32			saccess;
+	__le32			coption;
+	__le32			cdoption;
+	__le32			create_file_attributes;
+	__le32			create_action;
+	__u64			create_time;
+	__u64			change_time;
+	__u64			itime;
+	__u64			allocation_size;
+	unsigned int		durable_timeout;
+	/* Milliseconds left on the durable timeout, from the on-disk deadline. */
+	unsigned int		remaining_ms;
+	char			create_guid[16];
+	char			client_guid[16];
+	char			app_instance_id[16];
+	unsigned int		uid;
+	unsigned int		gid;
+	const char		*owner_name;
+	bool			replay_consumed;
+	bool			attrib_only;
+	bool			implied_write;
+	bool			implied_delete;
+	bool			posix;
+	bool			posix_append;
+	bool			app_version_valid;
+	u64			app_version_high;
+	u64			app_version_low;
+	bool			delete_on_close;
+	bool			delete_pending;
+	bool			has_oplock;
+	int			oplock_level;
+	bool			is_lease;
+	struct lease_ctx_info	*lctx;
+};
 
 struct ksmbd_lock {
 	struct file_lock *fl;
@@ -288,6 +334,12 @@ bool ksmbd_has_nonposix_open_child(struct ksmbd_file *old_fp);
 unsigned int ksmbd_open_durable_fd(struct ksmbd_file *fp);
 unsigned int ksmbd_open_ca_durable_fd(struct ksmbd_file *fp);
 struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp);
+struct ksmbd_file *
+ksmbd_recover_durable_fd(struct file *filp, struct ksmbd_ca_store *cas,
+			 struct ksmbd_share_config *share,
+			 const struct ksmbd_durable_recovery *r);
+int ksmbd_reserve_ca_persistent_id(u64 id);
+void ksmbd_release_ca_persistent_id(u64 id);
 bool ksmbd_ca_open_live(struct ksmbd_ca_store *cas, struct ksmbd_file *fp,
 			u64 id);
 void ksmbd_launch_ksmbd_durable_scavenger(void);

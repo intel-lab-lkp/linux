@@ -28,6 +28,16 @@
  * the inactive slot first and stamps its header with generation + 1 only after
  * those records are on stable storage, so a crash mid-compaction simply leaves
  * the old slot as the newest valid one.
+ *
+ * Recovery.  The first tree connect of a CA share after a server start
+ * replays the journal and rebuilds every live open in the detached state a
+ * disconnect leaves behind, so that a DH2C reconnect resumes it.
+ *
+ * Identity.  The state directory and the journal slots are created and opened
+ * with the kernel's own credentials, not those of whichever client happened to
+ * connect to the share first, and must be owned by root with no group or other
+ * access.  Recovery looks files up with the same credentials, and opens them
+ * with the identity of the original opener (see ca_open_cred()).
  */
 
 #include <linux/cred.h>
@@ -36,6 +46,7 @@
 #include <linux/hash.h>
 #include <linux/kref.h>
 #include <linux/list.h>
+#include <linux/namei.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 
@@ -48,12 +59,14 @@
 #include "mgmt/tree_connect.h"
 #include "mgmt/user_config.h"
 #include "smb_common.h"
+#include "smb2pdu.h"
 
 /* Replay keeps live records in a hash keyed by persistent id. */
 #define KSMBD_CA_REPLAY_HASH_BITS	10
 /* Compact once this many records have piled up since the last compaction. */
 #define KSMBD_CA_COMPACT_MIN		64
 
+static LIST_HEAD(ca_store_list);
 static DEFINE_MUTEX(ca_store_list_lock);
 static atomic_t ca_store_nr = ATOMIC_INIT(0);
 static bool ca_store_stopped;
@@ -103,6 +116,125 @@ static int ca_pread(struct file *filp, loff_t pos, void *buf, size_t len)
 	if ((size_t)n != len)
 		return -EIO;
 	return 0;
+}
+
+/*
+ * The state directory and the slots must belong to the server.  Anything
+ * else means a local user replaced them, and could then feed recovery a
+ * forged journal.
+ */
+static int ca_check_owner(const struct path *path)
+{
+	struct inode *inode = d_inode(path->dentry);
+	vfsuid_t vfsuid = i_uid_into_vfsuid(mnt_idmap(path->mnt), inode);
+
+	if (!vfsuid_eq_kuid(vfsuid, GLOBAL_ROOT_UID) ||
+	    (inode->i_mode & 077))
+		return -EPERM;
+	return 0;
+}
+
+/*
+ * Create the state directory relative to the share root.  This mirrors
+ * ksmbd_vfs_kern_path_create() but takes the share directly, because the
+ * store is set up from TREE_CONNECT where work->tcon is not yet published.
+ */
+static int ca_mkdir(struct ksmbd_share_config *share)
+{
+	struct path path;
+	struct dentry *dent;
+	struct qstr last;
+	int err;
+
+	CLASS(filename_kernel, filename)(KSMBD_CA_DIR);
+
+	err = vfs_path_parent_lookup(filename, LOOKUP_NO_SYMLINKS |
+				     LOOKUP_DIRECTORY | LOOKUP_BENEATH,
+				     &path, &last, &share->vfs_path);
+	if (err)
+		return err;
+
+	err = mnt_want_write(path.mnt);
+	if (err) {
+		path_put(&path);
+		return err;
+	}
+
+	dent = start_creating_noperm(path.dentry, &last);
+	if (IS_ERR(dent)) {
+		err = PTR_ERR(dent);
+		mnt_drop_write(path.mnt);
+		path_put(&path);
+		return err == -EEXIST ? 0 : err;
+	}
+
+	dent = vfs_mkdir(mnt_idmap(path.mnt), d_inode(path.dentry), dent,
+			 S_IFDIR | 0700, NULL);
+	if (IS_ERR(dent))
+		err = PTR_ERR(dent);
+	else if (d_is_negative(dent))
+		err = -ENOENT;
+
+	end_creating_path(&path, dent);
+	if (err == -EEXIST)
+		err = 0;
+	return err;
+}
+
+/* Look up the state directory without following any symlink. */
+static int ca_dir_lookup(struct ksmbd_share_config *share, struct path *dir)
+{
+	int err;
+
+	err = vfs_path_lookup(share->vfs_path.dentry, share->vfs_path.mnt,
+			      KSMBD_CA_DIR, LOOKUP_NO_SYMLINKS |
+			      LOOKUP_DIRECTORY | LOOKUP_BENEATH, dir);
+	if (err)
+		return err;
+
+	err = ca_check_owner(dir);
+	if (err)
+		path_put(dir);
+	return err;
+}
+
+static struct file *ca_slot_open(const struct path *dir, unsigned int idx)
+{
+	struct file *filp;
+	char name[16];
+	int err;
+
+	scnprintf(name, sizeof(name), "handles.%u", idx);
+	filp = file_open_root(dir, name,
+			      O_RDWR | O_CREAT | O_LARGEFILE | O_NOFOLLOW,
+			      0600);
+	if (IS_ERR(filp))
+		return filp;
+
+	err = ca_check_owner(&filp->f_path);
+	if (!err && !S_ISREG(file_inode(filp)->i_mode))
+		err = -EINVAL;
+	if (err) {
+		fput(filp);
+		return ERR_PTR(err);
+	}
+	return filp;
+}
+
+/* Read a slot header; returns true and fills @hdr when it is valid. */
+static bool ca_hdr_load(struct file *filp, struct ksmbd_ca_hdr *hdr)
+{
+	if (ca_pread(filp, 0, hdr, sizeof(*hdr)))
+		return false;
+	if (le32_to_cpu(hdr->magic) != KSMBD_CA_HDR_MAGIC)
+		return false;
+	if (le32_to_cpu(hdr->crc) != ca_hdr_crc(hdr))
+		return false;
+	if (le16_to_cpu(hdr->version) != KSMBD_CA_VERSION)
+		return false;
+	if (le16_to_cpu(hdr->hdr_size) != KSMBD_CA_HDR_SIZE)
+		return false;
+	return true;
 }
 
 static int ca_hdr_store(struct file *filp, u64 generation, u64 nr_records)
@@ -1186,6 +1318,750 @@ void ksmbd_ca_record_close(struct ksmbd_file *fp)
 	ksmbd_ca_store_put(cas);
 }
 
+/* Per-recovery-pass cache of ksmbd.mountd user lookups, keyed by owner name. */
+struct ca_owner_cache {
+	struct list_head	list;
+	char			*name;
+	struct ksmbd_user	*user;
+};
+
+static struct ksmbd_user *ca_owner_lookup(struct list_head *owners,
+					  const char *owner)
+{
+	struct ca_owner_cache *ent;
+	char *copy;
+
+	list_for_each_entry(ent, owners, list) {
+		if (!strcmp(ent->name, owner))
+			return ent->user;
+	}
+
+	ent = kmalloc_obj(struct ca_owner_cache, KSMBD_DEFAULT_GFP);
+	copy = kstrdup(owner, KSMBD_DEFAULT_GFP);
+	if (!ent || !copy) {
+		kfree(copy);
+		kfree(ent);
+		return ERR_PTR(-ENOMEM);
+	}
+	ent->name = copy;
+	ent->user = ksmbd_login_user(owner);
+	list_add(&ent->list, owners);
+	return ent->user;
+}
+
+static void ca_owner_cache_free(struct list_head *owners)
+{
+	struct ca_owner_cache *ent, *tmp;
+
+	list_for_each_entry_safe(ent, tmp, owners, list) {
+		list_del(&ent->list);
+		if (ent->user)
+			ksmbd_free_user(ent->user);
+		kfree(ent->name);
+		kfree(ent);
+	}
+}
+
+/*
+ * Credentials for a recovered file.  The file's f_cred is what later
+ * operations on the handle (SET_INFO, xattrs, fallocate) are checked with,
+ * so it has to be the opener's identity, as ksmbd_override_fsids() builds it
+ * for a CREATE, not the kernel's.  Supplementary groups are not journalled:
+ * look each distinct owner up once per recovery pass through ksmbd.mountd,
+ * as a session setup does, and use its current groups if it still has the
+ * journalled uid.  Otherwise the file is opened with no supplementary groups.
+ */
+static struct cred *ca_open_cred(struct ksmbd_share_config *share,
+				 const struct ksmbd_ca_rec *rec,
+				 const char *owner, struct list_head *owners)
+{
+	unsigned int uid = le32_to_cpu(rec->uid), gid = le32_to_cpu(rec->gid);
+	struct ksmbd_user *user = NULL;
+	struct cred *cred;
+
+	if (owner && owner[0]) {
+		user = ca_owner_lookup(owners, owner);
+		if (IS_ERR(user))
+			return NULL;
+	}
+	if (user && user->uid != uid) {
+		ksmbd_debug(SMB, "CA recovery: '%s' now has uid %u, not %u\n",
+			    owner, user->uid, uid);
+		user = NULL;
+	}
+
+	if (share->force_uid != KSMBD_SHARE_INVALID_UID)
+		uid = share->force_uid;
+	if (share->force_gid != KSMBD_SHARE_INVALID_GID)
+		gid = share->force_gid;
+
+	cred = prepare_kernel_cred(&init_task);
+	if (!cred)
+		return NULL;
+	cred->fsuid = make_kuid(&init_user_ns, uid);
+	cred->fsgid = make_kgid(&init_user_ns, gid);
+
+	if (user && user->ngroups) {
+		struct group_info *gi = groups_alloc(user->ngroups);
+		int i;
+
+		if (!gi) {
+			abort_creds(cred);
+			return NULL;
+		}
+		for (i = 0; i < user->ngroups; i++)
+			gi->gid[i] = make_kgid(&init_user_ns, user->sgid[i]);
+		groups_sort(gi);
+		set_groups(cred, gi);
+		put_group_info(gi);
+	}
+
+	if (!uid_eq(cred->fsuid, GLOBAL_ROOT_UID))
+		cred->cap_effective = cap_drop_fs_set(cred->cap_effective);
+	return cred;
+}
+
+/*
+ * Reopen the file a record names.  The lookup is confined to the share
+ * root and refuses every symlink, so a journal cannot name a path outside
+ * the share, and the inode has to be the one that was journalled, so a file
+ * that was replaced while the server was down is not reattached.
+ */
+static struct file *ca_reopen(struct ksmbd_ca_store *cas,
+			      struct ksmbd_share_config *share,
+			      const struct ksmbd_ca_rec *rec, const char *name,
+			      const char *owner, bool is_dir,
+			      struct list_head *owners)
+{
+	struct path path;
+	struct inode *inode;
+	struct file *filp;
+	struct cred *cred;
+	int open_flags, err;
+
+	if (!name[0]) {
+		path = cas->root;
+		path_get(&path);
+	} else {
+		err = vfs_path_lookup(cas->root.dentry, cas->root.mnt, name,
+				      LOOKUP_NO_SYMLINKS | LOOKUP_BENEATH,
+				      &path);
+		if (err)
+			return ERR_PTR(err);
+	}
+
+	inode = d_inode(path.dentry);
+	if (inode->i_ino != le64_to_cpu(rec->ino) ||
+	    inode->i_generation != le32_to_cpu(rec->i_generation) ||
+	    !!S_ISDIR(inode->i_mode) != is_dir) {
+		path_put(&path);
+		return ERR_PTR(-ESTALE);
+	}
+
+	/*
+	 * Reopen with the access mode the original CREATE had, and
+	 * O_NONBLOCK as smb2_create_open_flags() always sets it: a FIFO or a
+	 * local lease must not make recovery wait, with cas->lock held.
+	 */
+	open_flags = le32_to_cpu(rec->open_flags) & (O_ACCMODE | O_PATH);
+	open_flags |= O_NONBLOCK;
+	if (!(open_flags & O_PATH)) {
+		open_flags |= O_LARGEFILE;
+		if (is_dir)
+			open_flags |= O_DIRECTORY;
+		/* Only a CA share has persistent handles; it writes through. */
+		if (!is_dir)
+			open_flags |= O_SYNC;
+		/*
+		 * A POSIX append open appends whatever offset a WRITE names,
+		 * because smb2_open() opened it with O_APPEND.
+		 */
+		if (le32_to_cpu(rec->flags) & KSMBD_CA_F_POSIX_APPEND)
+			open_flags |= O_APPEND;
+	}
+
+	cred = ca_open_cred(share, rec, owner, owners);
+	if (!cred) {
+		path_put(&path);
+		return ERR_PTR(-ENOMEM);
+	}
+	/* dentry_open() does no permission check; the original CREATE did. */
+	filp = dentry_open(&path, open_flags, cred);
+	put_cred(cred);
+	path_put(&path);
+	return filp;
+}
+
+/* Rebuild one detached persistent open from @rec. */
+static int ca_recover_one(struct ksmbd_ca_store *cas,
+			  struct ksmbd_share_config *share,
+			  struct ksmbd_ca_rec *rec, struct list_head *owners)
+{
+	struct ksmbd_durable_recovery r = {};
+	struct lease_ctx_info lctx = {};
+	struct ksmbd_file *fp;
+	struct file *filp;
+	char *name, *owner = NULL;
+	u32 flags = le32_to_cpu(rec->flags);
+	u16 name_len = le16_to_cpu(rec->name_len);
+	u16 owner_len = le16_to_cpu(rec->owner_len);
+	u64 expires_at = le64_to_cpu(rec->expires_at);
+	u64 now = ktime_get_real_seconds();
+	int ret;
+
+	/* The durable timeout ran out while the server was down. */
+	if (expires_at && expires_at <= now)
+		return -ETIMEDOUT;
+
+	/*
+	 * Byte-range locks are not journalled.  A handle that held some is
+	 * not brought back without them: the client finds the reconnect
+	 * refused, instead of a handle that silently lost its locks.
+	 */
+	if (flags & KSMBD_CA_F_LOCKED)
+		return -ENOLCK;
+
+	name = kmemdup_nul(rec->payload, name_len, KSMBD_DEFAULT_GFP);
+	if (!name)
+		return -ENOMEM;
+	/*
+	 * Restore the identity whenever the record says it has one, even if the
+	 * name is empty: ksmbd_vfs_compare_durable_owner() treats a NULL name
+	 * as "unknown owner" and refuses the reconnect outright.
+	 */
+	if (flags & KSMBD_CA_F_OWNER) {
+		owner = kmemdup_nul(rec->payload + name_len, owner_len,
+				    KSMBD_DEFAULT_GFP);
+		if (!owner) {
+			kfree(name);
+			return -ENOMEM;
+		}
+	}
+
+	filp = ca_reopen(cas, share, rec, name, owner,
+			 !!(flags & KSMBD_CA_F_DIR), owners);
+	if (IS_ERR(filp)) {
+		ret = PTR_ERR(filp);
+		ksmbd_debug(SMB, "CA recovery: cannot open '%s': %d\n",
+			    name, ret);
+		goto out;
+	}
+
+	/*
+	 * The open writes through already (O_SYNC above); passing
+	 * FILE_WRITE_THROUGH on would make ksmbd_vfs_set_fadvise() skip the
+	 * access pattern hints.
+	 */
+	if (!(filp->f_mode & FMODE_PATH))
+		ksmbd_vfs_set_fadvise(filp, rec->coption & ~FILE_WRITE_THROUGH_LE);
+
+	r.persistent_id = le64_to_cpu(rec->persistent_id);
+	r.volatile_id = le64_to_cpu(rec->volatile_id);
+	r.daccess = rec->daccess;
+	r.saccess = rec->saccess;
+	r.coption = rec->coption;
+	r.cdoption = rec->cdoption;
+	r.create_file_attributes = rec->file_attributes;
+	r.create_action = rec->create_action;
+	r.create_time = le64_to_cpu(rec->create_time);
+	r.change_time = le64_to_cpu(rec->change_time);
+	r.itime = le64_to_cpu(rec->itime);
+	r.allocation_size = le64_to_cpu(rec->allocation_size);
+	r.durable_timeout = le32_to_cpu(rec->durable_timeout);
+	/*
+	 * A record written while the handle was connected has no deadline, so
+	 * the client gets the full durable timeout from now.  Otherwise rearm
+	 * the scavenger from the wall-clock deadline that was journalled.
+	 */
+	/*
+	 * Never more than the durable timeout, even if the clock went back
+	 * while the server was down.
+	 */
+	r.remaining_ms = r.durable_timeout;
+	if (expires_at && expires_at - now <
+	    DIV_ROUND_UP(r.durable_timeout, MSEC_PER_SEC))
+		r.remaining_ms = (expires_at - now) * MSEC_PER_SEC;
+	memcpy(r.create_guid, rec->create_guid, sizeof(r.create_guid));
+	memcpy(r.client_guid, rec->client_guid, sizeof(r.client_guid));
+	memcpy(r.app_instance_id, rec->app_instance_id,
+	       sizeof(r.app_instance_id));
+	r.uid = le32_to_cpu(rec->uid);
+	r.gid = le32_to_cpu(rec->gid);
+	r.owner_name = owner;
+	r.replay_consumed = !!(flags & KSMBD_CA_F_REPLAY_CONSUMED);
+	r.attrib_only = !!(flags & KSMBD_CA_F_ATTRIB_ONLY);
+	r.implied_write = !!(flags & KSMBD_CA_F_IMPLIED_WRITE);
+	r.implied_delete = !!(flags & KSMBD_CA_F_IMPLIED_DELETE);
+	r.posix = !!(flags & KSMBD_CA_F_POSIX);
+	r.posix_append = !!(flags & KSMBD_CA_F_POSIX_APPEND);
+	r.app_version_valid = !!(flags & KSMBD_CA_F_APP_VERSION);
+	r.app_version_high = le64_to_cpu(rec->app_version_high);
+	r.app_version_low = le64_to_cpu(rec->app_version_low);
+	r.delete_on_close = !!(flags & KSMBD_CA_F_DELETE_ON_CLOSE);
+	r.delete_pending = !!(flags & KSMBD_CA_F_DELETE_PENDING);
+	/*
+	 * Oplock and lease breaks are not journalled, so the recorded caching
+	 * state can be older than what the client last held, and another
+	 * recovered open of the file may hold a conflicting one.  Bring a
+	 * handle back with at most read caching, which no other open's state
+	 * conflicts with; the reconnect response tells the client what it has.
+	 */
+	r.has_oplock = !!(flags & KSMBD_CA_F_OPLOCK);
+	r.oplock_level = min_t(int, le32_to_cpu(rec->oplock_level),
+			       SMB2_OPLOCK_LEVEL_II);
+	r.is_lease = !!(flags & KSMBD_CA_F_LEASE);
+
+	if (r.is_lease) {
+		memcpy(lctx.lease_key, rec->lease_key, sizeof(lctx.lease_key));
+		memcpy(lctx.parent_lease_key, rec->parent_lease_key,
+		       sizeof(lctx.parent_lease_key));
+		lctx.req_state = rec->lease_state & SMB2_LEASE_READ_CACHING_LE;
+		lctx.flags = rec->lease_flags;
+		lctx.duration = rec->lease_duration;
+		lctx.version = le16_to_cpu(rec->lease_version);
+		lctx.epoch = rec->lease_epoch;
+		/*
+		 * Advance a v2 lease's epoch when recovery reduces its caching
+		 * state so the client accepts the downgrade on reconnect.
+		 */
+		if (lctx.version == 2 && lctx.req_state != rec->lease_state)
+			lctx.epoch =
+				cpu_to_le16(le16_to_cpu(rec->lease_epoch) + 1);
+		lctx.is_dir = !!(flags & KSMBD_CA_F_DIR);
+		r.lctx = &lctx;
+	}
+
+	fp = ksmbd_recover_durable_fd(filp, cas, share, &r);
+	if (IS_ERR(fp)) {
+		ret = PTR_ERR(fp);
+		fput(filp);
+		goto out;
+	}
+	smb2_load_fattr(share, fp);
+
+	ret = 0;
+out:
+	kfree(owner);
+	kfree(name);
+	return ret;
+}
+
+/*
+ * Errors that mean the record can never be recovered.  Anything else (no
+ * memory, the open file limit, an I/O error) may go away, so the record is
+ * kept for the next recovery rather than silently losing the client's handle.
+ */
+static bool ca_recover_error_is_final(int err)
+{
+	switch (err) {
+	case -ETIMEDOUT:	/* the durable timeout ran out */
+	case -ENOLCK:		/* it held byte-range locks */
+	case -ENOENT:		/* the file is gone */
+	case -ENOTDIR:
+	case -ESTALE:		/* the path names another file now */
+	case -ELOOP:		/* a component was replaced by a symlink */
+	case -EXDEV:		/* the path escapes the share */
+	case -EINVAL:		/* id outside the CA range */
+	case -EEXIST:		/* id already taken */
+		return true;
+	}
+	return false;
+}
+
+/*
+ * Replay the active slot, then rebuild every live open it describes, then
+ * compact so the journal only lists what came back or may still come back.
+ *
+ * Failures are deliberately asymmetric.  A replay failure means the journal
+ * cannot be understood, and is reported so the share refuses to claim CA.
+ * Once opens have been rebuilt, however, they hold references to this store,
+ * so nothing after that point may tear it down.  A failed compaction only
+ * leaves a longer journal behind: appends continue after the last record that
+ * replay accepted.
+ *
+ * Called with cas->lock held.
+ */
+static int ca_recover_locked(struct ksmbd_ca_store *cas,
+			     struct ksmbd_share_config *share)
+{
+	struct ca_live_rec *cur, *tmp;
+	LIST_HEAD(owners);
+	LIST_HEAD(live);
+	unsigned int nr_live, stale, recovered = 0, kept = 0, dropped = 0;
+	void *image;
+	loff_t end;
+	int ret;
+
+	ret = ca_load_live_locked(cas, KSMBD_CA_JNL_MAX + 1, &image, &live,
+				  &nr_live, &stale, &end);
+	if (ret)
+		return ret;
+
+	cas->tail = end;
+	cas->live = nr_live;
+	cas->appended = nr_live + stale;
+
+	list_for_each_entry_safe(cur, tmp, &live, list) {
+		struct ksmbd_ca_rec *rec = cur->rec;
+		u64 id = le64_to_cpu(rec->persistent_id);
+
+		ret = ca_recover_one(cas, share, rec, &owners);
+		if (ret && ca_recover_error_is_final(ret)) {
+			/* An earlier recovery may have reserved its id. */
+			ksmbd_release_ca_persistent_id(id);
+			list_del(&cur->list);
+			kfree(cur);
+			dropped++;
+			continue;
+		}
+
+		/*
+		 * The handle is disconnected now, recovered or not.  If the
+		 * record was written while it was connected, give it the
+		 * deadline the scavenger was just armed with, so that another
+		 * restart does not restart its timeout, and a record that is
+		 * never recovered still expires.
+		 */
+		if (!rec->expires_at && rec->durable_timeout) {
+			rec->expires_at = cpu_to_le64(ktime_get_real_seconds() +
+				DIV_ROUND_UP(le32_to_cpu(rec->durable_timeout),
+					     MSEC_PER_SEC));
+			rec->flags |= cpu_to_le32(KSMBD_CA_F_DISCONNECTED);
+		}
+
+		if (!ret) {
+			recovered++;
+			continue;
+		}
+
+		/*
+		 * Keep the id from being handed to a new open, whose records
+		 * would supersede this one.
+		 */
+		if (ksmbd_reserve_ca_persistent_id(id))
+			pr_warn("CA share '%s': cannot reserve persistent id %llu\n",
+				cas->share_name, id);
+		pr_warn("CA share '%s': keeping persistent id %llu for a later recovery: %d\n",
+			cas->share_name, id, ret);
+		kept++;
+	}
+
+	/*
+	 * A kept record has no open to retire it, but still takes up a slot
+	 * in the journal; count it so the KSMBD_CA_MAX_LIVE bound holds.
+	 */
+	cas->nr_live += recovered + kept;
+
+	/*
+	 * If the compaction fails, the dropped records stay live in the slot
+	 * with no open to retire them.  Count them too, so that the journal
+	 * never holds more live records than replay accepts.
+	 */
+	if (ca_compact_locked(cas, &live)) {
+		pr_warn("CA journal compaction failed for '%s'\n",
+			cas->share_name);
+		cas->nr_live += dropped;
+	}
+
+	if (recovered || dropped || kept || stale)
+		pr_info("CA share '%s': recovered %u persistent handle(s), kept %u, dropped %u, reclaimed %u stale record(s)\n",
+			cas->share_name, recovered, kept, dropped, stale);
+
+	ca_owner_cache_free(&owners);
+	ca_live_free(&live);
+	kvfree(image);
+	cas->ready = true;
+
+	/* Expire the recovered handles that are never reconnected. */
+	if (recovered)
+		ksmbd_launch_ksmbd_durable_scavenger();
+	return 0;
+}
+
+/*
+ * Open (or create) the journal slots and pick the newest valid one.  Recovery
+ * is deliberately *not* done here: it runs later, under cas->lock, once this
+ * store is known to be the one published for the share.
+ */
+static struct ksmbd_ca_store *ca_store_create(struct ksmbd_share_config *share)
+{
+	struct ksmbd_ca_store *cas;
+	struct ksmbd_ca_hdr hdr;
+	struct path dir;
+	u64 best = 0;
+	unsigned int i;
+	int ret;
+
+	ret = ca_mkdir(share);
+	if (ret) {
+		pr_err_ratelimited("cannot create %s in share '%s': %d\n",
+				   KSMBD_CA_DIR, share->name, ret);
+		return ERR_PTR(ret);
+	}
+
+	ret = ca_dir_lookup(share, &dir);
+	if (ret) {
+		pr_err_ratelimited("%s in share '%s' is not a root-owned private directory: %d\n",
+				   KSMBD_CA_DIR, share->name, ret);
+		return ERR_PTR(ret);
+	}
+
+	cas = kzalloc_obj(struct ksmbd_ca_store, KSMBD_DEFAULT_GFP);
+	if (!cas) {
+		path_put(&dir);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	kref_init(&cas->kref);
+	INIT_LIST_HEAD(&cas->list);
+	mutex_init(&cas->lock);
+	cas->tail = KSMBD_CA_HDR_SIZE;
+	cas->share_name = kstrdup(share->name, KSMBD_DEFAULT_GFP);
+	if (!cas->share_name) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	cas->root = share->vfs_path;
+	path_get(&cas->root);
+
+	for (i = 0; i < KSMBD_CA_NR_SLOTS; i++) {
+		struct file *filp = ca_slot_open(&dir, i);
+
+		if (IS_ERR(filp)) {
+			ret = PTR_ERR(filp);
+			pr_err_ratelimited("cannot open CA journal slot %u of share '%s': %d\n",
+					   i, share->name, ret);
+			goto err;
+		}
+		cas->slot[i] = filp;
+	}
+	path_put(&dir);
+
+	/* The newest valid header wins; an invalid slot is simply not chosen. */
+	for (i = 0; i < KSMBD_CA_NR_SLOTS; i++) {
+		if (!ca_hdr_load(cas->slot[i], &hdr))
+			continue;
+		if (le64_to_cpu(hdr.generation) >= best) {
+			best = le64_to_cpu(hdr.generation);
+			cas->active = i;
+			cas->generation = best;
+		}
+	}
+
+	if (!best) {
+		/*
+		 * No valid header.  A slot of just a header is a fresh store
+		 * whose first header write did not complete: nothing can have
+		 * been appended before that header was on disk.  Anything
+		 * beyond the header is a journal that cannot be trusted, nor
+		 * silently discarded.
+		 */
+		for (i = 0; i < KSMBD_CA_NR_SLOTS; i++) {
+			if (i_size_read(file_inode(cas->slot[i])) >
+			    KSMBD_CA_HDR_SIZE) {
+				pr_err("CA journal of share '%s' has no valid header; remove %s to start over\n",
+				       share->name, KSMBD_CA_DIR);
+				ret = -EUCLEAN;
+				goto err_slots;
+			}
+		}
+		cas->active = 0;
+		cas->generation = 1;
+	}
+
+	return cas;
+err:
+	path_put(&dir);
+err_slots:
+	ca_store_free(cas);
+	return ERR_PTR(ret);
+}
+
+/*
+ * Bring the store to a usable state.  Serialised on cas->lock, so a second
+ * tree connect racing in blocks here until the first has finished recovering.
+ */
+static int ca_store_prepare(struct ksmbd_ca_store *cas,
+			    struct ksmbd_share_config *share)
+{
+	int ret = 0;
+
+	mutex_lock(&cas->lock);
+	if (!cas->ready) {
+		if (cas->generation == 1 &&
+		    i_size_read(file_inode(cas->slot[cas->active])) <=
+		    KSMBD_CA_HDR_SIZE) {
+			/*
+			 * Fresh store, or one whose first header write did
+			 * not complete: just stamp the first generation.
+			 */
+			ret = ca_hdr_store(cas->slot[cas->active], 1, 0);
+			if (!ret)
+				cas->ready = true;
+		} else {
+			ret = ca_recover_locked(cas, share);
+		}
+	}
+	mutex_unlock(&cas->lock);
+	return ret;
+}
+
+/*
+ * A store belongs to the directory its journal lives in, not to a share
+ * name or path string: shares that export one directory, under any name or
+ * through any mount of it, must share one store, and a share whose path now
+ * names another directory must not keep writing into the old journal.  The
+ * store holds a reference on the root dentry, so the pointer is stable.
+ * Caller must hold ca_store_list_lock.
+ */
+static struct ksmbd_ca_store *ca_store_lookup(struct ksmbd_share_config *share)
+{
+	struct ksmbd_ca_store *cas;
+
+	list_for_each_entry(cas, &ca_store_list, list)
+		if (cas->root.dentry == share->vfs_path.dentry)
+			return cas;
+	return NULL;
+}
+
+static int __ca_share_enable(struct ksmbd_share_config *share)
+{
+	struct ksmbd_ca_store *cas = NULL, *found;
+	int ret;
+
+	/*
+	 * A share config can be torn down and re-instantiated (on reload, or
+	 * when its last tree connect goes away) while persistent handles it
+	 * created are still disconnected.  Reuse the existing store in that
+	 * case so those handles keep the journal they were recorded in.
+	 */
+	mutex_lock(&ca_store_list_lock);
+	if (share->ca_store) {
+		mutex_unlock(&ca_store_list_lock);
+		return 0;
+	}
+	found = ca_store_tryget(ca_store_lookup(share));
+	mutex_unlock(&ca_store_list_lock);
+
+	if (!found) {
+		cas = ca_store_create(share);
+		if (IS_ERR(cas))
+			return PTR_ERR(cas);
+
+		/*
+		 * The list holds no reference.  A store lives as long as a
+		 * share config or a persistent handle uses it, and is
+		 * unlinked when the last of them puts it, so that a share's
+		 * filesystem is not kept busy once nothing needs its journal.
+		 * Being on the list while it lives is what keeps a second
+		 * store from opening the same journal files behind the back
+		 * of the first: each keeps its own generation counter and
+		 * append offset.
+		 */
+		mutex_lock(&ca_store_list_lock);
+		found = ca_store_tryget(ca_store_lookup(share));
+		if (!found) {
+			list_add(&cas->list, &ca_store_list);
+			atomic_inc(&ca_store_nr);
+			found = cas;
+			cas = NULL;
+		}
+		mutex_unlock(&ca_store_list_lock);
+
+		/* Lost the race; nothing references our store yet. */
+		if (cas)
+			ca_store_free(cas);
+		cas = NULL;
+	}
+
+	/*
+	 * Recovery must not hold ca_store_list_lock: it publishes opens that
+	 * take a reference on the store, and dropping such a reference takes
+	 * that same lock.  Serialising on cas->lock is enough: a second tree
+	 * connect that found the same store blocks here until recovery is done.
+	 */
+	ret = ca_store_prepare(found, share);
+	if (ret) {
+		ksmbd_ca_store_put(found);
+		return ret;
+	}
+
+	/*
+	 * Two tree connects can get this far concurrently; only one may publish
+	 * the store on the share, or the loser's reference would be leaked.
+	 */
+	mutex_lock(&ca_store_list_lock);
+	if (share->ca_store) {
+		cas = found;
+		found = NULL;
+	} else {
+		WRITE_ONCE(share->ca_store, found);
+	}
+	mutex_unlock(&ca_store_list_lock);
+
+	if (cas)
+		ksmbd_ca_store_put(cas);
+	return 0;
+}
+
+/**
+ * ksmbd_ca_share_enable() - open the CA journal of a share and recover it
+ * @share:	share being tree connected
+ *
+ * Return: 0 when the share is not a CA share or its journal is ready,
+ * otherwise an error, and the share then works as an ordinary one.
+ */
+int ksmbd_ca_share_enable(struct ksmbd_share_config *share)
+{
+	const struct cred *saved;
+	struct cred *cred;
+	int ret;
+
+	if (!test_share_config_flag(share,
+				    KSMBD_SHARE_FLAG_CONTINUOUS_AVAILABILITY))
+		return 0;
+	if (test_share_config_flag(share, KSMBD_SHARE_FLAG_PIPE) ||
+	    !share->path || !share->real_path)
+		return -EINVAL;
+	/*
+	 * Refuse CA on a casefolded share root as defense in depth so the
+	 * journal never lives in a directory where the VFS resolves Unicode
+	 * aliases of .ksmbd-ca.  The flag can only change on an empty
+	 * directory, so checking it here is enough.
+	 */
+	if (IS_CASEFOLDED(d_inode(share->vfs_path.dentry)))
+		return -EOPNOTSUPP;
+	if (ca_store_stopped)
+		return -ESHUTDOWN;
+	if (READ_ONCE(share->ca_store))
+		return 0;
+	ret = READ_ONCE(share->ca_err);
+	if (ret)
+		return ret;
+
+	/*
+	 * Run as the server, not as the user whose tree connect happens to
+	 * come first; see the comment at the top of this file.
+	 */
+	cred = prepare_kernel_cred(&init_task);
+	if (!cred)
+		return -ENOMEM;
+	saved = override_creds(cred);
+	ret = __ca_share_enable(share);
+	revert_creds(saved);
+	put_cred(cred);
+	/*
+	 * Do not retry a non-transient failure (such as a corrupt journal or
+	 * read-only share) in full on every subsequent TREE_CONNECT.
+	 */
+	if (ret && ret != -ENOMEM && ret != -EMFILE && ret != -ENFILE &&
+	    ret != -EAGAIN && ret != -EIO && ret != -ENOSPC &&
+	    ret != -EDQUOT && ret != -EINTR && ret != -ERESTARTSYS &&
+	    ret != -ESHUTDOWN)
+		WRITE_ONCE(share->ca_err, ret);
+	return ret;
+}
+
 void ksmbd_ca_share_release(struct ksmbd_share_config *share)
 {
 	struct ksmbd_ca_store *cas = share->ca_store;
@@ -1277,4 +2153,14 @@ bool ksmbd_ca_dentry_vetoed(struct dentry *dentry, struct dentry *root)
 	}
 	dput(d);
 	return vetoed;
+}
+
+void ksmbd_ca_store_shutdown(void)
+{
+	/*
+	 * Stop journalling before the global file table is torn down: the
+	 * handles closed there are the ones that must survive a restart.
+	 * The stores themselves go away with the last of those handles.
+	 */
+	WRITE_ONCE(ca_store_stopped, true);
 }
