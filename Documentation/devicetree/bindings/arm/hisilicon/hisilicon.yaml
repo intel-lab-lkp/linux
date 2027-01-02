@@ -15,6 +15,11 @@ properties:
 
   compatible:
     oneOf:
+      - description: Hi3516CV610 based boards.
+        items:
+          - const: hisilicon,hi3516cv610-demb
+          - const: hisilicon,hi3516cv610
+
       - description: Hi3660 based boards.
         items:
           - const: hisilicon,hi3660-hikey960
