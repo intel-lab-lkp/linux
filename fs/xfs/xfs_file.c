@@ -712,6 +712,12 @@ static const struct iomap_dio_ops xfs_dio_write_ops = {
  * direct I/O.  Lock out page faults as well, and remove the range from the page
  * cache.  That writes back what was dirtied since the start of the write, and
  * waits for reads and writeback that are in flight.
+ *
+ * In reflink files, writeback uses the COW fork as well, and moves what it has
+ * written to the data fork.  If some of the new blocks are gone because of
+ * that, replacing the others could tear the write.  Return -ESTALE instead, so
+ * that the caller does all of it again.  A page that can't be removed because
+ * it is dirty again is handled in the same way.
  */
 static int
 xfs_dio_atomic_cow_write_end_io(
@@ -727,8 +733,9 @@ xfs_dio_atomic_cow_write_end_io(
 
 	xfs_ilock(ip, XFS_MMAPLOCK_EXCL);
 	error = kiocb_invalidate_pages(iocb, size);
-	if (error == -EBUSY)
-		error = -EAGAIN;
+	if (error == -EBUSY ||
+	    (!error && !xfs_reflink_has_cow_blocks(ip, iocb->ki_pos, size)))
+		error = -ESTALE;
 	error = xfs_dio_write_end_io(iocb, size, error, flags);
 	xfs_iunlock(ip, XFS_MMAPLOCK_EXCL);
 	return error;
@@ -910,6 +917,7 @@ retry_cow:
 	trace_xfs_file_direct_write(iocb, from);
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping))
 		dio_flags |= IOMAP_DIO_BOUNCE;
+redo:
 	ret = iomap_dio_rw(iocb, from, next, dops, dio_flags, NULL, 0);
 
 	/*
@@ -922,6 +930,19 @@ retry_cow:
 	if (ret == -ENOPROTOOPT && next == xfs_direct_write_iomap_next) {
 		xfs_iunlock(ip, iolock);
 		goto retry_cow;
+	}
+
+	/*
+	 * Pages were dirtied during the write, and writeback can have used some
+	 * of the new blocks for them.  A part of the data can already be in the
+	 * file, so don't just return an error, but do all of it again.  Keep
+	 * the IOLOCK, so that nobody can clone or move that part before.
+	 */
+	if (ret == -ESTALE) {
+		iov_iter_revert(from, ocount - iov_iter_count(from));
+		if (!fatal_signal_pending(current))
+			goto redo;
+		ret = -EINTR;
 	}
 
 out_unlock:

@@ -1268,6 +1268,37 @@ xfs_reflink_end_cow(
 }
 
 /*
+ * Check if the CoW fork has written blocks for all of a range.
+ */
+bool
+xfs_reflink_has_cow_blocks(
+	struct xfs_inode	*ip,
+	xfs_off_t		offset,
+	xfs_off_t		count)
+{
+	struct xfs_mount	*mp = ip->i_mount;
+	struct xfs_ifork	*ifp = ip->i_cowfp;
+	xfs_fileoff_t		offset_fsb = XFS_B_TO_FSBT(mp, offset);
+	xfs_fileoff_t		end_fsb = XFS_B_TO_FSB(mp, offset + count);
+	struct xfs_iext_cursor	icur;
+	struct xfs_bmbt_irec	got;
+	bool			found;
+
+	xfs_ilock(ip, XFS_ILOCK_SHARED);
+	found = xfs_iext_lookup_extent(ip, ifp, offset_fsb, &icur, &got);
+	while (found && offset_fsb < end_fsb) {
+		if (got.br_startoff > offset_fsb ||
+		    !xfs_bmap_is_written_extent(&got))
+			break;
+		offset_fsb = got.br_startoff + got.br_blockcount;
+		found = xfs_iext_next_extent(ifp, &icur, &got);
+	}
+	xfs_iunlock(ip, XFS_ILOCK_SHARED);
+
+	return offset_fsb >= end_fsb;
+}
+
+/*
  * Fully remap all of the file's data fork at once, which is the critical part
  * in achieving atomic behaviour.
  * The regular CoW end path does not use function as to keep the block
