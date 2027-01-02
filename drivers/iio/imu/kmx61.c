@@ -920,9 +920,6 @@ static int kmx61_write_event_config(struct iio_dev *indio_dev,
 	struct kmx61_data *data = kmx61_get_data(indio_dev);
 	int ret = 0;
 
-	if (state == data->ev_enable_state)
-		return 0;
-
 	if (state) {
 		ret = kmx61_power_on(data, KMX61_ACC);
 		if (ret < 0)
@@ -930,6 +927,12 @@ static int kmx61_write_event_config(struct iio_dev *indio_dev,
 	}
 
 	guard(mutex)(&data->lock);
+
+	if (state == data->ev_enable_state) {
+		if (state)
+			pm_runtime_put_autosuspend(&data->client->dev);
+		return 0;
+	}
 
 	if (!state && data->motion_trig_on) {
 		data->ev_enable_state = false;
