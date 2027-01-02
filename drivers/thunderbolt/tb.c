@@ -3352,12 +3352,23 @@ static void tb_remove_work(struct work_struct *work)
 	struct tb_cm *tcm = container_of(work, struct tb_cm, remove_work.work);
 	struct tb *tb = tcm_to_tb(tcm);
 
+	pm_runtime_get_sync(&tb->dev);
+
 	mutex_lock(&tb->lock);
+	/*
+	 * Resuming the NHI can queue this work again. Cancel that pass
+	 * to avoid a loop if the domain and NHI suspend again before
+	 * the delayed work runs.
+	 */
+	cancel_delayed_work(&tcm->remove_work);
 	if (tb->root_switch) {
 		tb_free_unplugged_children(tb->root_switch);
 		tb_free_unplugged_xdomains(tb->root_switch);
 	}
 	mutex_unlock(&tb->lock);
+
+	pm_runtime_mark_last_busy(&tb->dev);
+	pm_runtime_put_autosuspend(&tb->dev);
 }
 
 static int tb_runtime_resume(struct tb *tb)
