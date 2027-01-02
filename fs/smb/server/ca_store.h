@@ -15,6 +15,7 @@
 #include <linux/path.h>
 #include <linux/types.h>
 
+struct dentry;
 struct file;
 struct ksmbd_file;
 struct ksmbd_share_config;
@@ -180,6 +181,8 @@ struct ksmbd_ca_store {
 
 void ksmbd_ca_share_release(struct ksmbd_share_config *share);
 bool ksmbd_ca_share_ready(struct ksmbd_share_config *share);
+bool ksmbd_ca_name_vetoed(const char *name, size_t len);
+bool ksmbd_ca_dentry_vetoed(struct dentry *dentry, struct dentry *root);
 
 struct ksmbd_ca_store *ksmbd_ca_store_get(struct ksmbd_ca_store *cas);
 void ksmbd_ca_store_put(struct ksmbd_ca_store *cas);

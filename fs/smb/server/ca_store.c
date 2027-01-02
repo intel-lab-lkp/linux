@@ -1200,3 +1200,81 @@ bool ksmbd_ca_share_ready(struct ksmbd_share_config *share)
 {
 	return share && READ_ONCE(share->ca_store);
 }
+
+/**
+ * ksmbd_ca_name_vetoed() - does a client path name the CA state directory
+ * @name:	share-relative path, '/' separated
+ * @len:	length of @name, which need not be NUL-terminated
+ *
+ * Any component equal to KSMBD_CA_DIR, ignoring case, matches.  The case has
+ * to be ignored because a caseless lookup resolves ".KSMBD-CA" to the real
+ * directory.  The lookup only matches names of the same length, so
+ * comparing bytes case-insensitively covers it.
+ */
+bool ksmbd_ca_name_vetoed(const char *name, size_t len)
+{
+	const size_t dir_len = sizeof(KSMBD_CA_DIR) - 1;
+	const char *end = name + len, *p = name;
+
+	while (p < end && *p) {
+		const char *c;
+
+		while (p < end && *p == '/')
+			p++;
+		c = p;
+		while (p < end && *p && *p != '/')
+			p++;
+		if ((size_t)(p - c) == dir_len &&
+		    !strncasecmp(c, KSMBD_CA_DIR, dir_len))
+			return true;
+	}
+	return false;
+}
+
+/**
+ * ksmbd_ca_dentry_vetoed() - does a resolved dentry name or lie under the CA
+ *	state directory
+ * @dentry:	resolved dentry to check
+ * @root:	root dentry of the share
+ *
+ * On a casefolded directory the VFS lookup resolves a Unicode casefold alias
+ * such as "." U+212A "smbd-ca" (11 UTF-8 bytes) to the .ksmbd-ca inode, and on
+ * a cold dcache lookup keeps the client's 11-byte spelling in d_name.  Walking
+ * the resolved dentry up to @root and comparing with d_same_name() catches both
+ * cached and cold aliases.  Filesystems without DCACHE_OP_COMPARE cannot form
+ * non-ASCII aliases and return early without taking any dentry locks.
+ */
+bool ksmbd_ca_dentry_vetoed(struct dentry *dentry, struct dentry *root)
+{
+	static const struct qstr ca_dir = QSTR_INIT(KSMBD_CA_DIR,
+						    sizeof(KSMBD_CA_DIR) - 1);
+	struct dentry *d;
+	bool vetoed = false;
+
+	if (likely(!(dentry->d_flags & DCACHE_OP_COMPARE) &&
+		   !(root->d_flags & DCACHE_OP_COMPARE)))
+		return false;
+
+	d = dget(dentry);
+	while (d && d != root) {
+		struct dentry *parent;
+
+		spin_lock(&d->d_lock);
+		vetoed = ksmbd_ca_name_vetoed(d->d_name.name, d->d_name.len) ||
+			 ((d->d_parent->d_flags & DCACHE_OP_COMPARE) &&
+			  d_same_name(d, d->d_parent, &ca_dir));
+		spin_unlock(&d->d_lock);
+		if (vetoed)
+			break;
+
+		parent = dget_parent(d);
+		if (parent == d) {
+			dput(parent);
+			break;
+		}
+		dput(d);
+		d = parent;
+	}
+	dput(d);
+	return vetoed;
+}

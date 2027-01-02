@@ -364,10 +364,20 @@ struct ksmbd_share_config *ksmbd_share_config_get(struct ksmbd_work *work,
 	return share_config_request(work, name);
 }
 
+/*
+ * The CA state directory lives inside a CA share.  Clients must not be able
+ * to enumerate, open, rename or delete the journal that backs their own
+ * persistent handles.  The name is vetoed on every share, not only on CA
+ * shares: another share can export the same directory, or one above it, and
+ * the directory outlives the CA setting of its share.
+ */
 bool ksmbd_share_veto_filename(struct ksmbd_share_config *share,
 			       const char *filename)
 {
 	struct ksmbd_veto_pattern *p;
+
+	if (ksmbd_ca_name_vetoed(filename, strlen(filename)))
+		return true;
 
 	list_for_each_entry(p, &share->veto_list, list) {
 		if (match_wildcard(p->pattern, filename))
@@ -428,6 +438,9 @@ bool ksmbd_share_veto_filename_len(struct ksmbd_share_config *share,
 				   const char *name, size_t len)
 {
 	struct ksmbd_veto_pattern *p;
+
+	if (ksmbd_ca_name_vetoed(name, len))
+		return true;
 
 	list_for_each_entry(p, &share->veto_list, list) {
 		if (veto_match(p->pattern, name, len))

@@ -29,6 +29,7 @@
 #include "connection.h"
 #include "vfs.h"
 #include "vfs_cache.h"
+#include "ca_store.h"
 #include "secdesc.h"
 #include "smbacl.h"
 #include "ndr.h"
@@ -91,6 +92,13 @@ static int ksmbd_vfs_path_lookup(struct ksmbd_share_config *share_conf,
 		d = start_removing_noperm(path->dentry, &last);
 
 		if (!IS_ERR(d)) {
+			if (ksmbd_ca_dentry_vetoed(d,
+						   root_share_path->dentry)) {
+				end_removing(d);
+				mnt_drop_write(path->mnt);
+				path_put(path);
+				return -ENOENT;
+			}
 			dput(path->dentry);
 			path->dentry = d;
 			return 0;
@@ -111,6 +119,10 @@ static int ksmbd_vfs_path_lookup(struct ksmbd_share_config *share_conf,
 	}
 	dput(path->dentry);
 	path->dentry = d;
+	if (ksmbd_ca_dentry_vetoed(path->dentry, root_share_path->dentry)) {
+		path_put(path);
+		return -ENOENT;
+	}
 
 	if (test_share_config_flag(share_conf, KSMBD_SHARE_FLAG_CROSSMNT)) {
 		err = follow_down(path, 0);
@@ -868,6 +880,11 @@ retry:
 	err = start_renaming_dentry(&rd, lookup_flags, old_child, &new_last);
 	if (err)
 		goto out_drop_write;
+
+	if (ksmbd_ca_dentry_vetoed(rd.new_dentry, share_conf->vfs_path.dentry)) {
+		err = -ENOENT;
+		goto out3;
+	}
 
 	if (d_is_dir(old_child) && ksmbd_has_nonposix_open_child(old_fp)) {
 		err = -EACCES;
@@ -1651,6 +1668,9 @@ struct dentry *ksmbd_vfs_kern_path_create(struct ksmbd_work *work,
 	if (IS_ERR(dent)) {
 		mnt_drop_write(path->mnt);
 		path_put(path);
+	} else if (ksmbd_ca_dentry_vetoed(dent, share_conf->vfs_path.dentry)) {
+		end_creating_path(path, dent);
+		return ERR_PTR(-ENOENT);
 	}
 	return dent;
 }
