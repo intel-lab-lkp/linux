@@ -4,6 +4,7 @@
  * Copyright (C) 2019 Samsung Electronics Co., Ltd.
  */
 
+#include <linux/crc32.h>
 #include <linux/fs.h>
 #include <linux/filelock.h>
 #include <linux/slab.h>
@@ -1569,25 +1570,82 @@ bool ksmbd_has_nonposix_open_child(struct ksmbd_file *old_fp)
 
 #define OPEN_ID_TYPE_VOLATILE_ID	(0)
 #define OPEN_ID_TYPE_PERSISTENT_ID	(1)
+#define OPEN_ID_TYPE_CA_PERSISTENT_ID	(2)
 
 static void __open_id_set(struct ksmbd_file *fp, u64 id, int type)
 {
 	if (type == OPEN_ID_TYPE_VOLATILE_ID)
 		fp->volatile_id = id;
-	if (type == OPEN_ID_TYPE_PERSISTENT_ID)
+	else
 		fp->persistent_id = id;
+}
+
+/*
+ * The slice is chosen by the share's resolved path, not its name, so that
+ * every share name that exports one directory agrees on it.  The hash is
+ * stable across restarts.
+ */
+static unsigned int ksmbd_ca_fid_slot(const struct ksmbd_share_config *share)
+{
+	return crc32_le(0, share->real_path, share->real_path_sz) %
+	       KSMBD_CA_FID_SLOTS;
+}
+
+/* Slice of the CA persistent id range @share allocates from: [*@start, *@end). */
+static void ksmbd_ca_fid_range(const struct ksmbd_share_config *share,
+			       int *start, int *end)
+{
+	*start = KSMBD_CA_FID_BASE +
+		 ksmbd_ca_fid_slot(share) * KSMBD_CA_FID_SLICE;
+	*end = *start + KSMBD_CA_FID_SLICE;
+}
+
+/*
+ * global_ft.idr hands out ids from several ranges, but an idr has a single
+ * cyclic cursor.  Keep one cursor per range, so that allocating in one range
+ * does not send the next allocation in another back to its lowest free id,
+ * and a just-freed persistent id is not reissued at once.  Protected by
+ * global_ft.lock.
+ */
+static unsigned int persistent_id_cursor;
+static unsigned int ca_persistent_id_cursor[KSMBD_CA_FID_SLOTS];
+
+static unsigned int *persistent_cursor(struct ksmbd_file *fp, int type)
+{
+	if (type == OPEN_ID_TYPE_CA_PERSISTENT_ID)
+		return &ca_persistent_id_cursor[ksmbd_ca_fid_slot(fp->share_conf)];
+	if (type == OPEN_ID_TYPE_PERSISTENT_ID)
+		return &persistent_id_cursor;
+	return NULL;
 }
 
 static int __open_id(struct ksmbd_file_table *ft, struct ksmbd_file *fp,
 		     int type)
 {
 	u64			id = 0;
+	unsigned int		*cursor;
+	int			start, end;
 	int			ret;
+
+	if (type == OPEN_ID_TYPE_CA_PERSISTENT_ID) {
+		ksmbd_ca_fid_range(fp->share_conf, &start, &end);
+	} else if (type == OPEN_ID_TYPE_PERSISTENT_ID) {
+		start = KSMBD_START_FID;
+		end = KSMBD_CA_FID_BASE;
+	} else {
+		start = KSMBD_START_FID;
+		end = INT_MAX - 1;
+	}
+
+	cursor = persistent_cursor(fp, type);
 
 	idr_preload(KSMBD_DEFAULT_GFP);
 	write_lock(&ft->lock);
-	ret = idr_alloc_cyclic(ft->idr, fp, KSMBD_START_FID, INT_MAX - 1,
-			       GFP_NOWAIT);
+	if (cursor)
+		idr_set_cursor(ft->idr, *cursor);
+	ret = idr_alloc_cyclic(ft->idr, fp, start, end, GFP_NOWAIT);
+	if (cursor)
+		*cursor = idr_get_cursor(ft->idr);
 	if (ret >= 0) {
 		id = ret;
 		ret = 0;
@@ -1604,6 +1662,24 @@ static int __open_id(struct ksmbd_file_table *ft, struct ksmbd_file *fp,
 unsigned int ksmbd_open_durable_fd(struct ksmbd_file *fp)
 {
 	__open_id(&global_ft, fp, OPEN_ID_TYPE_PERSISTENT_ID);
+	return fp->persistent_id;
+}
+
+/**
+ * ksmbd_open_ca_durable_fd() - allocate the persistent id of a persistent
+ *	handle on a Continuously Available share
+ * @fp:		the open
+ *
+ * The id comes from the share's slice of the reserved CA range, so that it
+ * can be reinstated exactly after a server restart.  The caller has to decide
+ * before allocating the id, because the id is published to the oplock layer
+ * (as opinfo->fid) before fp->is_persistent is set.
+ *
+ * Return: the persistent id, or KSMBD_NO_FID if none could be allocated.
+ */
+unsigned int ksmbd_open_ca_durable_fd(struct ksmbd_file *fp)
+{
+	__open_id(&global_ft, fp, OPEN_ID_TYPE_CA_PERSISTENT_ID);
 	return fp->persistent_id;
 }
 

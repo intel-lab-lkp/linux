@@ -33,6 +33,22 @@
 #define KSMBD_NO_FID		(INT_MAX)
 #define SMB2_NO_FID		(0xFFFFFFFFFFFFFFFFULL)
 
+/*
+ * Persistent handles on Continuously Available shares get their persistent
+ * ids from a reserved high range.  A DH2C reconnect looks the open up by its
+ * persistent id, then checks its CreateGuid, so a persistent handle that is
+ * to survive a server restart has to come back under the id it had, and no
+ * other open may have taken that id meanwhile.  Ordinary opens never use the
+ * range.  The range is split into KSMBD_CA_FID_SLOTS slices of
+ * KSMBD_CA_FID_SLICE ids, and each CA share allocates from the slice its
+ * resolved path hashes to (see ksmbd_ca_fid_slot()), so that a share in use
+ * does not take the id of a handle that another share has yet to bring
+ * back.  Two CA shares whose paths hash to the same slice can still collide.
+ */
+#define KSMBD_CA_FID_BASE	0x40000000
+#define KSMBD_CA_FID_SLOTS	256
+#define KSMBD_CA_FID_SLICE	((INT_MAX - KSMBD_CA_FID_BASE) / KSMBD_CA_FID_SLOTS)
+
 struct ksmbd_conn;
 struct ksmbd_session;
 struct ksmbd_file;
@@ -244,6 +260,7 @@ bool ksmbd_dir_blocks_rename(struct dentry *dir);
 bool ksmbd_has_other_nonposix_open(struct dentry *dentry);
 bool ksmbd_has_nonposix_open_child(struct ksmbd_file *old_fp);
 unsigned int ksmbd_open_durable_fd(struct ksmbd_file *fp);
+unsigned int ksmbd_open_ca_durable_fd(struct ksmbd_file *fp);
 struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp);
 void ksmbd_launch_ksmbd_durable_scavenger(void);
 void ksmbd_stop_durable_scavenger(void);
