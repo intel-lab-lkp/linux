@@ -273,6 +273,9 @@ int ath9k_suspend(struct ieee80211_hw *hw,
 
 	set_bit(ATH_OP_WOW_ENABLED, &common->op_flags);
 fail_wow:
+	/* the suspend is off and no ath9k_start() follows */
+	if (ret < 0)
+		ath9k_setup_channel_timers(sc);
 	mutex_unlock(&sc->mutex);
 	return ret;
 }
@@ -286,6 +289,7 @@ int ath9k_resume(struct ieee80211_hw *hw)
 
 	mutex_lock(&sc->mutex);
 
+	ath9k_setup_channel_timers(sc);
 	ath9k_ps_wakeup(sc);
 
 	spin_lock_bh(&sc->sc_pcu_lock);

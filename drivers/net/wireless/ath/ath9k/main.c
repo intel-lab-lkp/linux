@@ -667,6 +667,8 @@ static int ath9k_start(struct ieee80211_hw *hw)
 	ath9k_ps_wakeup(sc);
 	mutex_lock(&sc->mutex);
 
+	ath9k_setup_channel_timers(sc);
+
 	init_channel = ath9k_cmn_get_channel(hw, ah, &ctx->chandef);
 	sc->cur_chandef = hw->conf.chandef;
 

@@ -464,6 +464,7 @@ ath_chanctx_get(struct ieee80211_chanctx_conf *ctx)
 bool ath9k_is_chanctx_enabled(void);
 void ath9k_fill_chanctx_ops(void);
 void ath9k_init_channel_context(struct ath_softc *sc);
+void ath9k_setup_channel_timers(struct ath_softc *sc);
 void ath9k_offchannel_init(struct ath_softc *sc);
 void ath9k_deinit_channel_context(struct ath_softc *sc);
 int ath9k_init_p2p(struct ath_softc *sc);
@@ -505,6 +506,11 @@ static inline void ath9k_fill_chanctx_ops(void)
 static inline void ath9k_init_channel_context(struct ath_softc *sc)
 {
 }
+
+static inline void ath9k_setup_channel_timers(struct ath_softc *sc)
+{
+}
+
 static inline void ath9k_offchannel_init(struct ath_softc *sc)
 {
 }

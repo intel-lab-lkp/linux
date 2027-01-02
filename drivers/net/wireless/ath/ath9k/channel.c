@@ -1351,13 +1351,17 @@ void ath9k_offchannel_init(struct ath_softc *sc)
 	sc->offchannel.chan.offchannel = true;
 }
 
+/* ath9k_deinit_channel_context() shuts the timers down at every stop */
+void ath9k_setup_channel_timers(struct ath_softc *sc)
+{
+	timer_setup(&sc->offchannel.timer, ath_offchannel_timer, 0);
+	timer_setup(&sc->sched.timer, ath_chanctx_timer, 0);
+}
+
 void ath9k_init_channel_context(struct ath_softc *sc)
 {
 	INIT_WORK(&sc->chanctx_work, ath_chanctx_work);
-
-	timer_setup(&sc->offchannel.timer, ath_offchannel_timer, 0);
-	timer_setup(&sc->sched.timer, ath_chanctx_timer, 0);
-
+	ath9k_setup_channel_timers(sc);
 	init_completion(&sc->go_beacon);
 }
 
