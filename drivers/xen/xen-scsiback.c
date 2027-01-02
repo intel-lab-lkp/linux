@@ -536,6 +536,10 @@ static int scsiback_gnttab_data_map(struct vscsiif_request *ring_req,
 				return -EINVAL;
 			nr_segments += n_segs;
 		}
+		if (!nr_segments) {
+			pr_debug("invalid empty sg list\n");
+			return -EINVAL;
+		}
 		if (nr_segments > SG_ALL) {
 			pr_debug("invalid nr_seg = %d\n", nr_segments);
 			return -EINVAL;
