@@ -334,8 +334,8 @@ int main(int argc, char **argv)
 			show_cooling_device();
 		}
 		time_elapsed += ticktime;
-		controller_handler(trec[0].temp[target_tz_index] / 1000, &yk);
-		trec[0].pid_out_pct = yk;
+		controller_handler(trec[cur_thermal_record].temp[target_tz_index] / 1000, &yk);
+		trec[cur_thermal_record].pid_out_pct = yk;
 		if (!dialogue_on)
 			show_control_w();
 		if (tmon_exit)
