@@ -318,6 +318,7 @@ struct usb_data_stream {
  * @max_feed_count: maimum feed count device can handle
  * @active_fe: active frontend
  * @state_bits: status bits
+ * @fe_lock: protects active_fe, feed_count, and state_bits transitions
  * @dvb_adap: adapter dvb_adapter
  * @dmxdev: adapter dmxdev
  * @demux: adapter software demuxer
@@ -340,6 +341,8 @@ struct dvb_usb_adapter {
 #define ADAP_SLEEP               1
 #define ADAP_STREAMING           2
 	unsigned long state_bits;
+	/* protects active_fe, feed_count, and state_bits */
+	spinlock_t fe_lock;
 
 	/* dvb */
 	struct dvb_adapter   dvb_adap;

@@ -243,6 +243,8 @@ static int dvb_usb_start_feed(struct dvb_demux_feed *dvbdmxfeed)
 {
 	struct dvb_usb_adapter *adap = dvbdmxfeed->demux->priv;
 	struct dvb_usb_device *d = adap_to_d(adap);
+	struct dvb_frontend *fe;
+	bool start_streaming = false;
 	int ret = 0;
 	struct usb_data_stream_properties stream_props;
 	dev_dbg(&d->udev->dev,
@@ -254,22 +256,33 @@ static int dvb_usb_start_feed(struct dvb_demux_feed *dvbdmxfeed)
 	/* wait init is done */
 	wait_on_bit(&adap->state_bits, ADAP_INIT, TASK_UNINTERRUPTIBLE);
 
-	if (adap->active_fe == -1)
+	spin_lock(&adap->fe_lock);
+	if (adap->active_fe < 0 || adap->active_fe >= MAX_NO_OF_FE_PER_ADAP ||
+	    !adap->fe[adap->active_fe] ||
+	    (adap->feed_count == 0 && test_bit(ADAP_SLEEP, &adap->state_bits))) {
+		spin_unlock(&adap->fe_lock);
 		return -EINVAL;
+	}
+
+	fe = adap->fe[adap->active_fe];
 
 	/* skip feed setup if we are already feeding */
-	if (adap->feed_count++ > 0)
-		goto skip_feed_start;
+	if (adap->feed_count++ == 0) {
+		/* set 'streaming' status bit */
+		set_bit(ADAP_STREAMING, &adap->state_bits);
+		start_streaming = true;
+	}
+	spin_unlock(&adap->fe_lock);
 
-	/* set 'streaming' status bit */
-	set_bit(ADAP_STREAMING, &adap->state_bits);
+	if (!start_streaming)
+		goto skip_feed_start;
 
 	/* resolve input and output streaming parameters */
 	if (d->props->get_stream_config) {
 		memcpy(&stream_props, &adap->props->stream,
 				sizeof(struct usb_data_stream_properties));
-		ret = d->props->get_stream_config(adap->fe[adap->active_fe],
-				&adap->ts_type, &stream_props);
+		ret = d->props->get_stream_config(fe, &adap->ts_type,
+				&stream_props);
 		if (ret)
 			dev_err(&d->udev->dev,
 					"%s: get_stream_config() failed=%d\n",
@@ -305,7 +318,7 @@ static int dvb_usb_start_feed(struct dvb_demux_feed *dvbdmxfeed)
 
 	/* ask device to start streaming */
 	if (d->props->streaming_ctrl) {
-		ret = d->props->streaming_ctrl(adap->fe[adap->active_fe], 1);
+		ret = d->props->streaming_ctrl(fe, 1);
 		if (ret)
 			dev_err(&d->udev->dev,
 					"%s: streaming_ctrl() failed=%d\n",
@@ -331,6 +344,8 @@ static int dvb_usb_stop_feed(struct dvb_demux_feed *dvbdmxfeed)
 {
 	struct dvb_usb_adapter *adap = dvbdmxfeed->demux->priv;
 	struct dvb_usb_device *d = adap_to_d(adap);
+	struct dvb_frontend *fe;
+	bool stop_streaming = false;
 	int ret = 0;
 	dev_dbg(&d->udev->dev,
 			"%s: adap=%d active_fe=%d feed_type=%d setting pid [%s]: %04x (%04d) at index %d\n",
@@ -338,8 +353,14 @@ static int dvb_usb_stop_feed(struct dvb_demux_feed *dvbdmxfeed)
 			adap->pid_filtering ? "yes" : "no", dvbdmxfeed->pid,
 			dvbdmxfeed->pid, dvbdmxfeed->index);
 
-	if (adap->active_fe == -1)
+	spin_lock(&adap->fe_lock);
+	if (adap->active_fe < 0 || adap->active_fe >= MAX_NO_OF_FE_PER_ADAP ||
+	    !adap->fe[adap->active_fe] || !adap->feed_count) {
+		spin_unlock(&adap->fe_lock);
 		return -EINVAL;
+	}
+	fe = adap->fe[adap->active_fe];
+	spin_unlock(&adap->fe_lock);
 
 	/* remove PID from device HW PID filter */
 	if (adap->pid_filtering && adap->props->pid_filter) {
@@ -351,12 +372,17 @@ static int dvb_usb_stop_feed(struct dvb_demux_feed *dvbdmxfeed)
 	}
 
 	/* we cannot stop streaming until last PID is removed */
-	if (--adap->feed_count > 0)
+	spin_lock(&adap->fe_lock);
+	if (--adap->feed_count == 0)
+		stop_streaming = true;
+	spin_unlock(&adap->fe_lock);
+
+	if (!stop_streaming)
 		goto skip_feed_stop;
 
 	/* ask device to stop streaming */
 	if (d->props->streaming_ctrl) {
-		ret = d->props->streaming_ctrl(adap->fe[adap->active_fe], 0);
+		ret = d->props->streaming_ctrl(fe, 0);
 		if (ret)
 			dev_err(&d->udev->dev,
 					"%s: streaming_ctrl() failed=%d\n",
@@ -376,8 +402,10 @@ static int dvb_usb_stop_feed(struct dvb_demux_feed *dvbdmxfeed)
 	usb_urb_killv2(&adap->stream);
 
 	/* clear 'streaming' status bit */
+	spin_lock(&adap->fe_lock);
 	clear_bit(ADAP_STREAMING, &adap->state_bits);
 	smp_mb__after_atomic();
+	spin_unlock(&adap->fe_lock);
 	wake_up_bit(&adap->state_bits, ADAP_STREAMING);
 skip_feed_stop:
 
@@ -560,8 +588,10 @@ static int dvb_usb_fe_init(struct dvb_frontend *fe)
 			fe->id);
 
 	if (!adap->suspend_resume_active) {
-		adap->active_fe = fe->id;
+		spin_lock(&adap->fe_lock);
 		set_bit(ADAP_INIT, &adap->state_bits);
+		adap->active_fe = fe->id;
+		spin_unlock(&adap->fe_lock);
 	}
 
 	ret = dvb_usbv2_device_power_ctrl(d, 1);
@@ -581,8 +611,12 @@ static int dvb_usb_fe_init(struct dvb_frontend *fe)
 	}
 err:
 	if (!adap->suspend_resume_active) {
+		spin_lock(&adap->fe_lock);
+		if (ret < 0)
+			adap->active_fe = -1;
 		clear_bit(ADAP_INIT, &adap->state_bits);
 		smp_mb__after_atomic();
+		spin_unlock(&adap->fe_lock);
 		wake_up_bit(&adap->state_bits, ADAP_INIT);
 	}
 
@@ -599,7 +633,9 @@ static int dvb_usb_fe_sleep(struct dvb_frontend *fe)
 			fe->id);
 
 	if (!adap->suspend_resume_active) {
+		spin_lock(&adap->fe_lock);
 		set_bit(ADAP_SLEEP, &adap->state_bits);
+		spin_unlock(&adap->fe_lock);
 		wait_on_bit(&adap->state_bits, ADAP_STREAMING,
 				TASK_UNINTERRUPTIBLE);
 	}
@@ -620,9 +656,11 @@ static int dvb_usb_fe_sleep(struct dvb_frontend *fe)
 
 err:
 	if (!adap->suspend_resume_active) {
+		spin_lock(&adap->fe_lock);
 		adap->active_fe = -1;
 		clear_bit(ADAP_SLEEP, &adap->state_bits);
 		smp_mb__after_atomic();
+		spin_unlock(&adap->fe_lock);
 		wake_up_bit(&adap->state_bits, ADAP_SLEEP);
 	}
 
@@ -760,6 +798,8 @@ static int dvb_usbv2_adapter_init(struct dvb_usb_device *d)
 		adap = &d->adapter[i];
 		adap->id = i;
 		adap->props = &d->props->adapter[i];
+		adap->active_fe = -1;
+		spin_lock_init(&adap->fe_lock);
 
 		/* speed - when running at FULL speed we need a HW PID filter */
 		if (d->udev->speed == USB_SPEED_FULL &&
