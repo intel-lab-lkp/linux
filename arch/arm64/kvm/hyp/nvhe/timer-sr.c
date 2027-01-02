@@ -41,6 +41,7 @@ void __timer_disable_traps(struct kvm_vcpu *vcpu)
 void __timer_enable_traps(struct kvm_vcpu *vcpu)
 {
 	u64 clr = 0, set = 0;
+	u64 voff;
 
 	/*
 	 * Disallow physical timer access for the guest
@@ -61,10 +62,15 @@ void __timer_enable_traps(struct kvm_vcpu *vcpu)
 
 	/*
 	 * Trap the virtual counter/timer if we have a broken cntvoff
-	 * implementation and non zero offset as in timer_set_traps()
+	 * implementation and non zero offset as in timer_set_traps().
+	 * AC04_CPU_14 traps the timer registers with any offset, and the
+	 * counter with a non-zero one, as for a broken CNTVOFF_EL2.
 	 */
-	if (has_broken_cntvoff() && timer_get_offset(vcpu_vtimer(vcpu)))
-		set |= CNTHCTL_EL1TVT | CNTHCTL_EL1TVCT;
+	voff = timer_get_offset(vcpu_vtimer(vcpu));
+	if (vtimer_cval_translated(voff))
+		set |= CNTHCTL_EL1TVT;
+	if (has_broken_cntvoff() && voff)
+		set |= CNTHCTL_EL1TVCT;
 
 	sysreg_clear_set(cnthctl_el2, clr, set);
 }
