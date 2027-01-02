@@ -6,6 +6,8 @@
 #ifndef __XFS_REFLINK_H
 #define __XFS_REFLINK_H 1
 
+struct iomap_ioend;
+
 /*
  * Check whether it is safe to free COW fork blocks from an inode. It is unsafe
  * to do so when an inode has dirty cache or I/O in-flight, even if no shared
@@ -23,6 +25,23 @@ xfs_can_free_cowblocks(struct xfs_inode *ip)
 		return false;
 	return true;
 }
+
+/*
+ * Check if CoW can replace the blocks of a file while it is being read.  If so,
+ * reads have to call xfs_reflink_read_start() before they are submitted.
+ *
+ * In files without the reflink flag, only atomic writes replace blocks.  They
+ * wait for reads, and keep out new ones until they are done.
+ */
+static inline bool
+xfs_reflink_tracks_reads(struct xfs_inode *ip)
+{
+	return xfs_is_cow_inode(ip) && !xfs_is_zoned_inode(ip);
+}
+
+bool xfs_reflink_read_start(struct xfs_inode *ip, struct iomap_ioend *ioend,
+		bool nowait);
+void xfs_reflink_read_done(struct xfs_inode *ip, struct iomap_ioend *ioend);
 
 int xfs_reflink_trim_around_shared(struct xfs_inode *ip,
 		struct xfs_bmbt_irec *irec, bool *shared);

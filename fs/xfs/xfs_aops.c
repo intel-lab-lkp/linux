@@ -598,7 +598,7 @@ xfs_bio_submit_read(
 	const struct iomap_iter		*iter,
 	struct iomap_read_folio_ctx	*ctx)
 {
-	xfs_ioend_submit_read(iter->inode, ctx->read_ctx);
+	xfs_ioend_submit_read(iter, ctx->read_ctx);
 	ctx->read_ctx = NULL;
 }
 

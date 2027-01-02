@@ -98,6 +98,13 @@ typedef struct xfs_inode {
 	spinlock_t		i_ioend_lock;
 	struct work_struct	i_ioend_work;
 	struct list_head	i_ioend_list;
+
+	/*
+	 * Reads in flight, and ranges that CoW is about to replace the blocks
+	 * of.  Both are protected by i_ioend_lock.
+	 */
+	struct list_head	i_cow_reads;
+	struct list_head	i_cow_ranges;
 } xfs_inode_t;
 
 static inline bool xfs_inode_on_unlinked_list(const struct xfs_inode *ip)

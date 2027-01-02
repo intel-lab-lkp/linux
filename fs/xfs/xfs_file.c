@@ -171,19 +171,20 @@ xfs_ilock_iocb_for_write(
 
 /*
  * Bounce buffering dio reads need a user context to copy back the data.
- * Use an ioend to provide that.
+ * Use an ioend to provide that.  It is also used to keep track of reads if CoW
+ * could replace the blocks.
  */
 static void
-xfs_dio_read_bounce_submit_io(
+xfs_dio_read_ioend_submit_io(
 	const struct iomap_iter	*iter,
 	struct bio		*bio,
 	loff_t			file_offset)
 {
-	xfs_ioend_submit_read(iter->inode, bio);
+	xfs_ioend_submit_read(iter, bio);
 }
 
-static const struct iomap_dio_ops xfs_dio_read_bounce_ops = {
-	.submit_io	= xfs_dio_read_bounce_submit_io,
+static const struct iomap_dio_ops xfs_dio_read_ioend_ops = {
+	.submit_io	= xfs_dio_read_ioend_submit_io,
 	.bio_set	= &iomap_ioend_bioset,
 	.submit_flags	= IOMAP_SUBMIT_F_IOEND,
 };
@@ -251,9 +252,10 @@ xfs_file_dio_read(
 	ret = xfs_ilock_iocb(iocb, XFS_IOLOCK_SHARED);
 	if (ret)
 		return ret;
-	if (mapping_stable_writes(iocb->ki_filp->f_mapping)) {
+	if (mapping_stable_writes(iocb->ki_filp->f_mapping) ||
+	    xfs_reflink_tracks_reads(ip)) {
 		ret = iomap_dio_rw(iocb, to, xfs_read_iomap_next,
-				&xfs_dio_read_bounce_ops, 0, NULL, 0);
+				&xfs_dio_read_ioend_ops, 0, NULL, 0);
 	} else {
 		ret = iomap_dio_read_simple(iocb, to, xfs_read_simple_begin);
 		if (ret == -ENOTBLK)

@@ -122,6 +122,8 @@ xfs_inode_alloc(
 	ip->i_checked = 0;
 	INIT_WORK(&ip->i_ioend_work, xfs_end_io);
 	INIT_LIST_HEAD(&ip->i_ioend_list);
+	INIT_LIST_HEAD(&ip->i_cow_reads);
+	INIT_LIST_HEAD(&ip->i_cow_ranges);
 	spin_lock_init(&ip->i_ioend_lock);
 	ip->i_next_unlinked = NULLAGINO;
 	ip->i_prev_unlinked = 0;

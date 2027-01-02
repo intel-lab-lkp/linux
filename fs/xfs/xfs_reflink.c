@@ -129,6 +129,12 @@
  * D: --RRRRRRrrSRRRRRRRR---
  * C: ------UU--UUU---------
  *
+ * Until then, reads go to the old blocks, and they don't hold any lock while
+ * they are in flight.  Once these blocks are unmapped they can be freed, or the
+ * file they were shared with can overwrite them in place, and a read that gets
+ * there after that would return somebody else's data.  So before remapping a
+ * range, hold back new reads and wait for the ones that are in flight.
+ *
  * Since the remapping operation can be applied to an arbitrary file
  * range, we record the need for the remap step as a flag in the ioend
  * instead of declaring a new IO type.  This is required for direct io
@@ -1067,6 +1073,138 @@ xfs_reflink_end_cow_extent(
 }
 
 /*
+ * A range that is about to be remapped.
+ */
+struct xfs_cow_range {
+	struct list_head	list;
+	loff_t			start;
+	loff_t			end;
+	atomic_t		nr_reads;	/* reads to wait for */
+};
+
+static inline bool
+xfs_cow_range_overlaps(
+	const struct xfs_cow_range	*range,
+	const struct iomap_ioend	*ioend)
+{
+	return ioend->io_offset < range->end &&
+	       ioend->io_offset + ioend->io_size > range->start;
+}
+
+/*
+ * Hold back new reads of a range, and wait for the ones that are in flight.
+ *
+ * Call this without the ILOCK, and not in a transaction, as the reads might
+ * need the ILOCK before they can be submitted.
+ */
+static void
+xfs_reflink_block_reads(
+	struct xfs_inode	*ip,
+	struct xfs_cow_range	*range,
+	xfs_fileoff_t		offset_fsb,
+	xfs_fileoff_t		end_fsb)
+{
+	struct iomap_ioend	*ioend;
+
+	range->start = XFS_FSB_TO_B(ip->i_mount, offset_fsb);
+	range->end = XFS_FSB_TO_B(ip->i_mount, end_fsb);
+	atomic_set(&range->nr_reads, 0);
+
+	spin_lock_irq(&ip->i_ioend_lock);
+	list_add_tail(&range->list, &ip->i_cow_ranges);
+	list_for_each_entry(ioend, &ip->i_cow_reads, io_list) {
+		if (xfs_cow_range_overlaps(range, ioend))
+			atomic_inc(&range->nr_reads);
+	}
+	spin_unlock_irq(&ip->i_ioend_lock);
+
+	wait_var_event(&range->nr_reads, !atomic_read(&range->nr_reads));
+}
+
+static void
+xfs_reflink_unblock_reads(
+	struct xfs_inode	*ip,
+	struct xfs_cow_range	*range)
+{
+	spin_lock_irq(&ip->i_ioend_lock);
+	list_del(&range->list);
+	wake_up_var_locked(&ip->i_cow_ranges, &ip->i_ioend_lock);
+	spin_unlock_irq(&ip->i_ioend_lock);
+}
+
+static bool
+xfs_reflink_try_read_start(
+	struct xfs_inode	*ip,
+	struct iomap_ioend	*ioend)
+{
+	struct xfs_cow_range	*range;
+	bool			blocked = false;
+
+	spin_lock_irq(&ip->i_ioend_lock);
+	list_for_each_entry(range, &ip->i_cow_ranges, list) {
+		if (xfs_cow_range_overlaps(range, ioend)) {
+			blocked = true;
+			break;
+		}
+	}
+	if (!blocked)
+		list_add_tail(&ioend->io_list, &ip->i_cow_reads);
+	spin_unlock_irq(&ip->i_ioend_lock);
+	return !blocked;
+}
+
+/*
+ * Keep CoW from replacing the blocks of a read until xfs_reflink_read_done().
+ *
+ * If it is about to do that already, wait for it, or return false if @nowait is
+ * set.  The blocks might have been replaced since they were looked up, so the
+ * caller has to check them again after this.
+ *
+ * Only call this when everything else is ready, in particular the memory to
+ * read into, as that can depend on user space.  Until the read is submitted,
+ * the caller must not wait for writeback, so it can only allocate memory in
+ * NOFS context.
+ */
+bool
+xfs_reflink_read_start(
+	struct xfs_inode	*ip,
+	struct iomap_ioend	*ioend,
+	bool			nowait)
+{
+	if (xfs_reflink_try_read_start(ip, ioend))
+		return true;
+	if (nowait)
+		return false;
+	wait_var_event(&ip->i_cow_ranges,
+			xfs_reflink_try_read_start(ip, ioend));
+	return true;
+}
+
+/*
+ * The read is done, or will not be submitted.  Does nothing if it wasn't
+ * started.  Can be called from interrupt context.
+ */
+void
+xfs_reflink_read_done(
+	struct xfs_inode	*ip,
+	struct iomap_ioend	*ioend)
+{
+	struct xfs_cow_range	*range;
+	unsigned long		flags;
+
+	if (list_empty(&ioend->io_list))
+		return;
+
+	spin_lock_irqsave(&ip->i_ioend_lock, flags);
+	list_del_init(&ioend->io_list);
+	list_for_each_entry(range, &ip->i_cow_ranges, list) {
+		if (xfs_cow_range_overlaps(range, ioend))
+			atomic_dec_and_wake_up(&range->nr_reads);
+	}
+	spin_unlock_irqrestore(&ip->i_ioend_lock, flags);
+}
+
+/*
  * Remap parts of a file's data fork after a successful CoW.
  */
 int
@@ -1075,6 +1213,7 @@ xfs_reflink_end_cow(
 	xfs_off_t			offset,
 	xfs_off_t			count)
 {
+	struct xfs_cow_range		range;
 	xfs_fileoff_t			offset_fsb;
 	xfs_fileoff_t			end_fsb;
 	int				error = 0;
@@ -1083,6 +1222,8 @@ xfs_reflink_end_cow(
 
 	offset_fsb = XFS_B_TO_FSBT(ip->i_mount, offset);
 	end_fsb = XFS_B_TO_FSB(ip->i_mount, offset + count);
+
+	xfs_reflink_block_reads(ip, &range, offset_fsb, end_fsb);
 
 	/*
 	 * Walk forwards until we've remapped the I/O range.  The loop function
@@ -1119,6 +1260,8 @@ xfs_reflink_end_cow(
 	while (end_fsb > offset_fsb && !error)
 		error = xfs_reflink_end_cow_extent(ip, &offset_fsb, end_fsb);
 
+	xfs_reflink_unblock_reads(ip, &range);
+
 	if (error)
 		trace_xfs_reflink_end_cow_error(ip, error, _RET_IP_);
 	return error;
@@ -1140,6 +1283,7 @@ xfs_reflink_end_atomic_cow(
 	xfs_fileoff_t			end_fsb;
 	int				error = 0;
 	struct xfs_mount		*mp = ip->i_mount;
+	struct xfs_cow_range		range;
 	struct xfs_trans		*tp;
 	unsigned int			resblks;
 
@@ -1155,10 +1299,12 @@ xfs_reflink_end_atomic_cow(
 	resblks = (end_fsb - offset_fsb) *
 			XFS_NEXTENTADD_SPACE_RES(mp, 1, XFS_DATA_FORK);
 
+	xfs_reflink_block_reads(ip, &range, offset_fsb, end_fsb);
+
 	error = xfs_trans_alloc(mp, &M_RES(mp)->tr_atomic_ioend, resblks, 0,
 			XFS_TRANS_RESERVE, &tp);
 	if (error)
-		return error;
+		goto out_unblock;
 
 	xfs_ilock(ip, XFS_ILOCK_EXCL);
 	xfs_trans_ijoin(tp, ip, 0);
@@ -1172,11 +1318,13 @@ xfs_reflink_end_atomic_cow(
 		goto out_cancel;
 	}
 	error = xfs_trans_commit(tp);
-	xfs_iunlock(ip, XFS_ILOCK_EXCL);
-	return error;
+	goto out_unlock;
 out_cancel:
 	xfs_trans_cancel(tp);
+out_unlock:
 	xfs_iunlock(ip, XFS_ILOCK_EXCL);
+out_unblock:
+	xfs_reflink_unblock_reads(ip, &range);
 	return error;
 }
 
