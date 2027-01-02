@@ -201,6 +201,8 @@ static int udf_bitmap_prealloc_blocks(struct super_block *sb,
 		block_count = part_len - first_block;
 
 	do {
+		bool dirty = false;
+
 		block = first_block + (sizeof(struct spaceBitmapDesc) << 3);
 		block_group = block >> (sb->s_blocksize_bits + 3);
 
@@ -212,8 +214,12 @@ static int udf_bitmap_prealloc_blocks(struct super_block *sb,
 		bit = block % (sb->s_blocksize << 3);
 
 		while (bit < (sb->s_blocksize << 3) && block_count > 0) {
-			if (!udf_clear_bit(bit, bh->b_data))
+			if (!udf_clear_bit(bit, bh->b_data)) {
+				if (dirty)
+					mark_buffer_dirty(bh);
 				goto out;
+			}
+			dirty = true;
 			block_count--;
 			alloc_count++;
 			bit++;
