@@ -149,6 +149,7 @@ config PHY_ROCKCHIP_USBDP
 	depends on TYPEC
 	depends on DRM || DRM=n
 	select GENERIC_PHY
+	select PHY_COMMON_PROPS
 	select USB_COMMON
 	select DRM_AUX_BRIDGE if DRM_BRIDGE
 	help
