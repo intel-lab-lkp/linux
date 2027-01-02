@@ -4798,6 +4798,12 @@ static void ieee80211_set_disassoc(struct ieee80211_sub_if_data *sdata,
 	changed |= BSS_CHANGED_ASSOC;
 	sdata->vif.cfg.assoc = false;
 
+	/* clear MBSSID information from the previous association. */
+	sdata->vif.bss_conf.nontransmitted = false;
+	eth_zero_addr(sdata->vif.bss_conf.transmitter_bssid);
+	sdata->vif.bss_conf.bssid_index = 0;
+	sdata->vif.bss_conf.bssid_indicator = 0;
+
 	sdata->deflink.u.mgd.p2p_noa_index = -1;
 	memset(&sdata->vif.bss_conf.p2p_noa_attr, 0,
 	       sizeof(sdata->vif.bss_conf.p2p_noa_attr));
