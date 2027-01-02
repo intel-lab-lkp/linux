@@ -2754,8 +2754,8 @@ static void blk_mq_insert_request(struct request *rq, blk_insert_t flags)
 	}
 }
 
-static void blk_mq_bio_to_request(struct request *rq, struct bio *bio,
-		unsigned int nr_segs)
+static int blk_mq_bio_to_request(struct request *rq, struct bio *bio,
+				 unsigned int nr_segs)
 {
 	int err;
 
@@ -2777,6 +2777,7 @@ static void blk_mq_bio_to_request(struct request *rq, struct bio *bio,
 	WARN_ON_ONCE(err);
 
 	blk_account_io_start(rq);
+	return err;
 }
 
 static blk_status_t __blk_mq_issue_directly(struct blk_mq_hw_ctx *hctx,
@@ -3200,6 +3201,7 @@ void blk_mq_submit_bio(struct bio *bio)
 	struct blk_mq_hw_ctx *hctx;
 	unsigned int nr_segs;
 	struct request *rq;
+	int err;
 	blk_status_t ret;
 
 	/*
@@ -3293,7 +3295,15 @@ new_request:
 
 	rq_qos_track(q, rq, bio);
 
-	blk_mq_bio_to_request(rq, bio, nr_segs);
+	err = blk_mq_bio_to_request(rq, bio, nr_segs);
+	if (unlikely(err)) {
+		/*
+		 * Fail closed rather than ever issue the request without its
+		 * encryption context.  Can't actually happen, see above.
+		 */
+		blk_mq_end_request(rq, BLK_STS_RESOURCE);
+		return;
+	}
 
 	if (bio_zone_write_plugging(bio))
 		blk_zone_write_plug_init_request(rq);
