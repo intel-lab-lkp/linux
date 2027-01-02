@@ -149,6 +149,35 @@ static int ntfs_ib_write(struct ntfs_index_context *icx, struct index_block *ib)
 	return 0;
 }
 
+/*
+ * Write a new block at the end of the index at once: what leads to it can go to
+ * disk at any time after this.  A block that was in use before has to wait for
+ * the next writeback, as the index on disk can still need its old entries.
+ */
+static int ntfs_ib_write_new(struct ntfs_index_context *icx,
+			     struct index_block *ib)
+{
+	s64 pos = ntfs_ib_vcn_to_pos(icx, le64_to_cpu(ib->index_block_vcn));
+	loff_t old_size;
+	int err;
+
+	err = ntfs_icx_ia_ensure(icx);
+	if (err)
+		return err;
+
+	old_size = i_size_read(VFS_I(icx->ia_ni));
+	icx->sync_write = pos >= old_size;
+	err = ntfs_ib_write(icx, ib);
+	/*
+	 * Take the block off the index, or the next try treats it as one in
+	 * use.  @pos can be past the old end if clearing a bit failed before.
+	 */
+	if (err && icx->sync_write && old_size < i_size_read(VFS_I(icx->ia_ni)))
+		ntfs_attr_truncate(icx->ia_ni, old_size);
+	icx->sync_write = false;
+	return err;
+}
+
 static int ntfs_icx_ib_write(struct ntfs_index_context *icx)
 {
 	int err;
@@ -1362,7 +1391,7 @@ static int ntfs_ib_copy_tail(struct ntfs_index_context *icx, struct index_block 
 
 	dst->index.index_length = cpu_to_le32(tail_size +
 			le32_to_cpu(dst->index.entries_offset));
-	ret = ntfs_ib_write(icx, dst);
+	ret = ntfs_ib_write_new(icx, dst);
 
 	kvfree(dst);
 	return ret;
@@ -1469,7 +1498,7 @@ static int ntfs_ir_reparent(struct ntfs_index_context *icx)
 		goto clear_bmp;
 	}
 
-	ret = ntfs_ib_write(icx, ib);
+	ret = ntfs_ib_write_new(icx, ib);
 	if (ret)
 		goto clear_bmp;
 
