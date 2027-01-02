@@ -2458,34 +2458,28 @@ retry:
 			goto out_unlock;
 		}
 
-		if (!filemap_release_folio(folio, GFP_KERNEL)) {
-			result = SCAN_PAGE_HAS_PRIVATE;
-			folio_putback_lru(folio);
-			goto out_unlock;
-		}
-
 		if (folio_mapped(folio))
 			try_to_unmap(folio,
 					TTU_IGNORE_MLOCK | TTU_BATCH_FLUSH);
-
-		xas_lock_irq(&xas);
-
-		VM_BUG_ON_FOLIO(folio != xa_load(xas.xa, index), folio);
 
 		/*
 		 * We control 2 + nr_pages references to the folio:
 		 *  - we hold a pin on it;
 		 *  - nr_pages reference from page cache;
 		 *  - one from lru_isolate_folio;
+		 * In addition, private data attached to the folio (e.g.,
+		 * buffer_heads) and PG_private_2 each hold one reference.
 		 * If those are the only references, then any new usage
 		 * of the folio will have to fetch it from the page
 		 * cache. That requires locking the folio to handle
 		 * truncate, so any new usage will be blocked until we
 		 * unlock folio after collapse/during rollback.
 		 */
-		if (folio_ref_count(folio) != 2 + folio_nr_pages(folio)) {
+		if (folio_ref_count(folio) !=
+		    2 + folio_nr_pages(folio) +
+		    folio_has_attached_private(folio) +
+		    folio_test_private_2(folio)) {
 			result = SCAN_PAGE_COUNT;
-			xas_unlock_irq(&xas);
 			folio_putback_lru(folio);
 			goto out_unlock;
 		}
@@ -2504,7 +2498,65 @@ retry:
 		 * have to take the folio lock before modifying file contents
 		 * without a mapping, typically via write_begin_get_folio().
 		 */
-		if (!is_shmem && folio_test_dirty(folio)) {
+		if (!is_shmem && (folio_test_dirty(folio) ||
+				  folio_test_writeback(folio))) {
+			result = SCAN_PAGE_DIRTY_OR_WRITEBACK;
+			folio_putback_lru(folio);
+			goto out_unlock;
+		}
+
+		/*
+		 * Release filesystem private data (e.g., buffer_heads) only
+		 * after verifying that the folio is unmapped and has no
+		 * unexpected references. filemap_release_folio() may drop
+		 * buffer_heads and clear the folio dirty bit, which is not
+		 * reversible; doing that before try_to_unmap() and the
+		 * refcount check can leave a bufferless folio in the page
+		 * cache if we later have to roll back.
+		 *
+		 * Guard the release call with folio_needs_release() so shmem
+		 * folios and file folios without private data do not call
+		 * into the filesystem release handler unnecessarily.
+		 */
+		if (folio_needs_release(folio)) {
+			if (!filemap_release_folio(folio, GFP_KERNEL)) {
+				result = SCAN_PAGE_HAS_PRIVATE;
+				folio_putback_lru(folio);
+				goto out_unlock;
+			}
+		}
+
+		xas_lock_irq(&xas);
+
+		VM_BUG_ON_FOLIO(folio != xa_load(xas.xa, index), folio);
+
+		/*
+		 * Private data can be detached asynchronously without the
+		 * folio lock (e.g., by NFS commit completion), so the
+		 * private-data reference accounted for above may have gone
+		 * away before filemap_release_folio() ran. If that masked an
+		 * extra reference (e.g., a GUP pin), collapsing the folio
+		 * would orphan the pinned folio. Re-check after private data
+		 * has been released (or was detached asynchronously) that no
+		 * private data, including PG_private_2, remains attached and
+		 * only the expected base references remain.
+		 */
+		if (folio_has_private(folio) ||
+		    folio_ref_count(folio) != 2 + folio_nr_pages(folio)) {
+			result = SCAN_PAGE_COUNT;
+			xas_unlock_irq(&xas);
+			folio_putback_lru(folio);
+			goto out_unlock;
+		}
+
+		/*
+		 * A GUP writer can mark the folio dirty without holding the
+		 * folio lock while filemap_release_folio() runs, after the
+		 * pre-release dirty check. Re-check dirty and writeback now
+		 * that only the expected base references remain.
+		 */
+		if (!is_shmem && (folio_test_dirty(folio) ||
+				  folio_test_writeback(folio))) {
 			result = SCAN_PAGE_DIRTY_OR_WRITEBACK;
 			xas_unlock_irq(&xas);
 			folio_putback_lru(folio);
