@@ -357,7 +357,7 @@ static int aie2_hw_start(struct amdxdna_dev *xdna)
 	if (!ndev->aie.mgmt_chann) {
 		XDNA_ERR(xdna, "failed to alloc channel");
 		ret = -ENODEV;
-		goto disable_dev;
+		goto free_mailbox;
 	}
 
 	ret = aie_smu_init(ndev->aie.smu_hdl);
@@ -446,6 +446,9 @@ fini_smu:
 free_channel:
 	xdna_mailbox_free_channel(ndev->aie.mgmt_chann);
 	ndev->aie.mgmt_chann = NULL;
+free_mailbox:
+	drmm_kfree(&xdna->ddev, ndev->mbox);
+	ndev->mbox = NULL;
 disable_dev:
 	pci_disable_device(pdev);
 
