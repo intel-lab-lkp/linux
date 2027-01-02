@@ -437,8 +437,12 @@ static int ksmbd_tcp_writev(struct ksmbd_transport *t, struct kvec *iov,
 
 {
 	struct msghdr smb_msg = {.msg_flags = MSG_NOSIGNAL};
+	int ret;
 
-	return kernel_sendmsg(TCP_TRANS(t)->sock, &smb_msg, iov, nvecs, size);
+	ret = kernel_sendmsg(TCP_TRANS(t)->sock, &smb_msg, iov, nvecs, size);
+
+	/* A timeout in the middle of the message is only seen from its length */
+	return ret >= 0 && ret != size ? -EAGAIN : ret;
 }
 
 static void ksmbd_tcp_disconnect(struct ksmbd_transport *t)

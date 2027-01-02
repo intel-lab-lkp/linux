@@ -372,6 +372,12 @@ int ksmbd_conn_write(struct ksmbd_work *work)
 			get_rfc1002_len(work->iov[0].iov_base) + 4,
 			work->need_invalidate_rkey,
 			work->remote_key);
+	/*
+	 * A part of the message may already be in the socket. The client would
+	 * take anything sent after it for the rest of that message.
+	 */
+	if (sent < 0)
+		ksmbd_conn_abort(conn);
 	ksmbd_conn_unlock(conn);
 
 	if (sent < 0) {
