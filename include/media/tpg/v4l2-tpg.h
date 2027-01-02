@@ -478,19 +478,25 @@ static inline void tpg_s_bytesperline(struct tpg_data *tpg, unsigned plane, unsi
 }
 
 
-static inline unsigned tpg_g_line_width(const struct tpg_data *tpg, unsigned plane)
+/*
+ * Size of one buffer holding @height lines. The planes of a single-buffer
+ * format follow each other, each bytesperline * height / vdownsampling bytes
+ * long, so multiply before dividing: dividing bytesperline first loses bytes
+ * on every line when it is not a multiple of vdownsampling.
+ */
+static inline unsigned tpg_g_buffer_size(const struct tpg_data *tpg,
+					 unsigned buffer, unsigned height)
 {
-	unsigned w = 0;
+	unsigned size = 0;
 	unsigned p;
 
 	if (tpg->buffers > 1)
-		return tpg_g_bytesperline(tpg, plane);
-	for (p = 0; p < tpg_g_planes(tpg); p++) {
-		unsigned plane_w = tpg_g_bytesperline(tpg, p);
-
-		w += plane_w / tpg->vdownsampling[p];
-	}
-	return w;
+		return tpg_g_bytesperline(tpg, buffer) * height /
+		       tpg->vdownsampling[buffer];
+	for (p = 0; p < tpg_g_planes(tpg); p++)
+		size += tpg_g_bytesperline(tpg, p) * height /
+			tpg->vdownsampling[p];
+	return size;
 }
 
 static inline unsigned tpg_calc_line_width(const struct tpg_data *tpg,
