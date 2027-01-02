@@ -47,10 +47,15 @@ static struct ncsi_dev_priv *ndp_from_ifindex(struct net *net, u32 ifindex)
 		return NULL;
 	}
 
+	rcu_read_lock();
 	nd = ncsi_find_dev(dev);
 	ndp = nd ? TO_NCSI_DEV_PRIV(nd) : NULL;
+	if (ndp && !kref_get_unless_zero(&ndp->ref))
+		ndp = NULL;
+	rcu_read_unlock();
 
-	dev_put(dev);
+	if (!ndp)
+		dev_put(dev);
 	return ndp;
 }
 
@@ -175,38 +180,42 @@ static int ncsi_pkg_info_nl(struct sk_buff *msg, struct genl_info *info)
 		return -ENODEV;
 
 	skb = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
-	if (!skb)
-		return -ENOMEM;
+	if (!skb) {
+		rc = -ENOMEM;
+		goto put_ndp;
+	}
 
 	hdr = genlmsg_put(skb, info->snd_portid, info->snd_seq,
 			  &ncsi_genl_family, 0, NCSI_CMD_PKG_INFO);
-	if (!hdr) {
-		kfree_skb(skb);
-		return -EMSGSIZE;
-	}
+	if (!hdr)
+		goto err_msg;
 
 	package_id = nla_get_u32(info->attrs[NCSI_ATTR_PACKAGE_ID]);
 
 	attr = nla_nest_start_noflag(skb, NCSI_ATTR_PACKAGE_LIST);
-	if (!attr) {
-		kfree_skb(skb);
-		return -EMSGSIZE;
-	}
-	rc = ncsi_write_package_info(skb, ndp, package_id);
+	if (!attr)
+		goto err_msg;
 
+	rc = ncsi_write_package_info(skb, ndp, package_id);
 	if (rc) {
 		nla_nest_cancel(skb, attr);
-		goto err;
+		goto out_free;
 	}
 
 	nla_nest_end(skb, attr);
 
 	genlmsg_end(skb, hdr);
-	return genlmsg_reply(skb, info);
+	rc = genlmsg_reply(skb, info);
 
-err:
-	kfree_skb(skb);
+put_ndp:
+	ncsi_dev_priv_put(ndp);
 	return rc;
+
+err_msg:
+	rc = -EMSGSIZE;
+out_free:
+	kfree_skb(skb);
+	goto put_ndp;
 }
 
 static int ncsi_pkg_info_all_nl(struct sk_buff *skb,
@@ -240,21 +249,18 @@ static int ncsi_pkg_info_all_nl(struct sk_buff *skb,
 		if (np->id == package_id)
 			package = np;
 
-	if (!package)
-		return 0; /* done */
-
+	if (!package) {
+		rc = 0;
+		goto put_ndp;
+	}
 	hdr = genlmsg_put(skb, NETLINK_CB(cb->skb).portid, cb->nlh->nlmsg_seq,
 			  &ncsi_genl_family, NLM_F_MULTI,  NCSI_CMD_PKG_INFO);
-	if (!hdr) {
-		rc = -EMSGSIZE;
-		goto err;
-	}
+	if (!hdr)
+		goto err_msg;
 
 	attr = nla_nest_start_noflag(skb, NCSI_ATTR_PACKAGE_LIST);
-	if (!attr) {
-		rc = -EMSGSIZE;
-		goto err;
-	}
+	if (!attr)
+		goto err_msg;
 	rc = ncsi_write_package_info(skb, ndp, package->id);
 	if (rc) {
 		nla_nest_cancel(skb, attr);
@@ -265,10 +271,15 @@ static int ncsi_pkg_info_all_nl(struct sk_buff *skb,
 	genlmsg_end(skb, hdr);
 
 	cb->args[0] = package_id + 1;
+	rc = skb->len;
+	goto put_ndp;
 
-	return skb->len;
+err_msg:
+	rc = -EMSGSIZE;
 err:
 	genlmsg_cancel(skb, hdr);
+put_ndp:
+	ncsi_dev_priv_put(ndp);
 	return rc;
 }
 
@@ -279,6 +290,7 @@ static int ncsi_set_interface_nl(struct sk_buff *msg, struct genl_info *info)
 	u32 package_id, channel_id;
 	struct ncsi_dev_priv *ndp;
 	unsigned long flags;
+	int rc;
 
 	if (!info || !info->attrs)
 		return -EINVAL;
@@ -302,7 +314,7 @@ static int ncsi_set_interface_nl(struct sk_buff *msg, struct genl_info *info)
 			package = np;
 	if (!package) {
 		/* The user has set a package that does not exist */
-		return -ERANGE;
+		goto err_range;
 	}
 
 	channel = NULL;
@@ -317,7 +329,7 @@ static int ncsi_set_interface_nl(struct sk_buff *msg, struct genl_info *info)
 			netdev_info(ndp->ndev.dev,
 				    "NCSI: Channel %u does not exist!\n",
 				    channel_id);
-			return -ERANGE;
+			goto err_range;
 		}
 	}
 
@@ -350,7 +362,15 @@ static int ncsi_set_interface_nl(struct sk_buff *msg, struct genl_info *info)
 	if (!(ndp->flags & NCSI_DEV_RESET))
 		ncsi_reset_dev(&ndp->ndev);
 
-	return 0;
+	rc = 0;
+	goto put_ndp;
+
+err_range:
+	rc = -ERANGE;
+
+put_ndp:
+	ncsi_dev_priv_put(ndp);
+	return rc;
 }
 
 static int ncsi_clear_interface_nl(struct sk_buff *msg, struct genl_info *info)
@@ -389,6 +409,7 @@ static int ncsi_clear_interface_nl(struct sk_buff *msg, struct genl_info *info)
 	if (!(ndp->flags & NCSI_DEV_RESET))
 		ncsi_reset_dev(&ndp->ndev);
 
+	ncsi_dev_priv_put(ndp);
 	return 0;
 }
 
@@ -432,6 +453,10 @@ static int ncsi_send_cmd_nl(struct sk_buff *msg, struct genl_info *info)
 	if (!ndp) {
 		ret = -ENODEV;
 		goto out;
+	}
+	if (READ_ONCE(ndp->flags) & NCSI_DEV_UNREGISTERED) {
+		ret = -ENODEV;
+		goto out_netlink;
 	}
 
 	package_id = nla_get_u32(info->attrs[NCSI_ATTR_PACKAGE_ID]);
@@ -479,6 +504,7 @@ out_netlink:
 				      info->nlhdr,
 				      ret);
 	}
+	ncsi_dev_priv_put(ndp);
 out:
 	return ret;
 }
@@ -639,6 +665,7 @@ static int ncsi_set_package_mask_nl(struct sk_buff *msg,
 			ncsi_reset_dev(&ndp->ndev);
 	}
 
+	ncsi_dev_priv_put(ndp);
 	return rc;
 }
 
@@ -650,6 +677,7 @@ static int ncsi_set_channel_mask_nl(struct sk_buff *msg,
 	u32 package_id, channel_id;
 	struct ncsi_dev_priv *ndp;
 	unsigned long flags;
+	int rc;
 
 	if (!info || !info->attrs)
 		return -EINVAL;
@@ -675,9 +703,9 @@ static int ncsi_set_channel_mask_nl(struct sk_buff *msg,
 			package = np;
 			break;
 		}
-	if (!package)
-		return -ERANGE;
-
+	if (!package) {
+		goto err_range;
+	}
 	spin_lock_irqsave(&package->lock, flags);
 
 	channel = NULL;
@@ -690,7 +718,7 @@ static int ncsi_set_channel_mask_nl(struct sk_buff *msg,
 			}
 		if (!channel) {
 			spin_unlock_irqrestore(&package->lock, flags);
-			return -ERANGE;
+			goto err_range;
 		}
 		netdev_dbg(ndp->ndev.dev,
 			   "NCSI: Channel %u set as preferred channel\n",
@@ -721,7 +749,15 @@ static int ncsi_set_channel_mask_nl(struct sk_buff *msg,
 	if (!(ndp->flags & NCSI_DEV_RESET))
 		ncsi_reset_dev(&ndp->ndev);
 
-	return 0;
+	rc = 0;
+	goto put_ndp;
+
+err_range:
+	rc = -ERANGE;
+
+put_ndp:
+	ncsi_dev_priv_put(ndp);
+	return rc;
 }
 
 static const struct genl_small_ops ncsi_ops[] = {

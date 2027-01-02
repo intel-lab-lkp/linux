@@ -323,7 +323,11 @@ int ncsi_xmit_cmd(struct ncsi_cmd_arg *nca)
 	struct ncsi_request *nr;
 	unsigned char type;
 	struct ethhdr *eh;
+	unsigned long flags;
 	int i, ret;
+
+	if (READ_ONCE(nca->ndp->flags) & NCSI_DEV_UNREGISTERED)
+		return -ENODEV;
 
 	/* Use OEM generic handler for Netlink request */
 	if (nca->req_flags == NCSI_REQ_FLAG_NETLINK_DRIVEN)
@@ -393,8 +397,20 @@ int ncsi_xmit_cmd(struct ncsi_cmd_arg *nca)
 	 * corresponding response. Given NCSI is an internal
 	 * connection a 1 second delay should be sufficient.
 	 */
+	spin_lock_irqsave(&nca->ndp->lock, flags);
+	if (nca->ndp->flags & NCSI_DEV_UNREGISTERED) {
+		spin_unlock_irqrestore(&nca->ndp->lock, flags);
+		ncsi_free_request(nr);
+		return -ENODEV;
+	}
 	nr->enabled = true;
 	mod_timer(&nr->timer, jiffies + 1 * HZ);
+	spin_unlock_irqrestore(&nca->ndp->lock, flags);
+
+	if (READ_ONCE(nca->ndp->flags) & NCSI_DEV_UNREGISTERED) {
+		ncsi_free_request(nr);
+		return -ENODEV;
+	}
 
 	/* Send NCSI packet */
 	skb_get(nr->cmd);

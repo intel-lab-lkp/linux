@@ -25,6 +25,16 @@
 LIST_HEAD(ncsi_dev_list);
 DEFINE_SPINLOCK(ncsi_dev_lock);
 
+static void ncsi_schedule_work(struct ncsi_dev_priv *ndp)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&ndp->lock, flags);
+	if (!(ndp->flags & NCSI_DEV_UNREGISTERED))
+		schedule_work(&ndp->work);
+	spin_unlock_irqrestore(&ndp->lock, flags);
+}
+
 bool ncsi_channel_has_link(struct ncsi_channel *channel)
 {
 	return !!(channel->modes[NCSI_MODE_LINK].data[2] & 0x1);
@@ -98,6 +108,9 @@ static void ncsi_channel_monitor(struct timer_list *t)
 	unsigned long flags;
 	int state, ret;
 
+	if (READ_ONCE(ndp->flags) & NCSI_DEV_UNREGISTERED)
+		return;
+
 	spin_lock_irqsave(&nc->lock, flags);
 	state = nc->state;
 	chained = !list_empty(&nc->link);
@@ -159,9 +172,14 @@ bad_state:
 	}
 
 	spin_lock_irqsave(&nc->lock, flags);
+	if (READ_ONCE(ndp->flags) & NCSI_DEV_UNREGISTERED) {
+		nc->monitor.enabled = false;
+		spin_unlock_irqrestore(&nc->lock, flags);
+		return;
+	}
 	nc->monitor.state++;
-	spin_unlock_irqrestore(&nc->lock, flags);
 	mod_timer(&nc->monitor.timer, jiffies + HZ);
+	spin_unlock_irqrestore(&nc->lock, flags);
 }
 
 void ncsi_start_channel_monitor(struct ncsi_channel *nc)
@@ -169,12 +187,15 @@ void ncsi_start_channel_monitor(struct ncsi_channel *nc)
 	unsigned long flags;
 
 	spin_lock_irqsave(&nc->lock, flags);
+	if (nc->package->ndp->flags & NCSI_DEV_UNREGISTERED) {
+		spin_unlock_irqrestore(&nc->lock, flags);
+		return;
+	}
 	WARN_ON_ONCE(nc->monitor.enabled);
 	nc->monitor.enabled = true;
 	nc->monitor.state = NCSI_CHANNEL_MONITOR_START;
-	spin_unlock_irqrestore(&nc->lock, flags);
-
 	mod_timer(&nc->monitor.timer, jiffies + HZ);
+	spin_unlock_irqrestore(&nc->lock, flags);
 }
 
 void ncsi_stop_channel_monitor(struct ncsi_channel *nc)
@@ -182,10 +203,6 @@ void ncsi_stop_channel_monitor(struct ncsi_channel *nc)
 	unsigned long flags;
 
 	spin_lock_irqsave(&nc->lock, flags);
-	if (!nc->monitor.enabled) {
-		spin_unlock_irqrestore(&nc->lock, flags);
-		return;
-	}
 	nc->monitor.enabled = false;
 	spin_unlock_irqrestore(&nc->lock, flags);
 
@@ -409,7 +426,7 @@ void ncsi_free_request(struct ncsi_request *nr)
 	spin_unlock_irqrestore(&ndp->lock, flags);
 
 	if (driven && cmd && --ndp->pending_req_num == 0)
-		schedule_work(&ndp->work);
+		ncsi_schedule_work(ndp);
 
 	/* Release command and response */
 	consume_skb(cmd);
@@ -436,6 +453,9 @@ static void ncsi_request_timeout(struct timer_list *t)
 	struct ncsi_package *np;
 	struct ncsi_channel *nc;
 	unsigned long flags;
+
+	if (READ_ONCE(ndp->flags) & NCSI_DEV_UNREGISTERED)
+		return;
 
 	/* If the request already had associated response,
 	 * let the response handler to release it.
@@ -1066,7 +1086,7 @@ static void ncsi_configure_channel(struct ncsi_dev_priv *ndp)
 		}
 		if (ret < 0) {
 			nd->state = ncsi_dev_state_config_clear_vids;
-			schedule_work(&ndp->work);
+			ncsi_schedule_work(ndp);
 		}
 
 		break;
@@ -1100,7 +1120,7 @@ static void ncsi_configure_channel(struct ncsi_dev_priv *ndp)
 			ret = clear_one_vid(ndp, nc, &nca);
 			if (ret) {
 				nd->state = ncsi_dev_state_config_svf;
-				schedule_work(&ndp->work);
+				ncsi_schedule_work(ndp);
 				break;
 			}
 			/* Repeat */
@@ -1110,7 +1130,7 @@ static void ncsi_configure_channel(struct ncsi_dev_priv *ndp)
 			ret = set_one_vid(ndp, nc, &nca);
 			if (ret) {
 				nd->state = ncsi_dev_state_config_ev;
-				schedule_work(&ndp->work);
+				ncsi_schedule_work(ndp);
 				break;
 			}
 			/* Repeat */
@@ -1257,6 +1277,10 @@ static int ncsi_choose_active_channel(struct ncsi_dev_priv *ndp)
 	bool with_link;
 
 	spin_lock_irqsave(&ndp->lock, flags);
+	if (ndp->flags & NCSI_DEV_UNREGISTERED) {
+		spin_unlock_irqrestore(&ndp->lock, flags);
+		return -ENODEV;
+	}
 	hot_nc = ndp->hot_channel;
 	spin_unlock_irqrestore(&ndp->lock, flags);
 
@@ -1422,15 +1446,14 @@ static void ncsi_probe_channel(struct ncsi_dev_priv *ndp)
 		if (!ndp->active_package) {
 			/* No response */
 			nd->state = ncsi_dev_state_probe_dp;
-			schedule_work(&ndp->work);
+			ncsi_schedule_work(ndp);
 			break;
 		}
 		nd->state = ncsi_dev_state_probe_cis;
 		if (IS_ENABLED(CONFIG_NCSI_OEM_CMD_GET_MAC) &&
 		    ndp->mlx_multi_host)
 			nd->state = ncsi_dev_state_probe_mlx_gma;
-
-		schedule_work(&ndp->work);
+		ncsi_schedule_work(ndp);
 		break;
 	case ncsi_dev_state_probe_mlx_gma:
 		ndp->pending_req_num = 1;
@@ -1550,6 +1573,9 @@ static void ncsi_dev_work(struct work_struct *work)
 	struct ncsi_dev_priv *ndp = container_of(work,
 			struct ncsi_dev_priv, work);
 	struct ncsi_dev *nd = &ndp->ndev;
+
+	if (READ_ONCE(ndp->flags) & NCSI_DEV_UNREGISTERED)
+		return;
 
 	switch (nd->state & ncsi_dev_state_major) {
 	case ncsi_dev_state_probe:
@@ -1786,8 +1812,11 @@ struct ncsi_dev *ncsi_register_dev(struct net_device *dev,
 		return NULL;
 
 	nd = &ndp->ndev;
+	kref_init(&ndp->ref);
+	init_completion(&ndp->refs_zero);
 	nd->state = ncsi_dev_state_registered;
 	nd->dev = dev;
+	dev_hold(dev);
 	nd->handler = handler;
 	ndp->pending_req_num = 0;
 	INIT_LIST_HEAD(&ndp->channel_queue);
@@ -1832,6 +1861,9 @@ int ncsi_start_dev(struct ncsi_dev *nd)
 {
 	struct ncsi_dev_priv *ndp = TO_NCSI_DEV_PRIV(nd);
 
+	if (READ_ONCE(ndp->flags) & NCSI_DEV_UNREGISTERED)
+		return -ENODEV;
+
 	if (nd->state != ncsi_dev_state_registered &&
 	    nd->state != ncsi_dev_state_functional)
 		return -ENOTTY;
@@ -1840,7 +1872,7 @@ int ncsi_start_dev(struct ncsi_dev *nd)
 		ndp->package_probe_id = 0;
 		ndp->channel_probe_id = 0;
 		nd->state = ncsi_dev_state_probe;
-		schedule_work(&ndp->work);
+		ncsi_schedule_work(ndp);
 		return 0;
 	}
 
@@ -1889,6 +1921,10 @@ int ncsi_reset_dev(struct ncsi_dev *nd)
 
 	spin_lock_irqsave(&ndp->lock, flags);
 
+	if (ndp->flags & NCSI_DEV_UNREGISTERED) {
+		spin_unlock_irqrestore(&ndp->lock, flags);
+		return -ENODEV;
+	}
 	if (!(ndp->flags & NCSI_DEV_RESET)) {
 		/* Haven't been called yet, check states */
 		switch (nd->state & ncsi_dev_state_major) {
@@ -1950,39 +1986,81 @@ int ncsi_reset_dev(struct ncsi_dev *nd)
 	if (!active) {
 		/* Done */
 		spin_lock_irqsave(&ndp->lock, flags);
+		if (ndp->flags & NCSI_DEV_UNREGISTERED) {
+			spin_unlock_irqrestore(&ndp->lock, flags);
+			return -ENODEV;
+		}
 		ndp->flags &= ~NCSI_DEV_RESET;
 		spin_unlock_irqrestore(&ndp->lock, flags);
 		return ncsi_choose_active_channel(ndp);
 	}
 
 	spin_lock_irqsave(&ndp->lock, flags);
+	if (ndp->flags & NCSI_DEV_UNREGISTERED) {
+		spin_unlock_irqrestore(&ndp->lock, flags);
+		return -ENODEV;
+	}
 	ndp->flags |= NCSI_DEV_RESET;
 	ndp->active_channel = active;
 	ndp->active_package = active->package;
 	spin_unlock_irqrestore(&ndp->lock, flags);
 
 	nd->state = ncsi_dev_state_suspend;
-	schedule_work(&ndp->work);
+	ncsi_schedule_work(ndp);
 	return 0;
+}
+
+static void ncsi_dev_priv_release(struct kref *ref)
+{
+	struct ncsi_dev_priv *ndp = container_of(ref, struct ncsi_dev_priv, ref);
+
+	complete(&ndp->refs_zero);
+}
+
+void ncsi_dev_priv_put(struct ncsi_dev_priv *ndp)
+{
+	dev_put(ndp->ndev.dev);
+	kref_put(&ndp->ref, ncsi_dev_priv_release);
 }
 
 void ncsi_unregister_dev(struct ncsi_dev *nd)
 {
 	struct ncsi_dev_priv *ndp = TO_NCSI_DEV_PRIV(nd);
+	struct ncsi_channel *nc;
 	struct ncsi_package *np, *tmp;
+	struct ncsi_request *nr;
 	unsigned long flags;
+	int i;
 
 	dev_remove_pack(&ndp->ptype);
-
-	list_for_each_entry_safe(np, tmp, &ndp->packages, node)
-		ncsi_remove_package(np);
+	spin_lock_irqsave(&ndp->lock, flags);
+	ndp->flags |= NCSI_DEV_UNREGISTERED;
+	spin_unlock_irqrestore(&ndp->lock, flags);
 
 	spin_lock_irqsave(&ncsi_dev_lock, flags);
 	list_del_rcu(&ndp->node);
 	spin_unlock_irqrestore(&ncsi_dev_lock, flags);
+	synchronize_rcu();
 
 	disable_work_sync(&ndp->work);
 
+	list_for_each_entry(np, &ndp->packages, node)
+		list_for_each_entry(nc, &np->channels, node)
+			ncsi_stop_channel_monitor(nc);
+
+	for (i = 0; i < ARRAY_SIZE(ndp->requests); i++) {
+		nr = &ndp->requests[i];
+		timer_delete_sync(&nr->timer);
+		spin_lock_irqsave(&ndp->lock, flags);
+		nr->enabled = false;
+		spin_unlock_irqrestore(&ndp->lock, flags);
+	}
+
+	ncsi_dev_priv_put(ndp);
+	wait_for_completion(&ndp->refs_zero);
+
+	list_for_each_entry_safe(np, tmp, &ndp->packages, node)
+		ncsi_remove_package(np);
 	kfree(ndp);
 }
 EXPORT_SYMBOL_GPL(ncsi_unregister_dev);
