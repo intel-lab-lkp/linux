@@ -489,7 +489,7 @@ int readSuper(struct super_block *sb, struct buffer_head **bpp)
 static int logMOUNT(struct super_block *sb)
 {
 	struct jfs_log *log = JFS_SBI(sb)->log;
-	struct lrd lrd;
+	struct lrd lrd = {};
 
 	lrd.logtid = 0;
 	lrd.backchain = 0;

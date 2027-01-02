@@ -1164,6 +1164,7 @@ int txCommit(tid_t tid,		/* transaction identifier */
 
 	/* initialize log record descriptor in commit */
 	lrd = &cd.lrd;
+	memset(lrd, 0, sizeof(*lrd));
 	lrd->logtid = cpu_to_le32(tblk->logtid);
 	lrd->backchain = 0;
 
