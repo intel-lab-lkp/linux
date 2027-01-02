@@ -455,7 +455,7 @@ void ConfigList::updateList()
 	}
 	if ((mode == singleMode || (mode == symbolMode && !(rootEntry->flags & MENU_ROOT))) &&
 	    rootEntry->sym && rootEntry->prompt) {
-		item = last ? last->nextSibling() : nullptr;
+		item = last ? last->nextSibling() : (ConfigItem *)topLevelItem(0);
 		if (!item)
 			item = new ConfigItem(this, last, rootEntry);
 		else
