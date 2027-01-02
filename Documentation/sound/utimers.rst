@@ -118,8 +118,10 @@ Where ``utimer_id`` is the id of the timer you created with
 userspace-driven timers device (``SNDRV_TIMER_GLOBAL_UDRIVEN``).
 
 ``resolution`` for the userspace-driven ALSA timer used with snd-aloop
-should be calculated as ``1000000000ULL / frame_rate * period_size`` as
+should be calculated as ``1000000000ULL * period_size / frame_rate`` as
 the timer is going to tick every time a new period of frames is ready.
+Multiply before dividing: snd-aloop stops the stream if the resolution is
+not exactly the period time in nanoseconds, rounded down.
 
 After that, each time you trigger the timer with
 ``SNDRV_TIMER_IOCTL_TRIGGER`` the new period of data will be transferred
