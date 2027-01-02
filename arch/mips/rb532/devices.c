@@ -8,6 +8,7 @@
 #include <linux/kernel.h>
 #include <linux/export.h>
 #include <linux/hex.h>
+#include <linux/if_ether.h>
 #include <linux/init.h>
 #include <linux/ctype.h>
 #include <linux/string.h>
@@ -91,9 +92,8 @@ static struct resource korina_dev0_res[] = {
 	 }
 };
 
-static struct korina_device korina_dev0_data = {
-	.name = "korina0",
-	.mac = {0xde, 0xca, 0xff, 0xc0, 0xff, 0xee}
+static unsigned char korina_mac_address[ETH_ALEN] = {
+	0xde, 0xca, 0xff, 0xc0, 0xff, 0xee
 };
 
 static struct platform_device korina_dev0 = {
@@ -102,7 +102,7 @@ static struct platform_device korina_dev0 = {
 	.resource = korina_dev0_res,
 	.num_resources = ARRAY_SIZE(korina_dev0_res),
 	.dev = {
-		.platform_data = &korina_dev0_data.mac,
+		.platform_data = korina_mac_address,
 	}
 };
 
@@ -362,7 +362,7 @@ static int __init plat_setup_devices(void)
 static int __init setup_kmac(char *s)
 {
 	printk(KERN_INFO "korina mac = %s\n", s);
-	if (!mac_pton(s, korina_dev0_data.mac))
+	if (!mac_pton(s, korina_mac_address))
 		printk(KERN_ERR "Invalid mac\n");
 	return 1;
 }

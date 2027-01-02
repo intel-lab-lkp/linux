@@ -46,12 +46,6 @@ struct dev_reg {
 	u32	timing;
 };
 
-struct korina_device {
-	char *name;
-	unsigned char mac[6];
-	struct net_device *dev;
-};
-
 struct mpmc_device {
 	unsigned char	state;
 	spinlock_t	lock;
