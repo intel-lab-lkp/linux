@@ -1668,31 +1668,6 @@ err_bufs_free:
 }
 EXPORT_SYMBOL_GPL(venus_helper_vb2_start_streaming);
 
-void venus_helper_m2m_device_run(void *priv)
-{
-	struct venus_inst *inst = priv;
-	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
-	struct v4l2_m2m_buffer *buf, *n;
-	int ret;
-
-	mutex_lock(&inst->lock);
-
-	v4l2_m2m_for_each_dst_buf_safe(m2m_ctx, buf, n) {
-		ret = session_process_buf(inst, &buf->vb);
-		if (ret)
-			return_buf_error(inst, &buf->vb);
-	}
-
-	v4l2_m2m_for_each_src_buf_safe(m2m_ctx, buf, n) {
-		ret = session_process_buf(inst, &buf->vb);
-		if (ret)
-			return_buf_error(inst, &buf->vb);
-	}
-
-	mutex_unlock(&inst->lock);
-}
-EXPORT_SYMBOL_GPL(venus_helper_m2m_device_run);
-
 void venus_helper_m2m_job_abort(void *priv)
 {
 	struct venus_inst *inst = priv;

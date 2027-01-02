@@ -1298,6 +1298,20 @@ static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	inst->enc_state = VENUS_ENC_STATE_ENCODING;
 
+	ret = venus_helper_process_initial_cap_bufs(inst);
+	if (ret) {
+		venus_helper_vb2_queue_error(inst);
+		mutex_unlock(&inst->lock);
+		return 0;
+	}
+
+	ret = venus_helper_process_initial_out_bufs(inst);
+	if (ret) {
+		venus_helper_vb2_queue_error(inst);
+		mutex_unlock(&inst->lock);
+		return 0;
+	}
+
 	mutex_unlock(&inst->lock);
 
 	return 0;
@@ -1403,8 +1417,12 @@ static const struct hfi_inst_ops venc_hfi_ops = {
 	.event_notify = venc_event_notify,
 };
 
+static void venc_m2m_device_run(void *priv)
+{
+}
+
 static const struct v4l2_m2m_ops venc_m2m_ops = {
-	.device_run = venus_helper_m2m_device_run,
+	.device_run = venc_m2m_device_run,
 	.job_abort = venus_helper_m2m_job_abort,
 };
 
