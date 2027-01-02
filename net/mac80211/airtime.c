@@ -535,16 +535,23 @@ static u32 ieee80211_get_rate_duration(struct ieee80211_hw *hw,
 
 	switch (status->encoding) {
 	case RX_ENC_VHT:
+		if (bw > BW_160)
+			return 0;
 		streams = status->nss;
 		idx = status->rate_idx;
 		group = VHT_GROUP_IDX(streams, sgi, bw);
 		break;
 	case RX_ENC_HT:
+		if (bw > BW_40)
+			return 0;
 		streams = ((status->rate_idx >> 3) & 3) + 1;
 		idx = status->rate_idx & 7;
 		group = HT_GROUP_IDX(streams, sgi, bw);
 		break;
 	case RX_ENC_HE:
+		if (bw > BW_160 ||
+		    status->he_gi > NL80211_RATE_INFO_HE_GI_3_2)
+			return 0;
 		streams = status->nss;
 		idx = status->rate_idx;
 		group = HE_GROUP_IDX(streams, status->he_gi, bw);
@@ -560,6 +567,9 @@ static u32 ieee80211_get_rate_duration(struct ieee80211_hw *hw,
 		WARN_ON_ONCE(1);
 		return 0;
 	}
+
+	if (!streams)
+		return 0;
 
 	switch (status->encoding) {
 	case RX_ENC_EHT:
