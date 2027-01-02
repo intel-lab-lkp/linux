@@ -617,6 +617,9 @@ static inline bool kcov_check_handle(u64 handle, bool common_valid,
 			common_valid : zero_valid;
 	case KCOV_SUBSYSTEM_USB:
 		return uncommon_valid;
+	case KCOV_SUBSYSTEM_SMB:
+		return (handle & KCOV_INSTANCE_MASK) ?
+			uncommon_valid : zero_valid;
 	default:
 		return false;
 	}

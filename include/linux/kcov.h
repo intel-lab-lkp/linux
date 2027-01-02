@@ -53,6 +53,11 @@ static inline void kcov_remote_start_usb(u64 id)
 	kcov_remote_start(kcov_remote_handle(KCOV_SUBSYSTEM_USB, id));
 }
 
+static inline void kcov_remote_start_smb(u32 id)
+{
+	kcov_remote_start(kcov_remote_handle(KCOV_SUBSYSTEM_SMB, id));
+}
+
 /*
  * The softirq flavor of kcov_remote_*() functions is introduced as a temporary
  * work around for kcov's lack of nested remote coverage sections support in
@@ -103,6 +108,7 @@ static inline struct kcov_common_handle_id kcov_common_handle(void)
 }
 static inline void kcov_remote_start_common(struct kcov_common_handle_id id) {}
 static inline void kcov_remote_start_usb(u64 id) {}
+static inline void kcov_remote_start_smb(u32 id) {}
 static inline void kcov_remote_start_usb_softirq(u64 id) {}
 static inline void kcov_remote_stop_softirq(void) {}
 

@@ -279,6 +279,19 @@ The lower 4 bytes of a global handle denote the id of a task instance within
 that subsystem. For example, each ``hub_event`` worker uses the USB bus number
 as the task instance id.
 
+KCOV uses ``2`` as the SMB subsystem id, for the threads, work items, and
+callbacks that serve a connection accepted by an in-kernel SMB server (ksmbd).
+These are not spawned by the client, so a common handle cannot reach them. The
+instance id is the low 32 bits of the local address the client connected to, in
+host byte order: the IPv4 address, or the last 32 bits of the IPv6 address,
+which for an IPv4-mapped address is the IPv4 address. A fuzzer that runs
+several workers gives each its own local address, for example ``127.0.0.N`` or
+``fd00::N`` assigned to ``lo`` or a dummy network device, and registers the
+matching handle. Instance id ``0`` is reserved to disable collection (used for
+non-server sockets and connections whose local address is unknown or non-IP)
+and is rejected by ``KCOV_REMOTE_ENABLE``; IPv6 addresses whose low 32 bits are
+zero are therefore not covered.
+
 For common handles, a reserved value ``0`` is used as a subsystem id, as such
 handles don't belong to a particular subsystem. The lower 4 bytes of a common
 handle identify a collective instance of all local tasks spawned by the
