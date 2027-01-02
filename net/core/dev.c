@@ -5155,6 +5155,7 @@ int __dev_direct_xmit(struct sk_buff *skb, u16 queue_id)
 {
 	struct net_device *dev = skb->dev;
 	struct sk_buff *orig_skb = skb;
+	enum skb_drop_reason reason;
 	struct netdev_queue *txq;
 	int ret = NETDEV_TX_BUSY;
 	bool again = false;
@@ -5164,6 +5165,13 @@ int __dev_direct_xmit(struct sk_buff *skb, u16 queue_id)
 		goto drop;
 
 	skb_reset_mac_header(skb);
+
+	reason = qdisc_pkt_len_segs_init(skb);
+	if (unlikely(reason)) {
+		dev_core_stats_tx_dropped_inc(dev);
+		kfree_skb_reason(skb, reason);
+		return NET_XMIT_DROP;
+	}
 
 	skb = validate_xmit_skb_list(skb, dev, &again);
 	if (skb != orig_skb)
