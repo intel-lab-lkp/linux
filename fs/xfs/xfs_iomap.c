@@ -1054,6 +1054,14 @@ allocate_blocks:
 	if (error)
 		return error;
 
+	/*
+	 * Allocations beyond EOF are rounded up.  Don't let the write use more
+	 * than we have looked at: if there is an extent in the COW fork behind
+	 * that, the rest of the write has to go there.
+	 */
+	xfs_trim_extent(&imap, offset_fsb,
+			xfs_iomap_end_fsb(mp, offset, length) - offset_fsb);
+
 	trace_xfs_iomap_alloc(ip, offset, length, XFS_DATA_FORK, &imap);
 	return xfs_bmbt_to_iomap(ip, iomap, &imap, flags,
 				 iomap_flags | IOMAP_F_NEW, seq);
