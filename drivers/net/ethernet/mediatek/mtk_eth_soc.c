@@ -1347,8 +1347,12 @@ static int mtk_init_fq_dma(struct mtk_eth *eth)
 					  eth->scratch_head[j], len * MTK_QDMA_PAGE_SIZE,
 					  DMA_FROM_DEVICE);
 
-		if (unlikely(dma_mapping_error(eth->dma_dev, dma_addr)))
+		if (unlikely(dma_mapping_error(eth->dma_dev, dma_addr))) {
+			kfree(eth->scratch_head[j]);
+			eth->scratch_head[j] = NULL;
 			return -ENOMEM;
+		}
+		eth->phy_scratch_head[j] = dma_addr;
 
 		for (i = 0; i < len; i++) {
 			struct mtk_tx_dma_v2 *txd;
@@ -3365,6 +3369,15 @@ static void mtk_dma_free(struct mtk_eth *eth)
 	}
 
 	for (i = 0; i < DIV_ROUND_UP(soc->tx.fq_dma_size, MTK_FQ_DMA_LENGTH); i++) {
+		int len;
+
+		if (!eth->scratch_head[i])
+			continue;
+
+		len = min_t(int, soc->tx.fq_dma_size - i * MTK_FQ_DMA_LENGTH,
+			    MTK_FQ_DMA_LENGTH);
+		dma_unmap_single(eth->dma_dev, eth->phy_scratch_head[i],
+				 len * MTK_QDMA_PAGE_SIZE, DMA_FROM_DEVICE);
 		kfree(eth->scratch_head[i]);
 		eth->scratch_head[i] = NULL;
 	}
