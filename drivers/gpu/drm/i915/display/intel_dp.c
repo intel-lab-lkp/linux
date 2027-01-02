@@ -7057,6 +7057,32 @@ static int intel_modeset_synced_crtcs(struct intel_atomic_state *state,
 						  transcoders);
 }
 
+/*
+ * The AVI infoframe of an LSPCON is only written during a full modeset, and it
+ * is not part of the crtc state. The fastset check can't see that these
+ * properties change it, so ask for the modeset here.
+ */
+static void intel_dp_lspcon_atomic_check(struct intel_atomic_state *state,
+					 struct intel_connector *connector)
+{
+	const struct intel_digital_connector_state *old_conn_state =
+		intel_atomic_get_old_connector_state(state, connector);
+	const struct intel_digital_connector_state *new_conn_state =
+		intel_atomic_get_new_connector_state(state, connector);
+	struct drm_crtc_state *crtc_state;
+
+	if (!new_conn_state->base.crtc ||
+	    !intel_lspcon_active(intel_attached_dig_port(connector)))
+		return;
+
+	crtc_state = drm_atomic_get_new_crtc_state(&state->base, new_conn_state->base.crtc);
+
+	if (new_conn_state->base.colorspace != old_conn_state->base.colorspace ||
+	    new_conn_state->base.content_type != old_conn_state->base.content_type ||
+	    new_conn_state->broadcast_rgb != old_conn_state->broadcast_rgb)
+		crtc_state->connectors_changed = true;
+}
+
 static int intel_dp_connector_atomic_check(struct drm_connector *_connector,
 					   struct drm_atomic_commit *_state)
 {
@@ -7071,6 +7097,8 @@ static int intel_dp_connector_atomic_check(struct drm_connector *_connector,
 	ret = intel_digital_connector_atomic_check(&connector->base, &state->base);
 	if (ret)
 		return ret;
+
+	intel_dp_lspcon_atomic_check(state, connector);
 
 	if (intel_dp_mst_source_support(intel_dp)) {
 		ret = drm_dp_mst_root_conn_atomic_check(conn_state, &intel_dp->mst.mgr);
