@@ -5,8 +5,10 @@
 
 #include <drm/drm_fourcc.h>
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -45,6 +47,10 @@
 #define MEM_MODE_INPUT_SWAP				BIT(8)
 #define DISP_RDMA_MEM_SRC_PITCH			0x002c
 #define DISP_RDMA_MEM_GMC_SETTING_0		0x0030
+#define RDMA_PRE_ULTRA_THRESHOLD_HIGH_OFS		GENMASK(31, 24)
+#define RDMA_ULTRA_THRESHOLD_HIGH_OFS			GENMASK(23, 16)
+#define RDMA_PRE_ULTRA_THRESHOLD_LOW_OFS		GENMASK(15, 8)
+#define RDMA_ULTRA_THRESHOLD_LOW			GENMASK(7, 0)
 #define DISP_REG_RDMA_FIFO_CON			0x0040
 #define RDMA_FIFO_UNDERFLOW_EN				BIT(31)
 #define RDMA_FIFO_PSEUDO_SIZE(bytes)			(((bytes) / 16) << 16)
@@ -72,6 +78,7 @@ struct mtk_disp_rdma_data {
 	unsigned int fifo_size;
 	const u32 *formats;
 	size_t num_formats;
+	bool set_direct_link_ultra;
 };
 
 /*
@@ -181,6 +188,40 @@ void mtk_rdma_stop(struct device *dev)
 	rdma_update_bits(dev, DISP_REG_RDMA_GLOBAL_CON, RDMA_ENGINE_EN, 0);
 }
 
+static u32 mtk_rdma_config_direct_link_ultra(struct mtk_disp_rdma *rdma,
+					     struct cmdq_pkt *cmdq_pkt,
+					     unsigned int width,
+					     unsigned int height,
+					     unsigned int vrefresh,
+					     unsigned int fifo_size)
+{
+	/* Worst-case XRGB8888 (4 Bpp) in direct-link mode. */
+	unsigned int fps = vrefresh ? vrefresh : 60;
+	u32 fifo_slots = fifo_size / 16;
+	u64 consume = div_u64((u64)width * height * fps * 4 * 115, 16 * 100);
+	u32 ultra_low = div_u64(consume * 6, 1000000);
+	u32 pre_ultra_low = div_u64(consume * 8, 1000000);
+	u32 pre_ultra_high = div_u64(consume * 9, 1000000);
+	u32 pre_ultra_low_ofs, pre_ultra_high_ofs, gmc;
+
+	ultra_low = clamp_t(u32, ultra_low, 1, 0xff);
+	pre_ultra_low = min_t(u32, pre_ultra_low, fifo_slots - 1);
+	pre_ultra_high = min_t(u32, pre_ultra_high, fifo_slots - 1);
+	pre_ultra_low_ofs = pre_ultra_low > ultra_low ?
+			    min_t(u32, pre_ultra_low - ultra_low, 0xff) : 1;
+	pre_ultra_high_ofs = pre_ultra_high > pre_ultra_low ?
+			     min_t(u32, pre_ultra_high - pre_ultra_low, 0xff) : 1;
+
+	gmc = FIELD_PREP(RDMA_ULTRA_THRESHOLD_LOW, ultra_low) |
+	      FIELD_PREP(RDMA_PRE_ULTRA_THRESHOLD_LOW_OFS, pre_ultra_low_ofs) |
+	      FIELD_PREP(RDMA_ULTRA_THRESHOLD_HIGH_OFS, 1) |
+	      FIELD_PREP(RDMA_PRE_ULTRA_THRESHOLD_HIGH_OFS, pre_ultra_high_ofs);
+	mtk_ddp_write(cmdq_pkt, gmc, &rdma->cmdq_reg, rdma->regs,
+		      DISP_RDMA_MEM_GMC_SETTING_0);
+
+	return min_t(u32, ultra_low + pre_ultra_low_ofs, fifo_slots - 1) * 16;
+}
+
 void mtk_rdma_config(struct device *dev, unsigned int width,
 		     unsigned int height, unsigned int vrefresh,
 		     unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
@@ -207,6 +248,11 @@ void mtk_rdma_config(struct device *dev, unsigned int width,
 	 * threhold will not overflow
 	 */
 	threshold = rdma_fifo_size * 7 / 10;
+	if (rdma->data->set_direct_link_ultra)
+		threshold = mtk_rdma_config_direct_link_ultra(rdma, cmdq_pkt,
+							      width, height,
+							      vrefresh,
+							      rdma_fifo_size);
 	reg = RDMA_FIFO_UNDERFLOW_EN |
 	      RDMA_FIFO_PSEUDO_SIZE(rdma_fifo_size) |
 	      RDMA_OUTPUT_VALID_FIFO_THRESHOLD(threshold);
@@ -386,6 +432,7 @@ static const struct mtk_disp_rdma_data mt8173_rdma_driver_data = {
 	.fifo_size = SZ_8K,
 	.formats = mt8173_formats,
 	.num_formats = ARRAY_SIZE(mt8173_formats),
+	.set_direct_link_ultra = true,
 };
 
 static const struct mtk_disp_rdma_data mt8183_rdma_driver_data = {
