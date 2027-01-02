@@ -615,7 +615,8 @@ xfs_get_iomap_read_ops(
 {
 	struct xfs_inode		*ip = XFS_I(mapping->host);
 
-	if (bdev_has_integrity_csum(xfs_inode_buftarg(ip)->bt_bdev))
+	if (bdev_has_integrity_csum(xfs_inode_buftarg(ip)->bt_bdev) ||
+	    xfs_reflink_tracks_reads(ip))
 		return &xfs_iomap_read_ops;
 	return &iomap_bio_read_ops;
 }

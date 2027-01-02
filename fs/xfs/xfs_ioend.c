@@ -376,6 +376,46 @@ xfs_ioend_submit_read(
 		xfs_ioend_submit_read_bio(ioend);
 }
 
+/*
+ * Read the part of a block that a buffered write doesn't overwrite.
+ */
+int
+xfs_ioend_read_folio_range(
+	const struct iomap_iter	*iter,
+	struct folio		*folio,
+	loff_t			pos,
+	size_t			len)
+{
+	const struct iomap	*srcmap = iomap_iter_srcmap(iter);
+	struct xfs_inode	*ip = XFS_I(iter->inode);
+	struct iomap_ioend	ioend = {
+		.io_list	= LIST_HEAD_INIT(ioend.io_list),
+		.io_flags	= iomap_ioend_flags(srcmap),
+		.io_inode	= iter->inode,
+		.io_offset	= pos,
+		.io_size	= len,
+	};
+	struct bio_vec		bvec;
+	unsigned int		nofs_flag;
+	int			error;
+
+	if (!xfs_reflink_tracks_reads(ip))
+		return iomap_bio_read_folio_range_sync(iter, folio, pos, len);
+
+	bio_init(&ioend.io_bio, srcmap->bdev, &bvec, 1, REQ_OP_READ);
+	bio_add_folio_nofail(&ioend.io_bio, folio, len,
+			offset_in_folio(folio, pos));
+
+	xfs_reflink_read_start(ip, &ioend, false);
+	nofs_flag = memalloc_nofs_save();
+	error = xfs_ioend_read_extents(&ioend);
+	memalloc_nofs_restore(nofs_flag);
+	xfs_reflink_read_done(ip, &ioend);
+
+	bio_uninit(&ioend.io_bio);
+	return error;
+}
+
 static void
 xfs_end_ioend_write_zoned(
 	struct iomap_ioend	*ioend)

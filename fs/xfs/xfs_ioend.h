@@ -13,5 +13,7 @@ static inline bool xfs_ioend_is_append(struct iomap_ioend *ioend)
 
 void xfs_end_bio(struct bio *bio);
 void xfs_ioend_submit_read(const struct iomap_iter *iter, struct bio *bio);
+int xfs_ioend_read_folio_range(const struct iomap_iter *iter,
+		struct folio *folio, loff_t pos, size_t len);
 
 #endif /* __XFS_IOEND_H */
