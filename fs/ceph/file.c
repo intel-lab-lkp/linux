@@ -1854,6 +1854,37 @@ ceph_direct_read_write(struct kiocb *iocb, struct iov_iter *iter,
 	return ret;
 }
 
+static void ceph_fscrypt_zero_block(struct page *page, u64 pos)
+{
+	unsigned int off = offset_in_page(pos);
+
+	zero_user_segment(page, off, off + CEPH_FSCRYPT_BLOCK_SIZE);
+}
+
+/*
+ * Prepare the crypto block at @pos for a partial overwrite, after the sparse
+ * read @op of just that block: decrypt it, or zero it if it is a hole.  There
+ * is no ciphertext for a hole, and nothing was received into the page.
+ */
+static int ceph_fscrypt_rmw_block(struct inode *inode,
+				  struct ceph_osd_req_op *op,
+				  struct page *page, u64 pos)
+{
+	if (op->extent.sparse_ext_cnt == 0) {
+		ceph_fscrypt_zero_block(page, pos);
+		return 0;
+	}
+
+	if (op->extent.sparse_ext_cnt != 1 ||
+	    ceph_sparse_ext_map_end(op) != CEPH_FSCRYPT_BLOCK_SIZE)
+		return -EIO;
+
+	return ceph_fscrypt_decrypt_block_inplace(inode, page,
+						  CEPH_FSCRYPT_BLOCK_SIZE,
+						  offset_in_page(pos),
+						  pos >> CEPH_FSCRYPT_BLOCK_SHIFT);
+}
+
 /*
  * Synchronous write, straight from __user pointer or user pages.
  *
@@ -2052,16 +2083,14 @@ ceph_sync_write(struct kiocb *iocb, struct iov_iter *from, loff_t pos,
 				ret = 0;
 
 				/*
-				 * zero out the soon-to-be uncopied parts of the
-				 * first and last pages.
+				 * zero out the first and last blocks, the data
+				 * is copied over them.
 				 */
 				if (first)
-					zero_user_segment(pages[0], 0,
-							  offset_in_page(first_pos));
+					ceph_fscrypt_zero_block(pages[0], first_pos);
 				if (last)
-					zero_user_segment(pages[num_pages - 1],
-							  offset_in_page(last_pos),
-							  PAGE_SIZE);
+					ceph_fscrypt_zero_block(pages[num_pages - 1],
+								last_pos);
 			} else {
 				if (ret < 0) {
 					ceph_osdc_put_request(req);
@@ -2069,66 +2098,26 @@ ceph_sync_write(struct kiocb *iocb, struct iov_iter *from, loff_t pos,
 					break;
 				}
 
-				op = &req->r_ops[0];
-				if (op->extent.sparse_ext_cnt == 0) {
-					if (first)
-						zero_user_segment(pages[0], 0,
-								  offset_in_page(first_pos));
-					else
-						zero_user_segment(pages[num_pages - 1],
-								  offset_in_page(last_pos),
-								  PAGE_SIZE);
-				} else if (op->extent.sparse_ext_cnt != 1 ||
-					   ceph_sparse_ext_map_end(op) !=
-						CEPH_FSCRYPT_BLOCK_SIZE) {
-					ret = -EIO;
-					ceph_osdc_put_request(req);
-					ceph_release_page_vector(pages, num_pages);
-					break;
-				}
-
-				if (first && last) {
-					op = &req->r_ops[1];
-					if (op->extent.sparse_ext_cnt == 0) {
-						zero_user_segment(pages[num_pages - 1],
-								  offset_in_page(last_pos),
-								  PAGE_SIZE);
-					} else if (op->extent.sparse_ext_cnt != 1 ||
-						   ceph_sparse_ext_map_end(op) !=
-							CEPH_FSCRYPT_BLOCK_SIZE) {
-						ret = -EIO;
-						ceph_osdc_put_request(req);
-						ceph_release_page_vector(pages, num_pages);
-						break;
-					}
-				}
-
 				/* Grab assert version. It must be non-zero. */
 				assert_ver = req->r_version;
 				WARN_ON_ONCE(ret > 0 && assert_ver == 0);
 
-				ceph_osdc_put_request(req);
+				op = &req->r_ops[0];
 				if (first) {
-					ret = ceph_fscrypt_decrypt_block_inplace(inode,
-							pages[0], CEPH_FSCRYPT_BLOCK_SIZE,
-							offset_in_page(first_pos),
-							first_pos >> CEPH_FSCRYPT_BLOCK_SHIFT);
-					if (ret < 0) {
-						ceph_release_page_vector(pages, num_pages);
-						break;
-					}
+					ret = ceph_fscrypt_rmw_block(inode, op, pages[0],
+								     first_pos);
+					op++;
 				}
-				if (last) {
-					ret = ceph_fscrypt_decrypt_block_inplace(inode,
-							pages[num_pages - 1],
-							CEPH_FSCRYPT_BLOCK_SIZE,
-							offset_in_page(last_pos),
-							last_pos >> CEPH_FSCRYPT_BLOCK_SHIFT);
-					if (ret < 0) {
-						ceph_release_page_vector(pages, num_pages);
-						break;
-					}
+				if (ret >= 0 && last)
+					ret = ceph_fscrypt_rmw_block(inode, op,
+								     pages[num_pages - 1],
+								     last_pos);
+				if (ret < 0) {
+					ceph_osdc_put_request(req);
+					ceph_release_page_vector(pages, num_pages);
+					break;
 				}
+				ceph_osdc_put_request(req);
 			}
 		}
 
