@@ -28,9 +28,32 @@
 #define IMX208_VTS_BINNING_MIN		0x0230
 #define IMX208_VTS_MAX			0xffff
 
-/* HBLANK control - read only */
+/*
+ * PIXEL_RATE control - read only
+ *
+ * Both link frequencies use the same PLL settings. The VT pixel clock is
+ * EXT_CLK / PREPLLCK_DIV * PLL_MPY / VTPXCK_DIV = 76.8 MHz; the VT system
+ * clock divider is 1. A line of the 1936x1096 mode has 1936 pixels in 1124
+ * periods of that clock, so the pixel rate is taken as two pixels per
+ * period, for both modes.
+ */
+#define IMX208_EXT_CLK			19200000
+#define IMX208_PREPLLCK_DIV		2
+#define IMX208_PLL_MPY			80
+#define IMX208_VTPXCK_DIV		10	/* not written by the driver */
+#define IMX208_PIXEL_RATE \
+	(IMX208_EXT_CLK / IMX208_PREPLLCK_DIV * IMX208_PLL_MPY / \
+	 IMX208_VTPXCK_DIV * 2)
+
+/*
+ * HBLANK control - read only
+ *
+ * LINE_LENGTH_PCK counts periods of the VT pixel clock: 1124 in the
+ * 1936x1096 mode and 2248 in the 968x548 mode. At two pixels per period
+ * that is 2248 and 4496 pixels.
+ */
 #define IMX208_PPL_384MHZ		2248
-#define IMX208_PPL_96MHZ		2248
+#define IMX208_PPL_96MHZ		4496
 
 /* Exposure control */
 #define IMX208_REG_EXPOSURE		0x0202
@@ -110,8 +133,8 @@ struct imx208_mode {
 };
 
 static const struct imx208_reg pll_ctrl_reg[] = {
-	{0x0305, 0x02},
-	{0x0307, 0x50},
+	{0x0305, IMX208_PREPLLCK_DIV},
+	{0x0307, IMX208_PLL_MPY},
 	{0x303C, 0x3C},
 };
 
@@ -198,26 +221,10 @@ static const int imx208_test_pattern_val[] = {
 #define IMX208_LINK_FREQ_384MHZ		(384ULL * IMX208_MHZ)
 #define IMX208_LINK_FREQ_96MHZ		(96ULL * IMX208_MHZ)
 
-#define IMX208_DATA_RATE_DOUBLE		2
-#define IMX208_NUM_OF_LANES		2
-#define IMX208_PIXEL_BITS		10
-
 enum {
 	IMX208_LINK_FREQ_384MHZ_INDEX,
 	IMX208_LINK_FREQ_96MHZ_INDEX,
 };
-
-/*
- * pixel_rate = link_freq * data-rate * nr_of_lanes / bits_per_sample
- * data rate => double data rate; number of lanes => 2; bits per pixel => 10
- */
-static u64 link_freq_to_pixel_rate(u64 f)
-{
-	f *= IMX208_DATA_RATE_DOUBLE * IMX208_NUM_OF_LANES;
-	do_div(f, IMX208_PIXEL_BITS);
-
-	return f;
-}
 
 /* Menu items for LINK_FREQ V4L2 control */
 static const s64 link_freq_menu_items[] = {
@@ -583,8 +590,6 @@ static int imx208_set_pad_format(struct v4l2_subdev *sd,
 	s32 vblank_def;
 	s32 vblank_min;
 	s64 h_blank;
-	s64 pixel_rate;
-	s64 link_freq;
 
 	mutex_lock(&imx208->imx208_mx);
 
@@ -598,9 +603,6 @@ static int imx208_set_pad_format(struct v4l2_subdev *sd,
 	} else {
 		imx208->cur_mode = mode;
 		__v4l2_ctrl_s_ctrl(imx208->link_freq, mode->link_freq_index);
-		link_freq = link_freq_menu_items[mode->link_freq_index];
-		pixel_rate = link_freq_to_pixel_rate(link_freq);
-		__v4l2_ctrl_s_ctrl_int64(imx208->pixel_rate, pixel_rate);
 		/* Update limits and set FPS to default */
 		vblank_def = imx208->cur_mode->vts_def -
 			     imx208->cur_mode->height;
@@ -839,8 +841,6 @@ static int imx208_init_controls(struct imx208 *imx208)
 	s64 exposure_max;
 	s64 vblank_def;
 	s64 vblank_min;
-	s64 pixel_rate_min;
-	s64 pixel_rate_max;
 	int ret;
 
 	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 8);
@@ -859,14 +859,12 @@ static int imx208_init_controls(struct imx208 *imx208)
 	if (imx208->link_freq)
 		imx208->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	pixel_rate_max = link_freq_to_pixel_rate(link_freq_menu_items[0]);
-	pixel_rate_min =
-		link_freq_to_pixel_rate(link_freq_menu_items[ARRAY_SIZE(link_freq_menu_items) - 1]);
 	/* By default, PIXEL_RATE is read only */
 	imx208->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &imx208_ctrl_ops,
 					       V4L2_CID_PIXEL_RATE,
-					       pixel_rate_min, pixel_rate_max,
-					       1, pixel_rate_max);
+					       IMX208_PIXEL_RATE,
+					       IMX208_PIXEL_RATE, 1,
+					       IMX208_PIXEL_RATE);
 
 	vblank_def = imx208->cur_mode->vts_def - imx208->cur_mode->height;
 	vblank_min = imx208->cur_mode->vts_min - imx208->cur_mode->height;
