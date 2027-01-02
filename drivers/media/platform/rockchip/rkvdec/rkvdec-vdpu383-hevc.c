@@ -406,8 +406,11 @@ static void config_registers(struct rkvdec_ctx *ctx,
 
 	regs->common.reg016_error_ctrl_set.error_proc_disable = 1;
 
-	/* Set ref pic address & poc */
-	for (i = 0; i < ARRAY_SIZE(dec_params->dpb) - 1; i++) {
+	/*
+	 * Set ref pic address. No picture uses the last entry, but the hardware
+	 * has been seen to read from it when a reference is missing.
+	 */
+	for (i = 0; i < ARRAY_SIZE(dec_params->dpb); i++) {
 		struct vb2_buffer *vb_buf = get_ref_buf(ctx, run, i);
 		dma_addr_t buf_dma;
 
