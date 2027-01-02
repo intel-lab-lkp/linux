@@ -618,8 +618,10 @@ static int rxe_modify_qp(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 		goto err_out;
 	}
 
+	mutex_lock(&qp->modify_lock);
 	err = rxe_qp_from_attr(qp, attr, mask, udata);
 	if (err) {
+		mutex_unlock(&qp->modify_lock);
 		rxe_dbg_qp(qp, "modify qp failed, err = %d\n", err);
 		goto err_out;
 	}
@@ -628,6 +630,7 @@ static int rxe_modify_qp(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 		qp->src_port = rdma_get_udp_sport(attr->ah_attr.grh.flow_label,
 						  qp->ibqp.qp_num,
 						  qp->attr.dest_qp_num);
+	mutex_unlock(&qp->modify_lock);
 
 	return 0;
 

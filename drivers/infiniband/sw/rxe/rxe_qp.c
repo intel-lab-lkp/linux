@@ -220,6 +220,7 @@ static void rxe_qp_init_misc(struct rxe_dev *rxe, struct rxe_qp *qp,
 	}
 
 	spin_lock_init(&qp->state_lock);
+	mutex_init(&qp->modify_lock);
 
 	spin_lock_init(&qp->sq.sq_lock);
 	spin_lock_init(&qp->rq.producer_lock);
@@ -939,6 +940,8 @@ static void rxe_qp_do_cleanup(struct work_struct *work)
 		kernel_sock_shutdown(qp->sk, SHUT_RDWR);
 		sock_release(qp->sk);
 	}
+
+	mutex_destroy(&qp->modify_lock);
 }
 
 /* called when the last reference to the qp is dropped */

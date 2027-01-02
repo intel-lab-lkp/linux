@@ -301,6 +301,7 @@ struct rxe_qp {
 	struct timer_list rnr_nak_timer;
 
 	spinlock_t		state_lock; /* guard requester and completer */
+	struct mutex		modify_lock; /* serialize modify_qp */
 
 	struct execute_work	cleanup_work;
 };
