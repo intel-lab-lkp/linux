@@ -193,6 +193,10 @@ TEST(create_ruleset_checks_ordering)
 	ASSERT_EQ(-1, landlock_create_ruleset(&ruleset_attr, -1, 0));
 	ASSERT_EQ(E2BIG, errno);
 
+	/* Checks invalid ruleset_attr pointer. */
+	ASSERT_EQ(-1, landlock_create_ruleset(NULL, sizeof(ruleset_attr), 0));
+	ASSERT_EQ(EFAULT, errno);
+
 	/* Checks too small ruleset_attr size. */
 	ASSERT_EQ(-1, landlock_create_ruleset(&ruleset_attr, 0, 0));
 	ASSERT_EQ(EINVAL, errno);
@@ -228,6 +232,15 @@ TEST(add_rule_checks_ordering)
 	/* Checks invalid ruleset FD. */
 	ASSERT_EQ(-1, landlock_add_rule(-1, 0, NULL, 0));
 	ASSERT_EQ(EBADF, errno);
+
+	/* Checks non-ruleset FD. */
+	path_beneath_attr.parent_fd =
+		open("/dev/null", O_RDONLY | O_CLOEXEC);
+	ASSERT_LE(0, path_beneath_attr.parent_fd);
+	ASSERT_EQ(-1, landlock_add_rule(path_beneath_attr.parent_fd, 0, NULL, 0));
+	ASSERT_EQ(EBADFD, errno);
+	ASSERT_EQ(0, close(path_beneath_attr.parent_fd));
+	path_beneath_attr.parent_fd = -1;
 
 	/* Checks invalid rule type. */
 	ASSERT_EQ(-1, landlock_add_rule(ruleset_fd, 0, NULL, 0));
