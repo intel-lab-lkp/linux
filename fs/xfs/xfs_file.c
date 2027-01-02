@@ -702,6 +702,40 @@ static const struct iomap_dio_ops xfs_dio_write_ops = {
 	.end_io		= xfs_dio_write_end_io,
 };
 
+/*
+ * Complete a COW-based atomic write.
+ *
+ * This replaces blocks whether they are shared or not, so the old ones can be
+ * freed, and nobody may be using them anymore.  The caller keeps out other
+ * direct I/O.  Lock out page faults as well, and remove the range from the page
+ * cache.  That writes back what was dirtied since the start of the write, and
+ * waits for reads and writeback that are in flight.
+ */
+static int
+xfs_dio_atomic_cow_write_end_io(
+	struct kiocb		*iocb,
+	ssize_t			size,
+	int			error,
+	unsigned int		flags)
+{
+	struct xfs_inode	*ip = XFS_I(file_inode(iocb->ki_filp));
+
+	if (error || !size)
+		return xfs_dio_write_end_io(iocb, size, error, flags);
+
+	xfs_ilock(ip, XFS_MMAPLOCK_EXCL);
+	error = kiocb_invalidate_pages(iocb, size);
+	if (error == -EBUSY)
+		error = -EAGAIN;
+	error = xfs_dio_write_end_io(iocb, size, error, flags);
+	xfs_iunlock(ip, XFS_MMAPLOCK_EXCL);
+	return error;
+}
+
+static const struct iomap_dio_ops xfs_dio_atomic_cow_write_ops = {
+	.end_io		= xfs_dio_atomic_cow_write_end_io,
+};
+
 static void
 xfs_dio_zoned_submit_io(
 	const struct iomap_iter	*iter,
@@ -825,8 +859,9 @@ xfs_file_dio_write_zoned(
  * - REQ_ATOMIC-based, which would typically use some form of HW offload in the
  *   disk
  * - COW-based, which uses a COW fork as a staging extent for data updates
- *   before atomically updating extent mappings for the range being written
- *
+ *   before atomically updating extent mappings for the range being written.
+ *   This frees the old blocks, so there must not be any other direct I/O to the
+ *   file until it is done.
  */
 static noinline ssize_t
 xfs_file_dio_write_atomic(
@@ -837,18 +872,23 @@ xfs_file_dio_write_atomic(
 	unsigned int		iolock = XFS_IOLOCK_SHARED;
 	ssize_t			ret, ocount = iov_iter_count(from);
 	unsigned int		dio_flags = 0;
-	iomap_iter_next_fn	next;
+	iomap_iter_next_fn	next = xfs_direct_write_iomap_next;
+	const struct iomap_dio_ops *dops = &xfs_dio_write_ops;
 
 	/*
 	 * HW offload should be faster, so try that first if it is already
 	 * known that the write length is not too large.
 	 */
-	if (ocount > xfs_inode_buftarg(ip)->bt_awu_max)
+	if (ocount > xfs_inode_buftarg(ip)->bt_awu_max) {
+retry_cow:
+		if (iocb->ki_flags & IOCB_NOWAIT)
+			return -EAGAIN;
+		iolock = XFS_IOLOCK_EXCL;
+		dio_flags = IOMAP_DIO_FORCE_WAIT;
 		next = xfs_atomic_write_cow_iomap_next;
-	else
-		next = xfs_direct_write_iomap_next;
+		dops = &xfs_dio_atomic_cow_write_ops;
+	}
 
-retry:
 	ret = xfs_ilock_iocb_for_write(iocb, &iolock);
 	if (ret)
 		return ret;
@@ -857,8 +897,10 @@ retry:
 	if (ret)
 		goto out_unlock;
 
-	/* Demote similar to xfs_file_dio_write_aligned() */
-	if (iolock == XFS_IOLOCK_EXCL) {
+	if (dio_flags & IOMAP_DIO_FORCE_WAIT) {
+		inode_dio_wait(VFS_I(ip));
+	} else if (iolock == XFS_IOLOCK_EXCL) {
+		/* Demote similar to xfs_file_dio_write_aligned() */
 		xfs_ilock_demote(ip, XFS_IOLOCK_EXCL);
 		iolock = XFS_IOLOCK_SHARED;
 	}
@@ -866,8 +908,7 @@ retry:
 	trace_xfs_file_direct_write(iocb, from);
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping))
 		dio_flags |= IOMAP_DIO_BOUNCE;
-	ret = iomap_dio_rw(iocb, from, next, &xfs_dio_write_ops, dio_flags,
-			NULL, 0);
+	ret = iomap_dio_rw(iocb, from, next, dops, dio_flags, NULL, 0);
 
 	/*
 	 * The retry mechanism is based on the iomap_iter_next_fn callback
@@ -878,8 +919,7 @@ retry:
 	 */
 	if (ret == -ENOPROTOOPT && next == xfs_direct_write_iomap_next) {
 		xfs_iunlock(ip, iolock);
-		next = xfs_atomic_write_cow_iomap_next;
-		goto retry;
+		goto retry_cow;
 	}
 
 out_unlock:

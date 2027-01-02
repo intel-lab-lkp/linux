@@ -78,6 +78,9 @@
  * is direct I/O in flight.  Writeback that is overwriting such a block is
  * waited for by the direct writes that use the CoW fork.
  *
+ * CoW-based atomic writes always replace blocks, whether they are shared or
+ * not.  So they wait for other direct I/O, and keep it out until they are done.
+ *
  * When dirty pages are being written out (typically in writepage), the
  * delalloc reservations are converted into unwritten mappings by
  * allocating blocks and replacing the delalloc mapping with real ones.
