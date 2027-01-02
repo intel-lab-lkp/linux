@@ -1985,6 +1985,8 @@ patternProperties:
     description: Xillybus Ltd.
   "^xingbangda,.*":
     description: Shenzhen Xingbangda Display Technology Co., Ltd
+  "^xinglight,.*":
+    description: Shenzhen Chengxing Electronic Technology Co., Ltd.
   "^xinpeng,.*":
     description: Shenzhen Xinpeng Technology Co., Ltd
   "^xiphera,.*":
