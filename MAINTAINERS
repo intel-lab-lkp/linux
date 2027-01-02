@@ -31042,6 +31042,7 @@ M:	Utsav Balar <utsavbalar1231@gmail.com>
 L:	linux-leds@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/leds/worldsemi,ws2812b.yaml
+F:	drivers/leds/rgb/leds-ws2812b.c
 
 WWAN DRIVERS
 M:	Loic Poulain <loic.poulain@oss.qualcomm.com>

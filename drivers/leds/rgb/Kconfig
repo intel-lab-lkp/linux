@@ -151,4 +151,16 @@ config LEDS_MT6370_RGB
 	  This driver can also be built as a module. If so, the module
 	  will be called "leds-mt6370-rgb".
 
+config LEDS_WS2812B
+	tristate "WorldSemi WS2812B (NeoPixel) RGB LEDs on SPI"
+	depends on SPI
+	help
+	  This option enables support for WorldSemi WS2812B RGB LEDs, also
+	  known as NeoPixel. The LEDs form a chain on one data line, which has
+	  to be connected to the MOSI line of an SPI controller. The controller
+	  has to send all bytes of a transfer without a pause.
+
+	  This driver can also be built as a module. If so, the module will be
+	  called leds-ws2812b.
+
 endif # LEDS_CLASS_MULTICOLOR
