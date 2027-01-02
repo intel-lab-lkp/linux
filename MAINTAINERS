@@ -4323,7 +4323,6 @@ S:	Maintained
 F:	drivers/hwmon/asus-ec-sensors.c
 
 ASUS NOTEBOOKS AND EEEPC ACPI/WMI EXTRAS DRIVERS
-M:	Corentin Chary <corentin.chary@gmail.com>
 M:	Luke D. Jones <luke@ljones.dev>
 M:	Denis Benato <denis.benato@linux.dev>
 M:	Ahmed Yaseen <yaseen@ghoul.dev>
