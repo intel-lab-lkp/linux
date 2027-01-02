@@ -1024,6 +1024,9 @@ static int mwifiex_ret_robust_coex(struct mwifiex_private *priv,
 	u16 action = le16_to_cpu(coex->action);
 	u32 mode;
 
+	if (!is_timeshare)
+		return 0;
+
 	coex_tlv = (struct mwifiex_ie_types_robust_coex
 		    *)((u8 *)coex + sizeof(struct host_cmd_ds_robust_coex));
 	if (action == HostCmd_ACT_GEN_GET) {
@@ -1193,6 +1196,9 @@ static int mwifiex_ret_get_chan_info(struct mwifiex_private *priv,
 {
 	struct host_cmd_ds_sta_configure *sta_cfg_cmd = &resp->params.sta_cfg;
 	struct host_cmd_tlv_channel_band *tlv_band_channel;
+
+	if (!channel_band)
+		return 0;
 
 	tlv_band_channel =
 	(struct host_cmd_tlv_channel_band *)sta_cfg_cmd->tlv_buffer;
