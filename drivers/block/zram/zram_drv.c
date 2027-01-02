@@ -2448,7 +2448,7 @@ static bool highest_priority_algorithm(struct zram *zram, u32 prio)
 }
 
 static void scan_slots_for_recompress(struct zram *zram, u32 mode, u32 prio,
-				      struct zram_pp_ctl *ctl)
+				      u32 threshold, struct zram_pp_ctl *ctl)
 {
 	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
 	unsigned long index;
@@ -2458,6 +2458,10 @@ static void scan_slots_for_recompress(struct zram *zram, u32 mode, u32 prio,
 
 		slot_lock(zram, index);
 		if (!slot_allocated(zram, index))
+			goto next;
+
+		/* Do not queue objects that are already small enough */
+		if (get_slot_size(zram, index) < threshold)
 			goto next;
 
 		if (mode & RECOMPRESS_IDLE &&
@@ -2706,7 +2710,7 @@ static ssize_t recompress_store(struct device *dev,
 		return -ENOMEM;
 	}
 
-	scan_slots_for_recompress(zram, mode, prio, ctl);
+	scan_slots_for_recompress(zram, mode, prio, threshold, ctl);
 
 	ret = len;
 	while ((pps = select_pp_slot(ctl))) {
