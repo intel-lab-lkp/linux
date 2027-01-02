@@ -6,6 +6,8 @@
 #ifndef	__XFS_INODE_H__
 #define	__XFS_INODE_H__
 
+#include <linux/wait_bit.h>
+
 #include "xfs_inode_buf.h"
 #include "xfs_inode_fork.h"
 #include "xfs_inode_util.h"
@@ -41,6 +43,8 @@ typedef struct xfs_inode {
 	struct xfs_inode_log_item *i_itemp;	/* logging information */
 	struct rw_semaphore	i_lock;		/* inode lock */
 	atomic_t		i_pincount;	/* inode pin count */
+	struct rw_semaphore	i_dio_mapping_lock;
+	atomic_t		i_dio_mapping_count;
 	struct llist_node	i_gclist;	/* deferred inactivation list */
 
 	/*
@@ -99,6 +103,64 @@ typedef struct xfs_inode {
 	struct work_struct	i_ioend_work;
 	struct list_head	i_ioend_list;
 } xfs_inode_t;
+
+/*
+ * Admit DIO before its first mapping lookup, after page-cache writeback and
+ * invalidation.  The count protects mappings until all data I/O has finished.
+ * Unlike i_dio_count, it excludes the subsequent metadata completion work.
+ * The admission lock is not held across I/O or transferred between tasks.
+ *
+ * A task that holds a mapping reference must not fault on user memory.  Page
+ * faults, mmap_lock, and the locks of page cache folios can all depend on CoW
+ * writeback that is itself waiting for this reference.  iomap pins the user
+ * pages before it calls ->begin_mapping for that reason.
+ */
+static inline int
+xfs_dio_mapping_begin(
+	struct xfs_inode	*ip,
+	bool			nowait)
+{
+	if (nowait) {
+		if (!down_read_trylock(&ip->i_dio_mapping_lock))
+			return -EAGAIN;
+	} else {
+		down_read(&ip->i_dio_mapping_lock);
+	}
+	atomic_inc(&ip->i_dio_mapping_count);
+	up_read(&ip->i_dio_mapping_lock);
+	return 0;
+}
+
+/* Called at the last data/submission reference, before metadata completion. */
+static inline void
+xfs_dio_mapping_end(
+	struct xfs_inode	*ip)
+{
+	if (atomic_dec_and_test(&ip->i_dio_mapping_count))
+		wake_up_var(&ip->i_dio_mapping_count);
+}
+
+/*
+ * Exclude new mappings and drain existing users before retiring disk blocks.
+ * Take this lock before reserving a transaction or taking ILOCK.  An admitted
+ * DIO may need both resources to finish submission and drop its reference.
+ * DIO must drop its mapping reference before entering CoW completion itself.
+ */
+static inline void
+xfs_dio_mapping_drain(
+	struct xfs_inode	*ip)
+{
+	down_write(&ip->i_dio_mapping_lock);
+	wait_var_event(&ip->i_dio_mapping_count,
+		!atomic_read_acquire(&ip->i_dio_mapping_count));
+}
+
+static inline void
+xfs_dio_mapping_resume(
+	struct xfs_inode	*ip)
+{
+	up_write(&ip->i_dio_mapping_lock);
+}
 
 static inline bool xfs_inode_on_unlinked_list(const struct xfs_inode *ip)
 {

@@ -748,6 +748,7 @@ xfs_reflink_cancel_cow_range(
 	struct xfs_trans	*tp;
 	xfs_fileoff_t		offset_fsb;
 	xfs_fileoff_t		end_fsb;
+	unsigned int		nofs_flag;
 	int			error;
 
 	trace_xfs_reflink_cancel_cow_range(ip, offset, count);
@@ -758,6 +759,11 @@ xfs_reflink_cancel_cow_range(
 		end_fsb = NULLFILEOFF;
 	else
 		end_fsb = XFS_B_TO_FSB(ip->i_mount, offset + count);
+
+	/* Written CoW extents can still be mapped by another direct I/O. */
+	nofs_flag = memalloc_nofs_save();
+	if (cancel_real)
+		xfs_dio_mapping_drain(ip);
 
 	/* Start a rolling transaction to remove the mappings */
 	error = xfs_trans_alloc(ip->i_mount, &M_RES(ip->i_mount)->tr_write,
@@ -777,12 +783,18 @@ xfs_reflink_cancel_cow_range(
 	error = xfs_trans_commit(tp);
 
 	xfs_iunlock(ip, XFS_ILOCK_EXCL);
+	if (cancel_real)
+		xfs_dio_mapping_resume(ip);
+	memalloc_nofs_restore(nofs_flag);
 	return error;
 
 out_cancel:
 	xfs_trans_cancel(tp);
 	xfs_iunlock(ip, XFS_ILOCK_EXCL);
 out:
+	if (cancel_real)
+		xfs_dio_mapping_resume(ip);
+	memalloc_nofs_restore(nofs_flag);
 	trace_xfs_reflink_cancel_cow_range_error(ip, error, _RET_IP_);
 	return error;
 }
@@ -978,6 +990,7 @@ xfs_reflink_end_cow(
 {
 	xfs_fileoff_t			offset_fsb;
 	xfs_fileoff_t			end_fsb;
+	unsigned int			nofs_flag;
 	int				error = 0;
 
 	trace_xfs_reflink_end_cow(ip, offset, count);
@@ -1017,8 +1030,13 @@ xfs_reflink_end_cow(
 	 * have never supported this 100%.  If either disk write succeeds the
 	 * blocks will be remapped.
 	 */
+	/* Keep old mappings alive until every admitted DIO has finished. */
+	nofs_flag = memalloc_nofs_save();
+	xfs_dio_mapping_drain(ip);
 	while (end_fsb > offset_fsb && !error)
 		error = xfs_reflink_end_cow_extent(ip, &offset_fsb, end_fsb);
+	xfs_dio_mapping_resume(ip);
+	memalloc_nofs_restore(nofs_flag);
 
 	if (error)
 		trace_xfs_reflink_end_cow_error(ip, error, _RET_IP_);
@@ -1043,6 +1061,7 @@ xfs_reflink_end_atomic_cow(
 	struct xfs_mount		*mp = ip->i_mount;
 	struct xfs_trans		*tp;
 	unsigned int			resblks;
+	unsigned int			nofs_flag;
 
 	trace_xfs_reflink_end_cow(ip, offset, count);
 
@@ -1056,10 +1075,12 @@ xfs_reflink_end_atomic_cow(
 	resblks = (end_fsb - offset_fsb) *
 			XFS_NEXTENTADD_SPACE_RES(mp, 1, XFS_DATA_FORK);
 
+	nofs_flag = memalloc_nofs_save();
+	xfs_dio_mapping_drain(ip);
 	error = xfs_trans_alloc(mp, &M_RES(mp)->tr_atomic_ioend, resblks, 0,
 			XFS_TRANS_RESERVE, &tp);
 	if (error)
-		return error;
+		goto out_unlock_mapping;
 
 	xfs_ilock(ip, XFS_ILOCK_EXCL);
 	xfs_trans_ijoin(tp, ip, 0);
@@ -1074,10 +1095,15 @@ xfs_reflink_end_atomic_cow(
 	}
 	error = xfs_trans_commit(tp);
 	xfs_iunlock(ip, XFS_ILOCK_EXCL);
+	xfs_dio_mapping_resume(ip);
+	memalloc_nofs_restore(nofs_flag);
 	return error;
 out_cancel:
 	xfs_trans_cancel(tp);
 	xfs_iunlock(ip, XFS_ILOCK_EXCL);
+out_unlock_mapping:
+	xfs_dio_mapping_resume(ip);
+	memalloc_nofs_restore(nofs_flag);
 	return error;
 }
 

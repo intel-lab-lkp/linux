@@ -188,6 +188,48 @@ static const struct iomap_dio_ops xfs_dio_read_bounce_ops = {
 	.submit_flags	= IOMAP_SUBMIT_F_IOEND,
 };
 
+/*
+ * CoW remapping frees the blocks that it replaces.  On file systems that
+ * support it, keep that from happening to the blocks that direct I/O has looked
+ * up until the data transfer is done.
+ */
+static int
+xfs_dio_begin_mapping(
+	struct kiocb		*iocb)
+{
+	return xfs_dio_mapping_begin(XFS_I(file_inode(iocb->ki_filp)),
+			iocb->ki_flags & IOCB_NOWAIT);
+}
+
+static void
+xfs_dio_end_mapping(
+	struct kiocb		*iocb)
+{
+	xfs_dio_mapping_end(XFS_I(file_inode(iocb->ki_filp)));
+}
+
+static struct block_device *
+xfs_dio_data_bdev(
+	struct inode		*inode)
+{
+	return xfs_inode_buftarg(XFS_I(inode))->bt_bdev;
+}
+
+static const struct iomap_dio_ops xfs_dio_reflink_read_ops = {
+	.begin_mapping	= xfs_dio_begin_mapping,
+	.end_mapping	= xfs_dio_end_mapping,
+	.data_bdev	= xfs_dio_data_bdev,
+};
+
+static const struct iomap_dio_ops xfs_dio_reflink_read_bounce_ops = {
+	.begin_mapping	= xfs_dio_begin_mapping,
+	.end_mapping	= xfs_dio_end_mapping,
+	.data_bdev	= xfs_dio_data_bdev,
+	.submit_io	= xfs_dio_read_bounce_submit_io,
+	.bio_set	= &iomap_dio_ioend_bioset,
+	.submit_flags	= IOMAP_SUBMIT_F_IOEND,
+};
+
 static int
 xfs_read_simple_begin(
 	struct kiocb		*iocb,
@@ -239,6 +281,7 @@ xfs_file_dio_read(
 	struct iov_iter		*to)
 {
 	struct xfs_inode	*ip = XFS_I(file_inode(iocb->ki_filp));
+	bool			reflink = xfs_has_reflink(ip->i_mount);
 	ssize_t			ret;
 
 	trace_xfs_file_direct_read(iocb, to);
@@ -253,7 +296,13 @@ xfs_file_dio_read(
 		return ret;
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping)) {
 		ret = iomap_dio_rw(iocb, to, xfs_read_iomap_next,
-				&xfs_dio_read_bounce_ops, 0, NULL, 0);
+				reflink ? &xfs_dio_reflink_read_bounce_ops :
+					  &xfs_dio_read_bounce_ops,
+				0, NULL, 0);
+	} else if (reflink) {
+		/* The simple path can't protect the mapping against CoW. */
+		ret = iomap_dio_rw(iocb, to, xfs_read_iomap_next,
+				&xfs_dio_reflink_read_ops, 0, NULL, 0);
 	} else {
 		ret = iomap_dio_read_simple(iocb, to, xfs_read_simple_begin);
 		if (ret == -ENOTBLK)
@@ -702,6 +751,22 @@ static const struct iomap_dio_ops xfs_dio_write_ops = {
 	.end_io		= xfs_dio_write_end_io,
 };
 
+static const struct iomap_dio_ops xfs_dio_reflink_write_ops = {
+	.begin_mapping	= xfs_dio_begin_mapping,
+	.end_mapping	= xfs_dio_end_mapping,
+	.data_bdev	= xfs_dio_data_bdev,
+	.end_io		= xfs_dio_write_end_io,
+};
+
+static inline const struct iomap_dio_ops *
+xfs_dio_get_write_ops(
+	struct xfs_inode	*ip)
+{
+	if (xfs_has_reflink(ip->i_mount))
+		return &xfs_dio_reflink_write_ops;
+	return &xfs_dio_write_ops;
+}
+
 static void
 xfs_dio_zoned_submit_io(
 	const struct iomap_iter	*iter,
@@ -866,8 +931,8 @@ retry:
 	trace_xfs_file_direct_write(iocb, from);
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping))
 		dio_flags |= IOMAP_DIO_BOUNCE;
-	ret = iomap_dio_rw(iocb, from, next, &xfs_dio_write_ops, dio_flags,
-			NULL, 0);
+	ret = iomap_dio_rw(iocb, from, next, xfs_dio_get_write_ops(ip),
+			dio_flags, NULL, 0);
 
 	/*
 	 * The retry mechanism is based on the iomap_iter_next_fn callback
@@ -964,7 +1029,7 @@ retry_exclusive:
 
 	trace_xfs_file_direct_write(iocb, from);
 	ret = iomap_dio_rw(iocb, from, xfs_direct_write_iomap_next,
-			   &xfs_dio_write_ops, flags, NULL, 0);
+			   xfs_dio_get_write_ops(ip), flags, NULL, 0);
 
 	/*
 	 * Retry unaligned I/O with exclusive blocking semantics if the DIO
@@ -1020,7 +1085,7 @@ xfs_file_dio_write(
 		else
 			ret = xfs_file_dio_write_aligned(ip, iocb, from,
 					&xfs_direct_write_iomap_next,
-					&xfs_dio_write_ops, NULL);
+					xfs_dio_get_write_ops(ip), NULL);
 		if (ret != -EAGAIN || (iocb->ki_flags & IOCB_NOWAIT))
 			return ret;
 	}

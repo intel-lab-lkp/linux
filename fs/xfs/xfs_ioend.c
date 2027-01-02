@@ -311,6 +311,14 @@ xfs_end_bio(
 		xfs_mark_rtg_boundary(ioend);
 	}
 
+	/*
+	 * Write integrity data is no longer needed after device completion.
+	 * Return its mempool reserves before metadata completion can wait for
+	 * direct I/O, which may need those reserves to finish submission.
+	 */
+	if (bio_integrity(bio))
+		fs_bio_integrity_free(bio);
+
 	spin_lock_irqsave(&ip->i_ioend_lock, flags);
 	if (list_empty(&ip->i_ioend_list))
 		WARN_ON_ONCE(!queue_work(mp->m_unwritten_workqueue,
