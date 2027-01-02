@@ -222,12 +222,8 @@ static int __init vkms_init(void)
 	int ret;
 	struct vkms_config *config;
 
-	ret = vkms_configfs_register();
-	if (ret)
-		return ret;
-
 	if (!create_default_dev)
-		return 0;
+		return vkms_configfs_register();
 
 	config = vkms_config_default_create(enable_cursor, enable_writeback,
 					    enable_overlay, enable_plane_pipeline);
@@ -235,14 +231,27 @@ static int __init vkms_init(void)
 		return PTR_ERR(config);
 
 	ret = vkms_create(config);
-	if (ret) {
-		vkms_config_destroy(config);
-		return ret;
-	}
+	if (ret)
+		goto out_config;
+
+	/*
+	 * Register configfs last. Once it is registered, userspace can create
+	 * devices that hold module references, and a failed init cannot
+	 * remove them.
+	 */
+	ret = vkms_configfs_register();
+	if (ret)
+		goto out_destroy;
 
 	default_config = config;
 
 	return 0;
+
+out_destroy:
+	vkms_destroy(config);
+out_config:
+	vkms_config_destroy(config);
+	return ret;
 }
 
 void vkms_destroy(struct vkms_config *config)
