@@ -617,7 +617,6 @@ static void cfv_netdev_setup(struct net_device *netdev)
 	netdev->tx_queue_len = 100;
 	netdev->flags = IFF_POINTOPOINT | IFF_NOARP;
 	netdev->mtu = CFV_DEF_MTU_SIZE;
-	netdev->needs_free_netdev = true;
 }
 
 /* Create debugfs counters for the device */
@@ -759,15 +758,26 @@ static void cfv_remove(struct virtio_device *vdev)
 	dev_close(cfv->ndev);
 	rtnl_unlock();
 
-	tasklet_kill(&cfv->tx_release_tasklet);
 	debugfs_remove_recursive(cfv->debugfs);
 
-	vringh_kiov_cleanup(&cfv->ctx.riov);
+	/* Take the netdev out of the network stack before releasing the rings
+	 * its receive path feeds from. cfv is the netdev private area, so the
+	 * netdev must outlive the teardown below and is freed explicitly.
+	 */
+	unregister_netdev(cfv->ndev);
+
+	/* Once the device is reset neither cfv_recv() nor cfv_release_cb() can
+	 * be invoked any more, so the tasklet cannot be requeued behind our
+	 * back and the rings are safe to release.
+	 */
 	virtio_reset_device(vdev);
+	tasklet_kill(&cfv->tx_release_tasklet);
+
+	vringh_kiov_cleanup(&cfv->ctx.riov);
 	vdev->vringh_config->del_vrhs(cfv->vdev);
 	cfv->vr_rx = NULL;
 	vdev->config->del_vqs(cfv->vdev);
-	unregister_netdev(cfv->ndev);
+	free_netdev(cfv->ndev);
 }
 
 static struct virtio_device_id id_table[] = {
