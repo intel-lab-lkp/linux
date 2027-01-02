@@ -361,9 +361,13 @@ int ntfs_file_fsync(struct file *filp, loff_t start, loff_t end,
 				iput(parent_vi);
 				continue;
 			}
-			write_inode_now(ia_vi, 1);
+			err = filemap_write_and_wait(ia_vi->i_mapping);
+			if (err && !ret)
+				ret = err;
 			iput(ia_vi);
-			write_inode_now(parent_vi, 1);
+			err = write_inode_now(parent_vi, 1);
+			if (err && !ret)
+				ret = err;
 			iput(parent_vi);
 		} else if (ctx->attr->non_resident) {
 			struct inode *attr_vi;
