@@ -2788,12 +2788,25 @@ struct netdev_queue *netdev_core_pick_tx(struct net_device *dev,
 					 struct sk_buff *skb,
 					 struct net_device *sb_dev);
 
+/* The headroom is only a hint that saves reallocations. A master device takes
+ * it from its ports, can pass it on to other ports, and devices on top of these
+ * add to it. Limit it, so that it does not grow every time it is passed on,
+ * until the 16 bit header offsets in struct sk_buff overflow.
+ */
+#define NETDEV_MAX_FWD_HEADROOM	1024
+
+/* returns the headroom that a master device needs to send to this port */
+static inline unsigned short netdev_get_port_headroom(const struct net_device *dev)
+{
+	return min(dev->needed_headroom, NETDEV_MAX_FWD_HEADROOM);
+}
+
 /* returns the headroom that the master device needs to take in account
  * when forwarding to this dev
  */
 static inline unsigned netdev_get_fwd_headroom(struct net_device *dev)
 {
-	return dev->priv_flags & IFF_PHONY_HEADROOM ? 0 : dev->needed_headroom;
+	return dev->priv_flags & IFF_PHONY_HEADROOM ? 0 : netdev_get_port_headroom(dev);
 }
 
 static inline void netdev_set_rx_headroom(struct net_device *dev, int new_hr)

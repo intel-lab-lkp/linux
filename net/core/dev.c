@@ -13444,7 +13444,7 @@ void netdev_compute_master_upper_features(struct net_device *dev, bool update_he
 
 		if (update_header) {
 			max_header_len = max(max_header_len, lower_dev->hard_header_len);
-			max_headroom = max(max_headroom, lower_dev->needed_headroom);
+			max_headroom = max(max_headroom, netdev_get_port_headroom(lower_dev));
 			max_tailroom = max(max_tailroom, lower_dev->needed_tailroom);
 		}
 
