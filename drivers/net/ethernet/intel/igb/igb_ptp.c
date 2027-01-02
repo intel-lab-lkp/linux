@@ -232,6 +232,12 @@ static int igb_ptp_adjtime_82576(struct ptp_clock_info *ptp, s64 delta)
 	unsigned long flags;
 
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
+
+	if (igb->ptp_blocked) {
+		spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+		return -EBUSY;
+	}
+
 	timecounter_adjtime(&igb->tc, delta);
 	spin_unlock_irqrestore(&igb->tmreg_lock, flags);
 
@@ -246,6 +252,11 @@ static int igb_ptp_adjtime_i210(struct ptp_clock_info *ptp, s64 delta)
 	struct timespec64 now, then = ns_to_timespec64(delta);
 
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
+
+	if (igb->ptp_blocked) {
+		spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+		return -EBUSY;
+	}
 
 	igb_ptp_read_i210(igb, &now);
 	now = timespec64_add(now, then);
@@ -268,6 +279,11 @@ static int igb_ptp_gettimex_82576(struct ptp_clock_info *ptp,
 	u64 ns;
 
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
+
+	if (igb->ptp_blocked) {
+		spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+		return -EBUSY;
+	}
 
 	ptp_read_system_prets(sts);
 	lo = rd32(E1000_SYSTIML);
@@ -296,6 +312,11 @@ static int igb_ptp_gettimex_82580(struct ptp_clock_info *ptp,
 
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
 
+	if (igb->ptp_blocked) {
+		spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+		return -EBUSY;
+	}
+
 	ptp_read_system_prets(sts);
 	rd32(E1000_SYSTIMR);
 	ptp_read_system_postts(sts);
@@ -322,6 +343,11 @@ static int igb_ptp_gettimex_i210(struct ptp_clock_info *ptp,
 
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
 
+	if (igb->ptp_blocked) {
+		spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+		return -EBUSY;
+	}
+
 	ptp_read_system_prets(sts);
 	rd32(E1000_SYSTIMR);
 	ptp_read_system_postts(sts);
@@ -345,6 +371,11 @@ static int igb_ptp_settime_82576(struct ptp_clock_info *ptp,
 
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
 
+	if (igb->ptp_blocked) {
+		spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+		return -EBUSY;
+	}
+
 	timecounter_init(&igb->tc, &igb->cc, ns);
 
 	spin_unlock_irqrestore(&igb->tmreg_lock, flags);
@@ -360,6 +391,11 @@ static int igb_ptp_settime_i210(struct ptp_clock_info *ptp,
 	unsigned long flags;
 
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
+
+	if (igb->ptp_blocked) {
+		spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+		return -EBUSY;
+	}
 
 	igb_ptp_write_i210(igb, ts);
 
@@ -522,6 +558,10 @@ static int igb_ptp_feature_enable_82580(struct ptp_clock_info *ptp,
 			tsim_mask = TSINTR_AUTT0;
 		}
 		spin_lock_irqsave(&igb->tmreg_lock, flags);
+		if (igb->ptp_blocked) {
+			spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+			return -EBUSY;
+		}
 		tsauxc = rd32(E1000_TSAUXC);
 		tsim = rd32(E1000_TSIM);
 		if (on) {
@@ -567,6 +607,10 @@ static int igb_ptp_feature_enable_82580(struct ptp_clock_info *ptp,
 			trgttimh = E1000_TRGTTIMH0;
 		}
 		spin_lock_irqsave(&igb->tmreg_lock, flags);
+		if (igb->ptp_blocked) {
+			spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+			return -EBUSY;
+		}
 		tsauxc = rd32(E1000_TSAUXC);
 		tsim = rd32(E1000_TSIM);
 		if (rq->perout.index == 1) {
@@ -671,6 +715,10 @@ static int igb_ptp_feature_enable_i210(struct ptp_clock_info *ptp,
 			tsim_mask = TSINTR_AUTT0;
 		}
 		spin_lock_irqsave(&igb->tmreg_lock, flags);
+		if (igb->ptp_blocked) {
+			spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+			return -EBUSY;
+		}
 		tsauxc = rd32(E1000_TSAUXC);
 		tsim = rd32(E1000_TSIM);
 		if (on) {
@@ -732,6 +780,10 @@ static int igb_ptp_feature_enable_i210(struct ptp_clock_info *ptp,
 			freqout = E1000_FREQOUT0;
 		}
 		spin_lock_irqsave(&igb->tmreg_lock, flags);
+		if (igb->ptp_blocked) {
+			spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+			return -EBUSY;
+		}
 		tsauxc = rd32(E1000_TSAUXC);
 		tsim = rd32(E1000_TSIM);
 		if (rq->perout.index == 1) {
@@ -762,6 +814,10 @@ static int igb_ptp_feature_enable_i210(struct ptp_clock_info *ptp,
 
 	case PTP_CLK_REQ_PPS:
 		spin_lock_irqsave(&igb->tmreg_lock, flags);
+		if (igb->ptp_blocked) {
+			spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+			return -EBUSY;
+		}
 		tsim = rd32(E1000_TSIM);
 		if (on)
 			tsim |= TSINTR_SYS_WRAP;
@@ -1533,6 +1589,7 @@ void igb_ptp_reset(struct igb_adapter *adapter)
 				 ktime_get_real_ns());
 	}
 out:
+	adapter->ptp_blocked = false;
 	spin_unlock_irqrestore(&adapter->tmreg_lock, flags);
 
 	wrfl();

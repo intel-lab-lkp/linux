@@ -9648,6 +9648,7 @@ static int __igb_shutdown(struct pci_dev *pdev, bool *enable_wake,
 	struct e1000_hw *hw = &adapter->hw;
 	u32 ctrl, rctl, status;
 	u32 wufc = runtime ? E1000_WUFC_LNKC : adapter->wol;
+	unsigned long flags;
 	bool wake;
 
 	rtnl_lock();
@@ -9657,6 +9658,13 @@ static int __igb_shutdown(struct pci_dev *pdev, bool *enable_wake,
 		__igb_close(netdev, true);
 
 	igb_ptp_suspend(adapter);
+
+	/* The PHC registers are out of reach until igb_ptp_reset() */
+	if (adapter->ptp_flags & IGB_PTP_ENABLED) {
+		spin_lock_irqsave(&adapter->tmreg_lock, flags);
+		adapter->ptp_blocked = true;
+		spin_unlock_irqrestore(&adapter->tmreg_lock, flags);
+	}
 
 	igb_clear_interrupt_scheme(adapter);
 	rtnl_unlock();
