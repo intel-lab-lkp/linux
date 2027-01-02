@@ -3843,7 +3843,7 @@ int xe_guc_exec_queue_cgp_sync_done_handler(struct xe_guc *guc, u32 *msg, u32 le
 {
 	struct xe_device *xe = guc_to_xe(guc);
 	struct xe_exec_queue_group *group;
-	struct xe_exec_queue *q, *upd_q;
+	struct xe_exec_queue *q;
 	u32 guc_id = msg[0];
 
 	if (unlikely(len < 1)) {
@@ -3865,12 +3865,7 @@ int xe_guc_exec_queue_cgp_sync_done_handler(struct xe_guc *guc, u32 *msg, u32 le
 	 * tracking so a later migration does not needlessly replay it.
 	 */
 	group = q->multi_queue.group;
-	upd_q = READ_ONCE(group->cgp_update_q);
-	if (upd_q) {
-		upd_q->guc->multi_queue.registering_cgp = false;
-		upd_q->guc->multi_queue.updating_cgp = false;
-		WRITE_ONCE(group->cgp_update_q, NULL);
-	}
+	WRITE_ONCE(group->cgp_update_q, NULL);
 
 	/* Wakeup the serialized cgp update wait */
 	WRITE_ONCE(group->sync_pending, false);
