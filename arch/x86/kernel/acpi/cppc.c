@@ -257,7 +257,7 @@ int amd_get_effective_highest_perf(unsigned int cpu)
 	 * the highest performance level is set to 196.
 	 * https://bugzilla.kernel.org/show_bug.cgi?id=218759
 	 */
-	if (cpu_feature_enabled(X86_FEATURE_ZEN4)) {
+	if (boot_cpu_data.x86_uarch == AMD_UARCH_ZEN4) {
 		switch (boot_cpu_data.x86_model) {
 		case 0x70 ... 0x7f:
 			return CPPC_HIGHEST_PERF_PERFORMANCE;
@@ -268,7 +268,7 @@ int amd_get_effective_highest_perf(unsigned int cpu)
 
 	/* detect if running on heterogeneous design */
 	if (cpu_feature_enabled(X86_FEATURE_AMD_HTR_CORES)) {
-		if (cpu_feature_enabled(X86_FEATURE_ZEN5) &&
+		if (boot_cpu_data.x86_uarch == AMD_UARCH_ZEN5 &&
 		    cpu_data(cpu).topo.cpu_type == TOPO_CPU_TYPE_PERFORMANCE)
 			return CPPC_HIGHEST_PERF_PERFORMANCE;
 
@@ -301,7 +301,7 @@ int amd_get_max_frequency(unsigned int cpu)
 	enum x86_topology_cpu_type type = cpu_data(cpu).topo.cpu_type;
 	const struct amd_max_freq *max_freq = NULL;
 
-	if (cpu_feature_enabled(X86_FEATURE_ZEN6) &&
+	if (boot_cpu_data.x86_uarch == AMD_UARCH_ZEN6 &&
 	    cpu_feature_enabled(X86_FEATURE_AMD_HTR_CORES))
 		max_freq = &max_freq_zen6_client;
 

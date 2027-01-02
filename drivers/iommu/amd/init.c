@@ -1763,13 +1763,8 @@ static int __init init_iommu_from_acpi(struct amd_iommu *iommu,
  */
 static bool __init amd_iommu_force_max_dev_table(void)
 {
-	if (boot_cpu_data.x86 >= 0x17 && boot_cpu_data.x86 <= 0x1a) {
-		if (cpu_feature_enabled(X86_FEATURE_ZEN6))
-			return false;
-		else
-			return true;
-	}
-	return false;
+	return boot_cpu_data.x86_uarch >= AMD_UARCH_ZEN1 &&
+	       boot_cpu_data.x86_uarch <= AMD_UARCH_ZEN5;
 }
 
 /* Allocate PCI segment data structure */
