@@ -594,6 +594,7 @@ static int __einj_error_inject(u32 type, u32 flags, u64 param1, u64 param2,
 			v5param->memory_address_range = param2;
 
 			if (is_v2) {
+				v5param->einjv2_struct.component_arr_count = max_nr_components;
 				for (i = 0; i < max_nr_components; i++) {
 					if (is_end_of_list(syndrome_data[i].comp_id.acpi_id))
 						break;
