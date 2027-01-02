@@ -1517,6 +1517,21 @@ static void f2fs_truncate_pagecache_range(struct inode *inode,
 	truncate_inode_pages_range(mapping, start, end - 1);
 }
 
+/*
+ * Zero the part of a block that a hole covers.  There is no data to zero at or
+ * beyond i_size.  fill_zero() would reserve the block if it is a hole, and
+ * roll-forward recovery extends i_size to cover a block beyond it.
+ */
+static int punch_fill_zero(struct inode *inode, pgoff_t bidx,
+					loff_t start, loff_t len)
+{
+	if (F2FS_BLK_TO_BYTES(F2FS_I_SB(inode), bidx) + start >=
+							i_size_read(inode))
+		return 0;
+
+	return fill_zero(inode, bidx, start, len);
+}
+
 static int f2fs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
@@ -1539,19 +1554,19 @@ static int f2fs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
 	off_end = (offset + len) & F2FS_BLKSIZE_MASK(sbi);
 
 	if (blk_start == blk_end) {
-		ret = fill_zero(inode, blk_start, off_start,
+		ret = punch_fill_zero(inode, blk_start, off_start,
 						off_end - off_start);
 		if (ret)
 			return ret;
 	} else {
 		if (off_start) {
-			ret = fill_zero(inode, blk_start++, off_start,
+			ret = punch_fill_zero(inode, blk_start++, off_start,
 						F2FS_BLKSIZE(sbi) - off_start);
 			if (ret)
 				return ret;
 		}
 		if (off_end) {
-			ret = fill_zero(inode, blk_end, 0, off_end);
+			ret = punch_fill_zero(inode, blk_end, 0, off_end);
 			if (ret)
 				return ret;
 		}
