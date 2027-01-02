@@ -1254,7 +1254,8 @@ static bool
 intel_dp_can_ycbcr444(struct intel_dp *intel_dp)
 {
 	if (source_can_output(intel_dp, INTEL_OUTPUT_FORMAT_YCBCR444) &&
-	    !drm_dp_is_branch(intel_dp->dpcd))
+	    (!drm_dp_is_branch(intel_dp->dpcd) ||
+	     intel_lspcon_active(dp_to_dig_port(intel_dp))))
 		return true;
 
 	return false;

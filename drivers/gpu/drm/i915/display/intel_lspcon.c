@@ -574,21 +574,24 @@ void lspcon_set_infoframes(struct intel_encoder *encoder,
 	}
 
 	/*
-	 * Currently there is no interface defined to
-	 * check user preference between RGB/YCBCR444
-	 * or YCBCR420. So the only possible case for
-	 * YCBCR444 usage is driving YCBCR420 output
-	 * with LSPCON, when pipe is configured for
+	 * For a YCBCR420 sink the pipe is configured for
 	 * YCBCR444 output and LSPCON takes care of
 	 * downsampling it.
 	 */
-	if (crtc_state->output_format == INTEL_OUTPUT_FORMAT_YCBCR444)
-		frame.avi.colorspace = HDMI_COLORSPACE_YUV420;
-	else
+	if (crtc_state->output_format != INTEL_OUTPUT_FORMAT_YCBCR444)
 		frame.avi.colorspace = HDMI_COLORSPACE_RGB;
+	else if (crtc_state->sink_format == INTEL_OUTPUT_FORMAT_YCBCR444)
+		frame.avi.colorspace = HDMI_COLORSPACE_YUV444;
+	else
+		frame.avi.colorspace = HDMI_COLORSPACE_YUV420;
 
 	/* Set the Colorspace as per the HDMI spec */
 	drm_hdmi_avi_infoframe_colorimetry(&frame.avi, conn_state);
+
+	/* we convert with the BT.709 matrix, sinks default to BT.601 in SD modes */
+	if (crtc_state->output_format != INTEL_OUTPUT_FORMAT_RGB &&
+	    conn_state->colorspace == DRM_MODE_COLORIMETRY_DEFAULT)
+		frame.avi.colorimetry = HDMI_COLORIMETRY_ITU_709;
 
 	/* nonsense combination */
 	drm_WARN_ON(encoder->base.dev, crtc_state->limited_color_range &&
