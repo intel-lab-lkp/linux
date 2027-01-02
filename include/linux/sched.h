@@ -2398,7 +2398,6 @@ struct sched_cache_time {
 
 struct sched_cache_group {
 	struct sched_cache_time __percpu *pcpu_sched;
-	raw_spinlock_t lock;
 	unsigned long epoch;
 	u64 nr_running_avg;
 	unsigned long next_scan;

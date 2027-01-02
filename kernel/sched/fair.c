@@ -1639,7 +1639,6 @@ int mm_init_sched(struct mm_struct *mm,
 		epoch = rq->cpu_epoch;
 	}
 
-	raw_spin_lock_init(&grp->lock);
 	grp->epoch = epoch;
 	grp->cpu = -1;
 	grp->next_scan = jiffies;
@@ -1942,7 +1941,7 @@ static void task_tick_cache(struct rq *rq, struct task_struct *p)
 {
 	struct sched_cache_group *grp = rcu_dereference_all(p->sched_cache_grp);
 	struct callback_head *work = &p->cache_work;
-	unsigned long epoch;
+	unsigned long epoch, grp_epoch;
 
 	if (!sched_cache_enabled())
 		return;
@@ -1951,17 +1950,23 @@ static void task_tick_cache(struct rq *rq, struct task_struct *p)
 	    !grp->pcpu_sched)
 		return;
 
-	epoch = rq->cpu_epoch;
-	/* avoid moving backwards */
-	if (time_after_eq(grp->epoch, epoch))
+	/*
+	 * Check work availability before advancing grp->epoch so a thread with
+	 * pending cache_work (or exiting) cannot consume the epoch and starve
+	 * siblings from scheduling task_cache_work().
+	 */
+	if (work->next != work || (p->flags & PF_EXITING))
 		return;
 
-	guard(raw_spinlock)(&grp->lock);
+	epoch = READ_ONCE(rq->cpu_epoch);
+	grp_epoch = READ_ONCE(grp->epoch);
+	do {
+		/* Avoid moving backwards and allow only one thread per epoch. */
+		if (time_after_eq(grp_epoch, epoch))
+			return;
+	} while (!try_cmpxchg(&grp->epoch, &grp_epoch, epoch));
 
-	if (work->next == work) {
-		task_work_add(p, work, TWA_RESUME);
-		WRITE_ONCE(grp->epoch, epoch);
-	}
+	task_work_add(p, work, TWA_RESUME);
 }
 
 static inline void update_avg_scale(u64 *avg, u64 sample)
