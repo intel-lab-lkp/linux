@@ -3779,6 +3779,26 @@ int intel_dp_compute_min_hblank(struct intel_crtc_state *crtc_state,
 	return 0;
 }
 
+/* DRM_MODE_COLORIMETRY_DEFAULT when the sink isn't told about the Colorspace property */
+static enum drm_colorspace
+intel_dp_signalled_colorspace(struct intel_dp *intel_dp,
+			      const struct intel_crtc_state *crtc_state,
+			      const struct drm_connector_state *conn_state)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+	bool signalled;
+
+	if (intel_lspcon_active(dp_to_dig_port(intel_dp)))
+		/* AVI infoframe */
+		signalled = intel_dp_has_hdmi_sink(intel_dp);
+	else
+		/* VSC SDP, with the MSA alone YCbCr is always BT.709 */
+		signalled = HAS_DDI(display) &&
+			intel_dp_needs_vsc_colorimetry(crtc_state, conn_state);
+
+	return signalled ? conn_state->colorspace : DRM_MODE_COLORIMETRY_DEFAULT;
+}
+
 int
 intel_dp_compute_config(struct intel_atomic_state *state,
 			struct intel_encoder *encoder,
@@ -3828,6 +3848,8 @@ intel_dp_compute_config(struct intel_atomic_state *state,
 
 	pipe_config->limited_color_range =
 		intel_dp_limited_color_range(pipe_config, conn_state);
+	pipe_config->colorspace =
+		intel_dp_signalled_colorspace(intel_dp, pipe_config, conn_state);
 
 	if (intel_dp_is_uhbr(pipe_config)) {
 		/* 128b/132b SST also needs this */

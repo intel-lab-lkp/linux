@@ -2587,6 +2587,7 @@ int intel_hdmi_compute_config(struct intel_atomic_state *state,
 
 	pipe_config->limited_color_range =
 		intel_hdmi_limited_color_range(pipe_config, conn_state);
+	pipe_config->colorspace = conn_state->colorspace;
 
 	if (conn_state->picture_aspect_ratio)
 		adjusted_mode->picture_aspect_ratio =
