@@ -1969,6 +1969,8 @@ patternProperties:
     description: Wobo
   "^wolfvision,.*":
     description: WolfVision GmbH
+  "^worldsemi,.*":
+    description: WorldSemi Co., Limited
   "^x-powers,.*":
     description: X-Powers
   "^xen,.*":
