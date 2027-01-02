@@ -23,10 +23,12 @@
 #include <linux/fs.h>
 #include <linux/iomap.h>
 #include <linux/mount.h>
+#include <linux/pagemap.h>
 #include <linux/path.h>
 #include <linux/dax.h>
 #include <linux/filelock.h>
 #include <linux/quotaops.h>
+#include <linux/rmap.h>
 #include <linux/uio.h>
 #include <linux/mman.h>
 #include <linux/backing-dev.h>
@@ -487,11 +489,79 @@ static void ext4_inode_extension_cleanup(struct inode *inode, bool need_trunc)
 	}
 }
 
+/*
+ * A store through a shared mapping can put data anywhere in the page that
+ * straddles EOF, while ext4_page_mkwrite() only maps blocks up to EOF.  If the
+ * block size is smaller than the page size, the blocks behind the EOF block in
+ * that page can be holes: data stored there is beyond EOF, and no block is
+ * there to write it back to.  A direct write that starts beyond EOF moves
+ * these blocks inside i_size without touching the folio.
+ *
+ * So before such a write updates i_size, write-protect the folio and zero it
+ * from EOF to the start of the write or to the end of the folio.  No stale data
+ * is exposed then, and the next store calls ext4_page_mkwrite() again, which
+ * maps blocks up to the new EOF.  Page faults are locked out from here until
+ * the caller has updated i_size and drops the invalidate lock.
+ *
+ * This is what pagecache_isize_extended() does after an i_size update, with
+ * the same test for when there is nothing to do.  Here it is done before the
+ * update and atomically with it: after the update, the folio could be written
+ * back and a task could store to these blocks before the folio is handled.
+ *
+ * An extending direct write holds i_rwsem exclusively and is completed by the
+ * task that submitted it.  So i_size is stable here, and no task that holds
+ * the invalidate lock can be waiting for direct I/O to drain.
+ *
+ * Returns true if the invalidate lock was taken.
+ */
+static bool ext4_dio_zero_eof_folio(struct inode *inode, loff_t pos)
+{
+	struct address_space *mapping = inode->i_mapping;
+	unsigned int bsize = i_blocksize(inode);
+	loff_t isize = i_size_read(inode);
+	loff_t rounded_isize;
+	struct folio *folio;
+
+	if (bsize >= PAGE_SIZE)
+		return false;
+	/* Is there a block behind the EOF block in the page with EOF? */
+	rounded_isize = round_up(isize, bsize);
+	if (pos <= rounded_isize || !(rounded_isize & (PAGE_SIZE - 1)))
+		return false;
+
+	filemap_invalidate_lock(mapping);
+
+	folio = filemap_lock_folio(mapping, isize >> PAGE_SHIFT);
+	if (IS_ERR(folio))
+		return true;
+
+	/*
+	 * See folio_clear_dirty_for_io() for details why folio_mark_dirty()
+	 * is needed.
+	 */
+	if (folio_mkclean(folio))
+		folio_mark_dirty(folio);
+
+	/* Writeback has zeroed a clean folio beyond EOF already. */
+	if (folio_test_dirty(folio)) {
+		size_t offset = isize - folio_pos(folio);
+		size_t end = min_t(loff_t, pos - folio_pos(folio),
+				   folio_size(folio));
+
+		folio_zero_segment(folio, offset, end);
+	}
+
+	folio_unlock(folio);
+	folio_put(folio);
+	return true;
+}
+
 static int ext4_dio_write_end_io(struct kiocb *iocb, ssize_t size,
 				 int error, unsigned int flags)
 {
 	loff_t pos = iocb->ki_pos;
 	struct inode *inode = file_inode(iocb->ki_filp);
+	bool locked;
 
 
 	if (!error && size && (flags & IOMAP_DIO_UNWRITTEN) &&
@@ -515,7 +585,11 @@ static int ext4_dio_write_end_io(struct kiocb *iocb, ssize_t size,
 	if (pos + size <= READ_ONCE(EXT4_I(inode)->i_disksize) &&
 	    pos + size <= i_size_read(inode))
 		return 0;
+
+	locked = ext4_dio_zero_eof_folio(inode, pos);
 	error = ext4_handle_inode_extension(inode, pos, size, size);
+	if (locked)
+		filemap_invalidate_unlock(inode->i_mapping);
 	return error < 0 ? error : 0;
 }
 
@@ -694,6 +768,29 @@ static ssize_t ext4_dio_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	count = ret;
 
 	if (extend) {
+		loff_t old_size = i_size_read(inode);
+
+		/*
+		 * If the write starts beyond EOF, zero out the partial block
+		 * beyond the existing EOF, as it may contain stale data
+		 * written through mmap.  iomap_dio_rw() writes back and
+		 * invalidates the page cache only over the range being
+		 * written, which does not reach the old EOF block here.
+		 *
+		 * The zeroing goes through the page cache, so first wait for
+		 * direct I/O that is in flight to that block.
+		 */
+		if (offset > old_size) {
+			if (old_size & (i_blocksize(inode) - 1))
+				inode_dio_wait(inode);
+			ret = ext4_block_zero_eof(inode, old_size, offset);
+			if (!ret)
+				ret = ext4_iomap_sync_zeroed_eof(inode, 0,
+								 LLONG_MAX);
+			if (ret)
+				goto out;
+		}
+
 		handle = ext4_journal_start(inode, EXT4_HT_INODE, 2);
 		if (IS_ERR(handle)) {
 			ret = PTR_ERR(handle);
