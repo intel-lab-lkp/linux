@@ -281,10 +281,6 @@ static void __init bootmem_init(void)
 	 */
 	init_initrd();
 
-	/* Reserve memory occupied by kernel. */
-	memblock_reserve(__pa_symbol(&_text),
-			__pa_symbol(&_end) - __pa_symbol(&_text));
-
 	/* max_low_pfn is not a number of pages but the end pfn of low mem */
 
 #ifdef CONFIG_MIPS_AUTO_PFN_OFFSET
@@ -646,6 +642,16 @@ static void __init arch_mem_init(char **cmdline_p)
 		pr_info("User-defined physical RAM map overwrite\n");
 
 	check_kernel_sections_mem();
+
+	/*
+	 * Reserve the kernel image before the scan for reserved memory, which
+	 * allocates from the lowest free address. SGI IP27 and Loongson64 with
+	 * NUMA reserve it in their own memory setup.
+	 */
+	if (!IS_ENABLED(CONFIG_SGI_IP27) &&
+	    !(IS_ENABLED(CONFIG_CPU_LOONGSON64) && IS_ENABLED(CONFIG_NUMA)))
+		memblock_reserve(__pa_symbol(&_text),
+				 __pa_symbol(&_end) - __pa_symbol(&_text));
 
 	early_init_fdt_reserve_self();
 	early_init_fdt_scan_reserved_mem();
