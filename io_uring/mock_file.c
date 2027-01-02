@@ -137,7 +137,7 @@ static ssize_t io_mock_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	if (iocb->ki_pos + len > mf->size)
 		return -EINVAL;
 	nr_zeroed = iov_iter_zero(len, to);
-	if (!mf->rw_delay_ns || nr_zeroed != len)
+	if (!mf->rw_delay_ns || nr_zeroed != len || is_sync_kiocb(iocb))
 		return nr_zeroed;
 
 	return io_mock_delay_rw(iocb, len);
@@ -150,7 +150,7 @@ static ssize_t io_mock_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 	if (iocb->ki_pos + len > mf->size)
 		return -EINVAL;
-	if (!mf->rw_delay_ns) {
+	if (!mf->rw_delay_ns || is_sync_kiocb(iocb)) {
 		iov_iter_advance(from, len);
 		return len;
 	}
