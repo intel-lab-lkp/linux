@@ -120,10 +120,6 @@ struct kmx61_data {
 	bool acc_stby;
 	bool mag_stby;
 
-	/* power state */
-	bool acc_ps;
-	bool mag_ps;
-
 	/* config bits */
 	u8 range;
 	u8 odr_bits;
@@ -715,49 +711,38 @@ static int kmx61_setup_any_motion_interrupt(struct kmx61_data *data,
 }
 
 /**
- * kmx61_set_power_state() - set power state for kmx61 @device
+ * kmx61_power_on() - resume the chip and set @device to OPERATION mode
  * @data: kmx61 device private pointer
- * @on: power state to be set for @device
- * @device: bitmask indicating device for which @on state needs to be set
+ * @device: bitmask indicating device to be set to OPERATION mode
  *
- * Notice that when ACC power state needs to be set to ON and MAG is in
- * OPERATION then we know that kmx61_runtime_resume was already called
- * so we must set ACC OPERATION mode here. The same happens when MAG power
- * state needs to be set to ON and ACC is in OPERATION.
+ * Must be called without holding the lock. kmx61_runtime_suspend takes it, and
+ * resuming waits for a suspend in progress to finish.
+ *
+ * On success the caller has to drop the runtime PM reference when done with
+ * @device. The chip goes back to STANDBY when it is suspended.
  */
-static int kmx61_set_power_state(struct kmx61_data *data, bool on, u8 device)
+static int kmx61_power_on(struct kmx61_data *data, u8 device)
 {
-#ifdef CONFIG_PM
 	int ret;
 
-	if (device & KMX61_ACC) {
-		if (on && !data->acc_ps && !data->mag_stby) {
-			ret = kmx61_set_mode(data, 0, KMX61_ACC, true);
-			if (ret < 0)
-				return ret;
-		}
-		data->acc_ps = on;
-	}
-	if (device & KMX61_MAG) {
-		if (on && !data->mag_ps && !data->acc_stby) {
-			ret = kmx61_set_mode(data, 0, KMX61_MAG, true);
-			if (ret < 0)
-				return ret;
-		}
-		data->mag_ps = on;
+	ret = pm_runtime_resume_and_get(&data->client->dev);
+	if (ret < 0) {
+		dev_err(&data->client->dev,
+			"%s: failed to resume: %d\n", __func__, ret);
+		return ret;
 	}
 
-	if (on) {
-		ret = pm_runtime_resume_and_get(&data->client->dev);
+	guard(mutex)(&data->lock);
+
+	if ((device & KMX61_ACC && data->acc_stby) ||
+	    (device & KMX61_MAG && data->mag_stby)) {
+		ret = kmx61_set_mode(data, 0, device, true);
 		if (ret < 0) {
-			dev_err(&data->client->dev,
-				"%s: failed to resume: %d\n", __func__, ret);
+			pm_runtime_put_autosuspend(&data->client->dev);
 			return ret;
 		}
-	} else {
-		pm_runtime_put_autosuspend(&data->client->dev);
 	}
-#endif
+
 	return 0;
 }
 
@@ -793,14 +778,15 @@ static int kmx61_read_raw(struct iio_dev *indio_dev,
 		default:
 			return -EINVAL;
 		}
-		guard(mutex)(&data->lock);
 
-		ret = kmx61_set_power_state(data, true, chan->address);
+		ret = kmx61_power_on(data, chan->address);
 		if (ret)
 			return ret;
 
-		ret = kmx61_read_measurement(data, base_reg, chan->scan_index);
-		kmx61_set_power_state(data, false, chan->address);
+		scoped_guard(mutex, &data->lock)
+			ret = kmx61_read_measurement(data, base_reg,
+						     chan->scan_index);
+		pm_runtime_put_autosuspend(&data->client->dev);
 		if (ret < 0)
 			return ret;
 		*val = sign_extend32(ret >> chan->scan_type.shift,
@@ -937,6 +923,12 @@ static int kmx61_write_event_config(struct iio_dev *indio_dev,
 	if (state == data->ev_enable_state)
 		return 0;
 
+	if (state) {
+		ret = kmx61_power_on(data, KMX61_ACC);
+		if (ret < 0)
+			return ret;
+	}
+
 	guard(mutex)(&data->lock);
 
 	if (!state && data->motion_trig_on) {
@@ -944,17 +936,17 @@ static int kmx61_write_event_config(struct iio_dev *indio_dev,
 		return ret;
 	}
 
-	ret = kmx61_set_power_state(data, state, KMX61_ACC);
-	if (ret < 0)
-		return ret;
-
 	ret = kmx61_setup_any_motion_interrupt(data, state);
 	if (ret < 0) {
-		kmx61_set_power_state(data, false, KMX61_ACC);
+		if (state)
+			pm_runtime_put_autosuspend(&data->client->dev);
 		return ret;
 	}
 
 	data->ev_enable_state = state;
+
+	if (!state)
+		pm_runtime_put_autosuspend(&data->client->dev);
 
 	return 0;
 }
@@ -1009,6 +1001,17 @@ static int kmx61_data_rdy_trigger_set_state(struct iio_trigger *trig,
 	struct iio_dev *indio_dev = iio_trigger_get_drvdata(trig);
 	struct kmx61_data *data = kmx61_get_data(indio_dev);
 
+	if (data->acc_dready_trig == trig || data->motion_trig == trig)
+		device = KMX61_ACC;
+	else
+		device = KMX61_MAG;
+
+	if (state) {
+		ret = kmx61_power_on(data, device);
+		if (ret < 0)
+			return ret;
+	}
+
 	guard(mutex)(&data->lock);
 
 	if (!state && data->ev_enable_state && data->motion_trig_on) {
@@ -1016,21 +1019,12 @@ static int kmx61_data_rdy_trigger_set_state(struct iio_trigger *trig,
 		return ret;
 	}
 
-	if (data->acc_dready_trig == trig || data->motion_trig == trig)
-		device = KMX61_ACC;
-	else
-		device = KMX61_MAG;
-
-	ret = kmx61_set_power_state(data, state, device);
-	if (ret < 0)
-		return ret;
-
 	if (data->acc_dready_trig == trig || data->mag_dready_trig == trig)
 		ret = kmx61_setup_new_data_interrupt(data, state, device);
 	else
 		ret = kmx61_setup_any_motion_interrupt(data, state);
 	if (ret < 0) {
-		kmx61_set_power_state(data, false, device);
+		pm_runtime_put_autosuspend(&data->client->dev);
 		return ret;
 	}
 
@@ -1040,6 +1034,9 @@ static int kmx61_data_rdy_trigger_set_state(struct iio_trigger *trig,
 		data->mag_dready_trig_on = state;
 	else
 		data->motion_trig_on = state;
+
+	if (!state)
+		pm_runtime_put_autosuspend(&data->client->dev);
 
 	return 0;
 }
@@ -1460,22 +1457,9 @@ static int kmx61_runtime_suspend(struct device *dev)
 	return kmx61_set_mode(data, KMX61_ALL_STBY, KMX61_ACC | KMX61_MAG, true);
 }
 
-static int kmx61_runtime_resume(struct device *dev)
-{
-	struct kmx61_data *data = i2c_get_clientdata(to_i2c_client(dev));
-	u8 stby = 0;
-
-	if (!data->acc_ps)
-		stby |= KMX61_ACC_STBY_BIT;
-	if (!data->mag_ps)
-		stby |= KMX61_MAG_STBY_BIT;
-
-	return kmx61_set_mode(data, stby, KMX61_ACC | KMX61_MAG, true);
-}
-
 static const struct dev_pm_ops kmx61_pm_ops = {
 	SYSTEM_SLEEP_PM_OPS(kmx61_suspend, kmx61_resume)
-	RUNTIME_PM_OPS(kmx61_runtime_suspend, kmx61_runtime_resume, NULL)
+	RUNTIME_PM_OPS(kmx61_runtime_suspend, NULL, NULL)
 };
 
 static const struct i2c_device_id kmx61_id[] = {
