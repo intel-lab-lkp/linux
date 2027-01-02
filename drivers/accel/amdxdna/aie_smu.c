@@ -13,6 +13,7 @@
 #include "aie.h"
 
 #define SMU_RESULT_OK   1
+#define SMU_RESULT_FAILED	0xff
 
 /* SMU commands */
 #define AIE_SMU_POWER_ON                0x3
@@ -76,9 +77,13 @@ int aie_smu_init(struct smu_device *smu)
 
 	/*
 	 * Failing to set power off indicates an unrecoverable hardware or
-	 * firmware error.
+	 * firmware error, unless the SMU refused it. The NPU is still powered
+	 * then, and the caller can try to load its firmware again.
 	 */
 	ret = aie_smu_exec(smu, AIE_SMU_POWER_OFF, 0, NULL);
+	if (ret == -EINVAL &&
+	    readl(SMU_REG(smu, SMU_RESP_REG)) == SMU_RESULT_FAILED)
+		return -EBUSY;
 	if (ret) {
 		drm_err(smu->ddev, "Access power failed, ret %d", ret);
 		return ret;

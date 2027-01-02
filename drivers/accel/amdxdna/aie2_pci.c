@@ -363,7 +363,13 @@ static int aie2_hw_start(struct amdxdna_dev *xdna)
 	}
 
 	ret = aie_smu_init(ndev->aie.smu_hdl);
-	if (ret) {
+	if (ret == -EBUSY) {
+		/*
+		 * The SMU refuses to power off the NPU while its firmware is
+		 * stuck. Loading the firmware again below restarts it.
+		 */
+		XDNA_WARN(xdna, "Power off refused, reloading the firmware");
+	} else if (ret) {
 		XDNA_ERR(xdna, "failed to init smu, ret %d", ret);
 		goto free_channel;
 	}
