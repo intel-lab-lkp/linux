@@ -900,7 +900,10 @@ int ceph_wait_for_latest_osdmap_abortable(struct ceph_client *client,
 					  unsigned long timeout,
 					  struct ceph_abort_ctx *abort_ctx)
 {
+	struct ceph_osd_client *osdc = &client->osdc;
+	unsigned long started = jiffies;
 	u64 newest_epoch;
+	bool have;
 	int ret;
 
 	ret = ceph_monc_get_version_abortable(&client->monc, "osdmap",
@@ -908,12 +911,32 @@ int ceph_wait_for_latest_osdmap_abortable(struct ceph_client *client,
 	if (ret)
 		return ret;
 
-	if (client->osdc.osdmap->epoch >= newest_epoch)
+	/* an invalid map can be at the newest epoch without its contents */
+	down_read(&osdc->lock);
+	have = osdc->osdmap->epoch >= newest_epoch && !osdc->osdmap_invalid;
+	up_read(&osdc->lock);
+	if (have)
 		return 0;
 
-	ceph_osdc_maybe_request_map(&client->osdc);
-	return ceph_monc_wait_osdmap_abortable(&client->monc, newest_epoch,
-					       timeout, abort_ctx);
+	ceph_osdc_maybe_request_map(osdc);
+	ret = ceph_monc_wait_osdmap_abortable(&client->monc, newest_epoch,
+					      timeout, abort_ctx);
+	if (ret)
+		return ret;
+
+	/*
+	 * monc is told of a map only once it is valid, but the newest
+	 * epoch can be older than an invalid map, e.g. if the monitor
+	 * replied before the epoch that failed to apply was committed:
+	 * wait for the full map to replace it then, for what is left of
+	 * the timeout.
+	 */
+	if (timeout) {
+		unsigned long elapsed = jiffies - started;
+
+		timeout = elapsed < timeout ? timeout - elapsed : 1;
+	}
+	return ceph_osdc_wait_map_valid(osdc, timeout, abort_ctx);
 }
 EXPORT_SYMBOL(ceph_wait_for_latest_osdmap_abortable);
 
