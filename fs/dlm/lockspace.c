@@ -742,6 +742,7 @@ static int release_lockspace(struct dlm_ls *ls, unsigned int release_option)
 
 	dlm_recoverd_stop(ls);
 
+	down_write(&ls->ls_in_recovery);
 	/* clear the LSFL_RUNNING flag to fast up
 	 * time_shutdown_sync(), we don't care anymore
 	 */
@@ -752,6 +753,7 @@ static int release_lockspace(struct dlm_ls *ls, unsigned int release_option)
 		dlm_clear_members(ls);
 		dlm_midcomms_shutdown();
 	}
+	up_write(&ls->ls_in_recovery);
 
 	dlm_callback_stop(ls);
 
