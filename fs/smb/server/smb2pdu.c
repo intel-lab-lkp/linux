@@ -25,6 +25,7 @@
 
 #include "glob.h"
 #include "../common/smbfsctl.h"
+#include "ca_store.h"
 #include "oplock.h"
 #include "smbacl.h"
 
@@ -4953,6 +4954,21 @@ int smb2_open(struct ksmbd_work *work)
 
 			fp = dh_info.fp;
 
+			/*
+			 * Refresh the journal: the handle is live again, and
+			 * its volatile id and owner changed.  The reconnect
+			 * has already happened, so a journal failure is only
+			 * reported: the handle stays usable, but a restart
+			 * finds its previous, disconnected record.
+			 */
+			if (fp->is_persistent) {
+				int jret = ksmbd_ca_record_update(fp, sess->user);
+
+				if (jret)
+					pr_warn_ratelimited("CA journal update failed for persistent id %llu: %d\n",
+							    fp->persistent_id, jret);
+			}
+
 			if (ksmbd_override_fsids(work)) {
 				rc = -ENOMEM;
 				goto err_out2;
@@ -5887,6 +5903,34 @@ resolve_path:
 					      DURABLE_HANDLE_MAX_TIMEOUT);
 			else
 				fp->durable_timeout = 60000;
+		}
+	}
+
+	if (fp->is_persistent) {
+		/*
+		 * Commit the open to the share's journal before telling the
+		 * client it has a persistent handle.  If it cannot be recorded
+		 * it cannot be recovered, so grant what the request would have
+		 * got without Continuous Availability instead: a durable
+		 * handle if its oplock or lease qualifies, else none.
+		 */
+		rc = ksmbd_ca_record_open(share->ca_store, fp, sess->user);
+		if (rc) {
+			struct oplock_info *op = opinfo_get(fp);
+
+			pr_warn_ratelimited("cannot record persistent handle on '%s': %d\n",
+					    share->name, rc);
+			fp->is_persistent = false;
+			if (!op ||
+			    (op->is_lease ?
+			     !(op->o_lease->state & SMB2_LEASE_HANDLE_CACHING_LE) :
+			     op->level != SMB2_OPLOCK_LEVEL_BATCH)) {
+				fp->is_durable = false;
+				durable_rsp = false;
+			}
+			if (op)
+				opinfo_put(op);
+			rc = 0;
 		}
 	}
 
@@ -9271,6 +9315,9 @@ static int smb2_rename(struct ksmbd_work *work,
 
 	smb_break_all_levII_oplock_rename(work, fp);
 	rc = ksmbd_vfs_rename(work, fp, new_name, flags);
+	/* Recovery reopens a persistent handle by path. */
+	if (!rc)
+		ksmbd_ca_record_inode(fp, work->sess->user);
 out:
 	kfree(new_name);
 	return rc;
@@ -9598,6 +9645,7 @@ static int set_file_disposition_info(struct ksmbd_work *work,
 				     struct smb2_file_disposition_info *file_info)
 {
 	struct inode *inode;
+	bool del_changed;
 	int err;
 
 	if (!(fp->daccess & FILE_DELETE_LE)) {
@@ -9632,10 +9680,19 @@ static int set_file_disposition_info(struct ksmbd_work *work,
 				return -EBUSY;
 		}
 		smb_break_all_levII_oplock_for_delete(work, fp);
+		del_changed = !ksmbd_inode_pending_delete(fp);
 		ksmbd_fd_set_delete_pending(fp);
 	} else {
+		del_changed = ksmbd_inode_pending_delete(fp);
 		ksmbd_fd_clear_delete_pending(fp);
 	}
+
+	/*
+	 * Delete-pending is a state of the file, so it is in the record of
+	 * every persistent open of it.  A stream keeps its own.
+	 */
+	if (!ksmbd_stream_fd(fp) && del_changed)
+		ksmbd_ca_record_inode(fp, work->sess->user);
 	return 0;
 }
 
@@ -11766,6 +11823,20 @@ lock_success:
 	if (!lock_replayed)
 		smb2_update_lock_sequence(work, fp, req);
 
+	/*
+	 * Byte-range locks are not journalled, only whether the handle holds
+	 * any.  The comparison with the journal is made under the store lock
+	 * (see ksmbd_ca_record_locks()), because another request on the
+	 * handle can change its locks while this one waits for a lock.
+	 */
+	if (fp->ca_store) {
+		int jret = ksmbd_ca_record_locks(fp, work->sess->user);
+
+		if (jret)
+			pr_warn_ratelimited("CA journal update failed for persistent id %llu: %d\n",
+					    fp->persistent_id, jret);
+	}
+
 	ksmbd_fd_put(work, fp);
 	return 0;
 
@@ -11800,6 +11871,18 @@ out:
 		if (rlock)
 			locks_free_lock(rlock);
 		smb2_free_ksmbd_lock(smb_lock);
+	}
+
+	/*
+	 * Unlock elements earlier in a failed batch are not rolled back, so
+	 * they can have cleared the handle's last lock; refresh the journal.
+	 */
+	if (fp->ca_store) {
+		int jret = ksmbd_ca_record_locks(fp, work->sess->user);
+
+		if (jret)
+			pr_warn_ratelimited("CA journal update failed for persistent id %llu: %d\n",
+					    fp->persistent_id, jret);
 	}
 out2:
 	ksmbd_debug(SMB, "failed in taking lock(flags : %x), err : %d\n", flags, err);

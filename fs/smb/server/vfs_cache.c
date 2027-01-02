@@ -644,6 +644,7 @@ void ksmbd_release_inode_hash(void)
 static void __ksmbd_inode_close(struct ksmbd_file *fp)
 {
 	struct ksmbd_inode *ci = fp->f_ci;
+	bool promoted = false;
 	int err;
 	struct file *filp;
 
@@ -692,8 +693,16 @@ static void __ksmbd_inode_close(struct ksmbd_file *fp)
 	if (ci->m_flags & S_DEL_ON_CLS) {
 		ci->m_flags &= ~S_DEL_ON_CLS;
 		ci->m_flags |= S_DEL_PENDING;
+		promoted = true;
 	}
 	up_write(&ci->m_lock);
+
+	/*
+	 * The file is now delete-pending for the opens that remain; their
+	 * records have to say so.  This open's tombstone is already written.
+	 */
+	if (promoted)
+		ksmbd_ca_record_inode(fp, NULL);
 
 	if (atomic_dec_and_test(&ci->m_count)) {
 		bool do_unlink = false;
@@ -977,6 +986,13 @@ static void ksmbd_file_lock_clear(struct ksmbd_file *fp)
 static void __ksmbd_close_fd(struct ksmbd_file_table *ft, struct ksmbd_file *fp)
 {
 	struct file *filp;
+
+	/*
+	 * Retire the on-disk record first, while the handle is still in the
+	 * global file table.  A record left live would make a restart bring
+	 * back a handle the client has already closed.
+	 */
+	ksmbd_ca_record_close(fp);
 
 	fd_limit_close();
 	ksmbd_remove_durable_fd(fp);
@@ -2358,6 +2374,21 @@ static bool session_fd_check(struct ksmbd_tree_connect *tcon,
 	atomic_dec(&conn->stats.open_files_count);
 	write_unlock(&global_ft.lock);
 	up_write(&ci->m_lock);
+
+	/*
+	 * Record the disconnected state, including the wall-clock deadline by
+	 * which the handle has to be reconnected.  A journal failure only
+	 * costs crash resilience for this one handle: the in-memory handle is
+	 * still preserved, so the client can reconnect as long as the server
+	 * stays up.
+	 */
+	if (fp->is_persistent) {
+		int jret = ksmbd_ca_record_disconnect(fp);
+
+		if (jret)
+			pr_warn_ratelimited("CA journal update failed for persistent id %llu: %d\n",
+					    fp->persistent_id, jret);
+	}
 
 	/* Drop fp's own reference on conn. */
 	ksmbd_conn_put(conn);
