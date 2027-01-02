@@ -49,6 +49,7 @@
 #define KSMBD_CA_FID_SLOTS	256
 #define KSMBD_CA_FID_SLICE	((INT_MAX - KSMBD_CA_FID_BASE) / KSMBD_CA_FID_SLOTS)
 
+struct ksmbd_ca_store;
 struct ksmbd_conn;
 struct ksmbd_session;
 struct ksmbd_file;
@@ -197,6 +198,27 @@ struct ksmbd_file {
 	bool                            is_posix_ctxt;
 	bool				posix_append;
 	struct durable_owner		owner;
+	/*
+	 * Journal this persistent open is recorded in, with a reference: the
+	 * journal has to outlive the tree connect and the share config that
+	 * created the handle.  NULL for every non-persistent open.
+	 */
+	struct ksmbd_ca_store		*ca_store;
+	/* persistent_id as journalled; it outlives fp->persistent_id. */
+	u64				ca_persistent_id;
+	/*
+	 * Raised whenever the open's state is sampled for a record; see
+	 * ksmbd_ca_record_inode().
+	 */
+	atomic_t			ca_seq;
+	/*
+	 * The open record is on disk, whether the last record said the handle
+	 * holds byte-range locks, and the highest sample sequence persisted.
+	 * Written under ca_store->lock.
+	 */
+	bool				ca_recorded;
+	bool				ca_locked;
+	unsigned int			ca_persisted_seq;
 	__le16				channel_sequence;
 	unsigned int			outstanding_requests;
 	unsigned int			outstanding_pre_requests;
@@ -262,6 +284,8 @@ bool ksmbd_has_nonposix_open_child(struct ksmbd_file *old_fp);
 unsigned int ksmbd_open_durable_fd(struct ksmbd_file *fp);
 unsigned int ksmbd_open_ca_durable_fd(struct ksmbd_file *fp);
 struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp);
+bool ksmbd_ca_open_live(struct ksmbd_ca_store *cas, struct ksmbd_file *fp,
+			u64 id);
 void ksmbd_launch_ksmbd_durable_scavenger(void);
 void ksmbd_stop_durable_scavenger(void);
 bool ksmbd_durable_scavenger_active(void);
@@ -295,6 +319,8 @@ int ksmbd_query_inode_status(struct dentry *dentry);
 bool ksmbd_inode_file_pending_delete(struct ksmbd_file *fp);
 bool ksmbd_fd_stream_pending_delete(struct ksmbd_file *fp);
 bool ksmbd_inode_pending_delete(struct ksmbd_file *fp);
+bool ksmbd_inode_pending_delete_snapshot(struct ksmbd_file *fp);
+bool ksmbd_fp_has_locks(struct ksmbd_file *fp);
 void ksmbd_set_inode_pending_delete(struct ksmbd_file *fp);
 void ksmbd_clear_inode_pending_delete(struct ksmbd_file *fp);
 void ksmbd_fd_set_delete_on_close(struct ksmbd_file *fp,

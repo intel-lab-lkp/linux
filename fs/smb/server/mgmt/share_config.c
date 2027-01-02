@@ -17,6 +17,7 @@
 #include "share_config.h"
 #include "user_config.h"
 #include "user_session.h"
+#include "../ca_store.h"
 #include "../connection.h"
 #include "../transport_ipc.h"
 #include "../misc.h"
@@ -94,6 +95,8 @@ static unsigned int share_name_hash(const char *name)
 
 static void kill_share(struct ksmbd_share_config *share)
 {
+	ksmbd_ca_share_release(share);
+
 	while (!list_empty(&share->veto_list)) {
 		struct ksmbd_veto_pattern *p;
 

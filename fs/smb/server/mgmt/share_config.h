@@ -12,6 +12,7 @@
 #include <linux/unicode.h>
 
 struct ksmbd_work;
+struct ksmbd_ca_store;
 
 struct ksmbd_share_config {
 	char			*name;
@@ -24,6 +25,12 @@ struct ksmbd_share_config {
 	struct list_head	veto_list;
 
 	struct path		vfs_path;
+
+	/*
+	 * The journal of the share's persistent handles.  NULL unless the
+	 * share is Continuously Available and its journal is open.
+	 */
+	struct ksmbd_ca_store	*ca_store;
 
 	atomic_t		refcount;
 #ifdef CONFIG_PROC_FS

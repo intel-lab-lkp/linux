@@ -17,6 +17,7 @@
 
 #include "glob.h"
 #include "vfs_cache.h"
+#include "ca_store.h"
 #include "oplock.h"
 #include "vfs.h"
 #include "connection.h"
@@ -422,6 +423,17 @@ bool ksmbd_fd_stream_pending_delete(struct ksmbd_file *fp)
 	ret = fp->stream_del_pending;
 	spin_unlock(&fp->f_lock);
 	return ret;
+}
+
+/*
+ * ksmbd_inode_pending_delete() for a caller that may hold ci->m_lock.  The
+ * flags are read without it, so the answer can be stale by the time it is
+ * used, like any other unlocked snapshot.
+ */
+bool ksmbd_inode_pending_delete_snapshot(struct ksmbd_file *fp)
+{
+	return (READ_ONCE(fp->f_ci->m_flags) & S_DEL_PENDING) ||
+	       ksmbd_fd_stream_pending_delete(fp);
 }
 
 bool ksmbd_inode_pending_delete(struct ksmbd_file *fp)
@@ -928,6 +940,17 @@ void ksmbd_file_lock_add(struct ksmbd_file *fp, struct list_head *locks)
 		list_add_tail(&lock->flist, &fp->lock_list);
 	}
 	spin_unlock(&file_locks_lock);
+}
+
+/* Whether @fp holds byte-range locks, as a snapshot. */
+bool ksmbd_fp_has_locks(struct ksmbd_file *fp)
+{
+	bool ret;
+
+	spin_lock(&file_locks_lock);
+	ret = !list_empty(&fp->lock_list);
+	spin_unlock(&file_locks_lock);
+	return ret;
 }
 
 static void ksmbd_file_lock_clear(struct ksmbd_file *fp)
@@ -1751,6 +1774,29 @@ err_out:
 err_fd_limit:
 	fd_limit_close();
 	return ERR_PTR(ret);
+}
+
+/**
+ * ksmbd_ca_open_live() - is @fp still the journalled open @id of @cas
+ * @cas:	journal the caller is about to append to, with cas->lock held
+ * @fp:		open the record was built for; it may have been freed
+ * @id:		its journalled persistent id
+ *
+ * @fp is only dereferenced once the global file table shows it is still
+ * published under @id.  A close clears fp->ca_store under cas->lock when it
+ * writes the tombstone, so a true result means no tombstone has been
+ * written yet.
+ */
+bool ksmbd_ca_open_live(struct ksmbd_ca_store *cas, struct ksmbd_file *fp,
+			u64 id)
+{
+	bool live;
+
+	read_lock(&global_ft.lock);
+	live = idr_find(global_ft.idr, id) == fp &&
+	       READ_ONCE(fp->ca_store) == cas;
+	read_unlock(&global_ft.lock);
+	return live;
 }
 
 /**
