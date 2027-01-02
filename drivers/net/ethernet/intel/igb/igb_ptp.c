@@ -191,28 +191,28 @@ static void igb_ptp_systim_to_hwtstamp(struct igb_adapter *adapter,
 }
 
 /* PTP clock operations */
-static int igb_ptp_adjfine_82576(struct ptp_clock_info *ptp, long scaled_ppm)
+static void igb_ptp_set_incvalue_82576(struct igb_adapter *igb,
+				       long scaled_ppm)
 {
-	struct igb_adapter *igb = container_of(ptp, struct igb_adapter,
-					       ptp_caps);
 	struct e1000_hw *hw = &igb->hw;
 	u64 incvalue;
+
+	lockdep_assert_held(&igb->tmreg_lock);
 
 	incvalue = adjust_by_scaled_ppm(INCVALUE_82576, scaled_ppm);
 
 	wr32(E1000_TIMINCA, INCPERIOD_82576 | (incvalue & INCVALUE_82576_MASK));
-
-	return 0;
 }
 
-static int igb_ptp_adjfine_82580(struct ptp_clock_info *ptp, long scaled_ppm)
+static void igb_ptp_set_incvalue_82580(struct igb_adapter *igb,
+				       long scaled_ppm)
 {
-	struct igb_adapter *igb = container_of(ptp, struct igb_adapter,
-					       ptp_caps);
 	struct e1000_hw *hw = &igb->hw;
 	bool neg_adj;
 	u64 rate;
 	u32 inca;
+
+	lockdep_assert_held(&igb->tmreg_lock);
 
 	neg_adj = diff_by_scaled_ppm(IGB_82580_BASE_PERIOD, scaled_ppm, &rate);
 
@@ -221,6 +221,32 @@ static int igb_ptp_adjfine_82580(struct ptp_clock_info *ptp, long scaled_ppm)
 		inca |= ISGN;
 
 	wr32(E1000_TIMINCA, inca);
+}
+
+static int igb_ptp_adjfine_82576(struct ptp_clock_info *ptp, long scaled_ppm)
+{
+	struct igb_adapter *igb = container_of(ptp, struct igb_adapter,
+					       ptp_caps);
+	unsigned long flags;
+
+	spin_lock_irqsave(&igb->tmreg_lock, flags);
+	igb->ptp_delta = scaled_ppm;
+	igb_ptp_set_incvalue_82576(igb, scaled_ppm);
+	spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+
+	return 0;
+}
+
+static int igb_ptp_adjfine_82580(struct ptp_clock_info *ptp, long scaled_ppm)
+{
+	struct igb_adapter *igb = container_of(ptp, struct igb_adapter,
+					       ptp_caps);
+	unsigned long flags;
+
+	spin_lock_irqsave(&igb->tmreg_lock, flags);
+	igb->ptp_delta = scaled_ppm;
+	igb_ptp_set_incvalue_82580(igb, scaled_ppm);
+	spin_unlock_irqrestore(&igb->tmreg_lock, flags);
 
 	return 0;
 }
@@ -1530,8 +1556,8 @@ void igb_ptp_reset(struct igb_adapter *adapter)
 
 	switch (adapter->hw.mac.type) {
 	case e1000_82576:
-		/* Dial the nominal frequency. */
-		wr32(E1000_TIMINCA, INCPERIOD_82576 | INCVALUE_82576);
+		/* The reset has cleared the frequency adjustment. */
+		igb_ptp_set_incvalue_82576(adapter, adapter->ptp_delta);
 		break;
 	case e1000_82580:
 	case e1000_i354:
@@ -1544,6 +1570,8 @@ void igb_ptp_reset(struct igb_adapter *adapter)
 		     TSYNC_INTERRUPTS |
 		     (adapter->pps_sys_wrap_on ? TSINTR_SYS_WRAP : 0));
 		wr32(E1000_IMS, E1000_IMS_TS);
+		/* The reset has cleared the frequency adjustment. */
+		igb_ptp_set_incvalue_82580(adapter, adapter->ptp_delta);
 		break;
 	default:
 		/* No work to do. */
