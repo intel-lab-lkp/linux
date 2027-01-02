@@ -3313,6 +3313,10 @@ static int raid1_reshape(struct mddev *mddev)
 		return -EINVAL;
 	}
 
+	if (test_bit(MD_RECOVERY_RUNNING, &mddev->recovery) ||
+	    test_bit(MD_RESYNCING_REMOTE, &mddev->recovery))
+		return -EBUSY;
+
 	if (!mddev_is_clustered(mddev))
 		md_allow_write(mddev);
 
