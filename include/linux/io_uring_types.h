@@ -102,7 +102,7 @@ struct io_file_table {
 
 struct io_hash_bucket {
 	struct hlist_head	list;
-} ____cacheline_aligned_in_smp;
+};
 
 struct io_hash_table {
 	struct io_hash_bucket	*hbs;
