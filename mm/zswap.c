@@ -1096,8 +1096,12 @@ static int zswap_writeback_entry(struct swap_io_ctx *ctx,
 	 * Avoid OOM kills, reclaim will fall back to other memcgs or using disk
 	 * swap if possible. Otherwise, an idle cgroup at its limit can be
 	 * randomly OOM killed from writeback.
+	 *
+	 * Limit the use of memory reserves: each folio is held until its IO
+	 * completes, so a long LRU walk in reclaim could empty them.
 	 */
-	folio = __swap_cache_alloc_folio(swpentry, GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN,
+	folio = __swap_cache_alloc_folio(swpentry, GFP_KERNEL | __GFP_HIGH |
+					 __GFP_NOMEMALLOC | __GFP_NORETRY | __GFP_NOWARN,
 					 BIT(0), NULL, mpol, NO_INTERLEAVE_INDEX);
 	put_swap_device(si);
 
