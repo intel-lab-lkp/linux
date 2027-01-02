@@ -735,7 +735,7 @@ out:
 static int inode_getblk(struct inode *inode, struct udf_map_rq *map)
 {
 	struct kernel_long_ad laarr[EXTENT_MERGE_SIZE];
-	struct extent_position prev_epos, cur_epos, next_epos;
+	struct extent_position prev_epos = {}, cur_epos, next_epos;
 	int count = 0, startnum = 0, endnum = 0;
 	uint32_t elen = 0, tmpelen;
 	struct kernel_lb_addr eloc, tmpeloc;
@@ -2050,7 +2050,7 @@ int udf_setup_indirect_aext(struct inode *inode, udf_pblk_t block,
 	struct super_block *sb = inode->i_sb;
 	struct buffer_head *bh;
 	struct allocExtDesc *aed;
-	struct extent_position nepos;
+	struct extent_position nepos = {};
 	struct kernel_lb_addr neloc;
 	int ver, adsize;
 	int err = 0;
@@ -2267,6 +2267,24 @@ void udf_write_aext(struct inode *inode, struct extent_position *epos,
 #define UDF_MAX_INDIR_EXTS 16
 
 /*
+ * An allocation extent of a corrupted file can lead back to an earlier one.
+ * Compare each one with a marked one, and move the mark when the number of
+ * allocation extents seen is a power of two. A loop is then always found,
+ * while a valid list can have any length.
+ */
+static bool udf_check_extent_loop(struct extent_position *epos,
+				  const struct kernel_lb_addr *next)
+{
+	if (epos->indirects &&
+	    epos->mark.logicalBlockNum == next->logicalBlockNum &&
+	    epos->mark.partitionReferenceNum == next->partitionReferenceNum)
+		return true;
+	if (is_power_of_2(++epos->indirects))
+		epos->mark = *next;
+	return false;
+}
+
+/*
  * Returns 1 on success, -errno on error, 0 on hit EOF.
  */
 int udf_next_aext(struct inode *inode, struct extent_position *epos,
@@ -2288,6 +2306,12 @@ int udf_next_aext(struct inode *inode, struct extent_position *epos,
 		if (++indirections > UDF_MAX_INDIR_EXTS) {
 			udf_err(inode->i_sb,
 				"too many indirect extents in inode %llu\n",
+				inode->i_ino);
+			return -EFSCORRUPTED;
+		}
+		if (udf_check_extent_loop(epos, eloc)) {
+			udf_err(inode->i_sb,
+				"loop in the extent list of inode %llu\n",
 				inode->i_ino);
 			return -EFSCORRUPTED;
 		}
@@ -2520,9 +2544,8 @@ int inode_bmap(struct inode *inode, sector_t block, struct extent_position *pos,
 
 	iinfo = UDF_I(inode);
 	if (!udf_read_extent_cache(inode, bcount, &lbcount, pos)) {
-		pos->offset = 0;
+		memset(pos, 0, sizeof(*pos));
 		pos->block = iinfo->i_location;
-		pos->bh = NULL;
 	}
 	*elen = 0;
 	do {

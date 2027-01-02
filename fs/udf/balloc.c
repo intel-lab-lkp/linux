@@ -376,7 +376,7 @@ static void udf_table_free_blocks(struct super_block *sb,
 	uint32_t start, end;
 	uint32_t elen;
 	struct kernel_lb_addr eloc;
-	struct extent_position oepos, epos;
+	struct extent_position oepos = {}, epos = {};
 	int8_t etype;
 	struct udf_inode_info *iinfo;
 	int ret = 0;
@@ -507,7 +507,7 @@ static int udf_table_prealloc_blocks(struct super_block *sb,
 	int alloc_count = 0;
 	uint32_t elen, adsize;
 	struct kernel_lb_addr eloc;
-	struct extent_position epos;
+	struct extent_position epos = {};
 	int8_t etype = -1;
 	struct udf_inode_info *iinfo;
 	int ret = 0;
@@ -572,7 +572,7 @@ static udf_pblk_t udf_table_new_block(struct super_block *sb,
 	uint32_t adsize;
 	uint32_t elen, goal_elen = 0;
 	struct kernel_lb_addr eloc, goal_eloc;
-	struct extent_position epos, goal_epos;
+	struct extent_position epos = {}, goal_epos = {};
 	int8_t etype, goal_etype = 0;
 	struct udf_inode_info *iinfo = UDF_I(table);
 	int ret = 0;

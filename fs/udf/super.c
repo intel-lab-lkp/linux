@@ -2631,7 +2631,7 @@ static unsigned int udf_count_free_table(struct super_block *sb,
 	unsigned int accum = 0;
 	uint32_t elen;
 	struct kernel_lb_addr eloc;
-	struct extent_position epos;
+	struct extent_position epos = {};
 	int8_t etype;
 
 	mutex_lock(&UDF_SB(sb)->s_alloc_mutex);

@@ -135,7 +135,7 @@ static int udf_expand_dir_adinicb(struct inode *inode, udf_pblk_t *block)
 	udf_pblk_t newblock;
 	struct buffer_head *dbh = NULL;
 	struct kernel_lb_addr eloc;
-	struct extent_position epos;
+	struct extent_position epos = {};
 	uint8_t alloctype;
 	struct udf_inode_info *iinfo = UDF_I(inode);
 	struct udf_fileident_iter iter;

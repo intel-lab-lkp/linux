@@ -6,6 +6,9 @@ struct extent_position {
 	struct buffer_head *bh;
 	uint32_t offset;
 	struct kernel_lb_addr block;
+	/* Loop detection, see udf_check_extent_loop() */
+	uint32_t indirects;
+	struct kernel_lb_addr mark;
 };
 
 struct udf_ext_cache {
