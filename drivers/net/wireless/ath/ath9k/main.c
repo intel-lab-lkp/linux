@@ -1367,7 +1367,9 @@ static int ath9k_add_interface(struct ieee80211_hw *hw,
 	an->sta = NULL;
 	an->vif = vif;
 	an->no_ps_filter = true;
-	ath_tx_node_init(sc, an);
+	/* no TXQ for a P2P device or for an interface created as a monitor */
+	if (vif->txq)
+		ath_tx_node_init(sc, an);
 
 	mutex_unlock(&sc->mutex);
 	return 0;
@@ -1430,7 +1432,8 @@ static void ath9k_remove_interface(struct ieee80211_hw *hw,
 	if (ath9k_uses_beacons(vif->type))
 		ath9k_beacon_remove_slot(sc, vif);
 
-	ath_tx_node_cleanup(sc, &avp->mcast_node);
+	if (vif->txq)
+		ath_tx_node_cleanup(sc, &avp->mcast_node);
 
 	ath9k_calculate_summary_state(sc, avp->chanctx);
 
