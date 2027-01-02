@@ -104,19 +104,6 @@ void amdgpu_umc_handle_bad_pages(struct amdgpu_device *adev,
 
 	amdgpu_ras_get_error_query_mode(adev, &error_query_mode);
 
-	err_data->err_addr =
-		kzalloc_objs(struct eeprom_table_record,
-			     adev->umc.max_ras_err_cnt_per_query);
-
-	/* still call query_ras_error_address to clear error status
-	 * even NOMEM error is encountered
-	 */
-	if (!err_data->err_addr)
-		dev_warn(adev->dev,
-			"Failed to alloc memory for umc error address record!\n");
-	else
-		err_data->err_addr_len = adev->umc.max_ras_err_cnt_per_query;
-
 	mutex_lock(&con->page_retirement_lock);
 	ret = amdgpu_dpm_get_ecc_info(adev, (void *)&(con->umc_ecc));
 	if (ret == -EOPNOTSUPP &&
