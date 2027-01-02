@@ -243,10 +243,8 @@ static int nft_pipapo_avx2_lookup_4b_2(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 4);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 nomatch:
@@ -319,10 +317,8 @@ static int nft_pipapo_avx2_lookup_4b_4(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 7);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 nomatch:
@@ -413,10 +409,8 @@ static int nft_pipapo_avx2_lookup_4b_8(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 1);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 
@@ -503,10 +497,8 @@ static int nft_pipapo_avx2_lookup_4b_12(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 8);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 nomatch:
@@ -638,10 +630,8 @@ static int nft_pipapo_avx2_lookup_4b_32(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 5);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 nomatch:
@@ -695,10 +685,8 @@ static int nft_pipapo_avx2_lookup_8b_1(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 2);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 nomatch:
@@ -759,10 +747,8 @@ static int nft_pipapo_avx2_lookup_8b_2(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 4);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 nomatch:
@@ -833,10 +819,8 @@ static int nft_pipapo_avx2_lookup_8b_4(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 0);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 
@@ -918,10 +902,8 @@ static int nft_pipapo_avx2_lookup_8b_6(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 4);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 
@@ -1011,10 +993,8 @@ static int nft_pipapo_avx2_lookup_8b_16(unsigned long *map, unsigned long *fill,
 		NFT_PIPAPO_AVX2_STORE(map[i_ul], 6);
 
 		b = nft_pipapo_avx2_refill(i_ul, &map[i_ul], fill, f->mt, last);
-		if (last)
-			ret = b;
-		else if (unlikely(ret == -1))
-			ret = b / XSAVE_YMM_SIZE;
+		if (unlikely(ret == -1))
+			ret = last ? b : b / XSAVE_YMM_SIZE;
 
 		continue;
 

@@ -30,7 +30,7 @@ TYPES="net_port port_net net6_port port_proto net6_port_mac net6_port_mac_proto
 
 # Reported bugs, also described by TYPE_ variables below
 BUGS="flush_remove_add reload net_port_proto_match avx2_mismatch doublecreate
-      insert_overlap load_flush_load4 load_flush_load8"
+      insert_overlap load_flush_load4 load_flush_load8 match_order"
 
 # List of possible paths to pktgen script from kernel tree for performance tests
 PKTGEN_SCRIPT_PATHS="
@@ -423,6 +423,18 @@ perf_duration	0
 
 TYPE_insert_overlap="
 display		reject overlapping range on add
+type_spec	ipv4_addr . ipv4_addr
+chain_spec	ip saddr . ip daddr
+dst		addr4
+proto		icmp
+
+race_repeat	0
+
+perf_duration	0
+"
+
+TYPE_match_order="
+display		first matching element wins
 type_spec	ipv4_addr . ipv4_addr
 chain_spec	ip saddr . ip daddr
 dst		addr4
@@ -2061,6 +2073,38 @@ test_bug_load_flush_load8()
 
 	( echo "flush set inet filter test";cat "$tmp") | nft -f -
 	[ $? -eq 0 ] || return 1
+
+	return 0
+}
+
+test_bug_match_order()
+{
+	local narrow="10.0.0.5 . 10.0.1.1"
+	local broad="10.0.0.0/24 . 10.0.1.1"
+	local i
+
+	setup veth send_"${proto}" set || return ${ksft_skip}
+
+	add "{ $narrow }" || return 1
+
+	# more than 256 elements, so that $broad lands in another bucket chunk
+	for i in $(seq 0 299); do
+		echo "add element inet filter test { 11.0.$((i / 256)).$((i % 256)) . 10.0.1.1 }"
+	done > "$tmp"
+	nft -f "$tmp" || return 1
+
+	add "{ $broad }" || return 1
+
+	if ! nft get element inet filter test "{ $narrow }" | grep -q "$narrow"; then
+		err "Lookup of $narrow did not return the element added first"
+		return 1
+	fi
+
+	nft "delete element inet filter test { $narrow }" || return 1
+	if ! nft list set inet filter test | grep -q "$broad"; then
+		err "Deleting $narrow removed $broad instead"
+		return 1
+	fi
 
 	return 0
 }
