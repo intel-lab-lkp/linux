@@ -629,6 +629,17 @@ static int ext4_ioctl_setflags(struct inode *inode,
 		migrate = 1;
 
 	if ((flags ^ oldflags) & EXT4_CASEFOLD_FL) {
+		/*
+		 * Changing EXT4_CASEFOLD_FL changes the hash used by an encrypted
+		 * directory's htree.  Even an empty index cannot be reinterpreted
+		 * safely, so reject both enabling and clearing the flag.
+		 */
+		if (IS_ENCRYPTED(inode) &&
+		    ext4_test_inode_flag(inode, EXT4_INODE_INDEX)) {
+			err = -EINVAL;
+			goto flags_out;
+		}
+
 		if (!ext4_has_feature_casefold(sb)) {
 			err = -EOPNOTSUPP;
 			goto flags_out;

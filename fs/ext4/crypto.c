@@ -168,6 +168,15 @@ static int ext4_set_context(struct inode *inode, const void *ctx, size_t len,
 	if (inode->i_sb->s_blocksize > PAGE_SIZE)
 		return -EOPNOTSUPP;
 
+	/*
+	 * Encrypted casefolded directories require SIPHASH, while an existing
+	 * htree may use a different hash.  Rebuilding even an empty htree here
+	 * would require changing its on-disk hash format, so reject this state.
+	 */
+	if (IS_CASEFOLDED(inode) &&
+	    ext4_test_inode_flag(inode, EXT4_INODE_INDEX))
+		return -EINVAL;
+
 	res = ext4_convert_inline_data(inode);
 	if (res)
 		return res;

@@ -717,9 +717,12 @@ FS_IOC_SET_ENCRYPTION_POLICY can fail with the following errors:
 - ``EEXIST``: the file is already encrypted with an encryption policy
   different from the one specified
 - ``EINVAL``: an invalid encryption policy was specified (invalid
-  version, mode(s), or flags; or reserved bits were set); or a v1
+  version, mode(s), or flags; or reserved bits were set); a v1
   encryption policy was specified but the directory has the casefold
-  flag enabled (casefolding is incompatible with v1 policies).
+  flag enabled (casefolding is incompatible with v1 policies); or an
+  indexed casefolded ext4 directory was given an encryption policy, since
+  its existing htree cannot be safely converted to the SIPHASH hash format
+  required for encrypted casefolded directories.
 - ``ENOKEY``: a v2 encryption policy was specified, but the key with
   the specified ``master_key_identifier`` has not been added, nor does
   the process have the CAP_FOWNER capability in the initial user
