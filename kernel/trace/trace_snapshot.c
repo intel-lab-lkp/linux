@@ -897,11 +897,36 @@ ftrace_snapshot_print(struct seq_file *m, unsigned long ip,
 	return 0;
 }
 
+/*
+ * Each traced function holds its own snapshot reference. The caller of
+ * register_ftrace_function_probe() has the snapshot armed, so it is already
+ * allocated and the buffer can not be mapped.
+ */
 static int
 ftrace_snapshot_init(struct ftrace_probe_ops *ops, struct trace_array *tr,
 		     unsigned long ip, void *init_data, void **data)
 {
+	spin_lock(&tr->snapshot_trigger_lock);
+	tr->snapshot++;
+	spin_unlock(&tr->snapshot_trigger_lock);
+
+	return 0;
+}
+
+static void
+ftrace_snapshot_free(struct ftrace_probe_ops *ops, struct trace_array *tr,
+		     unsigned long ip, void *data)
+{
+	if (ip)
+		tracing_disarm_snapshot(tr);
+}
+
+static int
+ftrace_count_snapshot_init(struct ftrace_probe_ops *ops, struct trace_array *tr,
+			   unsigned long ip, void *init_data, void **data)
+{
 	struct ftrace_func_mapper *mapper = *data;
+	int ret;
 
 	if (!mapper) {
 		mapper = allocate_ftrace_func_mapper();
@@ -910,12 +935,16 @@ ftrace_snapshot_init(struct ftrace_probe_ops *ops, struct trace_array *tr,
 		*data = mapper;
 	}
 
-	return ftrace_func_mapper_add_ip(mapper, ip, init_data);
+	ret = ftrace_func_mapper_add_ip(mapper, ip, init_data);
+	if (ret)
+		return ret;
+
+	return ftrace_snapshot_init(ops, tr, ip, init_data, data);
 }
 
 static void
-ftrace_snapshot_free(struct ftrace_probe_ops *ops, struct trace_array *tr,
-		     unsigned long ip, void *data)
+ftrace_count_snapshot_free(struct ftrace_probe_ops *ops, struct trace_array *tr,
+			   unsigned long ip, void *data)
 {
 	struct ftrace_func_mapper *mapper = data;
 
@@ -927,18 +956,21 @@ ftrace_snapshot_free(struct ftrace_probe_ops *ops, struct trace_array *tr,
 	}
 
 	ftrace_func_mapper_remove_ip(mapper, ip);
+	ftrace_snapshot_free(ops, tr, ip, data);
 }
 
 static struct ftrace_probe_ops snapshot_probe_ops = {
 	.func			= ftrace_snapshot,
 	.print			= ftrace_snapshot_print,
+	.init			= ftrace_snapshot_init,
+	.free			= ftrace_snapshot_free,
 };
 
 static struct ftrace_probe_ops snapshot_count_probe_ops = {
 	.func			= ftrace_count_snapshot,
 	.print			= ftrace_snapshot_print,
-	.init			= ftrace_snapshot_init,
-	.free			= ftrace_snapshot_free,
+	.init			= ftrace_count_snapshot_init,
+	.free			= ftrace_count_snapshot_free,
 };
 
 static int
@@ -959,13 +991,8 @@ ftrace_trace_snapshot_callback(struct trace_array *tr, struct ftrace_hash *hash,
 
 	ops = param ? &snapshot_count_probe_ops :  &snapshot_probe_ops;
 
-	if (glob[0] == '!') {
-		ret = unregister_ftrace_function_probe_func(glob+1, tr, ops);
-		if (!ret)
-			tracing_disarm_snapshot(tr);
-
-		return ret;
-	}
+	if (glob[0] == '!')
+		return unregister_ftrace_function_probe_func(glob+1, tr, ops);
 
 	if (!param)
 		goto out_reg;
@@ -989,8 +1016,8 @@ ftrace_trace_snapshot_callback(struct trace_array *tr, struct ftrace_hash *hash,
 		return ret;
 
 	ret = register_ftrace_function_probe(glob, tr, ops, count);
-	if (ret < 0)
-		tracing_disarm_snapshot(tr);
+	/* The functions that were added hold their own references */
+	tracing_disarm_snapshot(tr);
 
 	return ret < 0 ? ret : 0;
 }
