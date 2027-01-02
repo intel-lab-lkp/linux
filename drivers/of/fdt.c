@@ -485,26 +485,17 @@ static void __init fdt_reserve_elfcorehdr(void)
 		elfcorehdr_size >> 10, elfcorehdr_addr);
 }
 
-/**
- * early_init_fdt_scan_reserved_mem() - create reserved memory regions
+/*
+ * fdt_reserve_memreserve() - reserve the /memreserve/ entries of the FDT header
  *
- * This function grabs memory from early allocator for device exclusive use
- * defined in device tree structures. It should be called by arch specific code
- * once the early allocator (i.e. memblock) has been fully activated.
+ * Reserving an entry again is harmless.
  */
-void __init early_init_fdt_scan_reserved_mem(void)
+void __init fdt_reserve_memreserve(void)
 {
 	int n;
 	int res;
 	u64 base, size;
 
-	if (!initial_boot_params)
-		return;
-
-	fdt_reserve_elfcorehdr();
-	fdt_scan_reserved_mem();
-
-	/* Process header /memreserve/ fields */
 	for (n = 0; ; n++) {
 		res = fdt_get_mem_rsv(initial_boot_params, n, &base, &size);
 		if (res) {
@@ -515,6 +506,25 @@ void __init early_init_fdt_scan_reserved_mem(void)
 			break;
 		memblock_reserve(base, size);
 	}
+}
+
+/**
+ * early_init_fdt_scan_reserved_mem() - create reserved memory regions
+ *
+ * This function grabs memory from early allocator for device exclusive use
+ * defined in device tree structures. It should be called by arch specific code
+ * once the early allocator (i.e. memblock) has been fully activated.
+ */
+void __init early_init_fdt_scan_reserved_mem(void)
+{
+	if (!initial_boot_params)
+		return;
+
+	fdt_reserve_elfcorehdr();
+	fdt_scan_reserved_mem();
+
+	/* fdt_scan_reserved_mem() may return before it gets to the entries */
+	fdt_reserve_memreserve();
 }
 
 /**

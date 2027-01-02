@@ -430,6 +430,13 @@ int __init fdt_scan_reserved_mem(void)
 	if (!cnt)
 		return 0;
 
+	/*
+	 * Reserve the /memreserve/ entries before anything is allocated, but
+	 * after the static regions: a region that is already reserved cannot
+	 * be marked no-map anymore.
+	 */
+	fdt_reserve_memreserve();
+
 	array_bytes = array_size(cnt, sizeof(*array));
 	/*
 	 * Allocate bottom-up, as some architectures (e.g. Xtensa, C-SKY,
@@ -590,10 +597,13 @@ static void __init fdt_init_reserved_mem_node(unsigned long node, const char *un
 		pr_info("node %s compatible matching fail\n", rmem->name);
 		rmem->name = NULL;
 
-		if (nomap)
+		if (nomap) {
 			memblock_clear_nomap(rmem->base, rmem->size);
-		else
+		} else {
 			memblock_phys_free(rmem->base, rmem->size);
+			/* Keep /memreserve/ entries that overlap the region */
+			fdt_reserve_memreserve();
+		}
 		return;
 	} else {
 		phys_addr_t end = rmem->base + rmem->size - 1;
