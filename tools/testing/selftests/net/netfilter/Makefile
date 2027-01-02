@@ -15,6 +15,7 @@ TEST_PROGS := \
 	conntrack_clash.sh \
 	conntrack_dump_flush.sh \
 	conntrack_icmp_related.sh \
+	conntrack_icmpv6_mrd.sh \
 	conntrack_ipip_mtu.sh \
 	conntrack_resize.sh \
 	conntrack_reverse_clash.sh \
