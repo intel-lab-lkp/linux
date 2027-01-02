@@ -33,6 +33,7 @@
 #include <linux/sched/task.h>
 #include <linux/scs.h>
 #include <linux/mm.h>
+#include <linux/irqchip/arm-gic-v3.h>
 
 #include <asm/acpi.h>
 #include <asm/fixmap.h>
@@ -357,6 +358,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	init_bootcpu_ops();
 	smp_init_cpus();
 	smp_build_mpidr_hash();
+	its_init_hibernation_lpi_reserve();
 
 #ifdef CONFIG_ARM64_SW_TTBR0_PAN
 	/*
