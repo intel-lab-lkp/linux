@@ -5,6 +5,7 @@
  */
 
 #include <linux/etherdevice.h>
+#include <linux/if_arp.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -85,9 +86,21 @@ static void nft_reject_netdev_eval(const struct nft_expr *expr,
 				   struct nft_regs *regs,
 				   const struct nft_pktinfo *pkt)
 {
-	struct ethhdr *eth = eth_hdr(pkt->skb);
 	struct nft_reject *priv = nft_expr_priv(expr);
-	const unsigned char *dest = eth->h_dest;
+	struct sk_buff *skb = pkt->skb;
+	const unsigned char *dest;
+	struct ethhdr *eth;
+
+	if (!skb->dev ||
+	    (skb->dev->type != ARPHRD_ETHER &&
+	     skb->dev->type != ARPHRD_LOOPBACK) ||
+	    !skb_mac_header_was_set(skb) ||
+	    skb_mac_header(skb) >= skb->data ||
+	    skb->data - skb_mac_header(skb) < ETH_HLEN)
+		goto out;
+
+	eth = eth_hdr(skb);
+	dest = eth->h_dest;
 
 	if (is_broadcast_ether_addr(dest) ||
 	    is_multicast_ether_addr(dest))
