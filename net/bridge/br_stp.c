@@ -696,7 +696,11 @@ void __br_set_topology_change(struct net_bridge *br, unsigned char val)
 			br->ageing_time = t;
 	}
 
-	br->topology_change = val;
+	if (br->topology_change != val) {
+		br->topology_change = val;
+		if (val)
+			mod_delayed_work(system_long_wq, &br->gc_work, 0);
+	}
 }
 
 void __br_set_forward_delay(struct net_bridge *br, unsigned long t)
