@@ -13,6 +13,7 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
+#define _XOPEN_SOURCE 500
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -36,5 +37,18 @@ int main(void)
 		return 1;
 	if (buf[0] != '0')
 		return 1;
+	if (read(fd, buf, sizeof(buf)) != 0)
+		return 1;
+
+	if (pread(fd, buf, sizeof(buf), 1) != 0)
+		return 1;
+	buf[0] = '\0';
+	if (pread(fd, buf, sizeof(buf), 0) != 1 || buf[0] != '0')
+		return 1;
+
+	if (write(fd, "0", 1) != -1 || errno != EBADF)
+		return 1;
+
+	close(fd);
 	return 0;
 }
