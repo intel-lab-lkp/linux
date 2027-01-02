@@ -13,6 +13,9 @@
 
 struct bio_set iomap_ioend_bioset;
 EXPORT_SYMBOL_GPL(iomap_ioend_bioset);
+/* DIO must not wait for bios held by buffered write completion work. */
+struct bio_set iomap_dio_ioend_bioset;
+EXPORT_SYMBOL_GPL(iomap_dio_ioend_bioset);
 static struct bio_set iomap_ioend_split_bioset;
 
 struct iomap_ioend *iomap_init_ioend(struct inode *inode,
@@ -589,13 +592,20 @@ static int __init iomap_ioend_init(void)
 			   BIOSET_NEED_BVECS);
 	if (error)
 		return error;
-	error = bioset_init(&iomap_ioend_split_bioset, nr_mempool_entries,
+	error = bioset_init(&iomap_dio_ioend_bioset, nr_mempool_entries,
 			   offsetof(struct iomap_ioend, io_bio),
 			   BIOSET_NEED_BVECS);
 	if (error)
 		goto out_exit_ioend_bioset;
+	error = bioset_init(&iomap_ioend_split_bioset, nr_mempool_entries,
+			   offsetof(struct iomap_ioend, io_bio),
+			   BIOSET_NEED_BVECS);
+	if (error)
+		goto out_exit_dio_ioend_bioset;
 	return 0;
 
+out_exit_dio_ioend_bioset:
+	bioset_exit(&iomap_dio_ioend_bioset);
 out_exit_ioend_bioset:
 	bioset_exit(&iomap_ioend_bioset);
 	return error;
