@@ -2449,6 +2449,8 @@ void igb_reset(struct igb_adapter *adapter)
 		wr32(E1000_VFTE, 0);
 	}
 
+	igb_ptp_time_save(adapter);
+
 	/* Allow time for pending master requests to run */
 	hw->mac.ops.reset_hw(hw);
 	wr32(E1000_WUC, 0);
@@ -9773,6 +9775,7 @@ static int __igb_resume(struct device *dev, bool rpm)
 		return -ENOMEM;
 	}
 
+	adapter->ptp_time_lost = true;
 	igb_reset(adapter);
 
 	/* let the f/w know that the h/w is now under the control of the
@@ -9917,6 +9920,7 @@ static pci_ers_result_t igb_io_slot_reset(struct pci_dev *pdev)
 		 */
 		hw->hw_addr = adapter->io_addr;
 
+		adapter->ptp_time_lost = true;
 		igb_reset(adapter);
 		wr32(E1000_WUS, ~0);
 		result = PCI_ERS_RESULT_RECOVERED;
