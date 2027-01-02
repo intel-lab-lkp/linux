@@ -74,6 +74,7 @@ struct nvmet_rdma_rsp {
 	u8			n_rdma;
 	u32			flags;
 	u32			invalidate_rkey;
+	u32			recv_len;
 
 	struct list_head	wait_list;
 	int			tag;
@@ -884,6 +885,13 @@ static u16 nvmet_rdma_map_sgl_inline(struct nvmet_rdma_rsp *rsp)
 	if (!rsp->queue->host_qid)
 		return NVME_SC_SGL_INVALID_OFFSET | NVME_STATUS_DNR;
 
+	if (sizeof(struct nvme_command) + off + len > rsp->recv_len) {
+		pr_err("invalid inline data length!\n");
+		rsp->req.error_loc =
+			offsetof(struct nvme_common_command, dptr);
+		return NVME_SC_SGL_INVALID_DATA | NVME_STATUS_DNR;
+	}
+
 	nvmet_rdma_use_inline_sg(rsp, len, off);
 	rsp->flags |= NVMET_RDMA_REQ_INLINE_DATA;
 	rsp->req.transfer_len += len;
@@ -1078,6 +1086,7 @@ static void nvmet_rdma_recv_done(struct ib_cq *cq, struct ib_wc *wc)
 	rsp->req.port = queue->port;
 	rsp->n_rdma = 0;
 	rsp->invalidate_rkey = 0;
+	rsp->recv_len = wc->byte_len;
 
 	if (unlikely(queue->state != NVMET_RDMA_Q_LIVE) &&
 	    nvmet_rdma_recv_not_live(queue, rsp))
