@@ -1896,6 +1896,26 @@ static int futex_hash_allocate(unsigned int hash_slots, unsigned int flags)
 		}
 	}
 
+	if (!custom && rcu_access_pointer(mm->futex.phash.hash)) {
+		scoped_guard(mutex, &mm->futex.phash.lock) {
+			struct futex_private_hash *cur, *new;
+
+			cur = rcu_dereference_protected(mm->futex.phash.hash,
+							lockdep_is_held(&mm->futex.phash.lock));
+			if (cur && (cur->custom || !cur->hash_mask ||
+				    cur->hash_mask + 1 >= hash_slots))
+				return 0;
+
+			new = mm->futex.phash.hash_new;
+			if (new && (new->custom || !new->hash_mask ||
+				    new->hash_mask + 1 >= hash_slots)) {
+				mm->futex.phash.hash_new = NULL;
+				__futex_pivot_hash(mm, new);
+				return 0;
+			}
+		}
+	}
+
 	if (!mm->futex.phash.ref) {
 		unsigned int __percpu *ref = alloc_percpu(unsigned int);
 
