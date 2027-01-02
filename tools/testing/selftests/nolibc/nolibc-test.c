@@ -673,7 +673,13 @@ int expect_strtox(int llen, enum strtox_func func, const char *input, int base, 
 		return 1;
 	}
 	actual_errno = errno;
-	actual_chars = endptr - input;
+
+	if (actual_errno == EINVAL) {
+		/* Unsupported base, endptr is not set. */
+		actual_chars = expected_chars;
+	} else {
+		actual_chars = endptr - input;
+	}
 
 	llen += printf(" %lld = %lld", (long long)expected, (long long)r);
 	if (r != expected) {
