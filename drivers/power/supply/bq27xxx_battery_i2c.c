@@ -229,6 +229,7 @@ static void bq27xxx_battery_i2c_remove(struct i2c_client *client)
 static const struct i2c_device_id bq27xxx_i2c_id_table[] = {
 	{ .name = "bq27200", .driver_data = BQ27000 },
 	{ .name = "bq27210", .driver_data = BQ27010 },
+	{ .name = "bq27220", .driver_data = BQ27220 },
 	{ .name = "bq27500", .driver_data = BQ2750X },
 	{ .name = "bq27510", .driver_data = BQ2751X },
 	{ .name = "bq27520", .driver_data = BQ2752X },
@@ -268,6 +269,7 @@ MODULE_DEVICE_TABLE(i2c, bq27xxx_i2c_id_table);
 static const struct of_device_id bq27xxx_battery_i2c_of_match_table[] = {
 	{ .compatible = "ti,bq27200" },
 	{ .compatible = "ti,bq27210" },
+	{ .compatible = "ti,bq27220" },
 	{ .compatible = "ti,bq27500" },
 	{ .compatible = "ti,bq27510" },
 	{ .compatible = "ti,bq27520" },
