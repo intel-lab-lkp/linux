@@ -655,6 +655,19 @@ config HID_LENOVO_GO_S
 	S. Say M here to compile this driver as a module. The module will be called
 	hid-lenovo-go-s.
 
+config HID_LENOVO_LEGION_MOUSE
+	tristate "Lenovo Legion gaming mouse battery support"
+	depends on USB_HID
+	select POWER_SUPPLY
+	help
+	  Support for reporting the battery level and charging state of
+	  Lenovo Legion wireless gaming mice through the power supply
+	  framework:
+	  - Lenovo Legion M600s Wireless Gaming Mouse (2.4 GHz receiver)
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called hid-lenovo-legion-mouse.
+
 config HID_LETSKETCH
 	tristate "Letsketch WP9620N tablets"
 	depends on USB_HID
