@@ -1762,6 +1762,7 @@ static int rdma_init(struct c4iw_dev *rhp, struct c4iw_qp *qhp)
 
 	skb = alloc_skb(sizeof(*wqe), GFP_KERNEL);
 	if (!skb) {
+		qhp->attr.max_ird = 0;
 		ret = -ENOMEM;
 		goto out;
 	}
@@ -1829,6 +1830,7 @@ static int rdma_init(struct c4iw_dev *rhp, struct c4iw_qp *qhp)
 		goto out;
 
 	free_ird(rhp, qhp->attr.max_ird);
+	qhp->attr.max_ird = 0;
 out:
 	pr_debug("ret %d\n", ret);
 	return ret;
