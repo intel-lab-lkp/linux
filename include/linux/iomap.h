@@ -684,6 +684,29 @@ struct iomap_read_ops {
 #define IOMAP_DIO_COW		(1 << 1)	/* covers COW extent(s) */
 
 struct iomap_dio_ops {
+	/*
+	 * Protect the mappings used by this I/O.  ->begin_mapping is called
+	 * after cache writeback and invalidation, and before the first mapping
+	 * lookup.  ->end_mapping is called once submission and all data bios
+	 * have completed, before ->end_io is called or queued.  It can run in
+	 * interrupt context and must not sleep.  It is not called if
+	 * ->begin_mapping failed.
+	 *
+	 * The file system can make page cache writeback wait for ->end_mapping.
+	 * Page faults, mmap_lock holders and folio lock holders can all wait
+	 * for that writeback, so the I/O must not touch user memory in between.
+	 * All of the user pages are pinned before ->begin_mapping for that
+	 * reason.  The I/O is not polled either, as ->end_mapping would then
+	 * depend on what the submitter does next.  ->data_bdev returns the
+	 * device that the data of the inode is on, to find out which kinds of
+	 * pages can be used.
+	 *
+	 * Either all three methods or none of them must be provided.
+	 */
+	int (*begin_mapping)(struct kiocb *iocb);
+	void (*end_mapping)(struct kiocb *iocb);
+	struct block_device *(*data_bdev)(struct inode *inode);
+
 	int (*end_io)(struct kiocb *iocb, ssize_t size, int error,
 		      unsigned flags);
 	void (*submit_io)(const struct iomap_iter *iter, struct bio *bio,

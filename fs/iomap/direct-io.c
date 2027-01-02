@@ -7,6 +7,7 @@
 #include <linux/blk-crypto.h>
 #include <linux/fscrypt.h>
 #include <linux/pagemap.h>
+#include <linux/sched/mm.h>
 #include <linux/iomap.h>
 #include <linux/task_io_accounting_ops.h>
 #include <linux/fserror.h>
@@ -37,6 +38,10 @@ struct iomap_dio {
 	int			error;
 	size_t			done_before;
 	bool			wait_for_completion;
+
+	/* user pages pinned before ->begin_mapping */
+	struct bio_vec		*bvecs;
+	unsigned int		nr_bvecs;
 
 	union {
 		/* used during submission and for synchronous completion: */
@@ -111,12 +116,154 @@ static inline bool should_report_dio_fserror(int error)
 	}
 }
 
+static void iomap_dio_unpin_buffer(struct iomap_dio *dio, bool mark_dirty)
+{
+	unsigned int i;
+
+	for (i = 0; i < dio->nr_bvecs; i++) {
+		struct bio_vec *bv = &dio->bvecs[i];
+
+		unpin_user_page_range_dirty_lock(bv->bv_page,
+				DIV_ROUND_UP(bv->bv_offset + bv->bv_len,
+					     PAGE_SIZE),
+				mark_dirty);
+	}
+	kvfree(dio->bvecs);
+	dio->bvecs = NULL;
+}
+
+/*
+ * Pin the user pages for the first @len bytes of @iter, and set up @pinned to
+ * use them instead.  Advances @iter on success, and leaves it alone on failure.
+ */
+static int iomap_dio_pin_buffer(struct iomap_dio *dio, struct iov_iter *iter,
+		size_t len, struct iov_iter *pinned)
+{
+	struct inode *inode = file_inode(dio->iocb->ki_filp);
+	struct block_device *bdev = dio->dops->data_bdev(inode);
+	size_t count = iov_iter_count(iter), done = 0;
+	iov_iter_extraction_t flags = 0;
+	unsigned int max_bvecs, i;
+	ssize_t ret;
+
+	if (blk_queue_pci_p2pdma(bdev_get_queue(bdev)))
+		flags |= ITER_ALLOW_P2PDMA;
+
+	iov_iter_truncate(iter, len);
+	max_bvecs = iov_iter_npages(iter, INT_MAX);
+	dio->nr_bvecs = 0;
+	dio->bvecs = kvmalloc_array(max_bvecs, sizeof(*dio->bvecs),
+				    GFP_KERNEL_ACCOUNT);
+	if (!dio->bvecs) {
+		ret = -ENOMEM;
+		goto out_restore_iter;
+	}
+
+	while (done < len) {
+		unsigned short nr = 0;
+
+		ret = iov_iter_extract_bvecs(iter,
+				dio->bvecs + dio->nr_bvecs, len - done,
+				&nr,
+				min(max_bvecs - dio->nr_bvecs, BIO_MAX_VECS),
+				0, flags);
+		if (!ret)
+			ret = -EINVAL;
+		if (ret < 0)
+			goto out_unpin;
+		dio->nr_bvecs += nr;
+		done += ret;
+	}
+
+	/* See bio_set_pages_dirty(). */
+	if (!(dio->flags & IOMAP_DIO_WRITE)) {
+		for (i = 0; i < dio->nr_bvecs; i++) {
+			struct folio *folio = bvec_folio(&dio->bvecs[i]);
+
+			folio_lock(folio);
+			folio_mark_dirty(folio);
+			folio_unlock(folio);
+		}
+	}
+
+	iov_iter_bvec(pinned, iov_iter_rw(iter), dio->bvecs,
+		      dio->nr_bvecs, len);
+	iov_iter_reexpand(iter, count - len);
+	dio->flags &= ~IOMAP_DIO_USER_BACKED;
+	dio->submit.iter = pinned;
+	return 0;
+
+out_unpin:
+	iomap_dio_unpin_buffer(dio, false);
+	iov_iter_revert(iter, done);
+out_restore_iter:
+	iov_iter_reexpand(iter, count);
+	return ret;
+}
+
+/*
+ * The pinned array can contain arbitrary user vectors and P2PDMA boundaries.
+ * Validate the vectors used for DMA and keep each bio within one compatible
+ * range.  Hole reads and bounce writes do not need DMA-aligned user buffers.
+ */
+static ssize_t iomap_dio_bvec_length(const struct iov_iter *iter,
+		unsigned int maxsize, unsigned int mem_align_mask,
+		unsigned int alignment)
+{
+	struct bvec_iter start = {
+		.bi_size = min_t(size_t, iov_iter_count(iter), maxsize),
+		.bi_offset = iter->iov_offset,
+	};
+	struct bvec_iter cursor;
+	struct bio_vec bv;
+	struct page *first;
+	unsigned int length = 0;
+
+	if (!start.bi_size)
+		return -EINVAL;
+	first = iter->bvec->bv_page;
+	for_each_mp_bvec(bv, iter->bvec, cursor, start) {
+		if (!zone_device_pages_dma_compatible(first, bv.bv_page))
+			break;
+		if ((bv.bv_offset | bv.bv_len) & mem_align_mask)
+			return -EINVAL;
+		length += bv.bv_len;
+	}
+	length = round_down(length, alignment);
+	if (!length)
+		return -EINVAL;
+	return length;
+}
+
+/*
+ * The completion handler can run in interrupt context.  Leave unpinning to
+ * process context if it could sleep or take long there.  It sleeps if pages
+ * were cleaned during the read and have to be dirtied again, see
+ * bio_check_pages_dirty().
+ */
+static bool iomap_dio_unpin_needs_work(struct iomap_dio *dio)
+{
+	unsigned int i;
+
+	if (dio->nr_bvecs > BIO_MAX_VECS || is_vmalloc_addr(dio->bvecs))
+		return true;
+	if (dio->flags & IOMAP_DIO_WRITE)
+		return false;
+	for (i = 0; i < dio->nr_bvecs; i++)
+		if (!folio_test_dirty(bvec_folio(&dio->bvecs[i])))
+			return true;
+	return false;
+}
+
 ssize_t iomap_dio_complete(struct iomap_dio *dio)
 {
 	const struct iomap_dio_ops *dops = dio->dops;
 	struct kiocb *iocb = dio->iocb;
 	loff_t offset = iocb->ki_pos;
 	ssize_t ret = dio->error;
+
+	if (dio->bvecs)
+		iomap_dio_unpin_buffer(dio, !(dio->flags & IOMAP_DIO_WRITE));
 
 	if (dops && dops->end_io)
 		ret = dops->end_io(iocb, dio->size, ret, dio->flags);
@@ -194,6 +341,9 @@ static void iomap_dio_done(struct iomap_dio *dio)
 {
 	struct kiocb *iocb = dio->iocb;
 
+	if (dio->dops && dio->dops->end_mapping)
+		dio->dops->end_mapping(iocb);
+
 	if (dio->wait_for_completion) {
 		/*
 		 * Synchronous I/O, task itself will handle any completion work
@@ -213,6 +363,13 @@ static void iomap_dio_done(struct iomap_dio *dio)
 	 */
 	if (dio->error)
 		dio->flags |= IOMAP_DIO_COMP_WORK;
+
+	if (dio->bvecs) {
+		if (iomap_dio_unpin_needs_work(dio))
+			dio->flags |= IOMAP_DIO_COMP_WORK;
+		else
+			iomap_dio_unpin_buffer(dio, false);
+	}
 
 	/*
 	 * Never invalidate pages from this context to avoid deadlocks with
@@ -343,15 +500,29 @@ static ssize_t iomap_dio_bio_iter_one(struct iomap_iter *iter,
 		blk_opf_t op)
 {
 	struct kiocb *iocb = dio->iocb;
+	struct iov_iter *data = dio->submit.iter, limited;
 	unsigned int maxsize = iomap_max_bio_size(&iter->iomap);
 	unsigned int nr_vecs;
 	struct bio *bio;
 	ssize_t ret;
 
+	if (dio->bvecs && !(dio->flags & IOMAP_DIO_BOUNCE)) {
+		ret = iomap_dio_bvec_length(data, maxsize,
+				bdev_dma_alignment(iter->iomap.bdev),
+				alignment);
+		if (ret < 0)
+			return ret;
+		if ((op & REQ_ATOMIC) && ret != iov_iter_count(data))
+			return -EINVAL;
+		limited = *data;
+		iov_iter_truncate(&limited, ret);
+		data = &limited;
+	}
+
 	if (dio->flags & IOMAP_DIO_BOUNCE)
-		nr_vecs = bio_iov_bounce_nr_vecs(dio->submit.iter, op);
+		nr_vecs = bio_iov_bounce_nr_vecs(data, op);
 	else
-		nr_vecs = bio_iov_vecs_to_alloc(dio->submit.iter, BIO_MAX_VECS);
+		nr_vecs = bio_iov_vecs_to_alloc(data, BIO_MAX_VECS);
 
 	bio = iomap_dio_alloc_bio(iter, dio, nr_vecs, op);
 	fscrypt_set_bio_crypt_ctx(bio, iter->inode, pos, GFP_KERNEL);
@@ -362,10 +533,10 @@ static ssize_t iomap_dio_bio_iter_one(struct iomap_iter *iter,
 	bio->bi_end_io = iomap_dio_bio_end_io;
 
 	if (dio->flags & IOMAP_DIO_BOUNCE)
-		ret = bio_iov_iter_bounce_write(bio, dio->submit.iter, maxsize,
+		ret = bio_iov_iter_bounce_write(bio, data, maxsize,
 				alignment);
 	else
-		ret = bio_iov_iter_get_pages(bio, dio->submit.iter, maxsize,
+		ret = bio_iov_iter_get_pages(bio, data, maxsize,
 				bdev_dma_alignment(bio->bi_bdev), alignment - 1);
 	if (unlikely(ret))
 		goto out_put_bio;
@@ -379,6 +550,11 @@ static ssize_t iomap_dio_bio_iter_one(struct iomap_iter *iter,
 		ret = -EINVAL;
 		goto out_bio_release_pages;
 	}
+
+	if (data == &limited)
+		iov_iter_advance(dio->submit.iter, ret);
+	if (dio->bvecs && is_pci_p2pdma_page(bio_page(bio)))
+		bio->bi_opf |= REQ_NOMERGE;
 
 	if (dio->flags & IOMAP_DIO_WRITE)
 		task_io_account_write(ret);
@@ -720,6 +896,9 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 	};
 	bool wait_for_completion =
 		is_sync_kiocb(iocb) || (dio_flags & IOMAP_DIO_FORCE_WAIT);
+	bool protect_mapping = dops && dops->begin_mapping;
+	unsigned int nofs_flag;
+	struct iov_iter pinned;
 	struct blk_plug plug;
 	struct iomap_dio *dio;
 	loff_t ret = 0;
@@ -742,11 +921,16 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 	dio->flags = dio_flags & (IOMAP_DIO_FSBLOCK_ALIGNED | IOMAP_DIO_BOUNCE);
 	dio->done_before = done_before;
 	dio->wait_for_completion = wait_for_completion;
+	dio->bvecs = NULL;
 
 	dio->submit.iter = iter;
 	dio->submit.waiter = current;
 
-	if (wait_for_completion)
+	/*
+	 * Polled I/O completes only once the submitter polls for it, and the
+	 * submitter could be waiting for someone who waits for ->end_mapping.
+	 */
+	if (wait_for_completion || protect_mapping)
 		iocb->ki_flags &= ~IOCB_HIPRI;
 
 	if (iocb->ki_flags & IOCB_NOWAIT)
@@ -842,6 +1026,22 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 			goto out_free_dio;
 	}
 
+	if (protect_mapping) {
+		if (user_backed_iter(iter)) {
+			ret = iomap_dio_pin_buffer(dio, iter, iomi.len,
+						   &pinned);
+			if (ret)
+				goto out_free_dio;
+		}
+
+		ret = dops->begin_mapping(iocb);
+		if (ret)
+			goto out_unpin_buffer;
+
+		/* Reclaim could wait for writeback that waits for us. */
+		nofs_flag = memalloc_nofs_save();
+	}
+
 	inode_dio_begin(inode);
 
 	blk_start_plug(&plug);
@@ -849,6 +1049,13 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 		iomi.status = iomap_dio_iter(&iomi, dio);
 
 	blk_finish_plug(&plug);
+
+	if (protect_mapping)
+		memalloc_nofs_restore(nofs_flag);
+
+	/* Hand back the part of the buffer that wasn't used. */
+	if (dio->bvecs)
+		iov_iter_revert(iter, iov_iter_count(&pinned));
 
 	/*
 	 * We only report that we've read data up to i_size.
@@ -915,10 +1122,17 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 			blk_io_schedule();
 		}
 		__set_current_state(TASK_RUNNING);
+	} else if (protect_mapping) {
+		dops->end_mapping(iocb);
 	}
 
 	return dio;
 
+out_unpin_buffer:
+	if (dio->bvecs) {
+		iomap_dio_unpin_buffer(dio, false);
+		iov_iter_revert(iter, iomi.len);
+	}
 out_free_dio:
 	kfree(dio);
 	if (ret)
