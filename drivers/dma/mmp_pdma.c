@@ -922,13 +922,13 @@ static int mmp_pdma_terminate_all(struct dma_chan *dchan)
 	if (!dchan)
 		return -EINVAL;
 
+	spin_lock_irqsave(&chan->desc_lock, flags);
 	disable_chan(chan->phy);
 	mmp_pdma_free_phy(chan);
-	spin_lock_irqsave(&chan->desc_lock, flags);
 	mmp_pdma_free_desc_list(chan, &chan->chain_pending);
 	mmp_pdma_free_desc_list(chan, &chan->chain_running);
-	spin_unlock_irqrestore(&chan->desc_lock, flags);
 	chan->idle = true;
+	spin_unlock_irqrestore(&chan->desc_lock, flags);
 
 	return 0;
 }
