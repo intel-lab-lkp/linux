@@ -651,7 +651,7 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
 	atomic64_set(&fp->pos, *pos);
 	*written = err;
 	err = 0;
-	if (sync) {
+	if (sync && !(filp->f_iocb_flags & IOCB_SYNC)) {
 		err = vfs_fsync_range(filp, *pos - *written, *pos, 0);
 		if (err < 0)
 			pr_err("fsync failed for filename = %pD, err = %d\n",

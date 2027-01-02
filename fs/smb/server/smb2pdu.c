@@ -4889,6 +4889,7 @@ int smb2_open(struct ksmbd_work *work)
 	bool aapl_ctxt = false;
 	bool durable_rsp = true;
 	bool ca_persistent = false;
+	bool ca_write_through = false;
 	__u64 aapl_req_bitmap = 0, aapl_client_caps = 0;
 	int s_type = 0;
 	int next_off = 0;
@@ -5631,6 +5632,20 @@ resolve_path:
 	}
 
 	rc = 0;
+	/*
+	 * MS-SMB2 3.3.5.9: on a Continuously Available share, once persistent
+	 * handles are negotiated, every open writes through, so that what a
+	 * client wrote is on stable storage when its handle is recovered
+	 * after a server failure.  O_SYNC sets IOCB_SYNC in f_iocb_flags at
+	 * open time, which both commits data and metadata on kernel_write()
+	 * and lets ksmbd_vfs_write() skip a redundant second fsync when the
+	 * WRITE also carries SMB2_WRITEFLAG_WRITE_THROUGH.
+	 */
+	ca_write_through = ksmbd_ca_share_ready(share) &&
+			   smb2_conn_persistent_handles(conn);
+	if (ca_write_through && !(open_flags & O_PATH))
+		open_flags |= O_SYNC;
+
 	filp = dentry_open(&path, open_flags, current_cred());
 	if (IS_ERR(filp)) {
 		rc = PTR_ERR(filp);
@@ -5707,6 +5722,8 @@ resolve_path:
 	fp->daccess = fp->implied_delete ? daccess & ~FILE_DELETE_LE : daccess;
 	fp->saccess = req->ShareAccess;
 	fp->coption = req->CreateOptions;
+	if (ca_write_through)
+		fp->coption |= FILE_WRITE_THROUGH_LE;
 
 	/* Set default windows and posix acls if creating new file */
 	if (created) {
@@ -9883,6 +9900,16 @@ static int set_file_mode_info(struct ksmbd_file *fp,
 	 * FILE_SYNCHRONOUS_IO_ALERT and FILE_SYNCHRONOUS_IO_NONALERT
 	 */
 	ksmbd_vfs_set_fadvise(fp->filp, mode);
+	/*
+	 * Preserve forced CA write-through in fp->coption (applied after
+	 * ksmbd_vfs_set_fadvise() so it does not mask sequential/random hints)
+	 * so queries, stream writes, and the CA journal stay consistent.
+	 */
+	if ((fp->filp->f_iocb_flags & IOCB_SYNC) ||
+	    ((fp->coption & FILE_WRITE_THROUGH_LE) &&
+	     ksmbd_ca_share_ready(fp->tcon->share_conf) &&
+	     smb2_conn_persistent_handles(fp->conn)))
+		mode |= FILE_WRITE_THROUGH_LE;
 	fp->coption = mode;
 	return 0;
 }
@@ -11191,7 +11218,8 @@ int smb2_write(struct ksmbd_work *work)
 	}
 
 	ksmbd_debug(SMB, "flags %u\n", le32_to_cpu(req->Flags));
-	if (le32_to_cpu(req->Flags) & SMB2_WRITEFLAG_WRITE_THROUGH)
+	if ((le32_to_cpu(req->Flags) & SMB2_WRITEFLAG_WRITE_THROUGH) ||
+	    (ksmbd_stream_fd(fp) && (fp->coption & FILE_WRITE_THROUGH_LE)))
 		writethrough = true;
 
 	if (is_rdma_channel == false) {
