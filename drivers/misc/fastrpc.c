@@ -2917,7 +2917,7 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 
 	err = fastrpc_cb_devices_create(rpdev);
 	if (err)
-		goto err_free_data;
+		goto err_release_heap;
 
 	switch (domain_id) {
 	case ADSP_DOMAIN_ID:
@@ -2987,8 +2987,9 @@ err_depopulate:
 	fastrpc_channel_ctx_put(data);
 	return err;
 
-err_free_data:
+err_release_heap:
 	fastrpc_remote_heap_release(data, rpdev);
+err_free_data:
 	kfree(data);
 	return err;
 }
