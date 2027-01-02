@@ -1132,7 +1132,7 @@ int txCommit(tid_t tid,		/* transaction identifier */
 	     int flag)
 {
 	int rc = 0;
-	struct commit cd;
+	struct commit cd = {};
 	struct jfs_log *log;
 	struct tblock *tblk;
 	struct lrd *lrd;

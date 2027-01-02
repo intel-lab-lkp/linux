@@ -923,7 +923,7 @@ static int lmLogSync(struct jfs_log * log, int hard_sync)
 	int free;		/* free space left available */
 	int delta;		/* additional delta to write normally */
 	int more;		/* additional write granted */
-	struct lrd lrd;
+	struct lrd lrd = {};
 	int lsn;
 	struct logsyncblk *lp;
 	unsigned long flags;
@@ -1237,7 +1237,7 @@ static int open_dummy_log(struct super_block *sb)
 int lmLogInit(struct jfs_log * log)
 {
 	int rc = 0;
-	struct lrd lrd;
+	struct lrd lrd = {};
 	struct logsuper *logsuper;
 	struct lbuf *bpsuper;
 	struct lbuf *bp;
@@ -1628,7 +1628,7 @@ void jfs_flush_journal(struct jfs_log *log, int wait)
 int lmLogShutdown(struct jfs_log * log)
 {
 	int rc;
-	struct lrd lrd;
+	struct lrd lrd = {};
 	int lsn;
 	struct logsuper *logsuper;
 	struct lbuf *bpsuper;
