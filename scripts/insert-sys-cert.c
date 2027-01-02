@@ -109,9 +109,11 @@ static void get_symbol_from_map(Elf_Ehdr *hdr, FILE *f, char *name,
 			err("Missing line ending.\n");
 			return;
 		}
-		n = strstr(l, name);
-		if (n)
+		*p = '\0';
+		n = strrchr(l, ' ');
+		if (n && strcmp(n + 1, name) == 0)
 			break;
+		n = NULL;
 	}
 	if (!n) {
 		err("Unable to find symbol: %s\n", name);
