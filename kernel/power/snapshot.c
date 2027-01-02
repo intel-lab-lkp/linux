@@ -31,6 +31,7 @@
 #include <linux/compiler.h>
 #include <linux/ktime.h>
 #include <linux/set_memory.h>
+#include <linux/kasan.h>
 #include <linux/kfence.h>
 
 #include <linux/uaccess.h>
@@ -1420,6 +1421,8 @@ static inline bool do_copy_page(long *dst, long *src)
 	long z = 0;
 	int n;
 
+	dst = kasan_reset_tag(dst);
+	src = kasan_reset_tag(src);
 	for (n = PAGE_SIZE / sizeof(long); n; n--) {
 		z |= *src;
 		*dst++ = *src++;
@@ -2769,7 +2772,7 @@ static void *get_buffer(struct memory_bitmap *bm, struct chain_allocator *ca)
 	pbe = chain_alloc(ca, sizeof(struct pbe));
 	if (!pbe)
 		return ERR_PTR(-ENOMEM);
-	pbe->orig_address = page_address(page);
+	pbe->orig_address = kasan_reset_tag(page_address(page));
 	pbe->address = __get_safe_page(ca->gfp_mask);
 	if (!pbe->address)
 		return ERR_PTR(-ENOMEM);
