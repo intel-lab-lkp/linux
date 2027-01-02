@@ -222,12 +222,15 @@ struct new_asid {
 	unsigned int need_flush : 1;
 };
 
-static struct new_asid choose_new_asid(struct mm_struct *next, u64 next_tlb_gen)
+static struct new_asid choose_new_asid(struct mm_struct *next,
+				       u64 *next_tlb_gen)
 {
 	struct new_asid ns;
+	u64 tlb_gen;
 	u16 asid;
 
 	if (!cpu_feature_enabled(X86_FEATURE_PCID)) {
+		*next_tlb_gen = atomic64_read(&next->context.tlb_gen);
 		ns.asid = 0;
 		ns.need_flush = 1;
 		return ns;
@@ -247,6 +250,9 @@ static struct new_asid choose_new_asid(struct mm_struct *next, u64 next_tlb_gen)
 		}
 	}
 
+	tlb_gen = atomic64_read(&next->context.tlb_gen);
+	*next_tlb_gen = tlb_gen;
+
 	if (this_cpu_read(cpu_tlbstate.invalidate_other))
 		clear_asid_other();
 
@@ -256,7 +262,7 @@ static struct new_asid choose_new_asid(struct mm_struct *next, u64 next_tlb_gen)
 			continue;
 
 		ns.asid = asid;
-		ns.need_flush = (this_cpu_read(cpu_tlbstate.ctxs[asid].tlb_gen) < next_tlb_gen);
+		ns.need_flush = (this_cpu_read(cpu_tlbstate.ctxs[asid].tlb_gen) < tlb_gen);
 		return ns;
 	}
 
@@ -513,8 +519,8 @@ static void broadcast_tlb_flush(struct flush_tlb_info *info)
 
 	/*
 	 * TLB flushes with INVLPGB are kicked off asynchronously.
-	 * The inc_mm_tlb_gen() guarantees page table updates are done
-	 * before these TLB flushes happen.
+	 * The caller's inc_mm_tlb_gen() or smp_mb() (for stabilized global
+	 * ASIDs) guarantees page table updates are visible before INVLPGB.
 	 */
 	if (info->end == TLB_FLUSH_ALL) {
 		invlpgb_flush_single_pcid_nosync(kern_pcid(asid));
@@ -795,7 +801,7 @@ void switch_mm_irqs_off(struct mm_struct *unused, struct mm_struct *next,
 	unsigned cpu = smp_processor_id();
 	unsigned long new_lam;
 	struct new_asid ns;
-	u64 next_tlb_gen;
+	u64 next_tlb_gen = 0;
 
 
 	/* We don't want flush_tlb_func() to run concurrently with us. */
@@ -867,8 +873,7 @@ void switch_mm_irqs_off(struct mm_struct *unused, struct mm_struct *next,
 
 		/* Check if the current mm is transitioning to a global ASID */
 		if (mm_needs_global_asid(next, prev_asid)) {
-			next_tlb_gen = atomic64_read(&next->context.tlb_gen);
-			ns = choose_new_asid(next, next_tlb_gen);
+			ns = choose_new_asid(next, &next_tlb_gen);
 			goto reload_tlb;
 		}
 
@@ -940,12 +945,11 @@ void switch_mm_irqs_off(struct mm_struct *unused, struct mm_struct *next,
 		 */
 		if (next != &init_mm && !cpumask_test_cpu(cpu, mm_cpumask(next)))
 			cpumask_set_cpu(cpu, mm_cpumask(next));
-		else
+		else if (!mm_global_asid(next) || mm_in_asid_transition(next))
+			/* Pairs with inc_mm_tlb_gen() in flush_tlb_mm_range(). */
 			smp_mb();
 
-		next_tlb_gen = atomic64_read(&next->context.tlb_gen);
-
-		ns = choose_new_asid(next, next_tlb_gen);
+		ns = choose_new_asid(next, &next_tlb_gen);
 	}
 
 reload_tlb:
@@ -1413,6 +1417,20 @@ void flush_tlb_mm_range(struct mm_struct *mm, unsigned long start,
 	int cpu = get_cpu();
 	u64 new_tlb_gen;
 
+	if (mm_global_asid(mm) && !mm_in_asid_transition(mm)) {
+		/*
+		 * Order PTE updates before non-serializing INVLPGB locally
+		 * without dirtying mm->context.tlb_gen across CPUs.
+		 */
+		smp_mb();
+		init_flush_tlb_info(&info, mm, start, end, stride_shift,
+				    freed_tables, TLB_GENERATION_INVALID);
+		broadcast_tlb_flush(&info);
+		put_cpu();
+		mmu_notifier_arch_invalidate_secondary_tlbs(mm, start, end);
+		return;
+	}
+
 	/* This is also a barrier that synchronizes with switch_mm(). */
 	new_tlb_gen = inc_mm_tlb_gen(mm);
 
@@ -1699,6 +1717,11 @@ void arch_tlbbatch_flush(struct arch_tlbflush_unmap_batch *batch)
 	 * flush_tlb_func_local() directly in this case.
 	 */
 	if (cpu_feature_enabled(X86_FEATURE_INVLPGB) && batch->unmapped_pages) {
+		/*
+		 * Order PTE updates before non-serializing INVLPGB when
+		 * inc_mm_tlb_gen() was skipped for stabilized global ASIDs.
+		 */
+		smp_mb();
 		invlpgb_flush_all_nonglobals();
 		batch->unmapped_pages = false;
 	} else if (cpumask_any_but(&batch->cpumask, cpu) < nr_cpu_ids) {

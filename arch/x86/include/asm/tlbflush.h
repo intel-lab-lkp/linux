@@ -311,7 +311,8 @@ static inline void mm_assign_global_asid(struct mm_struct *mm, u16 asid)
 
 static inline void mm_clear_asid_transition(struct mm_struct *mm)
 {
-	WRITE_ONCE(mm->context.asid_transition, false);
+	/* Pairs with smp_load_acquire() in mm_in_asid_transition(). */
+	smp_store_release(&mm->context.asid_transition, false);
 }
 
 static inline bool mm_in_asid_transition(struct mm_struct *mm)
@@ -319,7 +320,8 @@ static inline bool mm_in_asid_transition(struct mm_struct *mm)
 	if (!cpu_feature_enabled(X86_FEATURE_INVLPGB))
 		return false;
 
-	return mm && READ_ONCE(mm->context.asid_transition);
+	/* Pairs with smp_store_release() in mm_clear_asid_transition(). */
+	return mm && smp_load_acquire(&mm->context.asid_transition);
 }
 
 extern void mm_free_global_asid(struct mm_struct *mm);
@@ -378,8 +380,10 @@ static inline u64 inc_mm_tlb_gen(struct mm_struct *mm)
 static inline void arch_tlbbatch_add_pending(struct arch_tlbflush_unmap_batch *batch,
 		struct mm_struct *mm, unsigned long start, unsigned long end)
 {
-	inc_mm_tlb_gen(mm);
-	cpumask_or(&batch->cpumask, &batch->cpumask, mm_cpumask(mm));
+	if (!mm_global_asid(mm) || mm_in_asid_transition(mm))
+		inc_mm_tlb_gen(mm);
+	if (!cpu_feature_enabled(X86_FEATURE_INVLPGB))
+		cpumask_or(&batch->cpumask, &batch->cpumask, mm_cpumask(mm));
 	batch->unmapped_pages = true;
 	mmu_notifier_arch_invalidate_secondary_tlbs(mm, 0, -1UL);
 }
