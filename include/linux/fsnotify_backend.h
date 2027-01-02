@@ -266,9 +266,10 @@ struct fsnotify_group {
 		struct fanotify_group_private_data {
 			/* Hash table of events for merge */
 			struct hlist_head *merge_hash;
+			/* Hash table of pending permission events by fd */
+			struct hlist_head *access_hash;
 			/* allows a group to block waiting for a userspace response */
 			struct list_head access_list;
-			wait_queue_head_t access_waitq;
 			int flags;           /* flags from fanotify_init() */
 			int f_flags; /* event_f_flags from fanotify_init() */
 			struct ucounts *ucounts;
