@@ -1238,7 +1238,8 @@ err_qpn:
 			mlx4_qp_release_range(dev->dev, qpn, 1);
 	}
 err_proxy:
-	if (qp->mlx4_ib_qp_type == MLX4_IB_QPT_PROXY_GSI)
+	if (qp->mlx4_ib_qp_type & (MLX4_IB_QPT_PROXY_SMI_OWNER |
+		MLX4_IB_QPT_PROXY_SMI | MLX4_IB_QPT_PROXY_GSI))
 		free_proxy_bufs(pd->device, qp);
 err_wrid:
 	if (udata) {
