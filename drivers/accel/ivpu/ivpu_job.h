@@ -57,6 +57,7 @@ struct ivpu_cmdq {
  * @job_status:          Status reported by firmware for this job
  * @primary_preempt_buf: Primary preemption buffer for job
  * @secondary_preempt_buf: Secondary preemption buffer for job (optional)
+ * @busy_accounted:      True if this job incremented file_priv->active_jobs
  * @bo_count:            Number of buffer objects associated with this job
  * @bos:                 Array of buffer objects used by the job (batch buffer is at index 0)
  */
@@ -72,6 +73,7 @@ struct ivpu_job {
 	u32 job_status;
 	struct ivpu_bo *primary_preempt_buf;
 	struct ivpu_bo *secondary_preempt_buf;
+	bool busy_accounted;
 	size_t bo_count;
 	struct ivpu_bo *bos[] __counted_by(bo_count);
 };

@@ -13,8 +13,10 @@
 #include <drm/drm_print.h>
 
 #include <linux/hashtable.h>
+#include <linux/ktime.h>
 #include <linux/llist.h>
 #include <linux/pci.h>
+#include <linux/spinlock.h>
 #include <linux/xarray.h>
 #include <uapi/drm/ivpu_accel.h>
 
@@ -214,6 +216,10 @@ struct ivpu_file_priv {
 	u32 job_id_next;
 	struct xa_limit cmdq_limit;
 	u32 cmdq_id_next;
+	spinlock_t busy_lock; /* Protects active_jobs, busy_start_ts, busy_time */
+	unsigned int active_jobs;
+	ktime_t busy_start_ts;
+	ktime_t busy_time;
 	bool has_mmu_faults;
 	bool bound;
 	bool aborted;

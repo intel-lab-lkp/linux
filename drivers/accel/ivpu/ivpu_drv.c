@@ -379,6 +379,7 @@ static int ivpu_open(struct drm_device *dev, struct drm_file *file)
 	kref_init(&file_priv->ref);
 	mutex_init(&file_priv->lock);
 	mutex_init(&file_priv->ms_lock);
+	spin_lock_init(&file_priv->busy_lock);
 
 	mutex_lock(&vdev->context_list_lock);
 
@@ -633,6 +634,25 @@ static int ivpu_gem_prime_handle_to_fd(struct drm_device *dev, struct drm_file *
 	return drm_gem_prime_handle_to_fd(dev, file_priv, handle, flags, prime_fd);
 }
 
+#ifdef CONFIG_PROC_FS
+static void ivpu_show_fdinfo(struct drm_printer *p, struct drm_file *file)
+{
+	struct ivpu_file_priv *file_priv = file->driver_priv;
+	ktime_t busy_time;
+
+	drm_show_memory_stats(p, file);
+
+	spin_lock(&file_priv->busy_lock);
+	busy_time = file_priv->busy_time;
+	if (file_priv->active_jobs)
+		busy_time = ktime_add(busy_time, ktime_sub(ktime_get(), file_priv->busy_start_ts));
+	spin_unlock(&file_priv->busy_lock);
+
+	drm_printf(p, "drm-engine-compute:\t%llu ns\n",
+		   (u64)max_t(s64, 0, ktime_to_ns(busy_time)));
+}
+#endif
+
 static const struct drm_driver driver = {
 	.driver_features = DRIVER_GEM | DRIVER_COMPUTE_ACCEL,
 
@@ -647,7 +667,7 @@ static const struct drm_driver driver = {
 	.num_ioctls = ARRAY_SIZE(ivpu_drm_ioctls),
 	.fops = &ivpu_fops,
 #ifdef CONFIG_PROC_FS
-	.show_fdinfo = drm_show_memory_stats,
+	.show_fdinfo = ivpu_show_fdinfo,
 #endif
 
 	.name = DRIVER_NAME,

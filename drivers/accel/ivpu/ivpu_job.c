@@ -592,9 +592,26 @@ static struct ivpu_job *ivpu_job_remove_from_submitted_jobs(struct ivpu_device *
 	lockdep_assert_held(&vdev->submitted_jobs_lock);
 
 	job = xa_erase(&vdev->submitted_jobs_xa, job_id);
-	if (xa_empty(&vdev->submitted_jobs_xa) && job) {
-		vdev->busy_time = ktime_add(ktime_sub(ktime_get(), vdev->busy_start_ts),
-					    vdev->busy_time);
+	if (job) {
+		struct ivpu_file_priv *file_priv = job->file_priv;
+		ktime_t now;
+
+		spin_lock(&file_priv->busy_lock);
+		now = ktime_get();
+		if (job->busy_accounted) {
+			job->busy_accounted = false;
+			if (file_priv->active_jobs && --file_priv->active_jobs == 0) {
+				ktime_t elapsed = ktime_sub(now, file_priv->busy_start_ts);
+
+				file_priv->busy_time = ktime_add(elapsed, file_priv->busy_time);
+			}
+		}
+		spin_unlock(&file_priv->busy_lock);
+
+		if (xa_empty(&vdev->submitted_jobs_xa)) {
+			vdev->busy_time = ktime_add(ktime_sub(now, vdev->busy_start_ts),
+						    vdev->busy_time);
+		}
 	}
 
 	return job;
@@ -795,9 +812,18 @@ retry:
 		cmdq->jobq->header.head = cmdq->jobq->header.tail;
 		wmb(); /* Flush WC buffer for jobq header */
 	} else {
+		ktime_t now;
+
 		ivpu_cmdq_ring_db(vdev, cmdq);
+		spin_lock(&file_priv->busy_lock);
+		now = ktime_get();
+		if (file_priv->active_jobs++ == 0)
+			file_priv->busy_start_ts = now;
+		job->busy_accounted = true;
+		spin_unlock(&file_priv->busy_lock);
+
 		if (is_first_job)
-			vdev->busy_start_ts = ktime_get();
+			vdev->busy_start_ts = now;
 	}
 
 	trace_job("submit", job);
