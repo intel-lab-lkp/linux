@@ -564,6 +564,10 @@ static ssize_t device_write(struct file *file, const char __user *buf,
 		compat_input(kbuf, k32buf, namelen);
 		kfree(k32buf);
 	} else {
+		if (count < sizeof(*kbuf)) {
+			error = -EINVAL;
+			goto out_free;
+		}
 		if (count > sizeof(*kbuf))
 			name_payload = count - sizeof(*kbuf);
 	}
