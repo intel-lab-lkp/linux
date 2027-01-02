@@ -10,6 +10,9 @@ maintainers:
   - Frank Wang <frank.wang@rock-chips.com>
   - Zhang Yubing <yubing.zhang@rock-chips.com>
 
+allOf:
+  - $ref: /schemas/phy/phy-common-props.yaml#
+
 properties:
   compatible:
     enum:
@@ -147,11 +150,12 @@ required:
   - reset-names
   - "#phy-cells"
 
-additionalProperties: false
+unevaluatedProperties: false
 
 examples:
   - |
     #include <dt-bindings/clock/rockchip,rk3588-cru.h>
+    #include <dt-bindings/phy/phy.h>
     #include <dt-bindings/reset/rockchip,rk3588-cru.h>
 
     usbdp_phy0: phy@fed80000 {
@@ -173,4 +177,6 @@ examples:
       rockchip,usb-grf = <&usb_grf>;
       rockchip,usbdpphy-grf = <&usbdpphy0_grf>;
       rockchip,vo-grf = <&vo0_grf>;
+      tx-polarity = <PHY_POL_INVERT>;
+      tx-polarity-names = "dp";
     };
