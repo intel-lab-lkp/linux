@@ -430,7 +430,9 @@ err_free_iova:
 
 static int venus_probe(struct platform_device *pdev)
 {
+	unsigned long iova_size = VENUS_NP_RESERVE_IOVA_SIZE;
 	struct device *dev = &pdev->dev;
+	struct device_node *fw_np;
 	struct venus_core *core;
 	int ret;
 
@@ -472,8 +474,14 @@ static int venus_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	ret = venus_reserve_iova_region(dev, &core->iova_state, VENUS_NP_RESERVE_IOVA_START,
-					VENUS_NP_RESERVE_IOVA_SIZE);
+	fw_np = of_get_child_by_name(dev->of_node, "video-firmware");
+	if (!fw_np)
+		iova_size = max_t(unsigned long, core->res->cp_size,
+				  VENUS_NP_RESERVE_IOVA_SIZE);
+	of_node_put(fw_np);
+
+	ret = venus_reserve_iova_region(dev, &core->iova_state,
+					VENUS_NP_RESERVE_IOVA_START, iova_size);
 	if (ret)
 		goto err_core_put;
 
