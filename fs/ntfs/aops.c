@@ -252,6 +252,96 @@ static void ntfs_readahead(struct readahead_control *rac)
 	iomap_readahead(ntfs_read_iomap_next, &ctx, NULL);
 }
 
+/*
+ * Write all mft records of @dir and wait, the base record last.  The index root
+ * can be in an extent record.  Then it can reach the disk before the others.
+ */
+static int ntfs_write_split_records(struct ntfs_inode *dir)
+{
+	struct ntfs_inode *ni, *mft_ni = NTFS_I(dir->vol->mft_ino);
+	struct mft_record *m;
+	int i, err;
+
+	down_read(&mft_ni->runlist.lock);
+	mutex_lock(&dir->extent_lock);
+	err = ntfs_get_block_mft_record(mft_ni, dir);
+	for (i = 0; !err && i < dir->nr_extents; i++)
+		err = ntfs_get_block_mft_record(mft_ni,
+						dir->ext.extent_ntfs_inos[i]);
+	up_read(&mft_ni->runlist.lock);
+	/* The caller holds the mrec_lock of @dir, which covers its extents. */
+	for (i = dir->nr_extents - 1; !err && i >= -1; i--) {
+		ni = i < 0 ? dir : dir->ext.extent_ntfs_inos[i];
+		m = map_mft_record(ni);
+		err = PTR_ERR_OR_ZERO(m);
+		if (err)
+			break;
+		/* An earlier write can have failed, which leaves it clean. */
+		NInoSetDirty(ni);
+		err = write_mft_record(ni, m, 1);
+		unmap_mft_record(ni);
+	}
+	mutex_unlock(&dir->extent_lock);
+	return err;
+}
+
+/*
+ * A split cuts an index block.  The way to the other half of its entries begins
+ * in the mft record and can go on through other index blocks.  So after a split
+ * write the record, then all dirty blocks, or these entries can be lost.  If
+ * the record fails, the blocks must stay in memory.  mrec_lock keeps new splits
+ * out meanwhile.  Readers need it too, so drop it to wait for the blocks.  A
+ * block that the disk refuses is lost, as in any page cache write.
+ */
+static int ntfs_index_writepages(struct iomap_writepage_ctx *wpc)
+{
+	struct inode *vi = wpc->inode;
+	struct writeback_control *wbc = wpc->wbc;
+	struct ntfs_inode *dir = NTFS_I(vi)->ext.base_ntfs_ino;
+	struct writeback_control all = {
+		.sync_mode	= WB_SYNC_ALL,
+		.nr_to_write	= LONG_MAX,
+		.range_end	= LLONG_MAX,
+	};
+	unsigned long splits;
+	errseq_t since = 0;
+	int err;
+
+	mutex_lock_nested(&dir->mrec_lock, NTFS_INODE_MUTEX_PARENT);
+	splits = dir->index_splits;
+	if (splits == dir->index_splits_done) {
+		err = iomap_writepages(wpc);
+		goto unlock;
+	}
+	err = ntfs_write_split_records(dir);
+	if (err) {
+		/* The blocks stay dirty, so a retry after -ENOMEM has them. */
+		if (err != -ENOMEM)
+			NVolSetErrors(dir->vol);
+		goto unlock;
+	}
+	/* Mark older errors as seen: only errors of this pass count here. */
+	errseq_check_and_advance(&vi->i_mapping->wb_err, &since);
+	wbc_attach_fdatawrite_inode(&all, vi);
+	wpc->wbc = &all;
+	err = iomap_writepages(wpc);
+	wbc_detach_inode(&all);
+	wbc->nr_to_write -= LONG_MAX - all.nr_to_write;
+	mutex_unlock(&dir->mrec_lock);
+	/* Others can clear the error flags that this returns, so ignore them. */
+	filemap_fdatawait_keep_errors(vi->i_mapping);
+	err = err ?: errseq_check_and_advance(&vi->i_mapping->wb_err, &since);
+	mutex_lock_nested(&dir->mrec_lock, NTFS_INODE_MUTEX_PARENT);
+	/* A split that came in meanwhile is not covered. */
+	if (!err)
+		dir->index_splits_done = max(dir->index_splits_done, splits);
+	else
+		NVolSetErrors(dir->vol);
+unlock:
+	mutex_unlock(&dir->mrec_lock);
+	return err;
+}
+
 static int ntfs_writepages(struct address_space *mapping,
 		struct writeback_control *wbc)
 {
@@ -294,7 +384,11 @@ static int ntfs_writepages(struct address_space *mapping,
 	    igrab(inode))
 		need_iput = true;
 
-	ret = iomap_writepages(&wpc);
+	/* Without the reference the index is being freed: no order then. */
+	if (ni->type == AT_INDEX_ALLOCATION && need_iput)
+		ret = ntfs_index_writepages(&wpc);
+	else
+		ret = iomap_writepages(&wpc);
 
 	if (need_iput)
 		iput(inode);

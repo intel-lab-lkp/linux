@@ -541,6 +541,8 @@ void __ntfs_init_inode(struct super_block *sb, struct ntfs_inode *ni)
 	ni->vol = NTFS_SB(sb);
 	atomic_set(&ni->stream_open_count, 0);
 	ntfs_init_runlist(&ni->runlist);
+	ni->index_splits = 0;
+	ni->index_splits_done = 0;
 	mutex_init(&ni->mrec_lock);
 	if (ni->type == AT_ATTRIBUTE_LIST) {
 		lockdep_set_class(&ni->mrec_lock,
@@ -2837,7 +2839,7 @@ static int ntfs_inode_sync_standard_information(struct inode *vi, struct mft_rec
  */
 int ntfs_inode_sync_filename(struct ntfs_inode *ni)
 {
-	struct inode *index_vi;
+	struct inode *index_vi, *ia_vi;
 	struct super_block *sb = VFS_I(ni)->i_sb;
 	struct ntfs_attr_search_ctx *ctx = NULL;
 	struct ntfs_index_context *ictx;
@@ -2942,10 +2944,33 @@ int ntfs_inode_sync_filename(struct ntfs_inode *ni)
 		fnx->last_mft_change_time = fn->last_mft_change_time;
 		fnx->last_access_time = fn->last_access_time;
 		ntfs_index_entry_mark_dirty(ictx);
-		ntfs_icx_ib_sync_write(ictx);
+		/*
+		 * A file from another folder needs its name on disk now.  But
+		 * a cut block must not go alone, so after a split write the
+		 * whole index in order, see ntfs_index_writepages().  Not in
+		 * memory reclaim, where iomap_writepages() refuses to run.  Not
+		 * for $MFT: this waits for the lock of the root folder, and who
+		 * has that can wait for $MFT in ntfs_mft_record_alloc().
+		 */
+		ia_vi = NULL;
+		if (index_ni->index_splits == index_ni->index_splits_done)
+			ntfs_icx_ib_sync_write(ictx);
+		else if (ictx->ia_ni && ni->mft_no != FILE_MFT &&
+			 !(current->flags & PF_MEMALLOC))
+			ia_vi = igrab(VFS_I(ictx->ia_ni));
 		NInoSetDirty(ctx->ntfs_ino);
 		ntfs_index_ctx_put(ictx);
 		mutex_unlock(&index_ni->mrec_lock);
+		if (ia_vi) {
+			/*
+			 * Keep the error of a refused block for fsync().  A
+			 * refused record leaves none, but fsync() writes the
+			 * record again.
+			 */
+			filemap_fdatawrite(ia_vi->i_mapping);
+			filemap_fdatawait_keep_errors(ia_vi->i_mapping);
+			iput(ia_vi);
+		}
 		iput(index_vi);
 	}
 	/* Check for real error occurred. */

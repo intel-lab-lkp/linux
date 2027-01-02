@@ -98,6 +98,9 @@ enum ntfs_inode_mutex_lock_class {
  *   compression block is zero on disk.
  * @target: symlink buffer.
  * @linuxflags: Linux-specific file attributes loaded from the $LINUXFLAGS EA.
+ * @index_splits: number of index block splits so far (@mrec_lock).
+ * @index_splits_done: @index_splits as of the last index writeback without an
+ *   error (@mrec_lock).
  */
 struct ntfs_inode {
 	rwlock_t size_lock;
@@ -151,6 +154,8 @@ struct ntfs_inode {
 	loff_t cb_zeroed_from;
 	char *target;
 	u32 linuxflags;
+	unsigned long index_splits;
+	unsigned long index_splits_done;
 };
 
 /*
