@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/regulator/silergy,sy6862c.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Silergy SY6862C USB Type-C power path switch
+
+maintainers:
+  - Utsav Balar <utsavbalar1231@gmail.com>
+
+description:
+  The SY6862C has two power paths to the VBUS pin of a USB Type-C port, one
+  from a 5 V supply on V5V and one between VBUS and VCHG, which usually is the
+  input of a battery charger. Only one of them conducts at a time. The CC lines
+  of the port controller pass through the switch as well. The node describes
+  the path from V5V, its vchg node the path between VBUS and VCHG.
+
+allOf:
+  - $ref: regulator.yaml#
+
+properties:
+  compatible:
+    const: silergy,sy6862c
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: ALERT output, asserted low on any latched fault.
+
+  enable-gpios:
+    maxItems: 1
+    description: EN input, on boards that do not tie it high.
+
+  vin-supply:
+    description: Supply on the V5V pin.
+
+  vchg:
+    type: object
+    $ref: regulator.yaml#
+    unevaluatedProperties: false
+    description:
+      The path between VBUS and VCHG. The switch powers up with it closed, so
+      that a board can start from VBUS without a battery.
+
+    properties:
+      silergy,ovp-microvolt:
+        description:
+          Voltage at which the path between VBUS and VCHG opens.
+        default: 6000000
+        enum: [6000000, 8400000, 11100000, 12100000,
+               14200000, 17900000, 21600000, 23700000]
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        regulator@40 {
+            compatible = "silergy,sy6862c";
+            reg = <0x40>;
+            enable-gpios = <&gpio3 12 GPIO_ACTIVE_HIGH>;
+            interrupt-parent = <&gpio3>;
+            interrupts = <11 IRQ_TYPE_LEVEL_LOW>;
+            regulator-name = "vbus5v0_typec";
+            vin-supply = <&vcc_sys>;
+
+            vchg {
+                regulator-name = "vchg_typec";
+                silergy,ovp-microvolt = <14200000>;
+            };
+        };
+    };
