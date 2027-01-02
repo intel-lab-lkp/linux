@@ -4,6 +4,7 @@
  * Copyright (c) 2016, Intel Corporation
  */
 
+#include <linux/compat.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/scatterlist.h>
@@ -302,6 +303,13 @@ long keyctl_dh_compute(struct keyctl_dh_params __user *params,
 		       struct keyctl_kdf_params __user *kdf)
 {
 	struct keyctl_kdf_params kdfcopy;
+
+#ifdef CONFIG_COMPAT
+	/* x32 uses the native keyctl() entry point, but has 32-bit pointers */
+	if (in_compat_syscall())
+		return compat_keyctl_dh_compute(params, buffer, buflen,
+				(struct compat_keyctl_kdf_params __user *)kdf);
+#endif
 
 	if (!kdf)
 		return __keyctl_dh_compute(params, buffer, buflen, NULL);
