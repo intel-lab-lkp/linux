@@ -5334,7 +5334,9 @@ void getconsxy(const struct vc_data *vc, unsigned char xy[static 2])
 
 void putconsxy(struct vc_data *vc, unsigned char xy[static const 2])
 {
-	hide_cursor(vc);
+	/* Only hide a cursor on a visible console. */
+	if (con_is_visible(vc))
+		hide_cursor(vc);
 	gotoxy(vc, xy[0], xy[1]);
 	set_cursor(vc);
 }
