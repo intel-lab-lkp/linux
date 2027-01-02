@@ -903,6 +903,7 @@ validate_gl_shader_rec(struct drm_device *dev,
 		exec->uniforms_u += validated_shader->uniforms_src_size;
 		exec->uniforms_v += validated_shader->uniforms_size;
 		exec->uniforms_p += validated_shader->uniforms_size;
+		exec->uniforms_size -= validated_shader->uniforms_src_size;
 	}
 
 	for (i = 0; i < nr_attributes; i++) {
