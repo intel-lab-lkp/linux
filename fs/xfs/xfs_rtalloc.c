@@ -2175,7 +2175,7 @@ xfs_bmap_rtalloc(
 	xfs_extlen_t		orig_length = ap->length;
 	xfs_rtxlen_t		raminlen;
 	bool			rtlocked = false;
-	bool			noalign = false;
+	bool			noalign = ap->flags & XFS_BMAPI_NOEXTSZ;
 	bool			initial_user_data =
 		ap->datatype & XFS_ALLOC_INITIAL_USER_DATA;
 	int			error;

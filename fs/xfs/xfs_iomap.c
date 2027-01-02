@@ -902,7 +902,7 @@ xfs_direct_write_iomap_begin(
 	int			nimaps = 1, error = 0;
 	bool			shared = false;
 	u16			iomap_flags = 0;
-	bool			needs_alloc;
+	bool			needs_alloc, waited = false;
 	unsigned int		lockmode;
 	u64			seq;
 
@@ -1067,6 +1067,22 @@ allocate_blocks:
 				 iomap_flags | IOMAP_F_NEW, seq);
 
 out_found_cow:
+	/*
+	 * Once the write is done, the blocks that it replaces can be freed.  If
+	 * a page was dirtied after the page cache was flushed for the write and
+	 * before the COW fork extent was added, writeback might still be
+	 * overwriting them in place, so wait for that.  If writeback has used
+	 * the COW fork extent instead, it isn't there anymore after that, so
+	 * look again.
+	 */
+	if ((flags & IOMAP_DIRECT) && !waited && inode->i_mapping->nrpages) {
+		xfs_iunlock(ip, lockmode);
+		filemap_fdatawait_range_keep_errors(inode->i_mapping, offset,
+				XFS_FSB_TO_B(mp, end_fsb) - 1);
+		waited = true;
+		goto relock;
+	}
+
 	length = XFS_FSB_TO_B(mp, cmap.br_startoff + cmap.br_blockcount);
 	trace_xfs_iomap_found(ip, offset, length - offset, XFS_COW_FORK, &cmap);
 	if (imap.br_startblock != HOLESTARTBLOCK) {
@@ -1518,6 +1534,19 @@ xfs_bmapi_reserve_delalloc(
 	bool			use_cowextszhint =
 					whichfork == XFS_COW_FORK && !prealloc;
 
+	/*
+	 * Preallocation in the COW fork can cover blocks that aren't shared.
+	 * They are freed when the COW operation completes, so don't do that
+	 * while direct writes might be overwriting them in place.  All direct
+	 * I/O is counted before it looks up its blocks under the ILOCK, and
+	 * writes use the COW fork for everything that we reserve here.
+	 */
+	if (whichfork == XFS_COW_FORK &&
+	    atomic_read(&VFS_I(ip)->i_dio_count)) {
+		use_cowextszhint = false;
+		prealloc = 0;
+	}
+
 retry:
 	/*
 	 * Cap the alloc length. Keep track of prealloc so we know whether to
@@ -1901,8 +1930,9 @@ xfs_buffered_write_iomap_begin(
 	 * fork extent. This serves two purposes: first this implements the
 	 * speculative preallocation using cowextsize, so that we also unshare
 	 * block adjacent to shared blocks instead of just the shared blocks
-	 * themselves. Second the lookup in the extent list is generally faster
-	 * than going out to the shared extent tree.
+	 * themselves (unless there is direct I/O in flight). Second the lookup
+	 * in the extent list is generally faster than going out to the shared
+	 * extent tree.
 	 */
 	eof = !xfs_iext_lookup_extent(ip, &ip->i_df, offset_fsb, &icur, &imap);
 	if (eof)

@@ -70,6 +70,14 @@
  * D: --RRRRRRSSSRRRRRRRR--- (data fork)
  * C: ------DDDDDDD--------- (CoW fork)
  *
+ * The extra pieces can cover blocks that aren't shared, and these are freed
+ * once the new blocks have replaced them (see below).  That must not happen to
+ * a block that a direct write is overwriting in place.  Writes to reflink files
+ * go to the CoW fork wherever it has an extent, whether the block is shared or
+ * not, so it is enough to leave out blocks that aren't shared as long as there
+ * is direct I/O in flight.  Writeback that is overwriting such a block is
+ * waited for by the direct writes that use the CoW fork.
+ *
  * When dirty pages are being written out (typically in writepage), the
  * delalloc reservations are converted into unwritten mappings by
  * allocating blocks and replacing the delalloc mapping with real ones.
@@ -433,6 +441,73 @@ xfs_reflink_convert_unwritten(
 	return error;
 }
 
+/*
+ * Widen a range that is about to be allocated in the CoW fork to the CoW extent
+ * size hint, but leave out blocks that aren't shared: direct writes might be
+ * overwriting them in place, including the one that we are called for.  Blocks
+ * can't become shared while there are direct writes in flight.
+ *
+ * Don't look beyond the data fork extent we are in.  That keeps this cheap, and
+ * holes have to be left out as well: a direct write that has found a hole drops
+ * the ILOCK before it allocates blocks for it, and doesn't look at the CoW fork
+ * again.
+ */
+static int
+xfs_reflink_align_cow(
+	struct xfs_inode	*ip,
+	const struct xfs_bmbt_irec *imap,
+	struct xfs_bmbt_irec	*range)
+{
+	struct xfs_iext_cursor	icur;
+	struct xfs_bmbt_irec	got, prev;
+	xfs_fileoff_t		off = imap->br_startoff;
+	xfs_extlen_t		len = imap->br_blockcount;
+	int			nimaps = 1;
+	int			error;
+	bool			eof, shared;
+
+	/* Fit the aligned range into the hole in the CoW fork. */
+	eof = !xfs_iext_lookup_extent(ip, ip->i_cowfp, off, &icur, &got);
+	if (!xfs_iext_peek_prev_extent(ip->i_cowfp, &icur, &prev))
+		prev.br_startoff = NULLFILEOFF;
+	error = xfs_bmap_extsize_align(ip->i_mount, &got, &prev,
+			xfs_get_cowextsz_hint(ip), 0, eof, 0, 0, &off, &len);
+	if (error)
+		return error;
+
+	/* Fit it into the data fork extent. */
+	error = xfs_bmapi_read(ip, imap->br_startoff, imap->br_blockcount, &got,
+			&nimaps, XFS_BMAPI_ENTIRE);
+	if (error)
+		return error;
+	xfs_trim_extent(&got, off, len);
+
+	/*
+	 * Fit it into the shared blocks.  If there are others in front of imap,
+	 * don't widen the range in that direction.
+	 */
+	*range = got;
+	error = xfs_bmap_trim_cow(ip, range, &shared);
+	if (error)
+		return error;
+	if (shared &&
+	    range->br_startoff + range->br_blockcount > imap->br_startoff)
+		return 0;
+
+	xfs_trim_extent(&got, imap->br_startoff, len);
+	*range = got;
+	error = xfs_bmap_trim_cow(ip, range, &shared);
+
+	/*
+	 * The other owner can give up its reference at any time, so the blocks
+	 * might not be shared anymore.  Our caller has seen that those in imap
+	 * were since it took the ILOCK, so nobody is overwriting them in place.
+	 */
+	if (!error && !shared)
+		*range = *imap;
+	return error;
+}
+
 static int
 xfs_reflink_fill_cow_hole(
 	struct xfs_inode	*ip,
@@ -444,11 +519,13 @@ xfs_reflink_fill_cow_hole(
 {
 	struct xfs_mount	*mp = ip->i_mount;
 	struct xfs_trans	*tp;
+	struct xfs_bmbt_irec	range;
 	xfs_filblks_t		resaligned;
 	unsigned int		seq_before = READ_ONCE(ip->i_df.if_seq);
 	unsigned int		dblocks = 0, rblocks = 0;
 	int			nimaps;
 	int			error;
+	bool			align = true;
 	bool			found;
 
 	resaligned = xfs_aligned_fsb_count(imap->br_startoff,
@@ -461,6 +538,7 @@ xfs_reflink_fill_cow_hole(
 		rblocks = 0;
 	}
 
+retry:
 	xfs_iunlock(ip, *lockmode);
 	*lockmode = 0;
 
@@ -496,11 +574,18 @@ xfs_reflink_fill_cow_hole(
 		goto convert;
 	}
 
+	range = *imap;
+	if (align) {
+		error = xfs_reflink_align_cow(ip, imap, &range);
+		if (error)
+			goto out_trans_cancel;
+	}
+
 	/* Allocate the entire reservation as unwritten blocks. */
 	nimaps = 1;
-	error = xfs_bmapi_write(tp, ip, imap->br_startoff, imap->br_blockcount,
-			XFS_BMAPI_COWFORK | XFS_BMAPI_PREALLOC, 0, cmap,
-			&nimaps);
+	error = xfs_bmapi_write(tp, ip, range.br_startoff, range.br_blockcount,
+			XFS_BMAPI_COWFORK | XFS_BMAPI_PREALLOC |
+			XFS_BMAPI_NOEXTSZ, 0, cmap, &nimaps);
 	if (error)
 		goto out_trans_cancel;
 
@@ -508,6 +593,15 @@ xfs_reflink_fill_cow_hole(
 	error = xfs_trans_commit(tp);
 	if (error)
 		return error;
+
+	/*
+	 * If free space is too fragmented for the hint, we might not have
+	 * reached the range that we need.  Allocate just that.
+	 */
+	if (cmap->br_startoff + cmap->br_blockcount <= imap->br_startoff) {
+		align = false;
+		goto retry;
+	}
 
 convert:
 	return xfs_reflink_convert_unwritten(ip, imap, cmap, convert_now);
