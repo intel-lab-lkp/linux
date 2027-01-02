@@ -13,6 +13,7 @@
 #include <asm/mmu.h>
 #include <asm/page.h>
 #include <asm/pgtable.h>
+#include <asm/pte-walk.h>
 
 #include <mm/mmu_decl.h>
 
@@ -124,4 +125,23 @@ void __kernel_map_pages(struct page *page, int numpages, int enable)
 		panic("%s: changing memory protections failed\n", __func__);
 }
 #endif
+#endif
+
+#ifdef CONFIG_PPC_BOOK3S_64
+/*
+ * Is the page mapped in the linear mapping? The hibernation snapshot asks
+ * before it reads a page.
+ */
+bool kernel_page_present(struct page *page)
+{
+	unsigned long addr = (unsigned long)page_address(page);
+	pte_t *ptep;
+
+	if (!radix_enabled())
+		return hash__kernel_page_present(page);
+
+	ptep = find_init_mm_pte(addr, NULL);
+
+	return ptep && pte_present(ptep_get(ptep));
+}
 #endif

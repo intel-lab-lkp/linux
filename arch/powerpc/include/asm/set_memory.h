@@ -2,6 +2,8 @@
 #ifndef _ASM_POWERPC_SET_MEMORY_H
 #define _ASM_POWERPC_SET_MEMORY_H
 
+#include <linux/types.h>
+
 #define SET_MEMORY_RO	0
 #define SET_MEMORY_RW	1
 #define SET_MEMORY_NX	2
@@ -47,5 +49,12 @@ static inline int __must_check set_memory_rox(unsigned long addr, int numpages)
 	return change_memory_attr(addr, numpages, SET_MEMORY_ROX);
 }
 #define set_memory_rox set_memory_rox
+
+#ifdef CONFIG_PPC_BOOK3S_64
+struct page;
+
+bool kernel_page_present(struct page *page);
+#define kernel_page_present kernel_page_present
+#endif
 
 #endif

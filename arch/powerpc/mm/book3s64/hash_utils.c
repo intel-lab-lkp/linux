@@ -507,7 +507,19 @@ static int hash_kfence_map_pages(struct page *page, int numpages, int enable)
 	local_irq_restore(flags);
 	return 0;
 }
+
+static bool hash_kfence_page_present(struct page *page)
+{
+	unsigned long vaddr = (unsigned long)page_address(page);
+	unsigned long lmi = (vaddr - (unsigned long)__kfence_pool) >> PAGE_SHIFT;
+
+	if (lmi >= linear_map_kf_hash_count)
+		return true;
+
+	return linear_map_kf_hash_slots[lmi] & 0x80;
+}
 #else
+static inline bool hash_kfence_page_present(struct page *page) { return true; }
 static inline void hash_kfence_alloc_pool(void) {}
 static inline void hash_kfence_map_pool(void) {}
 static inline void hash_kfence_add_slot(phys_addr_t paddr, int slot) {}
@@ -517,6 +529,18 @@ hash_kfence_map_pages(struct page *page, int numpages, int enable)
 	return 0;
 }
 #endif
+
+/*
+ * Is the page mapped in the linear mapping? This is for the hibernation
+ * snapshot, and with hibernation only KFENCE takes pages out of it.
+ */
+bool hash__kernel_page_present(struct page *page)
+{
+	if (is_kfence_address(page_address(page)))
+		return hash_kfence_page_present(page);
+
+	return true;
+}
 
 #if defined(CONFIG_DEBUG_PAGEALLOC) || defined(CONFIG_KFENCE)
 int hash__kernel_map_pages(struct page *page, int numpages, int enable)

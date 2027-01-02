@@ -182,3 +182,4 @@ int create_section_mapping(unsigned long start, unsigned long end,
 #endif
 
 int hash__kernel_map_pages(struct page *page, int numpages, int enable);
+bool hash__kernel_page_present(struct page *page);
