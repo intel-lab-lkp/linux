@@ -1372,6 +1372,39 @@ exit:
 	return err;
 }
 
+/* One tick of the sound timer is one period, see
+ * loopback_snd_timer_check_resolution(). Let hw_params know that.
+ * call in loopback->cable_lock
+ */
+static int loopback_snd_timer_constrain_period(struct loopback_pcm *dpcm)
+{
+	struct snd_pcm_runtime *runtime = dpcm->substream->runtime;
+	struct loopback_cable *cable = dpcm->cable;
+	unsigned long usecs;
+	int err;
+
+	/* The resolution of a PCM timer is the period time of its stream,
+	 * which may still change before this one is started.
+	 */
+	if (cable->snd_timer.id.dev_class != SNDRV_TIMER_CLASS_GLOBAL)
+		return 0;
+
+	usecs = snd_timer_resolution(cable->snd_timer.instance) / 1000;
+	if (!usecs || usecs >= UINT_MAX)
+		return 0;
+
+	/* The resolution is rounded down to nsecs. The range of one usec holds
+	 * the exact period time and is shorter than one frame.
+	 */
+	err = snd_pcm_hw_constraint_minmax(runtime,
+					   SNDRV_PCM_HW_PARAM_PERIOD_TIME,
+					   usecs, usecs + 1);
+	if (err < 0)
+		return err;
+	return snd_pcm_hw_constraint_integer(runtime,
+					     SNDRV_PCM_HW_PARAM_PERIOD_SIZE);
+}
+
 /* stop_sync() is not required for sound timer because it does not need to be
  * restarted in loopback_prepare() on Xrun recovery
  */
@@ -1461,6 +1494,9 @@ static int __loopback_open(struct snd_pcm_substream *substream)
 					  SNDRV_PCM_HW_PARAM_PERIOD_BYTES,
 					  rule_period_bytes, dpcm,
 					  SNDRV_PCM_HW_PARAM_PERIOD_BYTES, -1);
+		if (err < 0)
+			goto unlock;
+		err = loopback_snd_timer_constrain_period(dpcm);
 		if (err < 0)
 			goto unlock;
 	}
