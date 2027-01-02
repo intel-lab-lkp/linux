@@ -387,7 +387,7 @@ int main(int argc, char **argv)
 
 	/* If the existing cert is the same, don't overwrite */
 	if (cert_size == *used &&
-	    strncmp(cert_sym.content, cert, cert_size) == 0) {
+	    memcmp(cert_sym.content, cert, cert_size) == 0) {
 		warn("Certificate was already inserted.\n");
 		exit(EXIT_SUCCESS);
 	}
