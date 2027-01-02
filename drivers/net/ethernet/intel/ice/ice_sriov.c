@@ -1348,7 +1348,7 @@ out_put_vf:
  * Return: 0 if the VF can still be configured, -EINVAL if it is disabled or
  * -EBUSY if it is in reset.
  */
-static int ice_check_vf_ready_for_cfg_locked(struct ice_vf *vf)
+int ice_check_vf_ready_for_cfg_locked(struct ice_vf *vf)
 {
 	lockdep_assert_held(&vf->cfg_lock);
 
@@ -1827,6 +1827,14 @@ ice_set_vf_port_vlan(struct net_device *netdev, int vf_id, u16 vlan_id, u8 qos,
 	ret = ice_check_vf_ready_for_cfg_locked(vf);
 	if (ret)
 		goto out_unlock;
+
+	if (ice_eswitch_vf_has_br_pvid(pf, vf)) {
+		dev_err(dev,
+			"VF %d has a bridge PVID configured, remove it before setting port VLAN\n",
+			vf_id);
+		ret = -EBUSY;
+		goto out_unlock;
+	}
 
 	vf->port_vlan_info = ICE_VLAN(local_vlan_proto, vlan_id, qos);
 	if (ice_vf_is_port_vlan_ena(vf))

@@ -113,6 +113,8 @@ static inline bool ice_eswitch_br_is_vid_valid(u16 vid)
 	return vid > 1;
 }
 
+int
+ice_eswitch_br_restore_pvid(struct ice_esw_br_port *port);
 void
 ice_eswitch_br_offloads_deinit(struct ice_pf *pf);
 int

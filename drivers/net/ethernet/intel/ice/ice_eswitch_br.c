@@ -606,11 +606,50 @@ ice_eswitch_br_vlan_filtering_set(struct ice_esw_br *bridge, bool enable)
 		bridge->flags &= ~ICE_ESWITCH_BR_VLAN_FILTERING;
 }
 
+static struct ice_vf *ice_eswitch_br_vsi_to_vf(struct ice_vsi *vsi)
+{
+	return vsi && vsi->type == ICE_VSI_VF ? vsi->vf : NULL;
+}
+
+static int
+ice_eswitch_br_program_pvid(struct ice_vsi *vsi, struct ice_vlan *port_vlan)
+{
+	struct device *dev = ice_pf_to_dev(vsi->back);
+	struct ice_vsi_vlan_ops *vlan_ops;
+	int err;
+
+	ice_vf_vsi_enable_port_vlan(vsi);
+
+	vlan_ops = ice_get_compat_vsi_vlan_ops(vsi);
+	err = vlan_ops->set_port_vlan(vsi, port_vlan);
+	if (err) {
+		ice_vf_vsi_disable_port_vlan(vsi);
+		return err;
+	}
+
+	err = vlan_ops->add_vlan(vsi, port_vlan);
+	if (err) {
+		if (vlan_ops->clear_port_vlan(vsi))
+			dev_err(dev,
+				"Failed to roll back port VLAN %u on VSI %u\n",
+				port_vlan->vid, vsi->idx);
+		else
+			ice_vf_vsi_disable_port_vlan(vsi);
+		return err;
+	}
+
+	return 0;
+}
+
 static void
 ice_eswitch_br_clear_pvid(struct ice_esw_br_port *port)
 {
 	struct ice_vlan port_vlan = ICE_VLAN(ETH_P_8021Q, port->pvid, 0);
+	struct ice_vf *vf = ice_eswitch_br_vsi_to_vf(port->vsi);
 	struct ice_vsi_vlan_ops *vlan_ops;
+
+	if (vf)
+		mutex_lock(&vf->cfg_lock);
 
 	vlan_ops = ice_get_compat_vsi_vlan_ops(port->vsi);
 
@@ -620,6 +659,9 @@ ice_eswitch_br_clear_pvid(struct ice_esw_br_port *port)
 	ice_vf_vsi_disable_port_vlan(port->vsi);
 
 	port->pvid = 0;
+
+	if (vf)
+		mutex_unlock(&vf->cfg_lock);
 }
 
 static void
@@ -651,13 +693,48 @@ static void ice_eswitch_br_port_vlans_flush(struct ice_esw_br_port *port)
 		ice_eswitch_br_vlan_cleanup(port, vlan);
 }
 
+/**
+ * ice_eswitch_br_restore_pvid - restore bridge PVID after VF VSI reset
+ * @port: bridge port whose PVID should be re-applied
+ *
+ * A VF reset reinitializes the VSI's VLAN ops and ice_eswitch_cfg_vsi()
+ * removes all switch filters on the VSI. Re-program the bridge PVID
+ * afterward so hardware port VLAN isolation persists across VF resets.
+ *
+ * Context: vf->cfg_lock must be held for VF representors.
+ * Return: 0 on success, negative error code on failure.
+ */
+int ice_eswitch_br_restore_pvid(struct ice_esw_br_port *port)
+{
+	struct ice_vlan port_vlan = ICE_VLAN(ETH_P_8021Q, port->pvid, 0);
+	struct ice_vf *vf = ice_eswitch_br_vsi_to_vf(port->vsi);
+	struct device *dev = ice_pf_to_dev(port->vsi->back);
+
+	if (port->type != ICE_ESWITCH_BR_VF_REPR_PORT || !port->pvid)
+		return 0;
+
+	if (!vf)
+		return -EINVAL;
+
+	lockdep_assert_held(&vf->cfg_lock);
+
+	if (ice_vf_is_port_vlan_ena(vf)) {
+		dev_err(dev,
+			"VF %u has port VLAN %u configured, not restoring bridge PVID %u\n",
+			vf->vf_id, ice_vf_get_port_vlan_id(vf), port->pvid);
+		return -EBUSY;
+	}
+
+	return ice_eswitch_br_program_pvid(port->vsi, &port_vlan);
+}
+
 static int
 ice_eswitch_br_set_pvid(struct ice_esw_br_port *port,
 			struct ice_esw_br_vlan *vlan)
 {
 	struct ice_vlan port_vlan = ICE_VLAN(ETH_P_8021Q, vlan->vid, 0);
+	struct ice_vf *vf = ice_eswitch_br_vsi_to_vf(port->vsi);
 	struct device *dev = ice_pf_to_dev(port->vsi->back);
-	struct ice_vsi_vlan_ops *vlan_ops;
 	int err;
 
 	if (port->pvid == vlan->vid || vlan->vid == 1)
@@ -674,21 +751,35 @@ ice_eswitch_br_set_pvid(struct ice_esw_br_port *port,
 		return -EEXIST;
 	}
 
-	ice_vf_vsi_enable_port_vlan(port->vsi);
+	if (vf) {
+		mutex_lock(&vf->cfg_lock);
 
-	vlan_ops = ice_get_compat_vsi_vlan_ops(port->vsi);
-	err = vlan_ops->set_port_vlan(port->vsi, &port_vlan);
-	if (err)
-		return err;
+		err = ice_check_vf_ready_for_cfg_locked(vf);
+		if (err)
+			goto err_unlock;
 
-	err = vlan_ops->add_vlan(port->vsi, &port_vlan);
+		if (ice_vf_is_port_vlan_ena(vf)) {
+			dev_info(dev,
+				 "VF %u has port VLAN %u configured, remove it before adding bridge PVID %u\n",
+				 vf->vf_id, ice_vf_get_port_vlan_id(vf),
+				 vlan->vid);
+			err = -EBUSY;
+			goto err_unlock;
+		}
+	}
+
+	err = ice_eswitch_br_program_pvid(port->vsi, &port_vlan);
 	if (err)
-		return err;
+		goto err_unlock;
 
 	ice_eswitch_br_port_vlans_flush(port);
 	port->pvid = vlan->vid;
 
-	return 0;
+err_unlock:
+	if (vf)
+		mutex_unlock(&vf->cfg_lock);
+
+	return err;
 }
 
 static struct ice_esw_br_vlan *
@@ -899,11 +990,16 @@ ice_eswitch_br_port_deinit(struct ice_esw_br *bridge,
 	if (br_port->type == ICE_ESWITCH_BR_UPLINK_PORT && vsi->back) {
 		vsi->back->br_port = NULL;
 	} else {
+		struct ice_vf *vf = ice_eswitch_br_vsi_to_vf(vsi);
 		struct ice_repr *repr =
 			ice_repr_get(vsi->back, br_port->repr_id);
 
+		if (vf)
+			mutex_lock(&vf->cfg_lock);
 		if (repr)
 			repr->br_port = NULL;
+		if (vf)
+			mutex_unlock(&vf->cfg_lock);
 	}
 
 	xa_erase(&bridge->ports, br_port->vsi_idx);
@@ -942,7 +1038,15 @@ ice_eswitch_br_vf_repr_port_init(struct ice_esw_br *bridge,
 	br_port->vsi_idx = br_port->vsi->idx;
 	br_port->type = ICE_ESWITCH_BR_VF_REPR_PORT;
 	br_port->repr_id = repr->id;
-	repr->br_port = br_port;
+	{
+		struct ice_vf *vf = ice_eswitch_br_vsi_to_vf(br_port->vsi);
+
+		if (vf)
+			mutex_lock(&vf->cfg_lock);
+		repr->br_port = br_port;
+		if (vf)
+			mutex_unlock(&vf->cfg_lock);
+	}
 
 	err = xa_insert(&bridge->ports, br_port->vsi_idx, br_port, GFP_KERNEL);
 	if (err) {

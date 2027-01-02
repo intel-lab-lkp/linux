@@ -204,6 +204,7 @@ void ice_eswitch_decfg_vsi(struct ice_vsi *vsi, const u8 *mac)
  */
 void ice_eswitch_update_repr(unsigned long *repr_id, struct ice_vsi *vsi)
 {
+	struct ice_esw_br_port *br_port;
 	struct ice_pf *pf = vsi->back;
 	struct ice_repr *repr;
 	int err;
@@ -218,23 +219,58 @@ void ice_eswitch_update_repr(unsigned long *repr_id, struct ice_vsi *vsi)
 	repr->src_vsi = vsi;
 	repr->dst->u.port_info.port_id = vsi->vsi_num;
 
-	if (repr->br_port)
-		repr->br_port->vsi = vsi;
+	br_port = repr->br_port;
+	if (br_port) {
+		if (vsi->type == ICE_VSI_VF && vsi->vf)
+			lockdep_assert_held(&vsi->vf->cfg_lock);
+		br_port->vsi = vsi;
+	}
 
 	err = ice_eswitch_cfg_vsi(vsi, repr->parent_mac);
-	if (err)
+	if (err) {
 		dev_err(ice_pf_to_dev(pf), "Failed to update VSI of port representor %d",
 			repr->id);
+	} else if (br_port && br_port->pvid) {
+		err = ice_eswitch_br_restore_pvid(br_port);
+		if (err)
+			dev_err(ice_pf_to_dev(pf),
+				"Failed to restore PVID %u of port representor %d, error %d\n",
+				br_port->pvid, repr->id, err);
+	}
 
 	/* The VSI number is different, reload the PR with new id */
 	if (repr->id != vsi->vsi_num) {
 		xa_erase(&pf->eswitch.reprs, repr->id);
 		repr->id = vsi->vsi_num;
+		if (br_port)
+			br_port->repr_id = repr->id;
 		if (xa_insert(&pf->eswitch.reprs, repr->id, repr, GFP_KERNEL))
 			dev_err(ice_pf_to_dev(pf), "Failed to reload port representor %d",
 				repr->id);
 		*repr_id = repr->id;
 	}
+}
+
+/**
+ * ice_eswitch_vf_has_br_pvid - check if VF representor has a bridge PVID
+ * @pf: pointer to the PF structure
+ * @vf: pointer to the VF structure
+ *
+ * Context: vf->cfg_lock must be held by the caller.
+ * Return: true if the VF representor is attached to an eswitch bridge with
+ * a non-zero PVID, false otherwise.
+ */
+bool ice_eswitch_vf_has_br_pvid(struct ice_pf *pf, struct ice_vf *vf)
+{
+	struct ice_repr *repr;
+
+	lockdep_assert_held(&vf->cfg_lock);
+
+	if (!ice_is_switchdev_running(pf))
+		return false;
+
+	repr = ice_repr_get(pf, vf->repr_id);
+	return repr && repr->br_port && repr->br_port->pvid;
 }
 
 /**

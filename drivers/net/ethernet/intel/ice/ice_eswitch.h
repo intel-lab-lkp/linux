@@ -20,6 +20,7 @@ ice_eswitch_mode_set(struct devlink *devlink, u16 mode,
 bool ice_is_eswitch_mode_switchdev(struct ice_pf *pf);
 
 void ice_eswitch_update_repr(unsigned long *repr_id, struct ice_vsi *vsi);
+bool ice_eswitch_vf_has_br_pvid(struct ice_pf *pf, struct ice_vf *vf);
 
 void ice_eswitch_stop_all_tx_queues(struct ice_pf *pf);
 
@@ -59,6 +60,12 @@ ice_eswitch_set_target_vsi(struct sk_buff *skb,
 
 static inline void
 ice_eswitch_update_repr(unsigned long *repr_id, struct ice_vsi *vsi) { }
+
+static inline bool
+ice_eswitch_vf_has_br_pvid(struct ice_pf *pf, struct ice_vf *vf)
+{
+	return false;
+}
 
 static inline int ice_eswitch_mode_get(struct devlink *devlink, u16 *mode)
 {
