@@ -195,7 +195,10 @@ static void hid_sensor_set_power_work(struct work_struct *work)
 	if (attrb->latency_ms > 0)
 		hid_sensor_set_report_latency(attrb, attrb->latency_ms);
 
-	if (atomic_read(&attrb->user_requested_state))
+	if ((atomic_read(&attrb->user_requested_state) ||
+	     (atomic_read(&attrb->runtime_pm_enable) &&
+	      !pm_runtime_status_suspended(&attrb->pdev->dev))) &&
+	    !atomic_read(&attrb->data_ready))
 		_hid_sensor_power_state(attrb, true);
 }
 
