@@ -843,10 +843,10 @@ start:
 			xattrs = NULL;
 			goto start;
 		}
-		err = -EIO;
 		while (numattr) {
 			int names_size, vals_size;
 
+			err = -EIO;
 			ceph_decode_32_safe(&p, end, len, bad);
 			namelen = len;
 			name = p;
@@ -875,7 +875,7 @@ start:
 	ci->i_xattrs.index_version = ci->i_xattrs.version;
 	ci->i_xattrs.dirty = false;
 
-	return err;
+	return 0;
 bad_lock:
 	spin_lock(&ci->i_ceph_lock);
 bad:
@@ -884,7 +884,7 @@ bad:
 			kfree(xattrs[i]);
 		kfree(xattrs);
 	}
-	ci->i_xattrs.names_size = 0;
+	__ceph_destroy_xattrs(ci);
 	return err;
 }
 
@@ -1265,7 +1265,14 @@ retry:
 
 	doutc(cl, "%p %llx.%llx name '%s' issued %s\n", inode,
 	      ceph_vinop(inode), name, ceph_cap_string(issued));
-	__build_xattrs(inode);
+	err = __build_xattrs(inode);
+	if (err < 0) {
+		spin_unlock(&ci->i_ceph_lock);
+		ceph_buffer_put(old_blob);
+		if (lock_snap_rwsem)
+			up_read(&mdsc->snap_rwsem);
+		goto out;
+	}
 
 	/*
 	 * __build_xattrs() may have released and reacquired i_ceph_lock,
