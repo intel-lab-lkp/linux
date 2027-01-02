@@ -1920,12 +1920,11 @@ void account_mm_sched(struct rq *rq, struct task_struct *p, s64 delta_exec)
 	 * If this process hasn't hit task_cache_work() for a while invalidate
 	 * its preferred state.
 	 */
-	if ((long)(epoch - READ_ONCE(grp->epoch)) > llc_epoch_affinity_timeout ||
-	    invalid_llc_nr(grp, p, cpu_of(rq)) ||
-	    exceed_llc_capacity(grp, cpu_of(rq))) {
-		if (READ_ONCE(grp->cpu) != -1)
-			WRITE_ONCE(grp->cpu, -1);
-	}
+	if (READ_ONCE(grp->cpu) != -1 &&
+	    ((long)(epoch - READ_ONCE(grp->epoch)) > llc_epoch_affinity_timeout ||
+	     invalid_llc_nr(grp, p, cpu_of(rq)) ||
+	     exceed_llc_capacity(grp, cpu_of(rq))))
+		WRITE_ONCE(grp->cpu, -1);
 
 	mm_sched_llc = get_pref_llc(p, grp);
 
