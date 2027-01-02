@@ -20,6 +20,7 @@ properties:
           - ti,bq25890
       - items:
           - enum:
+              - silergy,sy6975
               - ti,bq25892
               - ti,bq25895
               - ti,bq25896
