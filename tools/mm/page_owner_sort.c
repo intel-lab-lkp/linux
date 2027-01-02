@@ -498,12 +498,16 @@ static int get_allocator(const char *buf, const char *migrate_info)
 	tmp = strstr(buf, "__vmalloc_node_range");
 	if (tmp) {
 		second_line = tmp;
-		while (*tmp != '\n')
+		while (tmp > buf && *tmp != '\n')
 			tmp--;
-		tmp--;
-		while (*tmp != '\n')
+		if (tmp > buf) {
 			tmp--;
-		first_line = ++tmp;
+			while (tmp > buf && *tmp != '\n')
+				tmp--;
+			if (*tmp == '\n')
+				tmp++;
+		}
+		first_line = tmp;
 		tmp = strstr(tmp, "alloc_pages");
 		if (tmp && first_line <= tmp && tmp < second_line)
 			allocator |= ALLOCATOR_VMALLOC;
