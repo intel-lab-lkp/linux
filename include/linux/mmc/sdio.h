@@ -8,6 +8,8 @@
 #ifndef LINUX_MMC_SDIO_H
 #define LINUX_MMC_SDIO_H
 
+#include <linux/bits.h>
+
 /* SDIO commands                         type  argument     response */
 #define SD_IO_SEND_OP_COND          5 /* bcr  [23:0] OCR         R4  */
 #define SD_IO_RW_DIRECT            52 /* ac   [31:0] See below   R5  */
@@ -22,6 +24,9 @@
  *      [25:9] Register address
  *      [7:0] Data
  */
+#define SD_IO_RW_DIRECT_WRITE		BIT(31)
+#define SD_IO_RW_DIRECT_FUNC		GENMASK(30, 28)
+#define SD_IO_RW_DIRECT_ADDR		GENMASK(25, 9)
 
 /*
  * SD_IO_RW_EXTENDED argument format:
@@ -91,6 +96,8 @@
 #define SDIO_CCCR_INTx		0x05	/* Function Interrupt Pending */
 
 #define SDIO_CCCR_ABORT		0x06	/* function abort/card reset */
+
+#define  SDIO_CCCR_ABORT_RES	0x08	/* reset the card */
 
 #define SDIO_CCCR_IF		0x07	/* bus interface controls */
 
