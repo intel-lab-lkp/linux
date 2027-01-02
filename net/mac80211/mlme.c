@@ -5908,6 +5908,24 @@ static bool ieee80211_twt_bcast_support(struct ieee80211_sub_if_data *sdata,
 			IEEE80211_HE_MAC_CAP2_BCAST_TWT);
 }
 
+static bool
+ieee80211_update_he_bss_color(struct ieee80211_bss_conf *bss_conf,
+			      const struct ieee80211_he_operation *he_oper)
+{
+	struct cfg80211_he_bss_color old = bss_conf->he_bss_color;
+	struct cfg80211_he_bss_color *new = &bss_conf->he_bss_color;
+
+	new->color = le32_get_bits(he_oper->he_oper_params,
+				   IEEE80211_HE_OPERATION_BSS_COLOR_MASK);
+	new->partial = le32_get_bits(he_oper->he_oper_params,
+				     IEEE80211_HE_OPERATION_PARTIAL_BSS_COLOR);
+	new->enabled = !le32_get_bits(he_oper->he_oper_params,
+				      IEEE80211_HE_OPERATION_BSS_COLOR_DISABLED);
+
+	return new->color != old.color || new->partial != old.partial ||
+	       new->enabled != old.enabled;
+}
+
 static void ieee80211_epcs_changed(struct ieee80211_sub_if_data *sdata,
 				   bool enabled)
 {
@@ -6401,15 +6419,7 @@ bool ieee80211_assoc_config_link(struct ieee80211_mgd_assoc_data *assoc_data,
 		ieee80211_twt_bcast_support(sdata, bss_conf, sband, link_sta);
 
 	if (bss_conf->he_support) {
-		bss_conf->he_bss_color.color =
-			le32_get_bits(elems->he_operation->he_oper_params,
-				      IEEE80211_HE_OPERATION_BSS_COLOR_MASK);
-		bss_conf->he_bss_color.partial =
-			le32_get_bits(elems->he_operation->he_oper_params,
-				      IEEE80211_HE_OPERATION_PARTIAL_BSS_COLOR);
-		bss_conf->he_bss_color.enabled =
-			!le32_get_bits(elems->he_operation->he_oper_params,
-				       IEEE80211_HE_OPERATION_BSS_COLOR_DISABLED);
+		ieee80211_update_he_bss_color(bss_conf, elems->he_operation);
 
 		if (bss_conf->he_bss_color.enabled)
 			*changed |= BSS_CHANGED_HE_BSS_COLOR;
@@ -8919,6 +8929,10 @@ static void ieee80211_rx_mgmt_beacon(struct ieee80211_link_data *link,
 				le16_to_cpu(mgmt->u.beacon.capab_info),
 				erp_valid, erp_value);
 	}
+
+	if (elems->he_operation &&
+	    ieee80211_update_he_bss_color(bss_conf, elems->he_operation))
+		changed |= BSS_CHANGED_HE_BSS_COLOR;
 
 	/*
 	 * There are some other things that we can only do when the
