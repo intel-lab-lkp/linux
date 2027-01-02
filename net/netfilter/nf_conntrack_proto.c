@@ -599,7 +599,7 @@ int nf_ct_netns_get(struct net *net, u8 nfproto)
 
 		err = nf_ct_netns_inet_get(net);
 		if (err < 0) {
-			nf_ct_netns_put(net, NFPROTO_BRIDGE);
+			nf_ct_netns_do_put(net, NFPROTO_BRIDGE);
 			return err;
 		}
 		break;
