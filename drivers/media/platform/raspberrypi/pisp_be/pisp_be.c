@@ -686,7 +686,8 @@ static int pisp_be_validate_config(struct pispbe_dev *pispbe,
 	u32 rgb_enables = config->config.global.rgb_enables;
 	struct device *dev = pispbe->dev;
 	struct v4l2_format *fmt;
-	unsigned int bpl, size;
+	unsigned int bpl;
+	u64 size;
 
 	if (!(bayer_enables & PISP_BE_BAYER_ENABLE_INPUT) ==
 	    !(rgb_enables & PISP_BE_RGB_ENABLE_INPUT)) {
@@ -705,7 +706,7 @@ static int pisp_be_validate_config(struct pispbe_dev *pispbe,
 	fmt = &pispbe->node[TDN_OUTPUT_NODE].format;
 	if (bayer_enables & PISP_BE_BAYER_ENABLE_TDN_OUTPUT) {
 		bpl = config->config.tdn_output_format.stride;
-		size = bpl * config->config.tdn_output_format.height;
+		size = (u64)bpl * config->config.tdn_output_format.height;
 
 		if (fmt->fmt.pix_mp.plane_fmt[0].bytesperline < bpl) {
 			dev_dbg(dev, "%s: bpl mismatch on tdn_output\n",
@@ -723,7 +724,7 @@ static int pisp_be_validate_config(struct pispbe_dev *pispbe,
 	fmt = &pispbe->node[STITCH_OUTPUT_NODE].format;
 	if (bayer_enables & PISP_BE_BAYER_ENABLE_STITCH_OUTPUT) {
 		bpl = config->config.stitch_output_format.stride;
-		size = bpl * config->config.stitch_output_format.height;
+		size = (u64)bpl * config->config.stitch_output_format.height;
 
 		if (fmt->fmt.pix_mp.plane_fmt[0].bytesperline < bpl) {
 			dev_dbg(dev, "%s: bpl mismatch on stitch_output\n",
@@ -750,7 +751,7 @@ static int pisp_be_validate_config(struct pispbe_dev *pispbe,
 		for (unsigned int i = 0; i < fmt->fmt.pix_mp.num_planes; i++) {
 			bpl = !i ? config->config.output_format[j].image.stride
 			    : config->config.output_format[j].image.stride2;
-			size = bpl * config->config.output_format[j].image.height;
+			size = (u64)bpl * config->config.output_format[j].image.height;
 
 			if (config->config.output_format[j].image.format &
 						PISP_IMAGE_FORMAT_SAMPLING_420)
@@ -1059,8 +1060,8 @@ static const struct pisp_be_format *pispbe_find_fmt(unsigned int fourcc)
 	return NULL;
 }
 
-static void pispbe_set_plane_params(struct v4l2_format *f,
-				    const struct pisp_be_format *fmt)
+static int pispbe_set_plane_params(struct v4l2_format *f,
+				   const struct pisp_be_format *fmt)
 {
 	unsigned int nplanes = f->fmt.pix_mp.num_planes;
 	unsigned int total_plane_factor = 0;
@@ -1070,25 +1071,32 @@ static void pispbe_set_plane_params(struct v4l2_format *f,
 
 	for (unsigned int i = 0; i < nplanes; i++) {
 		struct v4l2_plane_pix_format *p = &f->fmt.pix_mp.plane_fmt[i];
-		unsigned int bpl, plane_size;
+		u64 bpl, plane_size;
 
-		bpl = (f->fmt.pix_mp.width * fmt->bit_depth) >> 3;
-		bpl = ALIGN(max(p->bytesperline, bpl), fmt->align);
+		bpl = ((u64)f->fmt.pix_mp.width * fmt->bit_depth) >> 3;
+		bpl = ALIGN(max_t(u64, p->bytesperline, bpl), (u64)fmt->align);
+		if (bpl > UINT_MAX)
+			return -EINVAL;
 
 		plane_size = bpl * f->fmt.pix_mp.height *
-		      (nplanes > 1 ? fmt->plane_factor[i] : total_plane_factor);
+			(nplanes > 1 ? fmt->plane_factor[i] : total_plane_factor);
 		/*
 		 * The shift is to divide out the plane_factor fixed point
 		 * scaling of 8.
 		 */
-		plane_size = max(p->sizeimage, plane_size >> 3);
+		plane_size >>= 3;
+		if (plane_size > UINT_MAX)
+			return -EINVAL;
+		plane_size = max_t(u64, p->sizeimage, plane_size);
 
-		p->bytesperline = bpl;
-		p->sizeimage = plane_size;
+		p->bytesperline = (unsigned int)bpl;
+		p->sizeimage = (unsigned int)plane_size;
 	}
+
+	return 0;
 }
 
-static void pispbe_try_format(struct v4l2_format *f, struct pispbe_node *node)
+static int pispbe_try_format(struct v4l2_format *f, struct pispbe_node *node)
 {
 	struct pispbe_dev *pispbe = node->pispbe;
 	u32 pixfmt = f->fmt.pix_mp.pixelformat;
@@ -1140,7 +1148,8 @@ static void pispbe_try_format(struct v4l2_format *f, struct pispbe_node *node)
 					      f->fmt.pix_mp.ycbcr_enc);
 
 	/* Set plane size and bytes/line for each plane. */
-	pispbe_set_plane_params(f, fmt);
+	if (pispbe_set_plane_params(f, fmt))
+		return -EINVAL;
 
 	for (unsigned int i = 0; i < f->fmt.pix_mp.num_planes; i++) {
 		dev_dbg(pispbe->dev,
@@ -1150,6 +1159,8 @@ static void pispbe_try_format(struct v4l2_format *f, struct pispbe_node *node)
 			f->fmt.pix_mp.plane_fmt[i].bytesperline,
 			f->fmt.pix_mp.plane_fmt[i].sizeimage);
 	}
+
+	return 0;
 }
 
 static int pispbe_node_try_fmt_vid_cap(struct file *file, void *priv,
@@ -1165,9 +1176,7 @@ static int pispbe_node_try_fmt_vid_cap(struct file *file, void *priv,
 		return -EINVAL;
 	}
 
-	pispbe_try_format(f, node);
-
-	return 0;
+	return pispbe_try_format(f, node);
 }
 
 static int pispbe_node_try_fmt_vid_out(struct file *file, void *priv,
@@ -1183,9 +1192,7 @@ static int pispbe_node_try_fmt_vid_out(struct file *file, void *priv,
 		return -EINVAL;
 	}
 
-	pispbe_try_format(f, node);
-
-	return 0;
+	return pispbe_try_format(f, node);
 }
 
 static int pispbe_node_try_fmt_meta_out(struct file *file, void *priv,
@@ -1380,7 +1387,7 @@ static void pispbe_node_def_fmt(struct pispbe_node *node)
 			.fmt.pix_mp.height = 1080,
 			.type = node->buf_type,
 		};
-		pispbe_try_format(&f, node);
+		WARN_ON(pispbe_try_format(&f, node));
 		node->format = f;
 	}
 
