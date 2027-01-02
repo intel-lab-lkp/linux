@@ -77,9 +77,11 @@ struct pcie_port_service_driver {
 	const char *name;
 	int (*probe)(struct pcie_device *dev);
 	void (*remove)(struct pcie_device *dev);
+	int (*prepare)(struct pcie_device *dev);
 	int (*suspend)(struct pcie_device *dev);
 	int (*resume_noirq)(struct pcie_device *dev);
 	int (*resume)(struct pcie_device *dev);
+	int (*complete)(struct pcie_device *dev);
 	int (*runtime_suspend)(struct pcie_device *dev);
 	int (*runtime_resume)(struct pcie_device *dev);
 

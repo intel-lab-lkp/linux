@@ -394,6 +394,17 @@ static int pcie_port_device_iter(struct device *dev, void *data)
 
 #ifdef CONFIG_PM
 /**
+ * pcie_port_device_prepare - prepare port services for a system PM transition
+ * @dev: PCI Express port to handle
+ */
+static int pcie_port_device_prepare(struct device *dev)
+{
+	size_t off = offsetof(struct pcie_port_service_driver, prepare);
+
+	return device_for_each_child(dev, &off, pcie_port_device_iter);
+}
+
+/**
  * pcie_port_device_suspend - suspend port services associated with a PCIe port
  * @dev: PCI Express port to handle
  */
@@ -417,6 +428,17 @@ static int pcie_port_device_resume(struct device *dev)
 {
 	size_t off = offsetof(struct pcie_port_service_driver, resume);
 	return device_for_each_child(dev, &off, pcie_port_device_iter);
+}
+
+/**
+ * pcie_port_device_complete - end a system PM transition for port services
+ * @dev: PCI Express port to handle
+ */
+static void pcie_port_device_complete(struct device *dev)
+{
+	size_t off = offsetof(struct pcie_port_service_driver, complete);
+
+	device_for_each_child(dev, &off, pcie_port_device_iter);
 }
 
 /**
@@ -649,6 +671,7 @@ static int pcie_port_runtime_idle(struct device *dev)
 }
 
 static const struct dev_pm_ops pcie_portdrv_pm_ops = {
+	.prepare	= pcie_port_device_prepare,
 	.suspend	= pcie_port_device_suspend,
 	.resume_noirq	= pcie_port_device_resume_noirq,
 	.resume		= pcie_port_device_resume,
@@ -657,6 +680,7 @@ static const struct dev_pm_ops pcie_portdrv_pm_ops = {
 	.poweroff	= pcie_port_device_suspend,
 	.restore_noirq	= pcie_port_device_resume_noirq,
 	.restore	= pcie_port_device_resume,
+	.complete	= pcie_port_device_complete,
 	.runtime_suspend = pcie_port_runtime_suspend,
 	.runtime_resume	= pcie_port_device_runtime_resume,
 	.runtime_idle	= pcie_port_runtime_idle,

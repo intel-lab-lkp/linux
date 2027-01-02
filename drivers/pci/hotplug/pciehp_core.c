@@ -272,6 +272,54 @@ static void pciehp_disable_interrupt(struct pcie_device *dev)
 }
 
 #ifdef CONFIG_PM_SLEEP
+static int pciehp_complete(struct pcie_device *dev)
+{
+	struct controller *ctrl = get_service_data(dev);
+
+	mutex_lock(&ctrl->state_lock);
+	ctrl->no_hotadd = false;
+
+	/* Have the IRQ thread check for a card that it ignored */
+	if (ctrl->state == OFF_STATE)
+		pciehp_request(ctrl, PCI_EXP_SLTSTA_PDC);
+
+	mutex_unlock(&ctrl->state_lock);
+
+	return 0;
+}
+
+/*
+ * The PM core doesn't suspend devices added below the port after ->prepare().
+ * Ignore cards that show up from now on, and if one is already being added,
+ * wait until that's done
+ */
+static int pciehp_prepare(struct pcie_device *dev)
+{
+	struct controller *ctrl = get_service_data(dev);
+
+	mutex_lock(&ctrl->state_lock);
+	ctrl->no_hotadd = true;
+	mutex_unlock(&ctrl->state_lock);
+
+	/*
+	 * Don't wait forever, error recovery can block adding the card while it
+	 * waits for the port's device_lock, which the PM core holds here
+	 */
+	if (wait_event_timeout(ctrl->requester,
+			       READ_ONCE(ctrl->state) != POWERON_STATE,
+			       20 * HZ)) {
+		return 0;
+	}
+
+	ctrl_warn(ctrl, "Slot(%s): Card is still being added, aborting suspend\n",
+		  slot_name(ctrl));
+
+	/* The PM core only calls ->complete() if ->prepare() succeeds */
+	pciehp_complete(dev);
+
+	return -EBUSY;
+}
+
 static int pciehp_suspend(struct pcie_device *dev)
 {
 	/*
@@ -360,9 +408,11 @@ static struct pcie_port_service_driver hpdriver_portdrv = {
 
 #ifdef	CONFIG_PM
 #ifdef	CONFIG_PM_SLEEP
+	.prepare	= pciehp_prepare,
 	.suspend	= pciehp_suspend,
 	.resume_noirq	= pciehp_resume_noirq,
 	.resume		= pciehp_resume,
+	.complete	= pciehp_complete,
 #endif
 	.runtime_suspend = pciehp_runtime_suspend,
 	.runtime_resume	= pciehp_runtime_resume,
