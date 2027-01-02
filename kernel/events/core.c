@@ -5904,6 +5904,13 @@ static void _free_event(struct perf_event *event)
 		mutex_unlock(&event->mmap_mutex);
 	}
 
+	if (event->aux_event) {
+		struct perf_event *aux_event = event->aux_event;
+
+		event->aux_event = NULL;
+		put_event(aux_event);
+	}
+
 	perf_event_free_bpf_prog(event);
 	perf_free_addr_filters(event);
 
