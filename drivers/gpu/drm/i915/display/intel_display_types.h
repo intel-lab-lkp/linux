@@ -1134,10 +1134,10 @@ struct intel_crtc_state {
 	bool dither;
 
 	/*
-	 * Dither gets enabled for 18bpp which causes CRC mismatch errors for
-	 * compliance video pattern tests.
-	 * Disable dither only if it is a compliance test request for
-	 * 18bpp.
+	 * Dither gets enabled for 18bpp, and for 24bpp with planes of more
+	 * than 8 bpc, which causes CRC mismatch errors for compliance video
+	 * pattern tests.
+	 * Disable dither only if it is a compliance test request.
 	 */
 	bool dither_force_disable;
 
@@ -1300,6 +1300,7 @@ struct intel_crtc_state {
 	u8 scaled_planes;
 	u8 nv12_planes;
 	u8 c8_planes;
+	u8 hbd_planes; /* more than 8 bpc */
 
 	/* bitmask of planes that will be updated during the commit */
 	u8 update_planes;

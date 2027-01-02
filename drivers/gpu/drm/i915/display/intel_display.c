@@ -4465,6 +4465,40 @@ static int hsw_compute_linetime_wm(struct intel_atomic_state *state,
 	return 0;
 }
 
+/*
+ * Dithering to 8 bpc also changes 8 bpc pixels, so do it only while a plane
+ * with more than 8 bpc is visible. PIPE_MISC is updated on every commit, no
+ * modeset needed.
+ */
+static void intel_crtc_compute_dither(struct intel_atomic_state *state,
+				      struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(state);
+	const struct intel_crtc_state *joined_crtc_state;
+	struct intel_crtc *crtc;
+	u8 hbd_planes = 0;
+
+	if (DISPLAY_VER(display) < 9 && !display->platform.broadwell)
+		return;
+
+	if (crtc_state->pipe_bpp != 8 * 3)
+		return;
+
+	/* Joined pipes show one picture, dither all of them or none. */
+	for_each_intel_crtc_in_pipe_mask(display, crtc,
+					 intel_crtc_joined_pipe_mask(crtc_state)) {
+		joined_crtc_state = intel_atomic_get_new_crtc_state(state, crtc);
+
+		/* Only pulled in for a new DDB allocation, no plane changes. */
+		if (!joined_crtc_state)
+			return;
+
+		hbd_planes |= joined_crtc_state->hbd_planes;
+	}
+
+	crtc_state->dither = hbd_planes && !crtc_state->dither_force_disable;
+}
+
 static int intel_crtc_atomic_check(struct intel_atomic_state *state,
 				   struct intel_crtc *crtc)
 {
@@ -4487,6 +4521,8 @@ static int intel_crtc_atomic_check(struct intel_atomic_state *state,
 	ret = intel_color_check(state, crtc);
 	if (ret)
 		return ret;
+
+	intel_crtc_compute_dither(state, crtc_state);
 
 	ret = intel_wm_compute(state, crtc);
 	if (ret) {
@@ -4998,7 +5034,8 @@ intel_modeset_pipe_config(struct intel_atomic_state *state,
 
 	/* Dithering seems to not pass-through bits correctly when it should, so
 	 * only enable it on 6bpc panels and when its not a compliance
-	 * test requesting 6bpc video pattern.
+	 * test requesting 6bpc video pattern. For 8bpc output it depends on
+	 * the planes, see intel_crtc_compute_dither().
 	 */
 	crtc_state->dither = (crtc_state->pipe_bpp == 6*3) &&
 		!crtc_state->dither_force_disable;

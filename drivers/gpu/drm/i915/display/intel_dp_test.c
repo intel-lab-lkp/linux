@@ -122,7 +122,7 @@ bool intel_dp_test_compute_config(struct intel_connector *connector,
 
 		limits->pipe.min_bpp = bpp;
 		limits->pipe.max_bpp = bpp;
-		pipe_config->dither_force_disable = bpp == 6 * 3;
+		pipe_config->dither_force_disable = true;
 
 		drm_dbg_kms(display->drm, "Setting pipe_bpp to %d\n", bpp);
 	}

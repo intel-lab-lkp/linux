@@ -2932,6 +2932,8 @@ static void psr2_sel_fetch_compute_su_area(struct intel_atomic_state *state,
 					   struct intel_crtc *crtc,
 					   bool *full_update)
 {
+	const struct intel_crtc_state *old_crtc_state =
+		intel_atomic_get_old_crtc_state(state, crtc);
 	struct intel_crtc_state *crtc_state = intel_atomic_get_new_crtc_state(state, crtc);
 	struct intel_plane_state *new_plane_state, *old_plane_state;
 	struct intel_plane *plane;
@@ -2950,7 +2952,9 @@ static void psr2_sel_fetch_compute_su_area(struct intel_atomic_state *state,
 	crtc_state->psr2_su_area.x2 = drm_rect_width(&display_area);
 	crtc_state->psr2_su_area.y2 = -1;
 
-	if (!psr2_sel_fetch_pipe_state_supported(crtc_state)) {
+	/* Dithering changes the whole picture, not only the updated planes. */
+	if (old_crtc_state->dither != crtc_state->dither ||
+	    !psr2_sel_fetch_pipe_state_supported(crtc_state)) {
 		*full_update = true;
 		return;
 	}
