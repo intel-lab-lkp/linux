@@ -873,6 +873,16 @@ xfs_reflink_cancel_cow_range(
 	xfs_ilock(ip, XFS_ILOCK_EXCL);
 	xfs_trans_ijoin(tp, ip, 0);
 
+	/*
+	 * Direct writes that are in flight can be writing to extents that have
+	 * been converted already, so keep these.  All direct I/O is counted
+	 * before it looks up its blocks under the ILOCK.  This only happens
+	 * when writeback has failed: all other callers that cancel real extents
+	 * have waited for direct I/O before.
+	 */
+	if (atomic_read(&VFS_I(ip)->i_dio_count))
+		cancel_real = false;
+
 	/* Scrape out the old CoW reservations */
 	error = xfs_reflink_cancel_cow_blocks(ip, &tp, offset_fsb, end_fsb,
 			cancel_real);
