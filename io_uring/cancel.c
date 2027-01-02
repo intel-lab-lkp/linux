@@ -477,26 +477,23 @@ static __cold bool io_cancel_defer_files(struct io_ring_ctx *ctx,
 					 struct io_uring_task *tctx,
 					 bool cancel_all)
 {
-	struct io_defer_entry *de;
-	LIST_HEAD(list);
+	struct io_defer_entry *de, *tmp;
+	bool found = false;
 
-	list_for_each_entry_reverse(de, &ctx->defer_list, list) {
-		if (io_match_task_safe(de->req, tctx, cancel_all)) {
-			list_cut_position(&list, &ctx->defer_list, &de->list);
-			break;
-		}
-	}
-	if (list_empty(&list))
-		return false;
-
-	while (!list_empty(&list)) {
-		de = list_first_entry(&list, struct io_defer_entry, list);
-		list_del_init(&de->list);
+	/*
+	 * The ring may be shared, don't touch requests that don't match, even
+	 * if they are queued ahead of one that does.
+	 */
+	list_for_each_entry_safe(de, tmp, &ctx->defer_list, list) {
+		if (!io_match_task_safe(de->req, tctx, cancel_all))
+			continue;
+		list_del(&de->list);
 		ctx->nr_drained -= io_linked_nr(de->req);
 		io_req_task_queue_fail(de->req, -ECANCELED);
 		kfree(de);
+		found = true;
 	}
-	return true;
+	return found;
 }
 
 __cold bool io_cancel_ctx_cb(struct io_wq_work *work, void *data)
