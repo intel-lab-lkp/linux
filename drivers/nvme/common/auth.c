@@ -13,6 +13,7 @@
 #include <crypto/sha2.h>
 #include <linux/nvme.h>
 #include <linux/nvme-auth.h>
+#include <linux/sysfs.h>
 
 static u32 nvme_dhchap_seqnum;
 static DEFINE_MUTEX(nvme_dhchap_mutex);
@@ -78,8 +79,7 @@ u8 nvme_auth_dhgroup_id(const char *dhgroup_name)
 	for (i = 0; i < ARRAY_SIZE(dhgroup_map); i++) {
 		if (!strlen(dhgroup_map[i].name))
 			continue;
-		if (!strncmp(dhgroup_map[i].name, dhgroup_name,
-			     strlen(dhgroup_map[i].name)))
+		if (sysfs_streq(dhgroup_map[i].name, dhgroup_name))
 			return i;
 	}
 	return NVME_AUTH_DHGROUP_INVALID;
@@ -122,8 +122,7 @@ u8 nvme_auth_hmac_id(const char *hmac_name)
 	for (i = 0; i < ARRAY_SIZE(hash_map); i++) {
 		if (!strlen(hash_map[i].hmac))
 			continue;
-		if (!strncmp(hash_map[i].hmac, hmac_name,
-			     strlen(hash_map[i].hmac)))
+		if (sysfs_streq(hash_map[i].hmac, hmac_name))
 			return i;
 	}
 	return NVME_AUTH_HASH_INVALID;
