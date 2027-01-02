@@ -3099,9 +3099,11 @@ int __ntfs_write_inode(struct inode *vi, int sync)
 		int i;
 
 		for (i = 0; i < ni->nr_extents; i++) {
-			err = ntfs_get_block_mft_record(mft_ni,
-						   ni->ext.extent_ntfs_inos[i]);
-			if (err) {
+			struct ntfs_inode *tni = ni->ext.extent_ntfs_inos[i];
+			int ret = ntfs_get_block_mft_record(mft_ni, tni);
+
+			if (ret) {
+				err = ret;
 				mutex_unlock(&ni->extent_lock);
 				up_read(&mft_ni->runlist.lock);
 				mutex_unlock(&ni->mrec_lock);
