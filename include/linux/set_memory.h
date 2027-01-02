@@ -134,10 +134,19 @@ static inline int set_direct_map_default_noflush(struct page *page,
 	return 0;
 }
 
+/*
+ * An architecture that takes pages out of the direct map without
+ * ARCH_HAS_SET_DIRECT_MAP, for KFENCE for example, can provide this. The
+ * hibernation snapshot cannot map a page for it then, so the pages that it
+ * reports as not present must be ones that the snapshot does not copy, such
+ * as reserved pages.
+ */
+#ifndef kernel_page_present
 static inline bool kernel_page_present(struct page *page)
 {
 	return true;
 }
+#endif
 #else /* CONFIG_ARCH_HAS_SET_DIRECT_MAP */
 /*
  * Some architectures, e.g. ARM64 can disable direct map modifications at
