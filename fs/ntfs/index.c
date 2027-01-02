@@ -1859,6 +1859,7 @@ resplit:
 		kfree(si);
 	}
 
+	icx->idx_ni->index_splits++;
 	ret = ntfs_ib_cut_tail(icx, ib, median);
 
 out:

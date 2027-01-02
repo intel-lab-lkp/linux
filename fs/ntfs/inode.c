@@ -541,6 +541,8 @@ void __ntfs_init_inode(struct super_block *sb, struct ntfs_inode *ni)
 	ni->vol = NTFS_SB(sb);
 	atomic_set(&ni->stream_open_count, 0);
 	ntfs_init_runlist(&ni->runlist);
+	ni->index_splits = 0;
+	ni->index_splits_done = 0;
 	mutex_init(&ni->mrec_lock);
 	if (ni->type == AT_ATTRIBUTE_LIST) {
 		lockdep_set_class(&ni->mrec_lock,
@@ -2837,7 +2839,7 @@ static int ntfs_inode_sync_standard_information(struct inode *vi, struct mft_rec
  */
 int ntfs_inode_sync_filename(struct ntfs_inode *ni)
 {
-	struct inode *index_vi;
+	struct inode *index_vi, *ia_vi;
 	struct super_block *sb = VFS_I(ni)->i_sb;
 	struct ntfs_attr_search_ctx *ctx = NULL;
 	struct ntfs_index_context *ictx;
@@ -2846,8 +2848,9 @@ int ntfs_inode_sync_filename(struct ntfs_inode *ni)
 	struct file_name_attr *fnx;
 	struct reparse_point *rpp;
 	__le32 reparse_tag;
-	int err = 0;
+	int err = 0, ret = 0;
 	unsigned long flags;
+	errseq_t since;
 
 	ntfs_debug("Entering for inode %llu\n", ni->mft_no);
 
@@ -2942,10 +2945,43 @@ int ntfs_inode_sync_filename(struct ntfs_inode *ni)
 		fnx->last_mft_change_time = fn->last_mft_change_time;
 		fnx->last_access_time = fn->last_access_time;
 		ntfs_index_entry_mark_dirty(ictx);
-		ntfs_icx_ib_sync_write(ictx);
+		/*
+		 * A file from another folder needs its name on disk now.  But
+		 * a cut block must not go alone, so after a split write the
+		 * whole index in order, see ntfs_index_writepages().  Not in
+		 * memory reclaim, where iomap_writepages() refuses to run.  Not
+		 * for $MFT: this waits for the lock of the root folder, and who
+		 * has that can wait for $MFT in ntfs_mft_record_alloc().
+		 */
+		ia_vi = NULL;
+		since = 0;
+		if (index_ni->index_splits == index_ni->index_splits_done)
+			ntfs_icx_ib_sync_write(ictx);
+		else if (ictx->ia_ni && ni->mft_no != FILE_MFT &&
+			 !(current->flags & PF_MEMALLOC))
+			ia_vi = igrab(VFS_I(ictx->ia_ni));
+		/* Another pass can send the block once mrec_lock is dropped. */
+		if (ia_vi)
+			errseq_check_and_advance(&ia_vi->i_mapping->wb_err,
+						 &since);
 		NInoSetDirty(ctx->ntfs_ino);
 		ntfs_index_ctx_put(ictx);
 		mutex_unlock(&index_ni->mrec_lock);
+		if (ia_vi) {
+			/*
+			 * Return the error of a refused record or block here.
+			 * The caller may not write the folder again, and
+			 * another fsync() can clear the error flags first.
+			 */
+			err = filemap_fdatawrite(ia_vi->i_mapping);
+			filemap_fdatawait_keep_errors(ia_vi->i_mapping);
+			if (!err)
+				err = errseq_check(&ia_vi->i_mapping->wb_err,
+						   since);
+			if (err && !ret)
+				ret = err;
+			iput(ia_vi);
+		}
 		iput(index_vi);
 	}
 	/* Check for real error occurred. */
@@ -2956,7 +2992,7 @@ int ntfs_inode_sync_filename(struct ntfs_inode *ni)
 		err = 0;
 
 	ntfs_attr_put_search_ctx(ctx);
-	return err;
+	return err ?: ret;
 }
 
 int ntfs_get_block_mft_record(struct ntfs_inode *mft_ni, struct ntfs_inode *ni)
@@ -3011,7 +3047,7 @@ int __ntfs_write_inode(struct inode *vi, int sync)
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct ntfs_inode *mft_ni = NTFS_I(ni->vol->mft_ino);
 	struct mft_record *m;
-	int err = 0;
+	int err = 0, name_err = 0;
 	bool need_iput = false;
 
 	ntfs_debug("Entering for %sinode 0x%llx.", NInoAttr(ni) ? "attr " : "",
@@ -3076,7 +3112,7 @@ int __ntfs_write_inode(struct inode *vi, int sync)
 	 * the absent of SB_ACTIVE means umounting.
 	 */
 	if ((vi->i_sb->s_flags & SB_ACTIVE) && NInoTestClearFileNameDirty(ni))
-		ntfs_inode_sync_filename(ni);
+		name_err = ntfs_inode_sync_filename(ni);
 
 	/* Now the access times are updated, write the base mft record. */
 	if (NInoDirty(ni)) {
@@ -3154,7 +3190,7 @@ int __ntfs_write_inode(struct inode *vi, int sync)
 	if (need_iput)
 		iput(vi);
 	ntfs_debug("Done.");
-	return 0;
+	return name_err;
 unm_err_out:
 	unmap_mft_record(ni);
 	mutex_unlock(&ni->mrec_lock);
