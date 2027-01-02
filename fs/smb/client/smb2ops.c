@@ -2822,9 +2822,9 @@ smb2_is_network_name_deleted(char *buf, struct TCP_Server_Info *server)
 				spin_lock(&tcon->tc_lock);
 				tcon->need_reconnect = true;
 				spin_unlock(&tcon->tc_lock);
-				spin_unlock(&cifs_tcp_ses_lock);
 				pr_warn_once("Server share %s deleted.\n",
 					     tcon->tree_name);
+				spin_unlock(&cifs_tcp_ses_lock);
 				return true;
 			}
 		}
