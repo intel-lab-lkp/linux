@@ -296,6 +296,7 @@ int diRead(struct inode *ip)
 	struct iag *iagp;
 	struct metapage *mp;
 	s64 blkno, agstart;
+	pxd_t ixpxd;
 	struct inomap *imap;
 	int block_offset;
 	int inodes_left;
@@ -335,7 +336,8 @@ int diRead(struct inode *ip)
 	/* get disk block number of the page within the inode extent
 	 * that holds the disk inode.
 	 */
-	blkno = INOPBLK(&iagp->inoext[extno], ino, sbi->l2nbperpage);
+	ixpxd = iagp->inoext[extno];
+	blkno = INOPBLK(&ixpxd, ino, sbi->l2nbperpage);
 
 	/* get the ag for the iag */
 	agstart = le64_to_cpu(iagp->agstart);
@@ -382,6 +384,9 @@ int diRead(struct inode *ip)
 	else
 		/* copy the disk inode to the in-memory inode */
 		rc = copy_from_dinode(dp, ip);
+
+	/* diWrite() has to find the page that the inode was read from */
+	JFS_IP(ip)->ixpxd = ixpxd;
 
 	release_metapage(mp);
 
