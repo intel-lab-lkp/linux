@@ -13,6 +13,7 @@
 #include <linux/syscalls.h>
 #include <linux/slab.h>
 #include <linux/types.h>
+#include <linux/wait_bit.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
 #include <linux/compat.h>
@@ -346,7 +347,7 @@ static struct fanotify_event *get_one_event(struct fsnotify_group *group,
 	 */
 	fsnotify_remove_first_event(group);
 	if (fanotify_is_perm_event(event->mask))
-		FANOTIFY_PERM(event)->state = FAN_EVENT_REPORTED;
+		WRITE_ONCE(FANOTIFY_PERM(event)->state, FAN_EVENT_REPORTED);
 	if (fanotify_is_hashed_event(event->mask))
 		fanotify_unhash_event(group, event);
 out:
@@ -401,8 +402,8 @@ static int process_access_response_info(struct iov_iter *from,
 }
 
 /*
- * Finish processing of permission event by setting it to ANSWERED state and
- * drop group->notification_lock.
+ * Finish processing of permission event by setting it to ANSWERED state,
+ * dropping group->notification_lock, and waking the waiting task.
  */
 static void finish_permission_event(struct fsnotify_group *group,
 				    struct fanotify_perm_event *event, u32 response,
@@ -416,13 +417,25 @@ static void finish_permission_event(struct fsnotify_group *group,
 	if (response & FAN_INFO)
 		memcpy(&event->audit_rule, friar, sizeof(*friar));
 
-	if (event->state == FAN_EVENT_CANCELED)
+	if (event->state == FAN_EVENT_CANCELED) {
 		destroy = true;
-	else
-		event->state = FAN_EVENT_ANSWERED;
+	} else {
+		/* Pairs with smp_load_acquire() in fanotify_get_response(). */
+		smp_store_release(&event->state, FAN_EVENT_ANSWERED);
+	}
 	spin_unlock(&group->notification_lock);
-	if (destroy)
+	if (destroy) {
 		fsnotify_destroy_event(group, &event->fae.fse);
+	} else {
+		/*
+		 * Pairs with prepare_to_wait_event() + smp_load_acquire() in
+		 * fanotify_get_response(). wake_up_var() hashes &event->state
+		 * without dereferencing it, so it is safe even if the waiter
+		 * observes FAN_EVENT_ANSWERED and frees @event concurrently.
+		 */
+		smp_mb();
+		wake_up_var(&event->state);
+	}
 }
 
 static int process_access_response(struct fsnotify_group *group,
@@ -430,7 +443,7 @@ static int process_access_response(struct fsnotify_group *group,
 				   struct iov_iter *info,
 				   size_t info_len)
 {
-	struct fanotify_perm_event *event;
+	struct fanotify_perm_event *event = NULL, *pos;
 	int fd = response_struct->fd;
 	u32 response = response_struct->response;
 	int errno = fanotify_get_response_errno(response);
@@ -495,15 +508,23 @@ static int process_access_response(struct fsnotify_group *group,
 	if (fd < 0)
 		return -EINVAL;
 
-	spin_lock(&group->notification_lock);
-	list_for_each_entry(event, &group->fanotify_data.access_list,
-			    fae.fse.list) {
-		if (event->fd != fd)
-			continue;
+	if (!group->fanotify_data.access_hash)
+		return -ENOENT;
 
+	spin_lock(&group->notification_lock);
+	/*
+	 * Pick the tail-most matching entry to preserve FIFO order if
+	 * userspace closed and reused an fd before responding.
+	 */
+	hlist_for_each_entry(pos, fanotify_access_hash_bucket(group, fd),
+			     fae.merge_list) {
+		if (pos->fd == fd)
+			event = pos;
+	}
+	if (event) {
+		hlist_del_init(&event->fae.merge_list);
 		list_del_init(&event->fae.fse.list);
 		finish_permission_event(group, event, response, &friar);
-		wake_up(&group->fanotify_data.access_waitq);
 		return ret;
 	}
 	spin_unlock(&group->notification_lock);
@@ -1006,16 +1027,23 @@ static ssize_t fanotify_read(struct kiocb *iocb, struct iov_iter *to)
 		if (!fanotify_is_perm_event(event->mask)) {
 			fsnotify_destroy_event(group, &event->fse);
 		} else {
-			if (ret <= 0 || FANOTIFY_PERM(event)->fd < 0) {
+			struct fanotify_perm_event *pevent =
+				FANOTIFY_PERM(event);
+
+			if (ret <= 0 || pevent->fd < 0) {
 				spin_lock(&group->notification_lock);
-				finish_permission_event(group,
-					FANOTIFY_PERM(event), FAN_DENY, NULL);
-				wake_up(&group->fanotify_data.access_waitq);
+				finish_permission_event(group, pevent,
+							FAN_DENY, NULL);
 			} else {
+				struct hlist_head *bucket =
+					fanotify_access_hash_bucket(group,
+								    pevent->fd);
+
 				spin_lock(&group->notification_lock);
 				list_add_tail(&event->fse.list,
-					&group->fanotify_data.access_list);
-				FANOTIFY_PERM(event)->recv_pid = current->pid;
+					      &group->fanotify_data.access_list);
+				hlist_add_head(&event->merge_list, bucket);
+				pevent->recv_pid = current->pid;
 				spin_unlock(&group->notification_lock);
 			}
 		}
@@ -1086,6 +1114,7 @@ static int fanotify_release(struct inode *ignored, struct file *file)
 
 		event = list_first_entry(&group->fanotify_data.access_list,
 				struct fanotify_perm_event, fae.fse.list);
+		hlist_del_init(&event->fae.merge_list);
 		list_del_init(&event->fae.fse.list);
 		finish_permission_event(group, event, FAN_ALLOW, NULL);
 		spin_lock(&group->notification_lock);
@@ -1109,9 +1138,6 @@ static int fanotify_release(struct inode *ignored, struct file *file)
 		spin_lock(&group->notification_lock);
 	}
 	spin_unlock(&group->notification_lock);
-
-	/* Response for all permission events it set, wakeup waiters */
-	wake_up(&group->fanotify_data.access_waitq);
 
 	/* matches the fanotify_init->fsnotify_alloc_group */
 	fsnotify_destroy_group(group);
@@ -1563,6 +1589,20 @@ static struct hlist_head *fanotify_alloc_merge_hash(void)
 	return hash;
 }
 
+static struct hlist_head *fanotify_alloc_access_hash(void)
+{
+	struct hlist_head *hash;
+
+	hash = kmalloc_array(FANOTIFY_ACCESS_HTABLE_SIZE,
+			     sizeof(struct hlist_head), GFP_KERNEL_ACCOUNT);
+	if (!hash)
+		return NULL;
+
+	__hash_init(hash, FANOTIFY_ACCESS_HTABLE_SIZE);
+
+	return hash;
+}
+
 DEFINE_CLASS(fsnotify_group,
 	     struct fsnotify_group *,
 	     if (!IS_ERR_OR_NULL(_T)) fsnotify_destroy_group(_T),
@@ -1680,7 +1720,6 @@ SYSCALL_DEFINE2(fanotify_init, unsigned int, flags, unsigned int, event_f_flags)
 	if (force_o_largefile())
 		event_f_flags |= O_LARGEFILE;
 	group->fanotify_data.f_flags = event_f_flags;
-	init_waitqueue_head(&group->fanotify_data.access_waitq);
 	INIT_LIST_HEAD(&group->fanotify_data.access_list);
 	INIT_LIST_HEAD(&group->fanotify_data.perm_grp_list);
 	switch (class) {
@@ -1695,6 +1734,13 @@ SYSCALL_DEFINE2(fanotify_init, unsigned int, flags, unsigned int, event_f_flags)
 		break;
 	default:
 		return -EINVAL;
+	}
+
+	if (IS_ENABLED(CONFIG_FANOTIFY_ACCESS_PERMISSIONS) &&
+	    group->priority != FSNOTIFY_PRIO_NORMAL) {
+		group->fanotify_data.access_hash = fanotify_alloc_access_hash();
+		if (!group->fanotify_data.access_hash)
+			return -ENOMEM;
 	}
 
 	BUILD_BUG_ON(!(FANOTIFY_ADMIN_INIT_FLAGS & FAN_UNLIMITED_QUEUE));

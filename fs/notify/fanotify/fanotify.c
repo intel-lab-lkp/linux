@@ -10,6 +10,7 @@
 #include <linux/sched/signal.h>
 #include <linux/types.h>
 #include <linux/wait.h>
+#include <linux/wait_bit.h>
 #include <linux/audit.h>
 #include <linux/sched/mm.h>
 #include <linux/statfs.h>
@@ -212,6 +213,15 @@ static int fanotify_merge(struct fsnotify_group *group,
 	return 0;
 }
 
+static bool fanotify_perm_event_answered(struct fanotify_perm_event *event)
+{
+	/*
+	 * Pairs with smp_store_release() in finish_permission_event() to
+	 * ensure event->response and event->audit_rule are visible.
+	 */
+	return smp_load_acquire(&event->state) == FAN_EVENT_ANSWERED;
+}
+
 /*
  * Wait for response to permission event. The function also takes care of
  * freeing the permission event (or offloads that in case the wait is canceled
@@ -227,9 +237,9 @@ static int fanotify_get_response(struct fsnotify_group *group,
 
 	pr_debug("%s: group=%p event=%p\n", __func__, group, event);
 
-	ret = wait_event_state(group->fanotify_data.access_waitq,
-				  event->state == FAN_EVENT_ANSWERED,
-				  (TASK_KILLABLE|TASK_FREEZABLE));
+	ret = wait_var_event_state(&event->state,
+				   fanotify_perm_event_answered(event),
+				   (TASK_KILLABLE | TASK_FREEZABLE));
 
 	/* Signal pending? */
 	if (ret < 0) {
@@ -237,7 +247,7 @@ static int fanotify_get_response(struct fsnotify_group *group,
 		/* Event reported to userspace and no answer yet? */
 		if (event->state == FAN_EVENT_REPORTED) {
 			/* Event will get freed once userspace answers to it */
-			event->state = FAN_EVENT_CANCELED;
+			WRITE_ONCE(event->state, FAN_EVENT_CANCELED);
 			spin_unlock(&group->notification_lock);
 			return ret;
 		}
@@ -1026,6 +1036,7 @@ static void fanotify_free_group_priv(struct fsnotify_group *group)
 {
 	put_user_ns(group->user_ns);
 	kfree(group->fanotify_data.merge_hash);
+	kfree(group->fanotify_data.access_hash);
 	if (group->fanotify_data.ucounts)
 		dec_ucount(group->fanotify_data.ucounts,
 			   UCOUNT_FANOTIFY_GROUPS);

@@ -267,7 +267,7 @@ enum fanotify_event_type {
 
 struct fanotify_event {
 	struct fsnotify_event fse;
-	struct hlist_node merge_list;	/* List for hashed merge */
+	struct hlist_node merge_list;	/* List for hashed merge or access_hash */
 	u32 mask;
 	struct {
 		unsigned int type : FANOTIFY_EVENT_TYPE_BITS;
@@ -515,6 +515,20 @@ static inline const struct path *fanotify_event_path(struct fanotify_event *even
 #define FANOTIFY_HTABLE_BITS	(7)
 #define FANOTIFY_HTABLE_SIZE	(1 << FANOTIFY_HTABLE_BITS)
 #define FANOTIFY_HTABLE_MASK	(FANOTIFY_HTABLE_SIZE - 1)
+
+/*
+ * Use 256 size hash table to speed up permission response lookup by fd.
+ */
+#define FANOTIFY_ACCESS_HTABLE_BITS	(8)
+#define FANOTIFY_ACCESS_HTABLE_SIZE	BIT(FANOTIFY_ACCESS_HTABLE_BITS)
+#define FANOTIFY_ACCESS_HTABLE_MASK	(FANOTIFY_ACCESS_HTABLE_SIZE - 1)
+
+static inline struct hlist_head *
+fanotify_access_hash_bucket(struct fsnotify_group *group, int fd)
+{
+	return &group->fanotify_data.access_hash[fd &
+						 FANOTIFY_ACCESS_HTABLE_MASK];
+}
 
 /*
  * Permission events and overflow event do not get merged - don't hash them.
