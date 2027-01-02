@@ -2160,15 +2160,24 @@ static void airoha_update_netdev_features(struct airoha_gdm_dev *dev)
 	}
 }
 
-static void airoha_dev_set_xmit_frame_size(struct net_device *netdev)
+static void __airoha_dev_set_xmit_frame_size(struct net_device *netdev)
 {
 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
 
-	airoha_ppe_set_xmit_frame_size(dev);
+	lockdep_assert_held(&flow_offload_mutex);
+
+	__airoha_ppe_set_xmit_frame_size(dev);
 	if (!airoha_is_lan_gdm_dev(dev))
 		airoha_fe_rmw(dev->eth, REG_WAN_MTU0, WAN_MTU0_MASK,
 			      FIELD_PREP(WAN_MTU0_MASK,
 					 VLAN_ETH_HLEN + netdev->mtu));
+}
+
+static void airoha_dev_set_xmit_frame_size(struct net_device *netdev)
+{
+	mutex_lock(&flow_offload_mutex);
+	__airoha_dev_set_xmit_frame_size(netdev);
+	mutex_unlock(&flow_offload_mutex);
 }
 
 static int airoha_dev_open(struct net_device *netdev)
@@ -3525,7 +3534,7 @@ static void airoha_disable_qos_for_gdm34(struct net_device *netdev)
 	airoha_dev_set_qdma(dev);
 
 	airoha_set_macaddr(dev, netdev->dev_addr);
-	airoha_ppe_set_xmit_frame_size(dev);
+	__airoha_ppe_set_xmit_frame_size(dev);
 
 	if (netif_running(netdev))
 		airoha_set_gdm_port_fwd_cfg(dev->eth,
@@ -3574,7 +3583,7 @@ static int airoha_enable_qos_for_gdm34(struct net_device *netdev,
 	if (err)
 		goto error_disable_loopback;
 
-	airoha_dev_set_xmit_frame_size(netdev);
+	__airoha_dev_set_xmit_frame_size(netdev);
 	if (netif_running(netdev)) {
 		u32 pse_port;
 
