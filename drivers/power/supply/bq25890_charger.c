@@ -693,10 +693,14 @@ static int bq25890_power_supply_set_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+		if (val->intval < 0)
+			return -EINVAL;
 		maxval = bq25890_find_val(bq->init_data.ichg, TBL_ICHG);
 		lval = bq25890_find_idx(min(val->intval, maxval), TBL_ICHG);
 		return bq25890_field_write(bq, F_ICHG, lval);
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+		if (val->intval < 0)
+			return -EINVAL;
 		maxval = bq25890_find_val(bq->init_data.vreg, TBL_VREG);
 		lval = bq25890_find_idx(min(val->intval, maxval), TBL_VREG);
 		return bq25890_field_write(bq, F_VREG, lval);
