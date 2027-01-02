@@ -1123,16 +1123,26 @@ static int page_vma_mkclean_one(struct page_vma_mapped_walk *pvmw)
 {
 	int cleaned = 0;
 	struct vm_area_struct *vma = pvmw->vma;
+	struct mm_struct *mm = vma->vm_mm;
 	struct mmu_notifier_range range;
 	unsigned long address = pvmw->address;
+#ifndef __HAVE_ARCH_PTEP_CLEAR_FLUSH
+	unsigned long flush_start = ULONG_MAX;
+	unsigned long flush_end = 0;
+	bool batch = pvmw->nr_pages > 1;
+#endif
 
 	/*
 	 * We have to assume the worse case ie pmd for invalidation. Note that
 	 * the folio can not be freed from this function.
 	 */
 	mmu_notifier_range_init(&range, MMU_NOTIFY_PROTECTION_PAGE, 0,
-				vma->vm_mm, address, vma_address_end(pvmw));
+				mm, address, vma_address_end(pvmw));
 	mmu_notifier_invalidate_range_start(&range);
+#ifndef __HAVE_ARCH_PTEP_CLEAR_FLUSH
+	if (batch)
+		inc_tlb_flush_pending(mm);
+#endif
 
 	while (page_vma_mapped_walk(pvmw)) {
 		int ret = 0;
@@ -1154,10 +1164,23 @@ static int page_vma_mkclean_one(struct page_vma_mapped_walk *pvmw)
 				continue;
 
 			flush_cache_page(vma, address, pte_pfn(entry));
+#ifndef __HAVE_ARCH_PTEP_CLEAR_FLUSH
+			if (batch) {
+				entry = ptep_get_and_clear(mm, address, pte);
+				if (pte_accessible(mm, entry)) {
+					flush_start = min(flush_start, address);
+					flush_end = max(flush_end,
+							address + PAGE_SIZE);
+				}
+			} else {
+				entry = ptep_clear_flush(vma, address, pte);
+			}
+#else
 			entry = ptep_clear_flush(vma, address, pte);
+#endif
 			entry = pte_wrprotect(entry);
 			entry = pte_mkclean(entry);
-			set_pte_at(vma->vm_mm, address, pte, entry);
+			set_pte_at(mm, address, pte, entry);
 			ret = 1;
 		} else {
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
@@ -1179,7 +1202,7 @@ static int page_vma_mkclean_one(struct page_vma_mapped_walk *pvmw)
 			entry = pmdp_invalidate(vma, address, pmd);
 			entry = pmd_wrprotect(entry);
 			entry = pmd_mkclean(entry);
-			set_pmd_at(vma->vm_mm, address, pmd, entry);
+			set_pmd_at(mm, address, pmd, entry);
 			ret = 1;
 #else
 			/* unexpected pmd-mapped folio? */
@@ -1191,7 +1214,22 @@ static int page_vma_mkclean_one(struct page_vma_mapped_walk *pvmw)
 			cleaned++;
 	}
 
+#ifndef __HAVE_ARCH_PTEP_CLEAR_FLUSH
+	if (batch) {
+		if (mm_tlb_flush_nested(mm))
+			flush_tlb_range(vma, range.start, range.end);
+		else if (flush_start < flush_end)
+			flush_tlb_range(vma, flush_start, flush_end);
+	} else if (mm_tlb_flush_pending(mm)) {
+		flush_tlb_range(vma, range.start, range.end);
+	}
+#endif
+
 	mmu_notifier_invalidate_range_end(&range);
+#ifndef __HAVE_ARCH_PTEP_CLEAR_FLUSH
+	if (batch)
+		dec_tlb_flush_pending(mm);
+#endif
 
 	return cleaned;
 }
