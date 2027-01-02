@@ -221,15 +221,22 @@ static struct sock *udp6_lib_lookup2(const struct net *net,
 		const struct in6_addr *saddr, __be16 sport,
 		const struct in6_addr *daddr, unsigned int hnum,
 		int dif, int sdif, struct udp_hslot *hslot2,
-		struct sk_buff *skb)
+		unsigned int slot, struct sk_buff *skb)
 {
+	const struct hlist_nulls_node *node;
 	struct sock *sk, *result;
+	bool restarted = false;
 	int score, badness;
 	bool need_rescore;
 
+begin:
 	result = NULL;
 	badness = -1;
-	udp_portaddr_for_each_entry_rcu(sk, &hslot2->head) {
+	udp_portaddr_for_each_entry_rcu(sk, node, &hslot2->nulls_head) {
+		if (unlikely(udp_hashed4_lockless(sk)) && !restarted) {
+			restarted = true;
+			goto begin;
+		}
 		need_rescore = false;
 rescore:
 		score = compute_score(need_rescore ? result : sk, net, saddr,
@@ -270,6 +277,10 @@ rescore:
 			goto rescore;
 		}
 	}
+
+	if (get_nulls_value(node) != slot)
+		goto begin;
+
 	return result;
 }
 
@@ -349,6 +360,7 @@ struct sock *__udp6_lib_lookup(const struct net *net,
 {
 	struct udp_table *udptable = net->ipv4.udp_table;
 	unsigned short hnum = ntohs(dport);
+	bool checked_hash4 = false;
 	struct udp_hslot *hslot2;
 	struct sock *result, *sk;
 	unsigned int hash2;
@@ -357,18 +369,39 @@ struct sock *__udp6_lib_lookup(const struct net *net,
 	hslot2 = udp_hashslot2(udptable, hash2);
 
 	if (udp_has_hash4(hslot2)) {
+		checked_hash4 = true;
 		result = udp6_lib_lookup4(net, saddr, sport, daddr, hnum,
 					  dif, sdif, udptable);
 		if (result) /* udp6_lib_lookup4 return sk or NULL */
 			return result;
+	} else {
+		/*
+		 * Pairs with smp_wmb() in udp_unhash4() before hash4_cnt
+		 * decrement so disconnecting sockets are visible in nulls_head.
+		 */
+		smp_rmb();
 	}
 
 	/* Lookup connected or non-wildcard sockets */
 	result = udp6_lib_lookup2(net, saddr, sport,
 				  daddr, hnum, dif, sdif,
-				  hslot2, skb);
+				  hslot2, hash2 & udptable->mask, skb);
 	if (!IS_ERR_OR_NULL(result) && result->sk_state == TCP_ESTABLISHED)
 		goto done;
+
+	if (!checked_hash4) {
+		/*
+		 * Pairs with smp_wmb() in udp_lib_hash4(): recheck hash4 if a
+		 * socket transitioned into hash4 while walking nulls_head.
+		 */
+		smp_rmb();
+		if (udp_has_hash4(hslot2)) {
+			sk = udp6_lib_lookup4(net, saddr, sport, daddr, hnum,
+					      dif, sdif, udptable);
+			if (sk)
+				return sk;
+		}
+	}
 
 	/* Lookup redirect from BPF */
 	if (static_branch_unlikely(&bpf_sk_lookup_enabled)) {
@@ -391,7 +424,7 @@ struct sock *__udp6_lib_lookup(const struct net *net,
 
 	result = udp6_lib_lookup2(net, saddr, sport,
 				  &in6addr_any, hnum, dif, sdif,
-				  hslot2, skb);
+				  hslot2, hash2 & udptable->mask, skb);
 	if (!IS_ERR_OR_NULL(result))
 		goto done;
 
@@ -956,33 +989,22 @@ static int __udp6_lib_mcast_deliver(struct net *net, struct sk_buff *skb,
 {
 	struct udp_table *udptable = net->ipv4.udp_table;
 	const struct udphdr *uh = udp_hdr(skb);
-	unsigned int hash2, hash2_any, offset;
 	unsigned short hnum = ntohs(uh->dest);
 	struct sock *sk, *first = NULL;
 	int sdif = inet6_sdif(skb);
 	int dif = inet6_iif(skb);
-	struct hlist_node *node;
 	struct udp_hslot *hslot;
 	struct sk_buff *nskb;
-	bool use_hash2;
 	int ret;
 
-	hash2_any = 0;
-	hash2 = 0;
+	/*
+	 * Walk the primary port hash chain so concurrent connect()/disconnect()
+	 * moves between hslot2->nulls_head and head_hash4 cannot cause
+	 * duplicate or missed multicast delivery.
+	 */
 	hslot = udp_hashslot(udptable, net, hnum);
-	use_hash2 = hslot->count > 10;
-	offset = offsetof(typeof(*sk), sk_node);
 
-	if (use_hash2) {
-		hash2_any = ipv6_portaddr_hash(net, &in6addr_any, hnum) &
-			    udptable->mask;
-		hash2 = ipv6_portaddr_hash(net, daddr, hnum) & udptable->mask;
-start_lookup:
-		hslot = &udptable->hash2[hash2].hslot;
-		offset = offsetof(typeof(*sk), __sk_common.skc_portaddr_node);
-	}
-
-	sk_for_each_entry_offset_rcu(sk, node, &hslot->head, offset) {
+	sk_for_each_rcu(sk, &hslot->head) {
 		if (!__udp_v6_is_mcast_sock(net, sk, uh->dest, daddr,
 					    uh->source, saddr, dif, sdif,
 					    hnum))
@@ -1006,12 +1028,6 @@ start_lookup:
 
 		if (udpv6_queue_rcv_skb(sk, nskb) > 0)
 			consume_skb(nskb);
-	}
-
-	/* Also lookup *:port if we are using hash2 and haven't done so yet. */
-	if (use_hash2 && hash2 != hash2_any) {
-		hash2 = hash2_any;
-		goto start_lookup;
 	}
 
 	if (first) {
@@ -1208,6 +1224,7 @@ static struct sock *__udp6_lib_demux_lookup(struct net *net,
 {
 	struct udp_table *udptable = net->ipv4.udp_table;
 	unsigned short hnum = ntohs(loc_port);
+	const struct hlist_nulls_node *node;
 	struct udp_hslot *hslot2;
 	unsigned int hash2;
 	__portpair ports;
@@ -1215,9 +1232,16 @@ static struct sock *__udp6_lib_demux_lookup(struct net *net,
 
 	hash2 = ipv6_portaddr_hash(net, loc_addr, hnum);
 	hslot2 = udp_hashslot2(udptable, hash2);
-	ports = INET_COMBINED_PORTS(rmt_port, hnum);
 
-	udp_portaddr_for_each_entry_rcu(sk, &hslot2->head) {
+	if (udp_has_hash4(hslot2)) {
+		sk = udp6_lib_lookup4(net, rmt_addr, rmt_port, loc_addr, hnum,
+				      dif, sdif, udptable);
+		if (sk)
+			return sk;
+	}
+
+	ports = INET_COMBINED_PORTS(rmt_port, hnum);
+	udp_portaddr_for_each_entry_rcu(sk, node, &hslot2->nulls_head) {
 		if (sk->sk_state == TCP_ESTABLISHED &&
 		    inet6_match(net, sk, rmt_addr, loc_addr, ports, dif, sdif))
 			return sk;

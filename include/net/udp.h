@@ -69,17 +69,21 @@ struct udp_hslot {
 /**
  *	struct udp_hslot_main - UDP hash slot used by udp_table.hash2
  *
- *	@hslot:	basic hash slot
+ *	@hslot:	basic hash slot (unconnected / non-hash4 sockets)
  *	@hash4_cnt: number of sockets in hslot4 of the same
  *		    (local port, local address)
+ *	@head_hash4: connected sockets hashed in hash4, split from hslot
+ *		     so lookup2 and reuseport scans skip them
  */
 struct udp_hslot_main {
 	struct udp_hslot	hslot; /* must be the first member */
 #if !IS_ENABLED(CONFIG_BASE_SMALL)
 	u32			hash4_cnt;
+	struct hlist_nulls_head	head_hash4;
 #endif
 } __aligned(2 * sizeof(long));
 #define UDP_HSLOT_MAIN(__hslot) ((struct udp_hslot_main *)(__hslot))
+#define UDP_HASH2_HASH4_NULLS_BIT	BIT(29)
 
 /**
  *	struct udp_table - UDP table
@@ -136,6 +140,11 @@ static inline bool udp_hashed4(const struct sock *sk)
 	return false;
 }
 
+static inline bool udp_hashed4_lockless(const struct sock *sk)
+{
+	return false;
+}
+
 static inline unsigned int udp_hash4_slot_size(void)
 {
 	return 0;
@@ -153,6 +162,17 @@ static inline void udp_hash4_inc(struct udp_hslot *hslot2)
 static inline void udp_hash4_dec(struct udp_hslot *hslot2)
 {
 }
+
+static inline struct hlist_nulls_head *
+udp_hslot2_hash4_head(struct udp_hslot *hslot2)
+{
+	return NULL;
+}
+
+static inline bool udp_hslot2_empty(const struct udp_hslot *hslot2)
+{
+	return hlist_nulls_empty(&hslot2->nulls_head);
+}
 #else /* !CONFIG_BASE_SMALL */
 
 /* Must be called with table->hash2 initialized */
@@ -161,6 +181,8 @@ static inline void udp_table_hash4_init(struct udp_table *table)
 	table->hash4 = (void *)(table->hash2 + (table->mask + 1));
 	for (int i = 0; i <= table->mask; i++) {
 		table->hash2[i].hash4_cnt = 0;
+		INIT_HLIST_NULLS_HEAD(&table->hash2[i].head_hash4,
+				      i | UDP_HASH2_HASH4_NULLS_BIT);
 
 		INIT_HLIST_NULLS_HEAD(&table->hash4[i].nulls_head, i);
 		table->hash4[i].count = 0;
@@ -179,6 +201,11 @@ static inline bool udp_hashed4(const struct sock *sk)
 	return !hlist_nulls_unhashed(&udp_sk(sk)->udp_lrpa_node);
 }
 
+static inline bool udp_hashed4_lockless(const struct sock *sk)
+{
+	return !hlist_nulls_unhashed_lockless(&udp_sk(sk)->udp_lrpa_node);
+}
+
 static inline unsigned int udp_hash4_slot_size(void)
 {
 	return sizeof(struct udp_hslot);
@@ -186,17 +213,33 @@ static inline unsigned int udp_hash4_slot_size(void)
 
 static inline bool udp_has_hash4(const struct udp_hslot *hslot2)
 {
-	return UDP_HSLOT_MAIN(hslot2)->hash4_cnt;
+	return READ_ONCE(UDP_HSLOT_MAIN(hslot2)->hash4_cnt);
 }
 
 static inline void udp_hash4_inc(struct udp_hslot *hslot2)
 {
-	UDP_HSLOT_MAIN(hslot2)->hash4_cnt++;
+	struct udp_hslot_main *main = UDP_HSLOT_MAIN(hslot2);
+
+	WRITE_ONCE(main->hash4_cnt, main->hash4_cnt + 1);
 }
 
 static inline void udp_hash4_dec(struct udp_hslot *hslot2)
 {
-	UDP_HSLOT_MAIN(hslot2)->hash4_cnt--;
+	struct udp_hslot_main *main = UDP_HSLOT_MAIN(hslot2);
+
+	WRITE_ONCE(main->hash4_cnt, main->hash4_cnt - 1);
+}
+
+static inline struct hlist_nulls_head *
+udp_hslot2_hash4_head(struct udp_hslot *hslot2)
+{
+	return &UDP_HSLOT_MAIN(hslot2)->head_hash4;
+}
+
+static inline bool udp_hslot2_empty(const struct udp_hslot *hslot2)
+{
+	return hlist_nulls_empty(&hslot2->nulls_head) &&
+	       hlist_nulls_empty(&UDP_HSLOT_MAIN(hslot2)->head_hash4);
 }
 #endif /* CONFIG_BASE_SMALL */
 
