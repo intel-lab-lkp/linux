@@ -5221,6 +5221,23 @@ resolve_path:
 		goto err_out1;
 	}
 
+	/*
+	 * MS-SMB2 3.3.5.9: a CREATE without a reconnect context for a file
+	 * with a disconnected persistent handle fails with
+	 * STATUS_FILE_NOT_AVAILABLE, whichever client sends it, and through
+	 * whichever share: another share can export the same files.  Checked
+	 * before the AppInstanceId takeover and delete-on-close supersede
+	 * below, which would otherwise close other handles for an open that
+	 * then fails.
+	 */
+	if (!rc && !dh_info.reconnected && !dh_info.replay &&
+	    conn->dialect >= SMB30_PROT_ID && ksmbd_inode_fenced(path.dentry)) {
+		file_present = true;
+		rsp->hdr.Status = STATUS_FILE_NOT_AVAILABLE;
+		rc = -EAGAIN;
+		goto err_out;
+	}
+
 	/* Validate takeover before disconnected delete-on-close cleanup. */
 	if (!rc && dh_info.app_instance_id && !dh_info.reconnected &&
 	    !dh_info.replay && !app_instance_id_checked) {

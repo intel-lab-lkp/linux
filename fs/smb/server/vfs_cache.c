@@ -14,6 +14,7 @@
 #include <linux/dcache.h>
 #include <linux/hashtable.h>
 #include <linux/jiffies.h>
+#include <linux/xarray.h>
 
 #include "glob.h"
 #include "vfs_cache.h"
@@ -993,6 +994,7 @@ static void __ksmbd_close_fd(struct ksmbd_file_table *ft, struct ksmbd_file *fp)
 	 * back a handle the client has already closed.
 	 */
 	ksmbd_ca_record_close(fp);
+	ksmbd_fp_set_fence(fp, false);
 
 	fd_limit_close();
 	ksmbd_remove_durable_fd(fp);
@@ -1060,7 +1062,11 @@ bool ksmbd_close_disconnected_durable_delete_on_close(struct dentry *dentry)
 	down_write(&ci->m_lock);
 	if (ci->m_flags & (S_DEL_ON_CLS | S_DEL_ON_CLS_STREAM | S_DEL_PENDING)) {
 		list_for_each_entry_safe(fp, tmp, &ci->m_fp_list, node) {
-			if (fp->conn || !fp->is_durable ||
+			/*
+			 * A disconnected persistent handle fences the open
+			 * instead (see ksmbd_inode_fenced()).
+			 */
+			if (fp->conn || !fp->is_durable || fp->is_persistent ||
 			    fp->f_state != FP_INITED)
 				continue;
 
@@ -1099,6 +1105,76 @@ bool ksmbd_close_disconnected_durable_delete_on_close(struct dentry *dentry)
 	}
 
 	return closed;
+}
+
+/*
+ * Disconnected persistent handles per inode, keyed by the struct inode
+ * pointer.  A ksmbd_inode belongs to one dentry, so a count kept there would
+ * miss opens of the same file through another hard link.  A counted handle
+ * keeps its file open, which pins the inode, so the key stays valid until
+ * the handle is uncounted.
+ */
+static DEFINE_XARRAY(fenced_inodes);
+static DEFINE_MUTEX(fenced_inodes_lock);
+
+/**
+ * ksmbd_fp_set_fence() - count or uncount a disconnected persistent handle
+ * @fp:		the persistent open
+ * @fence:	true when it has just been disconnected or recovered, false
+ *		when it has been reconnected or is being closed
+ *
+ * If the count cannot be raised for lack of memory, the handle does not
+ * fence its file; this is logged.
+ */
+void ksmbd_fp_set_fence(struct ksmbd_file *fp, bool fence)
+{
+	unsigned long key;
+	unsigned long n;
+	void *old;
+
+	if (fp->fences == fence || !fp->filp)
+		return;
+	key = (unsigned long)file_inode(fp->filp);
+
+	mutex_lock(&fenced_inodes_lock);
+	old = xa_load(&fenced_inodes, key);
+	n = old ? xa_to_value(old) : 0;
+	if (fence) {
+		if (xa_err(xa_store(&fenced_inodes, key, xa_mk_value(n + 1),
+				    KSMBD_DEFAULT_GFP))) {
+			mutex_unlock(&fenced_inodes_lock);
+			pr_warn_ratelimited("cannot fence persistent id %llu\n",
+					    fp->persistent_id);
+			return;
+		}
+	} else if (n > 1) {
+		/* Replacing an existing entry allocates nothing. */
+		xa_store(&fenced_inodes, key, xa_mk_value(n - 1),
+			 KSMBD_DEFAULT_GFP);
+	} else {
+		xa_erase(&fenced_inodes, key);
+	}
+	fp->fences = fence;
+	mutex_unlock(&fenced_inodes_lock);
+}
+
+/**
+ * ksmbd_inode_fenced() - does a disconnected persistent handle fence new
+ *	opens of a file
+ * @dentry:	dentry of the file being opened
+ *
+ * MS-SMB2 3.3.5.9: a CREATE without a reconnect context for a file that has an
+ * open with Open.IsPersistent TRUE and Open.Connection NULL SHOULD fail with
+ * STATUS_FILE_NOT_AVAILABLE.  This holds whichever client asks, including the
+ * one that owns the handle: it reclaims the handle with DH2C, and a plain
+ * CREATE is a new open.  The count is per inode, so every hard link of the
+ * file is fenced.
+ *
+ * Return:	true if such a handle exists.
+ */
+bool ksmbd_inode_fenced(struct dentry *dentry)
+{
+	return xa_load(&fenced_inodes, (unsigned long)d_inode(dentry));
 }
 
 static struct ksmbd_file *ksmbd_fp_get(struct ksmbd_file *fp)
@@ -2377,6 +2453,8 @@ static bool session_fd_check(struct ksmbd_tree_connect *tcon,
 			get_jiffies_64() + msecs_to_jiffies(fp->durable_timeout);
 	atomic_dec(&conn->stats.open_files_count);
 	write_unlock(&global_ft.lock);
+	if (fp->is_persistent)
+		ksmbd_fp_set_fence(fp, true);
 	up_write(&ci->m_lock);
 
 	/*
@@ -2575,6 +2653,7 @@ int ksmbd_reopen_durable_fd(struct ksmbd_work *work, struct ksmbd_file *fp)
 	spin_unlock(&fp->f_lock);
 	ksmbd_share_config_put(old_share);
 
+	ksmbd_fp_set_fence(fp, false);
 	ret = 0;
 out:
 	up_write(&ci->m_lock);

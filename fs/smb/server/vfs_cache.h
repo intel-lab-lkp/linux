@@ -219,6 +219,8 @@ struct ksmbd_file {
 	bool				ca_recorded;
 	bool				ca_locked;
 	unsigned int			ca_persisted_seq;
+	/* Counted as fencing its inode; see ksmbd_fp_set_fence(). */
+	bool				fences;
 	__le16				channel_sequence;
 	unsigned int			outstanding_requests;
 	unsigned int			outstanding_pre_requests;
@@ -265,6 +267,8 @@ struct ksmbd_inode *ksmbd_inode_lookup_lock(struct dentry *d);
 __le32 ksmbd_inode_fattr(struct dentry *d);
 void ksmbd_inode_put(struct ksmbd_inode *ci);
 bool ksmbd_close_disconnected_durable_delete_on_close(struct dentry *dentry);
+bool ksmbd_inode_fenced(struct dentry *dentry);
+void ksmbd_fp_set_fence(struct ksmbd_file *fp, bool fence);
 struct ksmbd_file *ksmbd_lookup_global_fd(unsigned long long id);
 struct ksmbd_file *ksmbd_lookup_durable_fd(unsigned long long id);
 void ksmbd_put_durable_fd(struct ksmbd_file *fp);
