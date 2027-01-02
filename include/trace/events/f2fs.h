@@ -143,7 +143,8 @@ TRACE_DEFINE_ENUM(CP_PHASE_FINISH_CHECKPOINT);
 		{ CP_FASTBOOT_MODE,	"fastboot mode" },		\
 		{ CP_SPEC_LOG_NUM,	"log type is 2" },		\
 		{ CP_RECOVER_DIR,	"dir needs recovery" },		\
-		{ CP_XATTR_DIR,		"dir's xattr updated" })
+		{ CP_XATTR_DIR,		"dir's xattr updated" },		\
+		{ CP_TRUNC_NODE,	"node is truncated" })
 
 #define show_shutdown_mode(type)					\
 	__print_symbolic(type,						\

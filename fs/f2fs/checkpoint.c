@@ -834,7 +834,10 @@ void f2fs_remove_ino_entry(struct f2fs_sb_info *sbi, nid_t ino, int type)
 		__clear_ino_bitmap(sbi, ino, type);
 }
 
-/* mode should be APPEND_INO, UPDATE_INO, TRANS_DIR_INO and XATTR_DIR_INO */
+/*
+ * mode should be APPEND_INO, UPDATE_INO, TRANS_DIR_INO, XATTR_DIR_INO or
+ * TRUNC_NODE_INO
+ */
 bool f2fs_exist_written_data(struct f2fs_sb_info *sbi, nid_t ino, int mode)
 {
 	struct inode_management *im = &sbi->im[mode];

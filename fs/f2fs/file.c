@@ -369,6 +369,8 @@ static inline enum cp_reason_type need_do_checkpoint(struct inode *inode)
 	else if (f2fs_exist_written_data(sbi, F2FS_I(inode)->i_pino,
 							XATTR_DIR_INO))
 		cp_reason = CP_XATTR_DIR;
+	else if (f2fs_exist_written_data(sbi, inode->i_ino, TRUNC_NODE_INO))
+		cp_reason = CP_TRUNC_NODE;
 
 	return cp_reason;
 }
@@ -459,6 +461,13 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 		if (need_inode_page_update(sbi, ino))
 			goto go_write;
 
+		/*
+		 * Another fsync may have written the inode after a truncate,
+		 * but not the checkpoint that the truncate needs.
+		 */
+		if (f2fs_exist_written_data(sbi, ino, TRUNC_NODE_INO))
+			goto go_write;
+
 		if (is_inode_flag_set(inode, FI_UPDATE_WRITE) ||
 				f2fs_exist_written_data(sbi, ino, UPDATE_INO))
 			goto flush_out;
@@ -513,6 +522,13 @@ sync_nodes:
 	 * a checkpoint.
 	 */
 	if (unlikely(is_sbi_flag_set(sbi, SBI_NEED_CP)))
+		goto go_write;
+
+	/*
+	 * A truncate can remove a node block after need_do_checkpoint() above,
+	 * and the inode block written here can already be without it.
+	 */
+	if (unlikely(f2fs_exist_written_data(sbi, ino, TRUNC_NODE_INO)))
 		goto go_write;
 
 	/*

@@ -986,6 +986,25 @@ release_out:
 	return err;
 }
 
+/*
+ * Roll-forward recovery replays node blocks that were written.  It cannot see
+ * that a node block which is on disk was removed, and would keep it with all
+ * the data blocks it points to, so fsync has to write a checkpoint then.
+ */
+static bool need_trunc_node_mark(struct dnode_of_data *dn, block_t blkaddr)
+{
+	struct inode *inode = dn->inode;
+
+	/* never written, so recovery cannot find it */
+	if (blkaddr == NEW_ADDR)
+		return false;
+	/* the inode is deleted, nobody can fsync it any more */
+	if (dn->nid == inode->i_ino || is_inode_flag_set(inode, FI_NO_ALLOC))
+		return false;
+	/* released by f2fs_recover_inline_xattr() */
+	return dn->nid != F2FS_I(inode)->i_xattr_nid;
+}
+
 static int truncate_node(struct dnode_of_data *dn)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(dn->inode);
@@ -1006,6 +1025,13 @@ static int truncate_node(struct dnode_of_data *dn)
 		f2fs_handle_error(sbi, ERROR_INCONSISTENT_NAT);
 		return -EFSCORRUPTED;
 	}
+
+	/*
+	 * Set the mark first: an fsync that writes the inode without this node
+	 * block has to find it, see f2fs_do_sync_file().
+	 */
+	if (need_trunc_node_mark(dn, ni.blk_addr))
+		f2fs_add_ino_entry(sbi, dn->inode->i_ino, TRUNC_NODE_INO);
 
 	/* Deallocate node address */
 	f2fs_invalidate_blocks(sbi, ni.blk_addr, 1);
