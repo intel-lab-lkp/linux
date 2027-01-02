@@ -173,12 +173,25 @@ static const struct intel_csc_matrix ilk_csc_matrix_limited_range = {
 };
 
 /* BT.709 full range RGB -> limited range YCbCr matrix */
-static const struct intel_csc_matrix ilk_csc_matrix_rgb_to_ycbcr = {
+static const struct intel_csc_matrix ilk_csc_matrix_rgb_to_ycbcr_bt709 = {
 	.preoff = {},
 	.coeff = {
 		0x1e08, 0x9cc0, 0xb528,
 		0x2ba8, 0x09d8, 0x37e8,
 		0xbce8, 0x9ad8, 0x1e08,
+	},
+	.postoff = {
+		0x0800, 0x0100, 0x0800,
+	},
+};
+
+/* BT.2020 (non-constant luminance) full range RGB -> limited range YCbCr matrix */
+static const struct intel_csc_matrix ilk_csc_matrix_rgb_to_ycbcr_bt2020 = {
+	.preoff = {},
+	.coeff = {
+		0x1e10, 0x9cf0, 0xb480,
+		0x2e70, 0x0950, 0x3690,
+		0xbfc0, 0x9a20, 0x1e10,
 	},
 	.postoff = {
 		0x0800, 0x0100, 0x0800,
@@ -464,6 +477,19 @@ static void ilk_csc_copy(struct intel_display *display,
 		memset(dst->postoff, 0, sizeof(dst->postoff));
 }
 
+/* must match the colorimetry signalled to the sink */
+static const struct intel_csc_matrix *
+ilk_csc_matrix_rgb_to_ycbcr(const struct intel_crtc_state *crtc_state)
+{
+	switch (crtc_state->colorspace) {
+	case DRM_MODE_COLORIMETRY_BT2020_RGB:
+	case DRM_MODE_COLORIMETRY_BT2020_YCC:
+		return &ilk_csc_matrix_rgb_to_ycbcr_bt2020;
+	default:
+		return &ilk_csc_matrix_rgb_to_ycbcr_bt709;
+	}
+}
+
 static void ilk_csc_convert_ctm(const struct intel_crtc_state *crtc_state,
 				struct intel_csc_matrix *csc,
 				bool limited_color_range)
@@ -536,7 +562,8 @@ static void ilk_assign_csc(struct intel_crtc_state *crtc_state)
 	} else if (crtc_state->output_format != INTEL_OUTPUT_FORMAT_RGB) {
 		drm_WARN_ON(display->drm, !crtc_state->csc_enable);
 
-		ilk_csc_copy(display, &crtc_state->csc, &ilk_csc_matrix_rgb_to_ycbcr);
+		ilk_csc_copy(display, &crtc_state->csc,
+			     ilk_csc_matrix_rgb_to_ycbcr(crtc_state));
 	} else if (limited_color_range) {
 		drm_WARN_ON(display->drm, !crtc_state->csc_enable);
 
@@ -582,7 +609,8 @@ static void icl_assign_csc(struct intel_crtc_state *crtc_state)
 	if (crtc_state->output_format != INTEL_OUTPUT_FORMAT_RGB) {
 		drm_WARN_ON(display->drm, (crtc_state->csc_mode & ICL_OUTPUT_CSC_ENABLE) == 0);
 
-		ilk_csc_copy(display, &crtc_state->output_csc, &ilk_csc_matrix_rgb_to_ycbcr);
+		ilk_csc_copy(display, &crtc_state->output_csc,
+			     ilk_csc_matrix_rgb_to_ycbcr(crtc_state));
 	} else if (crtc_state->limited_color_range) {
 		drm_WARN_ON(display->drm, (crtc_state->csc_mode & ICL_OUTPUT_CSC_ENABLE) == 0);
 

@@ -3826,6 +3826,7 @@ intel_dp_compute_config(struct intel_atomic_state *state,
 
 	pipe_config->limited_color_range =
 		intel_dp_limited_color_range(pipe_config, conn_state);
+	pipe_config->colorspace = conn_state->colorspace;
 
 	if (intel_dp_is_uhbr(pipe_config)) {
 		/* 128b/132b SST also needs this */

@@ -1343,6 +1343,9 @@ struct intel_crtc_state {
 	 */
 	enum intel_output_format sink_format;
 
+	/* connector colorspace, selects the RGB->YCbCr matrix */
+	enum drm_colorspace colorspace;
+
 	/* enable pipe gamma? */
 	bool gamma_enable;
 
