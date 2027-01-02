@@ -108,6 +108,17 @@ config NF_LOG_SYSLOG
 	  by means of per-address-family sysctl tunables.
 
 if NF_CONNTRACK
+config NF_CONNTRACK_SEQADJ_KUNIT_TEST
+	tristate "KUnit tests for conntrack TCP sequence adjustment" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  Test TCP sequence offsets across payload length changes,
+	  retransmissions, sequence number wraparound and connection
+	  reuse. These tests require no network traffic.
+
+	  If unsure, say N.
+
 config NETFILTER_CONNCOUNT
 	tristate
 
