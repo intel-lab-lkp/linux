@@ -64,7 +64,8 @@ static const u_int8_t noct_valid_new[] = {
 	[NDISC_NEIGHBOUR_ADVERTISEMENT - 130] = 1,
 	[ICMPV6_MLD2_REPORT - 130] = 1,
 	[ICMPV6_MRDISC_ADV - 130] = 1,
-	[ICMPV6_MRDISC_SOL - 130] = 1
+	[ICMPV6_MRDISC_SOL - 130] = 1,
+	[ICMPV6_MRDISC_TERM - 130] = 1
 };
 
 bool nf_conntrack_invert_icmpv6_tuple(struct nf_conntrack_tuple *tuple,
@@ -193,14 +194,16 @@ int nf_conntrack_icmpv6_error(struct nf_conn *tmpl,
 
 	icmp6h = skb_header_pointer(skb, dataoff, sizeof(_ih), &_ih);
 	if (icmp6h == NULL) {
-		/* Multicast Router Solicitations (RFC 4286) end after the
-		 * checksum.
+		/* Multicast Router Solicitations and Terminations (RFC 4286)
+		 * end after the checksum.
 		 */
 		icmp6h = skb_header_pointer(skb, dataoff,
 					    offsetof(struct icmp6hdr,
 						     icmp6_dataun),
 					    &_ih);
-		if (!icmp6h || icmp6h->icmp6_type != ICMPV6_MRDISC_SOL) {
+		if (!icmp6h ||
+		    (icmp6h->icmp6_type != ICMPV6_MRDISC_SOL &&
+		     icmp6h->icmp6_type != ICMPV6_MRDISC_TERM)) {
 			icmpv6_error_log(skb, state, "short packet");
 			return -NF_ACCEPT;
 		}

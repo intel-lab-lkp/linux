@@ -113,6 +113,7 @@ struct icmp6hdr {
 
 #define ICMPV6_MRDISC_ADV		151
 #define ICMPV6_MRDISC_SOL		152
+#define ICMPV6_MRDISC_TERM		153
 
 #define ICMPV6_MSG_MAX          255
 
