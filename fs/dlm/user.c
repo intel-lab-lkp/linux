@@ -258,7 +258,8 @@ static int device_user_lock(struct dlm_user_proc *proc,
 	if (!ls)
 		return -ENOENT;
 
-	if (!params->castaddr || !params->lksb) {
+	if (!params->castaddr || !params->lksb ||
+	    (params->flags & (DLM_LKF_CANCEL | DLM_LKF_FORCEUNLOCK))) {
 		error = -EINVAL;
 		goto out;
 	}
