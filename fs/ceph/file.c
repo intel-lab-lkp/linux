@@ -1289,7 +1289,8 @@ ssize_t __ceph_sync_read(struct inode *inode, loff_t *ki_pos,
 			break;
 		}
 
-		if (IS_ENCRYPTED(inode)) {
+		/* on -ENOENT the extent map was never filled in */
+		if (IS_ENCRYPTED(inode) && ret > 0) {
 			int fret;
 
 			fret = ceph_fscrypt_decrypt_extents(inode, pages,
