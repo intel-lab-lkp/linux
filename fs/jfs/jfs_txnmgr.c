@@ -165,7 +165,6 @@ static void txUpdateMap(struct tblock * tblk);
 static void txRelease(struct tblock * tblk);
 static void xtLog(struct jfs_log * log, struct tblock * tblk, struct lrd * lrd,
 	   struct tlock * tlck);
-static void LogSyncRelease(struct metapage * mp);
 
 /*
  *		transaction block/lock management
@@ -2676,19 +2675,30 @@ void txAbort(tid_t tid, int dirty)
 		mp = tlck->mp;
 		JFS_IP(tlck->ip)->xtlid = 0;
 
-		if (mp) {
-			mp->lid = 0;
-
+		if (mp && (tlck->flag & tlckPAGELOCK)) {
 			/*
-			 * reset lsn of page to avoid logwarap:
-			 *
-			 * (page may have been previously committed by another
-			 * transaction(s) but has not been paged, i.e.,
-			 * it may be on logsync list even though it has not
-			 * been logged for the current tx.)
+			 * Undo txLock()'s metapage_nohomeok().  A page that is
+			 * not on the logsync list has nothing but the aborted
+			 * change.  Don't write it home, unless it is new: then
+			 * the disk has no older version to read again.
 			 */
-			if (mp->xflag & COMMIT_PAGE && mp->lsn)
-				LogSyncRelease(mp);
+			hold_metapage(mp);
+			if (!mp->lsn && !test_bit(META_new, &mp->flag))
+				clear_bit(META_dirty, &mp->flag);
+			/* mp may be freed now, txLock() must not look at it */
+			TXN_LOCK();
+			mp->lid = 0;
+			tlck->mp = NULL;
+			TXN_UNLOCK();
+			_metapage_homeok(mp);
+			put_metapage(mp);
+		} else if (mp == (struct metapage *)&JFS_IP(tlck->ip)->bxflag) {
+			/*
+			 * The root in an inode isn't pinned.  When diWrite()
+			 * has bound its tlock to the page of the inode, the
+			 * page has a tlock of its own.
+			 */
+			mp->lid = 0;
 		}
 		/* insert tlock at head of freelist */
 		TXN_LOCK();
@@ -2857,15 +2867,6 @@ void txLazyUnlock(struct tblock * tblk)
 		wake_up(&jfs_commit_thread_wait);
 	}
 	LAZY_UNLOCK(flags);
-}
-
-static void LogSyncRelease(struct metapage * mp)
-{
-	struct jfs_log *log = mp->log;
-
-	assert(mp->nohomeok);
-	assert(log);
-	metapage_homeok(mp);
 }
 
 /*

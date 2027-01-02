@@ -41,6 +41,7 @@ struct metapage {
 #define META_discard	4
 #define META_forcewrite	5
 #define META_io		6
+#define META_new	7	/* not on disk yet */
 
 #define mark_metapage_dirty(mp) set_bit(META_dirty, &(mp)->flag)
 

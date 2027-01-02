@@ -465,6 +465,7 @@ static int metapage_write_folio(struct folio *folio,
 		}
 
 		clear_bit(META_dirty, &mp->flag);
+		clear_bit(META_new, &mp->flag);
 		set_bit(META_io, &mp->flag);
 		block_offset = offset >> inode->i_blkbits;
 		lblock = page_start + block_offset;
@@ -778,6 +779,7 @@ struct metapage *__get_metapage(struct inode *inode, unsigned long lblock,
 	}
 
 	if (new) {
+		set_bit(META_new, &mp->flag);
 		jfs_info("zeroing mp = 0x%p", mp);
 		memset(mp->data, 0, PSIZE);
 	}
