@@ -262,6 +262,8 @@ struct zram_pp_slot {
 
 struct zram_pp_ctl {
 	struct list_head	pp_buckets[NUM_PP_BUCKETS];
+	/* Bucket cursor used while selecting post-processing slots. */
+	s32			bucket_cursor;
 };
 
 static struct zram_pp_ctl *init_pp_ctl(void)
@@ -275,6 +277,7 @@ static struct zram_pp_ctl *init_pp_ctl(void)
 
 	for (idx = 0; idx < NUM_PP_BUCKETS; idx++)
 		INIT_LIST_HEAD(&ctl->pp_buckets[idx]);
+	ctl->bucket_cursor = NUM_PP_BUCKETS - 1;
 	return ctl;
 }
 
@@ -332,20 +335,19 @@ static bool place_pp_slot(struct zram *zram, struct zram_pp_ctl *ctl,
 
 static struct zram_pp_slot *select_pp_slot(struct zram_pp_ctl *ctl)
 {
-	struct zram_pp_slot *pps = NULL;
-	s32 idx = NUM_PP_BUCKETS - 1;
+	struct zram_pp_slot *pps;
 
-	/* The higher the bucket id the more optimal slot post-processing is */
-	while (idx >= 0) {
-		pps = list_first_entry_or_null(&ctl->pp_buckets[idx],
-					       struct zram_pp_slot,
-					       entry);
+	/* Candidates are queued before selection, so empty buckets stay empty. */
+	while (ctl->bucket_cursor >= 0) {
+		pps = list_first_entry_or_null(&ctl->pp_buckets[ctl->bucket_cursor],
+					       struct zram_pp_slot, entry);
 		if (pps)
-			break;
+			return pps;
 
-		idx--;
+		ctl->bucket_cursor--;
 	}
-	return pps;
+
+	return NULL;
 }
 #endif
 
