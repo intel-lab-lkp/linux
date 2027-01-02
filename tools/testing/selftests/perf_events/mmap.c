@@ -16,15 +16,15 @@
 
 #include "kselftest_harness.h"
 
-#define RB_SIZE		0x3000
-#define AUX_SIZE	0x10000
-#define AUX_OFFS	0x4000
+#define RB_PAGES	3
+#define AUX_PAGES	16
+#define AUX_OFFS_PAGES	4
 
-#define HOLE_SIZE	0x1000
+#define HOLE_PAGES	1
 
 /* Reserve space for rb, aux with space for shrink-beyond-vma testing. */
-#define REGION_SIZE	(2 * RB_SIZE + 2 * AUX_SIZE)
-#define REGION_AUX_OFFS (2 * RB_SIZE)
+#define REGION_PAGES		(2 * RB_PAGES + 2 * AUX_PAGES)
+#define REGION_AUX_OFFS_PAGES	(2 * RB_PAGES)
 
 #define MAP_BASE	1
 #define MAP_AUX		2
@@ -36,24 +36,25 @@ FIXTURE(perf_mmap)
 	int		fd;
 	void		*ptr;
 	void		*region;
+	unsigned long	page_size;
 };
 
 FIXTURE_VARIANT(perf_mmap)
 {
 	bool		aux;
-	unsigned long	ptr_size;
+	unsigned long	ptr_pages;
 };
 
 FIXTURE_VARIANT_ADD(perf_mmap, rb)
 {
 	.aux = false,
-	.ptr_size = RB_SIZE,
+	.ptr_pages = RB_PAGES,
 };
 
 FIXTURE_VARIANT_ADD(perf_mmap, aux)
 {
 	.aux = true,
-	.ptr_size = AUX_SIZE,
+	.ptr_pages = AUX_PAGES,
 };
 
 static bool read_event_type(struct dirent *dent, __u32 *type)
@@ -80,20 +81,33 @@ FIXTURE_SETUP(perf_mmap)
 		.exclude_kernel	= 1,
 		.exclude_hv	= 1,
 	};
+	unsigned long region_size, region_aux_offs;
+	unsigned long rb_size, aux_size, aux_offs;
 	struct perf_event_attr attr_ok = {};
 	unsigned int eacces = 0, map = 0;
 	struct perf_event_mmap_page *rb;
 	struct dirent *dent;
 	void *aux, *region;
+	long page_size;
 	DIR *dir;
 
 	self->ptr = NULL;
+
+	page_size = sysconf(_SC_PAGESIZE);
+	ASSERT_GT(page_size, 0);
+
+	self->page_size = page_size;
+	rb_size = RB_PAGES * self->page_size;
+	aux_size = AUX_PAGES * self->page_size;
+	aux_offs = AUX_OFFS_PAGES * self->page_size;
+	region_size = REGION_PAGES * self->page_size;
+	region_aux_offs = REGION_AUX_OFFS_PAGES * self->page_size;
 
 	dir = opendir(EVENT_SRC_DIR);
 	if (!dir)
 		SKIP(return, "perf not available.");
 
-	region = mmap(NULL, REGION_SIZE, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	region = mmap(NULL, region_size, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
 	ASSERT_NE(region, MAP_FAILED);
 	self->region = region;
 
@@ -112,7 +126,7 @@ FIXTURE_SETUP(perf_mmap)
 		}
 
 		// Check whether the event supports mmap()
-		rb = mmap(region, RB_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+		rb = mmap(region, rb_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
 		if (rb == MAP_FAILED) {
 			close(fd);
 			continue;
@@ -127,22 +141,22 @@ FIXTURE_SETUP(perf_mmap)
 		if (!variant->aux)
 			continue;
 
-		rb->aux_offset = AUX_OFFS;
-		rb->aux_size = AUX_SIZE;
+		rb->aux_offset = aux_offs;
+		rb->aux_size = aux_size;
 
 		// Check whether it supports a AUX buffer
-		aux = mmap(region + REGION_AUX_OFFS, AUX_SIZE, PROT_READ | PROT_WRITE,
-			   MAP_SHARED | MAP_FIXED, fd, AUX_OFFS);
+		aux = mmap(region + region_aux_offs, aux_size, PROT_READ | PROT_WRITE,
+			   MAP_SHARED | MAP_FIXED, fd, aux_offs);
 		if (aux == MAP_FAILED) {
-			munmap(rb, RB_SIZE);
+			munmap(rb, rb_size);
 			close(fd);
 			continue;
 		}
 
 		attr_ok = attr;
 		map = MAP_AUX;
-		munmap(aux, AUX_SIZE);
-		munmap(rb, RB_SIZE);
+		munmap(aux, aux_size);
+		munmap(rb, rb_size);
 		close(fd);
 		break;
 	}
@@ -158,7 +172,7 @@ FIXTURE_SETUP(perf_mmap)
 	self->fd = syscall(SYS_perf_event_open, &attr_ok, 0, -1, -1, 0);
 	ASSERT_NE(self->fd, -1);
 
-	rb = mmap(region, RB_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, self->fd, 0);
+	rb = mmap(region, rb_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, self->fd, 0);
 	ASSERT_NE(rb, MAP_FAILED);
 
 	if (!variant->aux) {
@@ -169,40 +183,41 @@ FIXTURE_SETUP(perf_mmap)
 	if (map != MAP_AUX)
 		SKIP(return, "No AUX event found.");
 
-	rb->aux_offset = AUX_OFFS;
-	rb->aux_size = AUX_SIZE;
-	aux = mmap(region + REGION_AUX_OFFS, AUX_SIZE, PROT_READ | PROT_WRITE,
-		   MAP_SHARED | MAP_FIXED, self->fd, AUX_OFFS);
+	rb->aux_offset = aux_offs;
+	rb->aux_size = aux_size;
+	aux = mmap(region + region_aux_offs, aux_size, PROT_READ | PROT_WRITE,
+		   MAP_SHARED | MAP_FIXED, self->fd, aux_offs);
 	ASSERT_NE(aux, MAP_FAILED);
 	self->ptr = aux;
 }
 
 FIXTURE_TEARDOWN(perf_mmap)
 {
-	ASSERT_EQ(munmap(self->region, REGION_SIZE), 0);
+	ASSERT_EQ(munmap(self->region, REGION_PAGES * self->page_size), 0);
 	if (self->fd != -1)
 		ASSERT_EQ(close(self->fd), 0);
 }
 
 TEST_F(perf_mmap, remap)
 {
+	unsigned long size = variant->ptr_pages * self->page_size;
+	unsigned long hole_size = HOLE_PAGES * self->page_size;
 	void *tmp, *ptr = self->ptr;
-	unsigned long size = variant->ptr_size;
 
 	// Test the invalid remaps
-	ASSERT_EQ(mremap(ptr, size, HOLE_SIZE, MREMAP_MAYMOVE), MAP_FAILED);
-	ASSERT_EQ(mremap(ptr + HOLE_SIZE, size, HOLE_SIZE, MREMAP_MAYMOVE), MAP_FAILED);
-	ASSERT_EQ(mremap(ptr + size - HOLE_SIZE, HOLE_SIZE, size, MREMAP_MAYMOVE), MAP_FAILED);
+	ASSERT_EQ(mremap(ptr, size, hole_size, MREMAP_MAYMOVE), MAP_FAILED);
+	ASSERT_EQ(mremap(ptr + hole_size, size, hole_size, MREMAP_MAYMOVE), MAP_FAILED);
+	ASSERT_EQ(mremap(ptr + size - hole_size, hole_size, size, MREMAP_MAYMOVE), MAP_FAILED);
 	// Shrink the end of the mapping such that we only unmap past end of the VMA,
 	// which should succeed and poke a hole into the PROT_NONE region
-	ASSERT_NE(mremap(ptr + size - HOLE_SIZE, size, HOLE_SIZE, MREMAP_MAYMOVE), MAP_FAILED);
+	ASSERT_NE(mremap(ptr + size - hole_size, size, hole_size, MREMAP_MAYMOVE), MAP_FAILED);
 
 	// Remap the whole buffer to a new address
 	tmp = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	ASSERT_NE(tmp, MAP_FAILED);
 
 	// Try splitting offset 1 hole size into VMA, this should fail
-	ASSERT_EQ(mremap(ptr + HOLE_SIZE, size - HOLE_SIZE, size - HOLE_SIZE,
+	ASSERT_EQ(mremap(ptr + hole_size, size - hole_size, size - hole_size,
 			 MREMAP_MAYMOVE | MREMAP_FIXED, tmp), MAP_FAILED);
 	// Remapping the whole thing should succeed fine
 	ptr = mremap(ptr, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, tmp);
@@ -212,24 +227,26 @@ TEST_F(perf_mmap, remap)
 
 TEST_F(perf_mmap, unmap)
 {
-	unsigned long size = variant->ptr_size;
+	unsigned long size = variant->ptr_pages * self->page_size;
+	unsigned long hole_size = HOLE_PAGES * self->page_size;
 
 	// Try to poke holes into the mappings
-	ASSERT_NE(munmap(self->ptr, HOLE_SIZE), 0);
-	ASSERT_NE(munmap(self->ptr + HOLE_SIZE, HOLE_SIZE), 0);
-	ASSERT_NE(munmap(self->ptr + size - HOLE_SIZE, HOLE_SIZE), 0);
+	ASSERT_NE(munmap(self->ptr, hole_size), 0);
+	ASSERT_NE(munmap(self->ptr + hole_size, hole_size), 0);
+	ASSERT_NE(munmap(self->ptr + size - hole_size, hole_size), 0);
 }
 
 TEST_F(perf_mmap, map)
 {
-	unsigned long size = variant->ptr_size;
+	unsigned long size = variant->ptr_pages * self->page_size;
+	unsigned long hole_size = HOLE_PAGES * self->page_size;
 
 	// Try to poke holes into the mappings by mapping anonymous memory over it
-	ASSERT_EQ(mmap(self->ptr, HOLE_SIZE, PROT_READ | PROT_WRITE,
+	ASSERT_EQ(mmap(self->ptr, hole_size, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0), MAP_FAILED);
-	ASSERT_EQ(mmap(self->ptr + HOLE_SIZE, HOLE_SIZE, PROT_READ | PROT_WRITE,
+	ASSERT_EQ(mmap(self->ptr + hole_size, hole_size, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0), MAP_FAILED);
-	ASSERT_EQ(mmap(self->ptr + size - HOLE_SIZE, HOLE_SIZE, PROT_READ | PROT_WRITE,
+	ASSERT_EQ(mmap(self->ptr + size - hole_size, hole_size, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0), MAP_FAILED);
 }
 
