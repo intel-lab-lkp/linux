@@ -1256,6 +1256,7 @@ __xfs_btree_init_block(
 			uuid_copy(&buf->bb_u.l.bb_uuid, &mp->m_sb.sb_meta_uuid);
 			buf->bb_u.l.bb_pad = 0;
 			buf->bb_u.l.bb_lsn = 0;
+			buf->bb_u.l.bb_crc = 0;
 		}
 	} else {
 		buf->bb_u.s.bb_leftsib = cpu_to_be32(NULLAGBLOCK);
@@ -1266,6 +1267,7 @@ __xfs_btree_init_block(
 			buf->bb_u.s.bb_owner = cpu_to_be32((__u32)owner);
 			uuid_copy(&buf->bb_u.s.bb_uuid, &mp->m_sb.sb_meta_uuid);
 			buf->bb_u.s.bb_lsn = 0;
+			buf->bb_u.s.bb_crc = 0;
 		}
 	}
 }
