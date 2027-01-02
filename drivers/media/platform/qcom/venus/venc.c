@@ -1271,30 +1271,34 @@ static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret)
 		goto error;
 
+	ret = venc_init_session(inst);
+	if (ret)
+		goto put_power;
+
 	ret = venus_pm_acquire_core(inst);
 	if (ret)
 		goto put_power;
 
 	ret = venc_pm_put(inst, true);
 	if (ret)
-		goto error;
+		goto release_core;
 
 	ret = venc_set_properties(inst);
 	if (ret)
-		goto error;
+		goto release_core;
 
 	ret = venc_verify_conf(inst);
 	if (ret)
-		goto error;
+		goto release_core;
 
 	ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
 					inst->num_output_bufs, 0);
 	if (ret)
-		goto error;
+		goto release_core;
 
 	ret = venus_helper_vb2_start_streaming(inst);
 	if (ret)
-		goto error;
+		goto release_core;
 
 	inst->enc_state = VENUS_ENC_STATE_ENCODING;
 
@@ -1316,6 +1320,9 @@ static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	return 0;
 
+release_core:
+	venus_pm_release_core(inst);
+	goto error;
 put_power:
 	venc_pm_put(inst, false);
 error:

@@ -556,17 +556,16 @@ static bool is_dynamic_bufmode(struct venus_inst *inst)
 
 int venus_helper_unregister_bufs(struct venus_inst *inst)
 {
-	struct venus_buffer *buf, *n;
 	struct hfi_buffer_desc bd;
+	struct venus_buffer *buf;
 	int ret = 0;
 
 	if (is_dynamic_bufmode(inst))
 		return 0;
 
-	list_for_each_entry_safe(buf, n, &inst->registeredbufs, reg_list) {
+	list_for_each_entry(buf, &inst->registeredbufs, reg_list) {
 		fill_buffer_desc(buf, &bd, true);
 		ret = hfi_session_unset_buffers(inst, &bd);
-		list_del_init(&buf->reg_list);
 	}
 
 	return ret;
@@ -1565,7 +1564,6 @@ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
 		venus_helper_free_dpb_bufs(inst);
 
 		venus_pm_load_scale(inst);
-		INIT_LIST_HEAD(&inst->registeredbufs);
 	}
 
 	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
