@@ -7422,7 +7422,10 @@ EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_file_getattr);
 static int ext4_index_trans_blocks(struct inode *inode, int lblocks,
 				   int pextents)
 {
-	if (!(ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS)))
+	/* Inline data is converted to an extent tree on extent filesystems. */
+	if (!ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS) &&
+	    !(ext4_has_inline_data(inode) &&
+	      ext4_has_feature_extents(inode->i_sb)))
 		return ext4_ind_trans_blocks(inode, lblocks);
 	return ext4_ext_index_trans_blocks(inode, pextents);
 }

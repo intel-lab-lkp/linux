@@ -3069,6 +3069,15 @@ static void inode_test_trans_credits_and_disksize(struct kunit *test)
 	chunk_ext = ext4_chunk_trans_extent(inode, 5);
 	KUNIT_EXPECT_EQ(test, ext4_chunk_trans_blocks(inode, 5), chunk_ext);
 
+	/* Inline data needs the credits of the extent tree it is converted to */
+	ext4_clear_inode_flag(inode, EXT4_INODE_EXTENTS);
+	ext4_set_inode_flag(inode, EXT4_INODE_INLINE_DATA);
+	ctx->ei.i_inline_off = 1;
+	KUNIT_EXPECT_EQ(test, ext4_chunk_trans_extent(inode, 5), chunk_ext);
+	ctx->ei.i_inline_off = 0;
+	ext4_clear_inode_flag(inode, EXT4_INODE_INLINE_DATA);
+	ext4_set_inode_flag(inode, EXT4_INODE_EXTENTS);
+
 	clear_opt(ctx->sb, DELALLOC);
 	ext4_set_inode_flag(inode, EXT4_INODE_JOURNAL_DATA);
 	ctx->sbi.s_journal = (journal_t *)1;

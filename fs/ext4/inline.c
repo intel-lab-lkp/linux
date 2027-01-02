@@ -604,7 +604,11 @@ static int ext4_convert_inline_data_to_extent(struct address_space *mapping,
 		return 0;
 	}
 
-	needed_blocks = ext4_chunk_trans_extent(inode, 1);
+	/*
+	 * Mapping block 0 checks the credits after dropping the inline data,
+	 * which has used one for the inode buffer.
+	 */
+	needed_blocks = ext4_chunk_trans_extent(inode, 1) + 1;
 
 	ret = ext4_get_inode_loc(inode, &iloc);
 	if (ret)

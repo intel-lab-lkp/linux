@@ -2415,13 +2415,6 @@ static void test_ext_credits_calculation(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ext4_ext_index_trans_blocks(inode, 2),
 			EXT4_MAX_EXTENT_DEPTH * 3 + 2);
 
-	/* Inline data inode needs only 1 index block credit */
-	ext4_set_inode_flag(inode, EXT4_INODE_INLINE_DATA);
-	EXT4_I(inode)->i_inline_off = 1;
-	KUNIT_EXPECT_EQ(test, ext4_ext_index_trans_blocks(inode, 2), 1);
-	EXT4_I(inode)->i_inline_off = 0;
-	ext4_clear_inode_flag(inode, EXT4_INODE_INLINE_DATA);
-
 	ext_reset_tree(inode);
 	KUNIT_ASSERT_EQ(test, ext_insert_one(inode, 10, 2, 100, false, 0), 0);
 

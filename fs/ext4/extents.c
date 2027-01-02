@@ -2437,10 +2437,6 @@ int ext4_ext_index_trans_blocks(struct inode *inode, int extents)
 {
 	int index;
 
-	/* If we are converting the inline data, only one is needed here. */
-	if (ext4_has_inline_data(inode))
-		return 1;
-
 	/*
 	 * Extent tree can change between the time we estimate credits and
 	 * the time we actually modify the tree. Assume the worst case.
