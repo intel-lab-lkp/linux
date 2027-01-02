@@ -751,6 +751,104 @@ reschedule:
 	(sizeof(struct smb2_transform_hdr) + sizeof(struct smb2_hdr))
 
 /**
+ * ksmbd_conn_receive_pdu() - read one PDU and hand it to the server
+ * @conn:	connection instance
+ * @hdr_buf:	RFC1002 header of the PDU, already read
+ *
+ * Return:	0 to go on with the next PDU, or a negative error to drop
+ *		the connection
+ */
+static int ksmbd_conn_receive_pdu(struct ksmbd_conn *conn, char *hdr_buf)
+{
+	struct ksmbd_transport *t = conn->transport;
+	unsigned int pdu_size, max_allowed_pdu_size;
+	__le32 proto;
+	int size;
+
+	pdu_size = get_rfc1002_len(hdr_buf);
+	ksmbd_debug(CONN, "RFC1002 header %u bytes\n", pdu_size);
+
+	max_allowed_pdu_size = ksmbd_max_allowed_pdu_size(conn);
+
+	if (pdu_size > max_allowed_pdu_size) {
+		pr_err_ratelimited("PDU length(%u) exceeded maximum allowed pdu size(%u) on connection(%d)\n",
+				pdu_size, max_allowed_pdu_size,
+				READ_ONCE(conn->status));
+		return -EINVAL;
+	}
+
+	/*
+	 * Check maximum pdu size(0x00FFFFFF).
+	 */
+	if (pdu_size > MAX_STREAM_PROT_LEN)
+		return -EINVAL;
+
+	if (pdu_size < SMB1_MIN_SUPPORTED_PDU_SIZE)
+		return -EINVAL;
+
+	/* 4 for rfc1002 length field */
+	/* 1 for implied bcc[0] */
+	size = pdu_size + 4 + 1;
+	conn->request_buf = kvmalloc(size, KSMBD_DEFAULT_GFP);
+	if (!conn->request_buf)
+		return -ENOMEM;
+
+	conn->request_buf[pdu_size + 4] = 0;
+	memcpy(conn->request_buf, hdr_buf, 4);
+
+	/*
+	 * We already read 4 bytes to find out PDU size, now
+	 * read in PDU
+	 */
+	size = t->ops->read(t, conn->request_buf + 4, pdu_size, 2);
+	if (size < 0) {
+		pr_err("sock_read failed: %d\n", size);
+		return size;
+	}
+
+	if (size != pdu_size) {
+		pr_err("PDU error. Read: %d, Expected: %d\n",
+		       size, pdu_size);
+		/* Drop the PDU, keep the connection. */
+		return 0;
+	}
+
+	if (((struct smb2_hdr *)smb_get_msg(conn->request_buf))->ProtocolId ==
+	    SMB2_COMPRESSION_TRANSFORM_ID) {
+		/*
+		 * Convert the transform into a normal RFC1002-framed SMB2
+		 * request before protocol validation and work allocation.
+		 */
+		if (ksmbd_decompress_request(conn))
+			return -EINVAL;
+		pdu_size = get_rfc1002_len(conn->request_buf);
+	}
+
+	if (!ksmbd_smb_request(conn))
+		return -EINVAL;
+
+	proto = *(__le32 *)smb_get_msg(conn->request_buf);
+	if (proto == SMB2_PROTO_NUMBER &&
+	    pdu_size < SMB2_MIN_SUPPORTED_PDU_SIZE)
+		return -EINVAL;
+
+	if (proto == SMB2_TRANSFORM_PROTO_NUM &&
+	    pdu_size < SMB2_TRANSFORM_MIN_SUPPORTED_PDU_SIZE)
+		return -EINVAL;
+
+	if (!default_conn_ops.process_fn) {
+		pr_err("No connection request callback\n");
+		return -EINVAL;
+	}
+
+	if (default_conn_ops.process_fn(conn)) {
+		pr_err("Cannot handle request\n");
+		return -EINVAL;
+	}
+	return 0;
+}
+
+/**
  * ksmbd_conn_handler_loop() - session thread to listen on new smb requests
  * @p:		connection instance
  *
@@ -762,9 +860,8 @@ int ksmbd_conn_handler_loop(void *p)
 {
 	struct ksmbd_conn *conn = (struct ksmbd_conn *)p;
 	struct ksmbd_transport *t = conn->transport;
-	unsigned int pdu_size, max_allowed_pdu_size, max_req;
-	__le32 proto;
 	char hdr_buf[4] = {0,};
+	unsigned int max_req;
 	int size;
 
 	mutex_init(&conn->srv_mutex);
@@ -790,85 +887,8 @@ recheck:
 		if (size != sizeof(hdr_buf))
 			break;
 
-		pdu_size = get_rfc1002_len(hdr_buf);
-		ksmbd_debug(CONN, "RFC1002 header %u bytes\n", pdu_size);
-
-		max_allowed_pdu_size = ksmbd_max_allowed_pdu_size(conn);
-
-		if (pdu_size > max_allowed_pdu_size) {
-			pr_err_ratelimited("PDU length(%u) exceeded maximum allowed pdu size(%u) on connection(%d)\n",
-					pdu_size, max_allowed_pdu_size,
-					READ_ONCE(conn->status));
+		if (ksmbd_conn_receive_pdu(conn, hdr_buf))
 			break;
-		}
-
-		/*
-		 * Check maximum pdu size(0x00FFFFFF).
-		 */
-		if (pdu_size > MAX_STREAM_PROT_LEN)
-			break;
-
-		if (pdu_size < SMB1_MIN_SUPPORTED_PDU_SIZE)
-			break;
-
-		/* 4 for rfc1002 length field */
-		/* 1 for implied bcc[0] */
-		size = pdu_size + 4 + 1;
-		conn->request_buf = kvmalloc(size, KSMBD_DEFAULT_GFP);
-		if (!conn->request_buf)
-			break;
-
-		conn->request_buf[pdu_size + 4] = 0;
-		memcpy(conn->request_buf, hdr_buf, sizeof(hdr_buf));
-
-		/*
-		 * We already read 4 bytes to find out PDU size, now
-		 * read in PDU
-		 */
-		size = t->ops->read(t, conn->request_buf + 4, pdu_size, 2);
-		if (size < 0) {
-			pr_err("sock_read failed: %d\n", size);
-			break;
-		}
-
-		if (size != pdu_size) {
-			pr_err("PDU error. Read: %d, Expected: %d\n",
-			       size, pdu_size);
-			continue;
-		}
-
-		if (((struct smb2_hdr *)smb_get_msg(conn->request_buf))->ProtocolId ==
-		    SMB2_COMPRESSION_TRANSFORM_ID) {
-			/*
-			 * Convert the transform into a normal RFC1002-framed SMB2
-			 * request before protocol validation and work allocation.
-			 */
-			if (ksmbd_decompress_request(conn))
-				break;
-			pdu_size = get_rfc1002_len(conn->request_buf);
-		}
-
-		if (!ksmbd_smb_request(conn))
-			break;
-
-		proto = *(__le32 *)smb_get_msg(conn->request_buf);
-		if (proto == SMB2_PROTO_NUMBER &&
-		    pdu_size < SMB2_MIN_SUPPORTED_PDU_SIZE)
-			break;
-
-		if (proto == SMB2_TRANSFORM_PROTO_NUM &&
-		    pdu_size < SMB2_TRANSFORM_MIN_SUPPORTED_PDU_SIZE)
-			break;
-
-		if (!default_conn_ops.process_fn) {
-			pr_err("No connection request callback\n");
-			break;
-		}
-
-		if (default_conn_ops.process_fn(conn)) {
-			pr_err("Cannot handle request\n");
-			break;
-		}
 	}
 
 	/* Exclude new break senders before draining their work references. */
