@@ -537,8 +537,13 @@ int ubifs_garbage_collect_leb(struct ubifs_info *c, struct ubifs_lprops *lp)
 	if (IS_ERR(sleb))
 		return PTR_ERR(sleb);
 
-	ubifs_assert(c, !list_empty(&sleb->nodes));
-	snod = list_entry(sleb->nodes.next, struct ubifs_scan_node, list);
+	if (list_empty(&sleb->nodes)) {
+		ubifs_err(c, "empty LEB %d (free %d, dirty %d)",
+			  lnum, lp->free, lp->dirty);
+		err = -EUCLEAN;
+		goto out;
+	}
+	snod = list_first_entry(&sleb->nodes, struct ubifs_scan_node, list);
 
 	if (snod->type == UBIFS_IDX_NODE) {
 		struct ubifs_gced_idx_leb *idx_gc;
