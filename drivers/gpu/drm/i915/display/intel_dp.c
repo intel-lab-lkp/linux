@@ -3270,10 +3270,12 @@ static void intel_dp_compute_vsc_colorimetry(const struct intel_crtc_state *crtc
 		vsc->colorimetry = DP_COLORIMETRY_BT2020_CYCC;
 		break;
 	case DRM_MODE_COLORIMETRY_BT2020_RGB:
-		vsc->colorimetry = DP_COLORIMETRY_BT2020_RGB;
-		break;
 	case DRM_MODE_COLORIMETRY_BT2020_YCC:
-		vsc->colorimetry = DP_COLORIMETRY_BT2020_YCC;
+		/* the same for userspace, the output format decides */
+		if (crtc_state->output_format == INTEL_OUTPUT_FORMAT_RGB)
+			vsc->colorimetry = DP_COLORIMETRY_BT2020_RGB;
+		else
+			vsc->colorimetry = DP_COLORIMETRY_BT2020_YCC;
 		break;
 	case DRM_MODE_COLORIMETRY_DCI_P3_RGB_D65:
 	case DRM_MODE_COLORIMETRY_DCI_P3_RGB_THEATER:
