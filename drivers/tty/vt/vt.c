@@ -997,8 +997,10 @@ static void hide_cursor(struct vc_data *vc)
 	if (vc_is_sel(vc))
 		clear_selection();
 
-	vc->vc_sw->con_cursor(vc, false);
-	hide_softcursor(vc);
+	if (con_is_visible(vc)) {
+		vc->vc_sw->con_cursor(vc, false);
+		hide_softcursor(vc);
+	}
 }
 
 static void set_cursor(struct vc_data *vc)
@@ -1089,9 +1091,10 @@ void redraw_screen(struct vc_data *vc, int is_switch)
 			return;
 		if (!con_is_visible(vc))
 			redraw = 1;
+		/* hide_cursor() skips a console that is no longer visible. */
+		hide_cursor(old_vc);
 		*vc->vc_display_fg = vc;
 		fg_console = vc->vc_num;
-		hide_cursor(old_vc);
 		if (!con_is_visible(old_vc)) {
 			save_screen(old_vc);
 			set_origin(old_vc);
