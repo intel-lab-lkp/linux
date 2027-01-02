@@ -6,6 +6,7 @@
 #include <linux/devcoredump.h>
 #include <linux/moduleparam.h>
 #include <linux/iosys-map.h>
+#include <linux/overflow.h>
 #include <drm/panfrost_drm.h>
 #include <drm/drm_device.h>
 
@@ -105,9 +106,9 @@ void panfrost_core_dump(struct panfrost_job *job)
 	struct panfrost_device *pfdev = job->pfdev;
 	struct panfrost_dump_iterator iter;
 	struct drm_gem_object *dbo;
-	unsigned int n_obj, n_bomap_pages;
+	size_t n_obj, n_bomap_pages;
 	u64 *bomap, *bomap_start;
-	size_t file_size;
+	size_t file_size, bomap_size, header_size;
 	u32 as_nr;
 	int slot;
 	int ret, i;
@@ -138,19 +139,27 @@ void panfrost_core_dump(struct panfrost_job *job)
 		dbo = job->bos[i];
 		WARN_ON(!IS_ALIGNED(dbo->size, PAGE_SIZE));
 
-		file_size += dbo->size;
-		n_bomap_pages += dbo->size >> PAGE_SHIFT;
-		n_obj++;
+		if (check_add_overflow(file_size, dbo->size, &file_size) ||
+		    check_add_overflow(n_bomap_pages,
+				       dbo->size >> PAGE_SHIFT,
+				       &n_bomap_pages) ||
+		    check_add_overflow(n_obj, 1UL, &n_obj))
+			goto err_overflow;
 	}
 
 	/* If we have any buffer objects, add a bomap object */
 	if (n_bomap_pages) {
-		file_size += n_bomap_pages * sizeof(*bomap);
-		n_obj++;
+		if (check_mul_overflow(n_bomap_pages, sizeof(*bomap),
+				       &bomap_size) ||
+		    check_add_overflow(file_size, bomap_size, &file_size) ||
+		    check_add_overflow(n_obj, 1UL, &n_obj))
+			goto err_overflow;
 	}
 
 	/* Add the size of the headers */
-	file_size += sizeof(*iter.hdr) * n_obj;
+	if (check_mul_overflow(sizeof(*iter.hdr), n_obj, &header_size) ||
+	    check_add_overflow(file_size, header_size, &file_size))
+		goto err_overflow;
 
 	/*
 	 * Allocate the file in vmalloc memory, it's likely to be big.
@@ -238,4 +247,8 @@ dump_header:	panfrost_core_dump_header(&iter, PANFROSTDUMP_BUF_BO, iter.data +
 	panfrost_core_dump_header(&iter, PANFROSTDUMP_BUF_TRAILER, iter.data);
 
 	dev_coredumpv(pfdev->base.dev, iter.start, iter.data - iter.start, GFP_KERNEL);
+	return;
+
+err_overflow:
+	dev_warn(pfdev->base.dev, "failed to allocate devcoredump file: size overflow\n");
 }
