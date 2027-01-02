@@ -22,6 +22,10 @@ properties:
   vbus-supply:
     description: VBUS power supply
 
+  vbus-sink-supply:
+    description:
+      Switch between VBUS and the system, closed while the port sinks power.
+
   connector:
     type: object
     $ref: /schemas/connector/usb-connector.yaml#
