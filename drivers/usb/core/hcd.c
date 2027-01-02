@@ -1524,6 +1524,12 @@ int usb_hcd_submit_urb (struct urb *urb, gfp_t mem_flags)
 	 */
 	usb_get_urb(urb);
 	atomic_inc(&urb->use_count);
+	/*
+	 * Order the increment of urb->use_count above before the check of
+	 * urb->reject in usb_hcd_link_urb_to_ep().  Pairs with the memory
+	 * barriers in usb_kill_urb() and usb_poison_urb().
+	 */
+	smp_mb__after_atomic();
 	atomic_inc(&urb->dev->urbnum);
 	usbmon_urb_submit(&hcd->self, urb);
 
