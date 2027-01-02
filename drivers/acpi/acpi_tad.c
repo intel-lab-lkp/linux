@@ -206,8 +206,20 @@ static int __acpi_tad_wake_set(struct device *dev, char *method, u32 timer_id,
 
 static int __acpi_tad_disable_timer(struct device *dev, u32 timer_id)
 {
-	return __acpi_tad_wake_set(dev, "_STV", timer_id,
-				   ACPI_TAD_WAKE_DISABLED);
+	int ret;
+
+	/*
+	 * Per ACPI 6.6 Section 9.17.10, passing ACPI_TAD_WAKE_DISABLED
+	 * (0xffffffff) to _STV disables the timer.  However, some embedded
+	 * controller firmwares (e.g. Lenovo Yoga Pro 9 15N1X11) reject
+	 * 0xffffffff and expect a timer value of 0 to disable the countdown.
+	 */
+	ret = __acpi_tad_wake_set(dev, "_STV", timer_id,
+				  ACPI_TAD_WAKE_DISABLED);
+	if (ret)
+		ret = __acpi_tad_wake_set(dev, "_STV", timer_id, 0);
+
+	return ret;
 }
 
 static int __acpi_tad_wake_read(struct device *dev, char *method, u32 timer_id,
@@ -397,6 +409,9 @@ static const char *alarm_specval = "disabled";
 static int acpi_tad_alarm_write(struct device *dev, const char *buf,
 				u32 timer_id)
 {
+	if (sysfs_streq(buf, alarm_specval))
+		return acpi_tad_disable_timer(dev, timer_id);
+
 	return acpi_tad_wake_write(dev, buf, "_STV", timer_id, alarm_specval);
 }
 
@@ -823,7 +838,8 @@ static int acpi_tad_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *t)
 	 * The value returned by _TIV should be the number of seconds till the
 	 * expiration of the timer, represented as a 32-bit integer, or the
 	 * special ACPI_TAD_WAKE_DISABLED value meaning that the timer has
-	 * been disabled.
+	 * been disabled.  Some firmwares return 0 when the timer is expired
+	 * or disabled via the _STV(0) fallback, so treat 0 as disabled too.
 	 */
 	ret = __acpi_tad_wake_read(dev, "_TIV", ACPI_TAD_AC_TIMER, &retval);
 	if (ret)
@@ -834,7 +850,7 @@ static int acpi_tad_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *t)
 
 	t->pending = 0;
 
-	if (retval != ACPI_TAD_WAKE_DISABLED) {
+	if (retval && retval != ACPI_TAD_WAKE_DISABLED) {
 		t->enabled = 1;
 		rtc_time64_to_tm(rtc_tm_to_time64(&tm_now) + retval, &t->time);
 	} else {
