@@ -190,7 +190,7 @@ int vboxsf_stat_dentry(struct dentry *dentry, struct shfl_fsobjinfo *info)
 	return err;
 }
 
-int vboxsf_inode_revalidate(struct dentry *dentry)
+static int __vboxsf_inode_revalidate(struct dentry *dentry, bool force)
 {
 	struct vboxsf_sbi *sbi;
 	struct vboxsf_inode *sf_i;
@@ -206,7 +206,7 @@ int vboxsf_inode_revalidate(struct dentry *dentry)
 	prev_mtime = inode_get_mtime(inode);
 	sf_i = VBOXSF_I(inode);
 	sbi = VBOXSF_SBI(dentry->d_sb);
-	if (!sf_i->force_restat) {
+	if (!force && !sf_i->force_restat) {
 		if (time_before(jiffies,
 				vboxsf_dentry_time(dentry) + sbi->o.ttl))
 			return 0;
@@ -216,11 +216,12 @@ int vboxsf_inode_revalidate(struct dentry *dentry)
 	if (err)
 		return err;
 
-	vboxsf_dentry_set_time(dentry, jiffies);
-	sf_i->force_restat = 0;
 	err = vboxsf_init_inode(sbi, inode, &info, true);
 	if (err)
 		return err;
+
+	vboxsf_dentry_set_time(dentry, jiffies);
+	sf_i->force_restat = 0;
 
 	/*
 	 * If the file was changed on the host side we need to invalidate the
@@ -232,6 +233,11 @@ int vboxsf_inode_revalidate(struct dentry *dentry)
 		invalidate_inode_pages2(inode->i_mapping);
 
 	return 0;
+}
+
+int vboxsf_inode_revalidate(struct dentry *dentry)
+{
+	return __vboxsf_inode_revalidate(dentry, false);
 }
 
 int vboxsf_getattr(const struct mnt_idmap *idmap, const struct path *path,
@@ -268,6 +274,19 @@ int vboxsf_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	struct shfl_fsobjinfo info = {};
 	u32 buf_len;
 	int err;
+
+	/*
+	 * setattr_prepare() checks cached i_size/i_uid/i_gid.
+	 * Unconditionally restat from the host first so neither ttl nor a
+	 * concurrent lockless revalidation clearing force_restat can skip it.
+	 */
+	err = __vboxsf_inode_revalidate(dentry, true);
+	if (err)
+		return err;
+
+	err = setattr_prepare(idmap, dentry, iattr);
+	if (err)
+		return err;
 
 	params.handle = SHFL_HANDLE_NIL;
 	params.create_flags = SHFL_CF_ACT_OPEN_IF_EXISTS |
