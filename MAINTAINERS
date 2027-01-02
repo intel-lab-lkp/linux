@@ -27765,6 +27765,7 @@ SY6862C REGULATOR DRIVER
 M:	Utsav Balar <utsavbalar1231@gmail.com>
 S:	Maintained
 F:	Documentation/devicetree/bindings/regulator/silergy,sy6862c.yaml
+F:	drivers/regulator/sy6862c-regulator.c
 
 SY8106A REGULATOR DRIVER
 M:	Icenowy Zheng <icenowy@aosc.io>

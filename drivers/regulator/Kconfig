@@ -1631,6 +1631,17 @@ config REGULATOR_SUN20I
 	help
 	  This driver supports the internal LDOs in the Allwinner D1 SoC.
 
+config REGULATOR_SY6862C
+	tristate "Silergy SY6862C USB Type-C power path switch"
+	depends on I2C && OF
+	select REGMAP_I2C
+	help
+	  This driver supports the Silergy SY6862C USB Type-C power path
+	  switch, which carries VBUS either from a board supply out to the
+	  connector or from the connector in to a charger.
+
+	  Say M here to build it as a module named sy6862c-regulator.
+
 config REGULATOR_SY7636A
 	tristate "Silergy SY7636A voltage regulator"
 	depends on I2C
