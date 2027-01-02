@@ -252,7 +252,7 @@ static int remove_pattern(regex_t *pattern, char *buf, int len)
 	if (err != 0 || pmatch[1].rm_so == -1)
 		return len;
 
-	memcpy(buf + pmatch[1].rm_so,
+	memmove(buf + pmatch[1].rm_so,
 		buf + pmatch[1].rm_eo, len - pmatch[1].rm_eo);
 
 	return len - (pmatch[1].rm_eo - pmatch[1].rm_so);
