@@ -1078,7 +1078,8 @@ int siw_post_receive(struct ib_qp *base_qp, const struct ib_recv_wr *wr,
 		u32 idx = qp->rq_put % qp->attrs.rq_size;
 		struct siw_rqe *rqe = &qp->recvq[idx];
 
-		if (rqe->flags) {
+		/* Pairs with smp_store_release() in siw_rqe_get(). */
+		if (smp_load_acquire(&rqe->flags)) {
 			siw_dbg_qp(qp, "RQ full\n");
 			rv = -ENOMEM;
 			break;
@@ -1092,10 +1093,8 @@ int siw_post_receive(struct ib_qp *base_qp, const struct ib_recv_wr *wr,
 		rqe->num_sge = wr->num_sge;
 		siw_copy_sgl(wr->sg_list, rqe->sge, wr->num_sge);
 
-		/* make sure RQE is completely written before valid */
-		smp_wmb();
-
-		rqe->flags = SIW_WQE_VALID;
+		/* Order RQE writes before valid; pairs with siw_rqe_get(). */
+		smp_store_release(&rqe->flags, SIW_WQE_VALID);
 
 		qp->rq_put++;
 		wr = wr->next;

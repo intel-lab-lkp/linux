@@ -348,7 +348,7 @@ static struct siw_wqe *siw_rqe_get(struct siw_qp *qp)
 
 		rqe = &qp->recvq[qp->rq_get % qp->attrs.rq_size];
 	}
-	/* Pairs with smp_wmb() in siw_post_receive(). */
+	/* Pairs with smp_store_release() in siw_post_receive(). */
 	if (likely(smp_load_acquire(&rqe->flags) == SIW_WQE_VALID)) {
 		int num_sge = rqe->num_sge;
 
@@ -372,8 +372,11 @@ static struct siw_wqe *siw_rqe_get(struct siw_qp *qp)
 				wqe->mem[i] = NULL;
 				i++;
 			}
-			/* can be re-used by appl */
-			smp_store_mb(rqe->flags, 0);
+			/*
+			 * Order reads of rqe fields before releasing the slot.
+			 * Pairs with smp_load_acquire() in siw_post_receive().
+			 */
+			smp_store_release(&rqe->flags, 0);
 		} else {
 			siw_dbg_qp(qp, "too many sge's: %d\n", rqe->num_sge);
 			if (srq)
