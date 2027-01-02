@@ -795,12 +795,12 @@ u64 mesh_plink_open(struct sta_info *sta)
 		return 0;
 
 	spin_lock_bh(&sta->mesh->plink_lock);
-	sta->mesh->llid = mesh_get_new_llid(sdata);
 	if (sta->mesh->plink_state != NL80211_PLINK_LISTEN &&
 	    sta->mesh->plink_state != NL80211_PLINK_BLOCKED) {
 		spin_unlock_bh(&sta->mesh->plink_lock);
 		return 0;
 	}
+	sta->mesh->llid = mesh_get_new_llid(sdata);
 	sta->mesh->plink_state = NL80211_PLINK_OPN_SNT;
 	mesh_plink_timer_set(sta, sdata->u.mesh.mshcfg.dot11MeshRetryTimeout);
 	spin_unlock_bh(&sta->mesh->plink_lock);
