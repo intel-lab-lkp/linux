@@ -34,22 +34,22 @@ struct futex_sched_data {
 #ifdef CONFIG_FUTEX_PRIVATE_HASH
 /**
  * struct futex_mm_phash - Futex private hash related per MM data
- * @lock:	Mutex to protect the private hash operations
  * @hash:	RCU managed pointer to the private hash
+ * @ref:	Per CPU reference counter for a private hash
+ * @lock:	Mutex to protect the private hash operations
  * @hash_new:	Pointer to a newly allocated private hash
  * @batches:	Batch state for RCU synchronization
  * @rcu:	RCU head for call_rcu()
  * @atomic:	Aggregate value for @hash_ref
- * @ref:	Per CPU reference counter for a private hash
  */
 struct futex_mm_phash {
-	struct mutex			lock;
 	struct futex_private_hash	__rcu *hash;
+	unsigned int			__percpu *ref;
+	struct mutex			lock; /* protects private hash resize */
 	struct futex_private_hash	*hash_new;
 	unsigned long			batches;
 	struct rcu_head			rcu;
 	atomic_long_t			atomic;
-	unsigned int			__percpu *ref;
 };
 #else  /* CONFIG_FUTEX_ROBUST_UNLOCK */
 struct futex_mm_phash { };
