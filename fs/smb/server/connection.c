@@ -202,10 +202,13 @@ static void __ksmbd_conn_release_work(struct work_struct *work)
 {
 	struct ksmbd_conn *conn =
 		container_of(work, struct ksmbd_conn, release_work);
+	bool kcov;
 
+	kcov = ksmbd_conn_kcov_remote_start(conn);
 	ida_destroy(&conn->async_ida);
 	conn->transport->ops->free_transport(conn->transport);
 	kfree_sensitive(conn);
+	ksmbd_conn_kcov_remote_stop(kcov);
 }
 
 /**
@@ -862,7 +865,8 @@ int ksmbd_conn_handler_loop(void *p)
 	struct ksmbd_transport *t = conn->transport;
 	char hdr_buf[4] = {0,};
 	unsigned int max_req;
-	int size;
+	int size, ret;
+	bool kcov;
 
 	mutex_init(&conn->srv_mutex);
 
@@ -887,7 +891,15 @@ recheck:
 		if (size != sizeof(hdr_buf))
 			break;
 
-		if (ksmbd_conn_receive_pdu(conn, hdr_buf))
+		/*
+		 * One kcov remote section per PDU: the wait for the next
+		 * header stays outside, so an idle connection holds no kcov
+		 * area.
+		 */
+		kcov = ksmbd_conn_kcov_remote_start(conn);
+		ret = ksmbd_conn_receive_pdu(conn, hdr_buf);
+		ksmbd_conn_kcov_remote_stop(kcov);
+		if (ret)
 			break;
 	}
 
@@ -905,9 +917,11 @@ recheck:
 	if (IS_ENABLED(CONFIG_UNICODE))
 		utf8_unload(conn->um);
 	unload_nls(conn->local_nls);
+	kcov = ksmbd_conn_kcov_remote_start(conn);
 	if (default_conn_ops.terminate_fn)
 		default_conn_ops.terminate_fn(conn);
 	t->ops->disconnect(t);
+	ksmbd_conn_kcov_remote_stop(kcov);
 	module_put_and_kthread_exit(0);
 }
 

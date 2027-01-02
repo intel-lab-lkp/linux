@@ -143,6 +143,8 @@ static struct tcp_transport *alloc_transport(struct socket *client_sk)
 	t->tx_sent = t->tx_end;
 	release_sock(client_sk->sk);
 
+	ksmbd_conn_set_kcov_id(conn, kcov_smb_instance_id(client_sk));
+
 	write_lock_bh(&client_sk->sk->sk_callback_lock);
 	t->write_space = client_sk->sk->sk_write_space;
 	client_sk->sk->sk_user_data = t;
@@ -675,8 +677,10 @@ static void ksmbd_tcp_tx_work(struct work_struct *work)
 	unsigned long delay = 0;
 	unsigned int budget = 16;
 	bool failed = false;
+	bool kcov;
 	int ret;
 
+	kcov = ksmbd_conn_kcov_remote_start(t->transport.conn);
 	mutex_lock(&t->tx_lock);
 	while (!READ_ONCE(t->tx_stopped) && !list_empty(&t->tx_queue) && budget--) {
 		struct tcp_tx *msg = list_first_entry(&t->tx_queue, struct tcp_tx, list);
@@ -720,6 +724,7 @@ static void ksmbd_tcp_tx_work(struct work_struct *work)
 
 	if (failed)
 		ksmbd_conn_abort(t->transport.conn);
+	ksmbd_conn_kcov_remote_stop(kcov);
 }
 
 static void ksmbd_tcp_write_space(struct sock *sk)

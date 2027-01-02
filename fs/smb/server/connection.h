@@ -18,6 +18,7 @@
 #include <linux/unicode.h>
 #include <linux/workqueue.h>
 #include <linux/bitmap.h>
+#include <linux/kcov.h>
 
 #include "smb_common.h"
 #include "ksmbd_work.h"
@@ -157,6 +158,10 @@ struct ksmbd_conn {
 	bool				aapl_readdir_attr; /* READDIR_ATTR negotiated */
 	bool				aapl_readdir_attr_v2; /* V2 specifically */
 	struct work_struct		release_work;
+#ifdef CONFIG_KCOV
+	/* KCOV_SUBSYSTEM_SMB instance id, see kcov_smb_instance_id() */
+	u32				kcov_id;
+#endif
 };
 
 struct ksmbd_conn_ops {
@@ -345,4 +350,68 @@ static inline void ksmbd_conn_set_releasing(struct ksmbd_conn *conn)
 }
 
 void ksmbd_all_conn_set_status(struct ksmbd_session *sess, u32 status);
+
+/*
+ * KCOV_SUBSYSTEM_SMB instance id of a TCP connection accepted on @sock: the
+ * low 32 bits of its local address in host byte order, i.e. the IPv4 address
+ * or the last 32 bits of an IPv6 one (the IPv4 address if it is IPv4-mapped),
+ * and 0 if the address is not known.  See Documentation/dev-tools/kcov.rst.
+ */
+#ifdef CONFIG_KCOV
+static inline u32 kcov_smb_instance_id(struct socket *sock)
+{
+	struct sockaddr_storage local;
+
+	if (kernel_getsockname(sock, (struct sockaddr *)&local) < 0)
+		return 0;
+
+	switch (local.ss_family) {
+	case AF_INET:
+		return ntohl(((struct sockaddr_in *)&local)->sin_addr.s_addr);
+	case AF_INET6:
+		return ntohl(((struct sockaddr_in6 *)&local)->sin6_addr.s6_addr32[3]);
+	}
+	return 0;
+}
+
+static inline void ksmbd_conn_set_kcov_id(struct ksmbd_conn *conn, u32 id)
+{
+	conn->kcov_id = id;
+}
+
+/*
+ * Pair with ksmbd_conn_kcov_remote_stop(), passing the returned value so the
+ * stop side does not need to dereference @conn (which may have been freed).
+ * Skips the kcov lookup when kcov_id is 0 (disabled).
+ */
+static inline bool ksmbd_conn_kcov_remote_start(struct ksmbd_conn *conn)
+{
+	u32 id = conn->kcov_id;
+
+	if (!id)
+		return false;
+	kcov_remote_start_smb(id);
+	return true;
+}
+
+static inline void ksmbd_conn_kcov_remote_stop(bool active)
+{
+	if (active)
+		kcov_remote_stop();
+}
+#else
+static inline u32 kcov_smb_instance_id(struct socket *sock)
+{
+	return 0;
+}
+
+static inline void ksmbd_conn_set_kcov_id(struct ksmbd_conn *conn, u32 id) {}
+
+static inline bool ksmbd_conn_kcov_remote_start(struct ksmbd_conn *conn)
+{
+	return false;
+}
+
+static inline void ksmbd_conn_kcov_remote_stop(bool active) {}
+#endif
 #endif /* __CONNECTION_H__ */

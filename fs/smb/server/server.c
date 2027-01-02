@@ -628,10 +628,13 @@ static void handle_ksmbd_work(struct work_struct *wk)
 {
 	struct ksmbd_work *work = container_of(wk, struct ksmbd_work, work);
 	struct ksmbd_conn *conn = work->conn;
+	bool kcov;
 
 	atomic64_inc(&conn->stats.request_served);
 
+	kcov = ksmbd_conn_kcov_remote_start(conn);
 	__handle_ksmbd_work(work, conn);
+	ksmbd_conn_kcov_remote_stop(kcov);
 
 	ksmbd_conn_try_dequeue_request(work);
 	ksmbd_free_work_struct(work);
