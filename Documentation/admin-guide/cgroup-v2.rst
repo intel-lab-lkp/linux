@@ -1952,6 +1952,9 @@ The following nested keys are defined.
 
 	Note that this is subtly different from setting memory.swap.max to
 	0, as it still allows for pages to be written to the zswap pool.
+	If memory.zswap.max is also 0 (in this cgroup or an ancestor),
+	pages cannot be swapped out at all and reclaim treats the cgroup
+	as if memory.swap.max were 0.
 	This setting has no effect if zswap is disabled, and swapping
 	is allowed unless memory.swap.max is set to 0.
 

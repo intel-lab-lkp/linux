@@ -6132,8 +6132,12 @@ long mem_cgroup_get_nr_swap_pages(const struct mem_cgroup *memcg)
 {
 	long nr_swap_pages = get_nr_swap_pages();
 
-	if (!mem_cgroup_disabled() && !do_memsw_account())
+	if (!mem_cgroup_disabled() && !do_memsw_account()) {
+		if (!memcg_zswap_writeback_enabled(memcg) &&
+		    !memcg_zswap_enabled(memcg))
+			return 0;
 		nr_swap_pages = min(nr_swap_pages, page_counter_margin(&memcg->swap));
+	}
 
 	return nr_swap_pages;
 }
@@ -6437,6 +6441,18 @@ bool memcg_zswap_writeback_enabled(const struct mem_cgroup *memcg)
 
 	for (; memcg; memcg = parent_mem_cgroup(memcg))
 		if (!READ_ONCE(memcg->zswap_writeback))
+			return false;
+
+	return true;
+}
+
+bool memcg_zswap_enabled(const struct mem_cgroup *memcg)
+{
+	if (!zswap_is_enabled())
+		return false;
+
+	for (; memcg && !mem_cgroup_is_root(memcg); memcg = parent_mem_cgroup(memcg))
+		if (!READ_ONCE(memcg->zswap_max))
 			return false;
 
 	return true;
