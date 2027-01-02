@@ -821,7 +821,7 @@ static int bq25890_get_chip_state(struct bq25890_device *bq,
 static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
 {
 	bool adc_conv_rate, new_adc_conv_rate;
-	struct bq25890_state new_state;
+	struct bq25890_state new_state, old_state;
 	int ret;
 
 	ret = bq25890_get_chip_state(bq, &new_state);
@@ -852,8 +852,19 @@ static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
 			goto error;
 	}
 
+	old_state = bq->state;
 	bq->state = new_state;
-	power_supply_changed(bq->charger);
+
+	/*
+	 * Without an input the chip only measures the NTC during an ADC
+	 * conversion, so the status of a warm or cool battery changes with each
+	 * one. A uevent for that contains the measured values, and reading
+	 * them starts the next conversion.
+	 */
+	if (!new_adc_conv_rate)
+		old_state.ntc_fault = new_state.ntc_fault;
+	if (memcmp(&old_state, &new_state, sizeof(new_state)))
+		power_supply_changed(bq->charger);
 
 	return IRQ_HANDLED;
 error:
