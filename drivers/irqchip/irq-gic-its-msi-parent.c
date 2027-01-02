@@ -290,6 +290,8 @@ static bool its_init_dev_msi_info(struct device *dev, struct irq_domain *domain,
 		return false;
 	}
 
+	info->chip->flags |= IRQCHIP_SKIP_SET_WAKE;
+
 	return true;
 }
 
