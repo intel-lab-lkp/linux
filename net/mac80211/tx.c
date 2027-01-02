@@ -5517,7 +5517,7 @@ static bool ieee80211_tx_pending_skb(struct ieee80211_local *local,
 			chanctx_conf =
 				rcu_dereference(sdata->vif.bss_conf.chanctx_conf);
 			if (unlikely(!chanctx_conf)) {
-				dev_kfree_skb(skb);
+				ieee80211_free_txskb(&local->hw, skb);
 				return true;
 			}
 			info->band = chanctx_conf->def.chan->band;
@@ -5525,7 +5525,7 @@ static bool ieee80211_tx_pending_skb(struct ieee80211_local *local,
 		result = ieee80211_tx(sdata, NULL, skb, true);
 	} else if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
 		if (ieee80211_lookup_ra_sta(sdata, skb, &sta, true)) {
-			dev_kfree_skb(skb);
+			ieee80211_free_txskb(&local->hw, skb);
 			return true;
 		}
 
