@@ -3313,6 +3313,9 @@ static int raid1_reshape(struct mddev *mddev)
 		return -EINVAL;
 	}
 
+	if (!mddev->delta_disks)
+		return 0;
+
 	if (!mddev_is_clustered(mddev))
 		md_allow_write(mddev);
 
