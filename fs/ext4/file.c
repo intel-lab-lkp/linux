@@ -864,7 +864,11 @@ retry:
 	} else {
 		filemap_invalidate_lock_shared(mapping);
 	}
-	result = dax_iomap_fault(vmf, order, &pfn, &error, ext4_iomap_next);
+	if (unlikely(ext4_forced_shutdown(sb)))
+		result = VM_FAULT_SIGBUS;
+	else
+		result = dax_iomap_fault(vmf, order, &pfn, &error,
+					 ext4_iomap_next);
 	if (write) {
 		ext4_journal_stop(handle);
 

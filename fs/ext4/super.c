@@ -1558,9 +1558,51 @@ static void ext4_destroy_inode(struct inode *inode)
 			 inode->i_ino, EXT4_I(inode));
 }
 
+#ifdef CONFIG_FS_DAX
+static void ext4_dax_unmap_inodes(struct super_block *sb)
+{
+	struct inode *inode, *toput_inode = NULL;
+
+	if (!EXT4_SB(sb)->s_daxdev)
+		return;
+
+	spin_lock(&sb->s_inode_list_lock);
+	list_for_each_entry(inode, &sb->s_inodes, i_sb_list) {
+		struct address_space *mapping = inode->i_mapping;
+
+		spin_lock(&inode->i_lock);
+		if ((inode_state_read(inode) &
+		     (I_FREEING | I_WILL_FREE | I_NEW)) ||
+		    !IS_DAX(inode) ||
+		    (!mapping_mapped(mapping) && mapping_empty(mapping))) {
+			spin_unlock(&inode->i_lock);
+			continue;
+		}
+		__iget(inode);
+		spin_unlock(&inode->i_lock);
+		spin_unlock(&sb->s_inode_list_lock);
+
+		filemap_invalidate_lock(mapping);
+		unmap_mapping_range(mapping, 0, 0, 1);
+		invalidate_inode_pages2(mapping);
+		filemap_invalidate_unlock(mapping);
+
+		iput(toput_inode);
+		toput_inode = inode;
+		cond_resched();
+		spin_lock(&sb->s_inode_list_lock);
+	}
+	spin_unlock(&sb->s_inode_list_lock);
+	iput(toput_inode);
+}
+#else
+static inline void ext4_dax_unmap_inodes(struct super_block *sb) { }
+#endif
+
 static void ext4_shutdown(struct super_block *sb)
 {
-       ext4_force_shutdown(sb, EXT4_GOING_FLAGS_NOLOGFLUSH);
+	ext4_force_shutdown(sb, EXT4_GOING_FLAGS_NOLOGFLUSH);
+	ext4_dax_unmap_inodes(sb);
 }
 
 static void init_once(void *foo)
