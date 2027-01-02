@@ -138,9 +138,11 @@ static int tweak_set_configuration_cmd(struct urb *urb)
 	req = (struct usb_ctrlrequest *) urb->setup_packet;
 	config = le16_to_cpu(req->wValue);
 
-	usb_lock_device(sdev->udev);
-	err = usb_set_configuration(sdev->udev, config);
-	usb_unlock_device(sdev->udev);
+	err = usb_lock_device_for_reset(sdev->udev, NULL);
+	if (!err) {
+		err = usb_set_configuration(sdev->udev, config);
+		usb_unlock_device(sdev->udev);
+	}
 	if (err && err != -ENODEV)
 		dev_err(&sdev->udev->dev, "can't set config #%d, error %d\n",
 			config, err);
@@ -168,7 +170,8 @@ static int tweak_reset_device_cmd(struct urb *urb)
 
 /*
  * clear_halt, set_interface, and set_configuration require special tricks.
- * Returns 1 if request was tweaked, 0 otherwise.
+ * Returns 1 if request was tweaked, < 0 on set_configuration error, or 0
+ * otherwise.
  */
 static int tweak_special_requests(struct urb *urb)
 {
@@ -198,6 +201,9 @@ static int tweak_special_requests(struct urb *urb)
 		usbip_dbg_stub_rx("no need to tweak\n");
 		return 0;
 	}
+
+	if (err < 0 && is_set_configuration_cmd(urb))
+		return err;
 
 	return !err;
 }
@@ -626,11 +632,18 @@ static void stub_recv_cmd_submit(struct stub_device *sdev,
 			}
 		} else {
 			/*
-			 * An identical URB was already submitted in
-			 * tweak_special_requests(). Skip submitting this URB to not
-			 * duplicate the request.
+			 * The request was already handled or failed in
+			 * tweak_special_requests(). Skip submitting this URB
+			 * and complete it with the resulting status; map
+			 * -ENOENT to -ENODEV so stub_complete() does not treat
+			 * it as usb_kill_urb() teardown and drop the reply.
 			 */
-			priv->urbs[i]->status = 0;
+			if (is_tweaked == -ENOENT)
+				priv->urbs[i]->status = -ENODEV;
+			else if (is_tweaked < 0)
+				priv->urbs[i]->status = is_tweaked;
+			else
+				priv->urbs[i]->status = 0;
 			stub_complete(priv->urbs[i]);
 		}
 	}
