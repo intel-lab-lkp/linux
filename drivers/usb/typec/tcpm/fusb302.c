@@ -79,6 +79,7 @@ struct fusb302_chip {
 	struct tcpc_dev tcpc_dev;
 
 	struct regulator *vbus;
+	struct regulator *vbus_sink;
 
 	spinlock_t irq_lock;
 	struct work_struct irq_work;
@@ -787,6 +788,32 @@ done:
 	return ret;
 }
 
+static int fusb302_set_charge(struct fusb302_chip *chip, bool charge)
+{
+	int ret = 0;
+
+	if (chip->charge_on == charge) {
+		fusb302_log(chip, "charge is already %s", str_on_off(charge));
+		return 0;
+	}
+
+	if (chip->vbus_sink) {
+		if (charge)
+			ret = regulator_enable(chip->vbus_sink);
+		else
+			ret = regulator_disable(chip->vbus_sink);
+		if (ret < 0) {
+			fusb302_log(chip, "cannot %s sink path, ret=%d",
+				    str_enable_disable(charge), ret);
+			return ret;
+		}
+	}
+	chip->charge_on = charge;
+	fusb302_log(chip, "charge := %s", str_on_off(charge));
+
+	return 0;
+}
+
 static int tcpm_set_vbus(struct tcpc_dev *dev, bool on, bool charge)
 {
 	struct fusb302_chip *chip = container_of(dev, struct fusb302_chip,
@@ -794,6 +821,12 @@ static int tcpm_set_vbus(struct tcpc_dev *dev, bool on, bool charge)
 	int ret = 0;
 
 	mutex_lock(&chip->lock);
+	/* Both paths may share a switch, so open one before closing the other */
+	if (!charge) {
+		ret = fusb302_set_charge(chip, false);
+		if (ret < 0)
+			goto done;
+	}
 	if (chip->vbus_on == on) {
 		fusb302_log(chip, "vbus is already %s", str_on_off(on));
 	} else {
@@ -809,10 +842,8 @@ static int tcpm_set_vbus(struct tcpc_dev *dev, bool on, bool charge)
 		chip->vbus_on = on;
 		fusb302_log(chip, "vbus := %s", str_on_off(on));
 	}
-	if (chip->charge_on == charge)
-		fusb302_log(chip, "charge is already %s", str_on_off(charge));
-	else
-		chip->charge_on = charge;
+	if (charge)
+		ret = fusb302_set_charge(chip, true);
 
 done:
 	mutex_unlock(&chip->lock);
@@ -1838,6 +1869,14 @@ static int fusb302_probe(struct i2c_client *client)
 	chip->vbus = devm_regulator_get(chip->dev, "vbus");
 	if (IS_ERR(chip->vbus))
 		return PTR_ERR(chip->vbus);
+
+	chip->vbus_sink = devm_regulator_get_optional(dev, "vbus-sink");
+	if (IS_ERR(chip->vbus_sink)) {
+		if (PTR_ERR(chip->vbus_sink) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(chip->vbus_sink),
+					     "cannot get the sink path\n");
+		chip->vbus_sink = NULL;
+	}
 
 	chip->wq = create_singlethread_workqueue(dev_name(chip->dev));
 	if (!chip->wq)
