@@ -2292,14 +2292,19 @@ int block_read_full_folio(struct folio *folio, get_block_t *get_block)
 	struct inode *inode = folio->mapping->host;
 	sector_t iblock, lblock;
 	struct buffer_head *bh, *head, *prev = NULL;
+	struct fsverity_info *vi = NULL;
 	size_t blocksize;
 	int fully_mapped = 1;
 	bool page_error = false;
-	loff_t limit = i_size_read(inode);
+	loff_t i_size = i_size_read(inode);
+	loff_t limit = i_size;
 
 	/* This is needed for ext4. */
-	if (IS_ENABLED(CONFIG_FS_VERITY) && IS_VERITY(inode))
+	if (IS_ENABLED(CONFIG_FS_VERITY) && IS_VERITY(inode)) {
+		if (folio_pos(folio) < i_size)
+			vi = fsverity_get_info(inode);
 		limit = inode->i_sb->s_maxbytes;
+	}
 
 	head = folio_create_buffers(folio, inode, 0);
 	blocksize = head->b_size;
@@ -2325,7 +2330,12 @@ int block_read_full_folio(struct folio *folio, get_block_t *get_block)
 			if (!buffer_mapped(bh)) {
 				folio_zero_range(folio, bh_offset(bh),
 						blocksize);
-				if (!err)
+				if (!err && vi &&
+				    bh_offset(bh) < i_size - folio_pos(folio) &&
+				    !fsverity_verify_blocks(vi, folio, blocksize,
+							    bh_offset(bh)))
+					page_error = true;
+				else if (!err)
 					set_buffer_uptodate(bh);
 				continue;
 			}
@@ -2377,10 +2387,9 @@ int block_read_full_folio(struct folio *folio, get_block_t *get_block)
 		folio_set_mappedtodisk(folio);
 
 	/*
-	 * All buffers are uptodate or get_block() returned an error
-	 * when trying to map them - we must finish the read because
-	 * end_buffer_async_read() will never be called on any buffer
-	 * in this folio.
+	 * All buffers are uptodate, or an error occurred while mapping a buffer
+	 * or verifying a hole.  We must finish the read because
+	 * end_buffer_async_read() will never be called on any buffer in this folio.
 	 */
 	if (prev)
 		bh_submit(prev, REQ_OP_READ, bh_end_async_read);
