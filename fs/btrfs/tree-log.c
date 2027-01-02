@@ -5090,7 +5090,8 @@ static int log_csums_from_ordered_extent(struct btrfs_trans_handle *trans,
 static int log_extent_csums(struct btrfs_trans_handle *trans,
 			    struct btrfs_inode *inode,
 			    const struct extent_map *em,
-			    struct btrfs_log_ctx *ctx)
+			    struct btrfs_log_ctx *ctx,
+			    struct list_head **ordered_cur)
 {
 	struct btrfs_ordered_extent *ordered;
 	const u64 em_end = btrfs_extent_map_end(em);
@@ -5105,12 +5106,19 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 	    em->disk_bytenr == EXTENT_MAP_HOLE)
 		return 0;
 
-	list_for_each_entry(ordered, &ctx->ordered_extents, log_list) {
+	if (*ordered_cur == &ctx->ordered_extents)
+		goto out_csum_root;
+
+	ordered = list_entry(*ordered_cur, struct btrfs_ordered_extent,
+			     log_list);
+	list_for_each_entry_from(ordered, &ctx->ordered_extents, log_list) {
 		const u64 ordered_end = ordered->file_offset + ordered->num_bytes;
 		int ret;
 
-		if (ordered_end <= mod_start)
+		if (ordered_end <= em->start) {
+			*ordered_cur = ordered->log_list.next;
 			continue;
+		}
 		if (em_end <= ordered->file_offset)
 			break;
 
@@ -5144,6 +5152,7 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 		mod_start = ordered_end;
 	}
 
+out_csum_root:
 	/* If we're compressed we have to save the entire range of csums. */
 	if (btrfs_extent_map_is_compressed(em)) {
 		ASSERT(mod_start == em->start);
@@ -5161,7 +5170,8 @@ static int log_one_extent(struct btrfs_trans_handle *trans,
 			  struct btrfs_inode *inode,
 			  const struct extent_map *em,
 			  struct btrfs_path *path,
-			  struct btrfs_log_ctx *ctx)
+			  struct btrfs_log_ctx *ctx,
+			  struct list_head **ordered_cur)
 {
 	struct btrfs_drop_extents_args drop_args = { 0 };
 	struct btrfs_root *log = inode->root->log_root;
@@ -5198,7 +5208,7 @@ static int log_one_extent(struct btrfs_trans_handle *trans,
 	btrfs_set_stack_file_extent_ram_bytes(&fi, em->ram_bytes);
 	btrfs_set_stack_file_extent_compression(&fi, compress_type);
 
-	ret = log_extent_csums(trans, inode, em, ctx);
+	ret = log_extent_csums(trans, inode, em, ctx, ordered_cur);
 	if (ret)
 		return ret;
 
@@ -5387,6 +5397,7 @@ static int btrfs_log_changed_extents(struct btrfs_trans_handle *trans,
 {
 	struct btrfs_ordered_extent *ordered;
 	struct btrfs_ordered_extent *tmp;
+	struct list_head *ordered_cur = ctx->ordered_extents.next;
 	struct extent_map *em, *n;
 	LIST_HEAD(extents);
 	struct extent_map_tree *tree = &inode->extent_tree;
@@ -5442,7 +5453,7 @@ process:
 
 		write_unlock(&tree->lock);
 
-		ret = log_one_extent(trans, inode, em, path, ctx);
+		ret = log_one_extent(trans, inode, em, path, ctx, &ordered_cur);
 		write_lock(&tree->lock);
 		btrfs_clear_em_logging(inode, em);
 		btrfs_free_extent_map(em);
