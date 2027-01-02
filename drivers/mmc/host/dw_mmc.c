@@ -96,6 +96,7 @@ static void dw_mci_wd_deliver(struct dw_mci *host, unsigned long events)
 static void dw_mci_wd_arm(struct dw_mci *host, unsigned long ms,
 			  unsigned long already, unsigned long events,
 			  unsigned long states)
+	__must_hold(&host->irq_lock)
 {
 	lockdep_assert_held(&host->irq_lock);
 
