@@ -1300,6 +1300,7 @@ struct intel_crtc_state {
 	u8 scaled_planes;
 	u8 nv12_planes;
 	u8 c8_planes;
+	u8 hbd_planes; /* more than 8 bpc */
 
 	/* bitmask of planes that will be updated during the commit */
 	u8 update_planes;

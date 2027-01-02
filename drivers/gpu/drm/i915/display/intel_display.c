@@ -4488,6 +4488,16 @@ static int intel_crtc_atomic_check(struct intel_atomic_state *state,
 	if (ret)
 		return ret;
 
+	/*
+	 * Dithering to 8 bpc also changes 8 bpc pixels, so do it only while
+	 * a plane with more than 8 bpc is visible. PIPE_MISC is updated on
+	 * every commit, no modeset needed.
+	 */
+	if ((DISPLAY_VER(display) >= 9 || display->platform.broadwell) &&
+	    crtc_state->pipe_bpp == 8 * 3)
+		crtc_state->dither = crtc_state->hbd_planes &&
+			!crtc_state->dither_force_disable;
+
 	ret = intel_wm_compute(state, crtc);
 	if (ret) {
 		drm_dbg_kms(display->drm,
@@ -4998,7 +5008,8 @@ intel_modeset_pipe_config(struct intel_atomic_state *state,
 
 	/* Dithering seems to not pass-through bits correctly when it should, so
 	 * only enable it on 6bpc panels and when its not a compliance
-	 * test requesting 6bpc video pattern.
+	 * test requesting 6bpc video pattern. For 8bpc output it depends on
+	 * the planes, see intel_crtc_atomic_check().
 	 */
 	crtc_state->dither = (crtc_state->pipe_bpp == 6*3) &&
 		!crtc_state->dither_force_disable;
