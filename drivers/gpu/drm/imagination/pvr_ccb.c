@@ -177,6 +177,11 @@ process_fwccb_command(struct pvr_device *pvr_dev, struct rogue_fwif_fwccb_cmd *c
 /**
  * pvr_fwccb_process() - Process any pending FWCCB commands
  * @pvr_dev: Target PowerVR device
+ *
+ * The GPU has to stay powered during the call. The threaded IRQ handler can rely
+ * on this, as a runtime suspend waits for it before the power goes off. It must
+ * not take a power reference to send a reply: with a suspend already in
+ * progress, both would wait for each other. All other callers need a reference.
  */
 void pvr_fwccb_process(struct pvr_device *pvr_dev)
 {

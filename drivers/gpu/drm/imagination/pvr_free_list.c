@@ -4,6 +4,7 @@
 #include "pvr_free_list.h"
 #include "pvr_gem.h"
 #include "pvr_hwrt.h"
+#include "pvr_power.h"
 #include "pvr_rogue_fwif.h"
 #include "pvr_vm.h"
 
@@ -391,7 +392,7 @@ void pvr_free_list_process_grow_req(struct pvr_device *pvr_dev,
 	resp->ready_pages = free_list->ready_pages;
 	pvr_free_list_put(free_list);
 
-	WARN_ON(pvr_kccb_send_cmd(pvr_dev, &resp_cmd, NULL));
+	WARN_ON(pvr_kccb_send_cmd_powered(pvr_dev, &resp_cmd, NULL));
 }
 
 static void
@@ -487,10 +488,14 @@ pvr_free_list_release(struct kref *ref_count)
 		/* Flush the FWCCB to process any HWR or freelist reconstruction
 		 * request that might keep the freelist busy, and try again.
 		 */
-		pvr_fwccb_process(free_list->pvr_dev);
-		err = pvr_fw_structure_cleanup(free_list->pvr_dev,
-					       ROGUE_FWIF_CLEANUP_FREELIST,
-					       free_list->fw_obj, 0);
+		err = pvr_power_get(free_list->pvr_dev);
+		if (!err) {
+			pvr_fwccb_process(free_list->pvr_dev);
+			err = pvr_fw_structure_cleanup(free_list->pvr_dev,
+						       ROGUE_FWIF_CLEANUP_FREELIST,
+						       free_list->fw_obj, 0);
+			pvr_power_put(free_list->pvr_dev);
+		}
 	}
 
 	WARN_ON(err);
@@ -636,5 +641,5 @@ pvr_free_list_process_reconstruct_req(struct pvr_device *pvr_dev,
 	memcpy(resp->freelist_ids, req->freelist_ids,
 	       count * sizeof(resp->freelist_ids[0]));
 
-	WARN_ON(pvr_kccb_send_cmd(pvr_dev, &resp_cmd, NULL));
+	WARN_ON(pvr_kccb_send_cmd_powered(pvr_dev, &resp_cmd, NULL));
 }
