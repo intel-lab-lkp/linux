@@ -30,6 +30,7 @@ struct jfs_inode_info {
 	kuid_t	saved_uid;	/* saved for uid mount option */
 	kgid_t	saved_gid;	/* saved for gid mount option */
 	pxd_t	ixpxd;		/* inode extent descriptor	*/
+	struct folio *di_folio;	/* page of the on-disk inode, see diHold() */
 	dxd_t	acl;		/* dxd describing acl	*/
 	dxd_t	ea;		/* dxd describing ea	*/
 	time64_t otime;		/* time created	*/

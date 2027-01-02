@@ -9,6 +9,7 @@
 #include "jfs_inode.h"
 #include "jfs_superblock.h"
 #include "jfs_dmap.h"
+#include "jfs_imap.h"
 #include "jfs_extent.h"
 #include "jfs_debug.h"
 
@@ -87,6 +88,12 @@ extAlloc(struct inode *ip, s64 xlen, s64 pno, xad_t * xp, bool abnr)
 
 	/* Avoid race with jfs_commit_inode() */
 	mutex_lock(&JFS_IP(ip)->commit_mutex);
+
+	rc = diHold(ip);
+	if (rc) {
+		mutex_unlock(&JFS_IP(ip)->commit_mutex);
+		return rc;
+	}
 
 	/* validate extent length */
 	if (xlen > MAXXLEN)
@@ -274,7 +281,7 @@ int extRecord(struct inode *ip, xad_t * xp)
 	mutex_lock(&JFS_IP(ip)->commit_mutex);
 
 	/* update the extent */
-	rc = xtUpdate(0, ip, xp);
+	rc = diHold(ip) ?: xtUpdate(0, ip, xp);
 
 	/* get the anonymous tlocks committed, like extAlloc() does */
 	if (!rc)

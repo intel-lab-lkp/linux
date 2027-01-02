@@ -10,6 +10,7 @@
 #include <linux/fs.h>
 #include <linux/posix_acl_xattr.h>
 #include "jfs_incore.h"
+#include "jfs_imap.h"
 #include "jfs_txnmgr.h"
 #include "jfs_xattr.h"
 #include "jfs_acl.h"
@@ -110,7 +111,7 @@ int jfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
 		if (mode != inode->i_mode)
 			update_mode = 1;
 	}
-	rc = __jfs_set_acl(tid, inode, type, acl);
+	rc = diHold(inode) ?: __jfs_set_acl(tid, inode, type, acl);
 	if (!rc) {
 		if (update_mode) {
 			inode->i_mode = mode;

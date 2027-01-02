@@ -30,6 +30,7 @@
 
 #include <linux/fs.h>
 #include <linux/buffer_head.h>
+#include <linux/mm.h>
 #include <linux/pagemap.h>
 #include <linux/quotaops.h>
 #include <linux/slab.h>
@@ -560,6 +561,110 @@ void diFreeSpecial(struct inode *ip)
 
 
 /*
+ * NAME:	diReadPage()
+ *
+ * FUNCTION:	read the page that contains the on-disk inode.
+ *
+ * PARAMETERS:
+ *	ip	  -  pointer to incore inode.
+ *	rel_inode -  on return, the number of the inode within the page.
+ *
+ * RETURN VALUES:
+ *	the page, or NULL if it can't be read.
+ */
+static struct metapage *diReadPage(struct inode *ip, int *rel_inode)
+{
+	struct jfs_sb_info *sbi = JFS_SBI(ip->i_sb);
+	struct inode *ipimap = JFS_IP(ip)->ipimap;
+	pxd_t *ixpxd = &JFS_IP(ip)->ixpxd;
+	s32 ino = ip->i_ino & (INOSPERIAG - 1);
+	int block_offset, inodes_left;
+	unsigned long pageno;
+	s64 blkno;
+
+	if (!addressPXD(ixpxd) ||
+	    lengthPXD(ixpxd) != JFS_IP(ipimap)->i_imap->im_nbperiext) {
+		jfs_error(ip->i_sb, "ixpxd invalid\n");
+		return NULL;
+	}
+
+	/* compute the block address of the page */
+	blkno = INOPBLK(ixpxd, ino, sbi->l2nbperpage);
+
+	*rel_inode = ino & (INOSPERPAGE - 1);
+	pageno = blkno >> sbi->l2nbperpage;
+
+	block_offset = (u32)blkno & (sbi->nbperpage - 1);
+	if (block_offset) {
+		/*
+		 * OS/2 didn't always align inode extents on page boundaries
+		 */
+		inodes_left = (sbi->nbperpage - block_offset) << sbi->l2niperblk;
+
+		if (*rel_inode < inodes_left) {
+			*rel_inode += block_offset << sbi->l2niperblk;
+		} else {
+			pageno += 1;
+			*rel_inode -= inodes_left;
+		}
+	}
+
+	return read_metapage(ipimap, pageno << sbi->l2nbperpage, PSIZE, 1);
+}
+
+/*
+ * NAME:	diHold()
+ *
+ * FUNCTION:	read the page that contains the on-disk inode, and keep it in
+ *		memory until diWrite() has written the inode.
+ *
+ *		a transaction changes the inode in memory first, and that can't
+ *		be undone if diWrite() fails to read the page.  so this has to
+ *		succeed before the change.  the caller holds the commit_mutex.
+ *
+ * PARAMETERS:
+ *	ip  -  pointer to incore inode that is going to be changed.
+ *
+ * RETURN VALUES:
+ *	0	- success.
+ *	-EIO	- i/o error.
+ */
+int diHold(struct inode *ip)
+{
+	struct jfs_inode_info *jfs_ip = JFS_IP(ip);
+	struct metapage *mp;
+	int rel_inode;
+
+	if (jfs_ip->di_folio)
+		return 0;
+
+	mp = diReadPage(ip, &rel_inode);
+	if (!mp)
+		return -EIO;
+
+	folio_get(mp->folio);
+	jfs_ip->di_folio = mp->folio;
+	release_metapage(mp);
+
+	return 0;
+}
+
+/*
+ * NAME:	diRelease()
+ *
+ * FUNCTION:	let go of the page that diHold() has kept in memory.
+ */
+void diRelease(struct inode *ip)
+{
+	struct jfs_inode_info *jfs_ip = JFS_IP(ip);
+
+	if (jfs_ip->di_folio) {
+		folio_put(jfs_ip->di_folio);
+		jfs_ip->di_folio = NULL;
+	}
+}
+
+/*
  * NAME:	diWrite()
  *
  * FUNCTION:	write the on-disk inode portion of the in-memory inode
@@ -585,16 +690,11 @@ void diFreeSpecial(struct inode *ip)
  */
 int diWrite(tid_t tid, struct inode *ip)
 {
-	struct jfs_sb_info *sbi = JFS_SBI(ip->i_sb);
 	struct jfs_inode_info *jfs_ip = JFS_IP(ip);
 	int rc = 0;
 	s32 ino;
 	struct dinode *dp;
-	s64 blkno;
-	int block_offset;
-	int inodes_left;
 	struct metapage *mp;
-	unsigned long pageno;
 	int rel_inode;
 	int dioffset;
 	struct inode *ipimap;
@@ -609,39 +709,9 @@ int diWrite(tid_t tid, struct inode *ip)
 
 	ino = ip->i_ino & (INOSPERIAG - 1);
 
-	if (!addressPXD(&(jfs_ip->ixpxd)) ||
-	    (lengthPXD(&(jfs_ip->ixpxd)) !=
-	     JFS_IP(ipimap)->i_imap->im_nbperiext)) {
-		jfs_error(ip->i_sb, "ixpxd invalid\n");
-		return -EIO;
-	}
-
-	/*
-	 * read the page of disk inode containing the specified inode:
-	 */
-	/* compute the block address of the page */
-	blkno = INOPBLK(&(jfs_ip->ixpxd), ino, sbi->l2nbperpage);
-
-	rel_inode = (ino & (INOSPERPAGE - 1));
-	pageno = blkno >> sbi->l2nbperpage;
-
-	if ((block_offset = ((u32) blkno & (sbi->nbperpage - 1)))) {
-		/*
-		 * OS/2 didn't always align inode extents on page boundaries
-		 */
-		inodes_left =
-		    (sbi->nbperpage - block_offset) << sbi->l2niperblk;
-
-		if (rel_inode < inodes_left)
-			rel_inode += block_offset << sbi->l2niperblk;
-		else {
-			pageno += 1;
-			rel_inode -= inodes_left;
-		}
-	}
 	/* read the page of disk inode */
       retry:
-	mp = read_metapage(ipimap, pageno << sbi->l2nbperpage, PSIZE, 1);
+	mp = diReadPage(ip, &rel_inode);
 	if (!mp)
 		return -EIO;
 
@@ -804,6 +874,7 @@ int diWrite(tid_t tid, struct inode *ip)
 	 * the buffer will be later written by commit processing.
 	 */
 	write_metapage(mp);
+	diRelease(ip);
 
 	return (rc);
 }

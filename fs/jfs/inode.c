@@ -182,6 +182,7 @@ void jfs_evict_inode(struct inode *inode)
 		txAbortAnon(inode);
 	}
 	BUG_ON(!list_empty(&ji->anon_inode_list));
+	diRelease(inode);
 
 	spin_lock_irq(&ji->ag_lock);
 	if (ji->active_ag != -1) {

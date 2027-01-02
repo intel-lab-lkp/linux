@@ -17,6 +17,7 @@
 #include "jfs_debug.h"
 #include "jfs_dinode.h"
 #include "jfs_extent.h"
+#include "jfs_imap.h"
 #include "jfs_metapage.h"
 #include "jfs_xattr.h"
 #include "jfs_acl.h"
@@ -941,7 +942,8 @@ static int __jfs_xattr_set(struct inode *inode, const char *name,
 
 	tid = txBegin(inode->i_sb, 0);
 	mutex_lock(&ji->commit_mutex);
-	rc = __jfs_setxattr(tid, inode, name, value, size, flags);
+	rc = diHold(inode) ?:
+	     __jfs_setxattr(tid, inode, name, value, size, flags);
 	if (!rc)
 		rc = txCommit(tid, 1, &inode, 0);
 	txEnd(tid);

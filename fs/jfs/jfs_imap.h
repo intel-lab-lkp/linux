@@ -158,5 +158,7 @@ extern int diRead(struct inode *);
 extern struct inode *diReadSpecial(struct super_block *, ino_t, int);
 extern void diWriteSpecial(struct inode *, int);
 extern void diFreeSpecial(struct inode *);
+extern int diHold(struct inode *ip);
+extern void diRelease(struct inode *ip);
 extern int diWrite(tid_t tid, struct inode *);
 #endif				/* _H_JFS_IMAP */

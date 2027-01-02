@@ -15,6 +15,7 @@
 #include "jfs_inode.h"
 #include "jfs_dinode.h"
 #include "jfs_dmap.h"
+#include "jfs_imap.h"
 #include "jfs_unicode.h"
 #include "jfs_metapage.h"
 #include "jfs_xattr.h"
@@ -100,6 +101,10 @@ static int jfs_create(const struct mnt_idmap *idmap, struct inode *dip,
 
 	mutex_lock_nested(&JFS_IP(dip)->commit_mutex, COMMIT_MUTEX_PARENT);
 	mutex_lock_nested(&JFS_IP(ip)->commit_mutex, COMMIT_MUTEX_CHILD);
+
+	rc = diHold(dip) ?: diHold(ip);
+	if (rc)
+		goto out3;
 
 	rc = jfs_init_acl(tid, ip, dip);
 	if (rc)
@@ -234,6 +239,10 @@ static struct dentry *jfs_mkdir(const struct mnt_idmap *idmap, struct inode *dip
 	mutex_lock_nested(&JFS_IP(dip)->commit_mutex, COMMIT_MUTEX_PARENT);
 	mutex_lock_nested(&JFS_IP(ip)->commit_mutex, COMMIT_MUTEX_CHILD);
 
+	rc = diHold(dip) ?: diHold(ip);
+	if (rc)
+		goto out3;
+
 	rc = jfs_init_acl(tid, ip, dip);
 	if (rc)
 		goto out3;
@@ -366,6 +375,10 @@ static int jfs_rmdir(struct inode *dip, struct dentry *dentry)
 	mutex_lock_nested(&JFS_IP(dip)->commit_mutex, COMMIT_MUTEX_PARENT);
 	mutex_lock_nested(&JFS_IP(ip)->commit_mutex, COMMIT_MUTEX_CHILD);
 
+	rc = diHold(dip) ?: diHold(ip);
+	if (rc)
+		goto out_tx;
+
 	iplist[0] = dip;
 	iplist[1] = ip;
 
@@ -417,6 +430,7 @@ static int jfs_rmdir(struct inode *dip, struct dentry *dentry)
 
 	rc = txCommit(tid, 2, &iplist[0], 0);
 
+      out_tx:
 	txEnd(tid);
 
 	mutex_unlock(&JFS_IP(ip)->commit_mutex);
@@ -493,6 +507,10 @@ static int jfs_unlink(struct inode *dip, struct dentry *dentry)
 	mutex_lock_nested(&JFS_IP(dip)->commit_mutex, COMMIT_MUTEX_PARENT);
 	mutex_lock_nested(&JFS_IP(ip)->commit_mutex, COMMIT_MUTEX_CHILD);
 
+	rc = diHold(dip) ?: diHold(ip);
+	if (rc)
+		goto out_tx;
+
 	iplist[0] = dip;
 	iplist[1] = ip;
 
@@ -556,6 +574,7 @@ static int jfs_unlink(struct inode *dip, struct dentry *dentry)
 	 */
 	rc = txCommit(tid, 2, &iplist[0], commit_flag);
 
+      out_tx:
 	txEnd(tid);
 
 	mutex_unlock(&JFS_IP(ip)->commit_mutex);
@@ -811,6 +830,10 @@ static int jfs_link(struct dentry *old_dentry,
 	mutex_lock_nested(&JFS_IP(dir)->commit_mutex, COMMIT_MUTEX_PARENT);
 	mutex_lock_nested(&JFS_IP(ip)->commit_mutex, COMMIT_MUTEX_CHILD);
 
+	rc = diHold(dir) ?: diHold(ip);
+	if (rc)
+		goto out_tx;
+
 	/*
 	 * scan parent directory for entry/freespace
 	 */
@@ -925,6 +948,10 @@ static int jfs_symlink(const struct mnt_idmap *idmap, struct inode *dip,
 
 	mutex_lock_nested(&JFS_IP(dip)->commit_mutex, COMMIT_MUTEX_PARENT);
 	mutex_lock_nested(&JFS_IP(ip)->commit_mutex, COMMIT_MUTEX_CHILD);
+
+	rc = diHold(dip) ?: diHold(ip);
+	if (rc)
+		goto out3;
 
 	rc = jfs_init_security(tid, ip, dip, &dentry->d_name);
 	if (rc)
@@ -1166,9 +1193,17 @@ static int jfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 		mutex_lock_nested(&JFS_IP(old_dir)->commit_mutex,
 				  COMMIT_MUTEX_SECOND_PARENT);
 
-	if (new_ip) {
+	if (new_ip)
 		mutex_lock_nested(&JFS_IP(new_ip)->commit_mutex,
 				  COMMIT_MUTEX_VICTIM);
+
+	rc = diHold(new_dir) ?: diHold(old_ip) ?: diHold(old_dir);
+	if (!rc && new_ip)
+		rc = diHold(new_ip);
+	if (rc)
+		goto out_tx;
+
+	if (new_ip) {
 		/*
 		 * Change existing directory entry to new inode number
 		 */
@@ -1388,6 +1423,10 @@ static int jfs_mknod(const struct mnt_idmap *idmap, struct inode *dir,
 
 	mutex_lock_nested(&JFS_IP(dir)->commit_mutex, COMMIT_MUTEX_PARENT);
 	mutex_lock_nested(&JFS_IP(ip)->commit_mutex, COMMIT_MUTEX_CHILD);
+
+	rc = diHold(dir) ?: diHold(ip);
+	if (rc)
+		goto out3;
 
 	rc = jfs_init_acl(tid, ip, dir);
 	if (rc)

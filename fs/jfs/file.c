@@ -12,6 +12,7 @@
 #include "jfs_incore.h"
 #include "jfs_inode.h"
 #include "jfs_dmap.h"
+#include "jfs_imap.h"
 #include "jfs_txnmgr.h"
 #include "jfs_xattr.h"
 #include "jfs_acl.h"
@@ -95,6 +96,13 @@ int jfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	int rc;
 
 	rc = setattr_prepare(&nop_mnt_idmap, dentry, iattr);
+	if (rc)
+		return rc;
+
+	/* fail now if the inode can't be written, nothing is changed yet */
+	mutex_lock(&JFS_IP(inode)->commit_mutex);
+	rc = diHold(inode);
+	mutex_unlock(&JFS_IP(inode)->commit_mutex);
 	if (rc)
 		return rc;
 
