@@ -286,6 +286,7 @@ void cpuset1_hotplug_update_tasks(struct cpuset *cs,
 	cpuset_callback_lock_irq();
 	cpumask_copy(cs->cpus_allowed, new_cpus);
 	cpumask_copy(cs->effective_cpus, new_cpus);
+	cpuset_update_nr_effective_cpus(cs);
 	cs->mems_allowed = *new_mems;
 	cs->effective_mems = *new_mems;
 	cpuset_callback_unlock_irq();
@@ -637,6 +638,7 @@ void cpuset1_online_css(struct cgroup_subsys_state *css)
 	cs->effective_mems = parent->mems_allowed;
 	cpumask_copy(cs->cpus_allowed, parent->cpus_allowed);
 	cpumask_copy(cs->effective_cpus, parent->cpus_allowed);
+	cpuset_update_nr_effective_cpus(cs);
 	cpuset_callback_unlock_irq();
 }
 

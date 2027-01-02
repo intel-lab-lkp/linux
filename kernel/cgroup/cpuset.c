@@ -1199,6 +1199,7 @@ static void reset_partition_data(struct cpuset *cs)
 
 	if (!cpumask_and(cs->effective_cpus, parent->effective_cpus, cs->cpus_allowed))
 		cpumask_copy(cs->effective_cpus, parent->effective_cpus);
+	cpuset_update_nr_effective_cpus(cs);
 }
 
 static inline bool is_remote_partition(struct cpuset *cs)
@@ -1279,6 +1280,7 @@ static void partition_xcpus_add(int new_prs, struct cpuset *parent,
 	isolated_cpus_update(new_prs, xcpus);
 
 	cpumask_andnot(parent->effective_cpus, parent->effective_cpus, xcpus);
+	cpuset_update_nr_effective_cpus(parent);
 }
 
 /*
@@ -1309,6 +1311,7 @@ static void partition_xcpus_del(int old_prs, struct cpuset *parent,
 
 	cpumask_or(parent->effective_cpus, parent->effective_cpus, xcpus);
 	cpumask_and(parent->effective_cpus, parent->effective_cpus, cpu_active_mask);
+	cpuset_update_nr_effective_cpus(parent);
 }
 
 /*
@@ -2353,6 +2356,7 @@ get_css:
 
 		spin_lock_irq(&callback_lock);
 		cpumask_copy(cp->effective_cpus, tmp->new_cpus);
+		cpuset_update_nr_effective_cpus(cp);
 		cp->partition_root_state = new_prs;
 		/*
 		 * Need to compute effective_xcpus if either exclusive_cpus
@@ -3703,6 +3707,7 @@ static int cpuset_css_online(struct cgroup_subsys_state *css)
 	spin_lock_irq(&callback_lock);
 	if (is_in_v2_mode()) {
 		cpumask_copy(cs->effective_cpus, parent->effective_cpus);
+		cpuset_update_nr_effective_cpus(cs);
 		cs->effective_mems = parent->effective_mems;
 	}
 	spin_unlock_irq(&callback_lock);
@@ -3913,6 +3918,7 @@ int __init cpuset_init(void)
 	cpumask_setall(top_cpuset.cpus_allowed);
 	nodes_setall(top_cpuset.mems_allowed);
 	cpumask_setall(top_cpuset.effective_cpus);
+	cpuset_update_nr_effective_cpus(&top_cpuset);
 	cpumask_setall(top_cpuset.effective_xcpus);
 	cpumask_setall(top_cpuset.exclusive_cpus);
 	nodes_setall(top_cpuset.effective_mems);
@@ -3942,6 +3948,7 @@ hotplug_update_tasks(struct cpuset *cs,
 
 	spin_lock_irq(&callback_lock);
 	cpumask_copy(cs->effective_cpus, new_cpus);
+	cpuset_update_nr_effective_cpus(cs);
 	cs->effective_mems = *new_mems;
 	spin_unlock_irq(&callback_lock);
 
@@ -4107,6 +4114,7 @@ static void cpuset_handle_hotplug(void)
 			}
 		}
 		cpumask_copy(top_cpuset.effective_cpus, &new_cpus);
+		cpuset_update_nr_effective_cpus(&top_cpuset);
 		spin_unlock_irq(&callback_lock);
 		/* we don't mess with cpumasks of tasks in top_cpuset */
 	}
@@ -4202,6 +4210,7 @@ void __init cpuset_init_smp(void)
 	top_cpuset.old_mems_allowed = top_cpuset.mems_allowed;
 
 	cpumask_copy(top_cpuset.effective_cpus, cpu_active_mask);
+	cpuset_update_nr_effective_cpus(&top_cpuset);
 	top_cpuset.effective_mems = node_states[N_MEMORY];
 
 	hotplug_node_notifier(cpuset_track_online_nodes, CPUSET_CALLBACK_PRI);
@@ -4329,17 +4338,16 @@ bool cpuset_cpus_allowed_fallback(struct task_struct *tsk)
  */
 int cpuset_num_cpus(struct cgroup *cgrp)
 {
-	int nr = num_online_cpus();
-	struct cpuset *cs;
-
 	if (cpuset_v2()) {
+		struct cpuset *cs;
+
 		guard(rcu)();
 		cs = css_cs(cgroup_e_css(cgrp, &cpuset_cgrp_subsys));
 		if (cs)
-			nr = cpumask_weight(cs->effective_cpus);
+			return READ_ONCE(cs->nr_effective_cpus);
 	}
 
-	return nr;
+	return num_online_cpus();
 }
 
 void __init cpuset_init_current_mems_allowed(void)

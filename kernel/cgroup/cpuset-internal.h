@@ -106,6 +106,7 @@ struct cpuset {
 	/* effective CPUs and Memory Nodes allow to tasks */
 	cpumask_var_t effective_cpus;
 	nodemask_t effective_mems;
+	int nr_effective_cpus;
 
 	/*
 	 * Exclusive CPUs dedicated to current cgroup (default hierarchy only)
@@ -267,6 +268,11 @@ static inline bool cpuset_is_populated(struct cpuset *cs)
 {
 	lockdep_assert_cpuset_lock_held();
 	return cgroup_is_populated(cs->css.cgroup);
+}
+
+static inline void cpuset_update_nr_effective_cpus(struct cpuset *cs)
+{
+	WRITE_ONCE(cs->nr_effective_cpus, cpumask_weight(cs->effective_cpus));
 }
 
 /**
