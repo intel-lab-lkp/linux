@@ -492,12 +492,27 @@ llsec_find_seclevel(const struct mac802154_llsec *sec,
 	return NULL;
 }
 
+static bool llsec_seclevel_exists(const struct mac802154_llsec *sec,
+				  u8 frame_type, u8 cmd_frame_id)
+{
+	struct ieee802154_llsec_seclevel *pos;
+
+	list_for_each_entry(pos, &sec->table.security_levels, list) {
+		if (pos->frame_type == frame_type &&
+		    (frame_type != IEEE802154_FC_TYPE_MAC_CMD ||
+		     pos->cmd_frame_id == cmd_frame_id))
+			return true;
+	}
+
+	return false;
+}
+
 int mac802154_llsec_seclevel_add(struct mac802154_llsec *sec,
 				 const struct ieee802154_llsec_seclevel *sl)
 {
 	struct mac802154_llsec_seclevel *entry;
 
-	if (llsec_find_seclevel(sec, sl))
+	if (llsec_seclevel_exists(sec, sl->frame_type, sl->cmd_frame_id))
 		return -EEXIST;
 
 	entry = kmalloc_obj(*entry);
@@ -529,17 +544,24 @@ int mac802154_llsec_seclevel_del(struct mac802154_llsec *sec,
 static int llsec_recover_addr(struct mac802154_llsec *sec,
 			      struct ieee802154_addr *addr)
 {
-	__le16 caddr = sec->params.coord_shortaddr;
+	__le16 caddr, pan_id;
+	__le64 coord_hwaddr;
 
-	addr->pan_id = sec->params.pan_id;
+	read_lock_bh(&sec->lock);
+	caddr = sec->params.coord_shortaddr;
+	pan_id = sec->params.pan_id;
+	coord_hwaddr = sec->params.coord_hwaddr;
+	read_unlock_bh(&sec->lock);
+
+	addr->pan_id = pan_id;
 
 	if (caddr == cpu_to_le16(IEEE802154_ADDR_BROADCAST)) {
 		return -EINVAL;
 	} else if (caddr == cpu_to_le16(IEEE802154_ADDR_UNDEF)) {
-		addr->extended_addr = sec->params.coord_hwaddr;
+		addr->extended_addr = coord_hwaddr;
 		addr->mode = IEEE802154_ADDR_LONG;
 	} else {
-		addr->short_addr = sec->params.coord_shortaddr;
+		addr->short_addr = caddr;
 		addr->mode = IEEE802154_ADDR_SHORT;
 	}
 
@@ -560,7 +582,9 @@ llsec_lookup_key(struct mac802154_llsec *sec,
 	if (key_id_mode == IEEE802154_SCF_KEY_IMPLICIT &&
 	    devaddr.mode == IEEE802154_ADDR_NONE) {
 		if (hdr->fc.type == IEEE802154_FC_TYPE_BEACON) {
+			read_lock_bh(&sec->lock);
 			devaddr.extended_addr = sec->params.coord_hwaddr;
+			read_unlock_bh(&sec->lock);
 			devaddr.mode = IEEE802154_ADDR_LONG;
 		} else if (llsec_recover_addr(sec, &devaddr) < 0) {
 			return NULL;
@@ -738,17 +762,17 @@ int mac802154_llsec_encrypt(struct mac802154_llsec *sec, struct sk_buff *skb)
 	read_lock_bh(&sec->lock);
 
 	if (!sec->params.enabled) {
+		read_unlock_bh(&sec->lock);
 		rc = -EINVAL;
-		goto fail_read;
+		goto fail;
 	}
+	read_unlock_bh(&sec->lock);
 
 	key = llsec_lookup_key(sec, &hdr, &hdr.dest, NULL);
 	if (!key) {
 		rc = -ENOKEY;
-		goto fail_read;
+		goto fail;
 	}
-
-	read_unlock_bh(&sec->lock);
 
 	write_lock_bh(&sec->lock);
 
@@ -781,8 +805,6 @@ int mac802154_llsec_encrypt(struct mac802154_llsec *sec, struct sk_buff *skb)
 
 	return rc;
 
-fail_read:
-	read_unlock_bh(&sec->lock);
 fail:
 	rcu_read_unlock();
 	return rc;
@@ -1009,14 +1031,48 @@ int mac802154_llsec_decrypt(struct mac802154_llsec *sec, struct sk_buff *skb)
 	struct ieee802154_llsec_key_id key_id;
 	struct mac802154_llsec_device *dev;
 	struct ieee802154_llsec_seclevel seclevel;
+	u8 cmd_frame_id = 0;
 	int err;
 	__le64 dev_addr;
 	u32 frame_ctr;
 
 	if (ieee802154_hdr_peek(skb, &hdr) < 0)
 		return -EINVAL;
-	if (!hdr.fc.security_enabled)
+
+	if (!hdr.fc.security_enabled) {
+		read_lock_bh(&sec->lock);
+		if (!sec->params.enabled) {
+			read_unlock_bh(&sec->lock);
+			return 0;
+		}
+		read_unlock_bh(&sec->lock);
+
+		if (hdr.fc.type == IEEE802154_FC_TYPE_MAC_CMD &&
+		    skb_copy_bits(skb, 0, &cmd_frame_id, sizeof(cmd_frame_id)))
+			return -EINVAL;
+
+		rcu_read_lock();
+		/* Keep unsecured MLME frames working when no rule is configured. */
+		if (llsec_lookup_seclevel(sec, hdr.fc.type, cmd_frame_id,
+					  &seclevel) < 0) {
+			rcu_read_unlock();
+			return 0;
+		}
+
+		if (!(seclevel.sec_levels &
+		      BIT(IEEE802154_SCF_SECLEVEL_NONE))) {
+			dev = llsec_lookup_dev(sec, &hdr.source);
+			if (!seclevel.device_override || !dev ||
+			    !dev->dev.seclevel_exempt) {
+				rcu_read_unlock();
+				return -EINVAL;
+			}
+		}
+
+		rcu_read_unlock();
 		return 0;
+	}
+
 	if (hdr.fc.version == 0)
 		return -EINVAL;
 	if (hdr.sec.level == IEEE802154_SCF_SECLEVEL_NONE)
@@ -1043,35 +1099,39 @@ int mac802154_llsec_decrypt(struct mac802154_llsec *sec, struct sk_buff *skb)
 		goto fail_dev;
 	}
 
-	if (llsec_lookup_seclevel(sec, hdr.fc.type, 0, &seclevel) < 0) {
-		err = -EINVAL;
-		goto fail_dev;
-	}
-
-	if (!(seclevel.sec_levels & BIT(hdr.sec.level)) &&
-	    (hdr.sec.level == 0 && seclevel.device_override &&
-	     !dev->dev.seclevel_exempt)) {
-		err = -EINVAL;
-		goto fail_dev;
-	}
-
 	frame_ctr = le32_to_cpu(hdr.sec.frame_counter);
-
 	if (frame_ctr == 0xffffffff) {
 		err = -EOVERFLOW;
 		goto fail_dev;
 	}
 
-	err = llsec_update_devkey_info(dev, &key_id, frame_ctr);
-	if (err)
-		goto fail_dev;
-
 	dev_addr = dev->dev.hwaddr;
-
-	rcu_read_unlock();
-
 	err = llsec_do_decrypt(skb, sec, &hdr, key, dev_addr);
 	llsec_key_put(key);
+	if (err)
+		goto fail;
+
+	/* Encrypted MAC command identifiers are available only after decrypt. */
+	if (hdr.fc.type == IEEE802154_FC_TYPE_MAC_CMD &&
+	    skb_copy_bits(skb, 0, &cmd_frame_id, sizeof(cmd_frame_id))) {
+		err = -EINVAL;
+		goto fail;
+	}
+
+	if (llsec_lookup_seclevel(sec, hdr.fc.type, cmd_frame_id, &seclevel) < 0) {
+		err = -EINVAL;
+		goto fail;
+	}
+
+	if (!(seclevel.sec_levels & BIT(hdr.sec.level)) &&
+	    (!seclevel.device_override || !dev->dev.seclevel_exempt)) {
+		err = -EINVAL;
+		goto fail;
+	}
+
+	/* Commit the replay counter only after authentication and policy checks. */
+	err = llsec_update_devkey_info(dev, &key_id, frame_ctr);
+	rcu_read_unlock();
 	return err;
 
 fail_dev:
