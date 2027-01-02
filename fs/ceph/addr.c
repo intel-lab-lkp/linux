@@ -91,6 +91,7 @@ struct ceph_dirty_range {
 	struct ceph_snap_context *snapc;
 	unsigned int start, end;	/* dirty bytes within the folio */
 	bool whole;			/* dirtied as a whole after all */
+	bool noread;			/* from ceph_write_begin_noread() */
 	struct rcu_head rcu;
 };
 
@@ -2557,13 +2558,25 @@ static int ceph_write_begin(const struct kiocb *iocb,
 		}
 	}
 
-	if (noread) {
-		/* not read: ceph_write_end() starts or widens the range */
-		*fsdata = dr;
-	} else {
-		kfree(dr);
-		folio_wait_private_2(*foliop); /* [DEPRECATED] */
+	/*
+	 * ceph_write_end() starts the range of a clean folio, and cannot fail
+	 * the write any more: get it now, or the folio would go out whole,
+	 * other clients' data with it.
+	 */
+	if (lazy && !dr && !folio_test_dirty(*foliop) && !IS_ENCRYPTED(inode)) {
+		dr = kmalloc_obj(*dr, GFP_NOFS);
+		if (!dr) {
+			folio_unlock(*foliop);
+			folio_put(*foliop);
+			*foliop = NULL;
+			return -ENOMEM;
+		}
 	}
+	if (dr)
+		dr->noread = noread;
+	*fsdata = dr;
+	if (!noread)
+		folio_wait_private_2(*foliop); /* [DEPRECATED] */
 	WARN_ON_ONCE(!folio_test_locked(*foliop));
 	return 0;
 }
@@ -2582,7 +2595,7 @@ static int ceph_write_end(const struct kiocb *iocb,
 	struct ceph_client *cl = ceph_inode_to_client(inode);
 	struct ceph_dirty_range *dr = fsdata;
 	bool check_cap = false, was_dirty, lazy = ceph_file_is_lazy(file);
-	bool noread = dr;
+	bool noread = dr && dr->noread;
 
 	doutc(cl, "%llx.%llx file %p folio %p %d~%d (%d)\n", ceph_vinop(inode),
 	      file, folio, (int)pos, (int)copied, (int)len);
