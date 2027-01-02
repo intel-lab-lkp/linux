@@ -590,7 +590,7 @@ int hfsplus_file_extend(struct inode *inode, bool zeroout)
 	if (zeroout) {
 		res = sb_issue_zeroout(sb, start, len, GFP_NOFS);
 		if (res)
-			goto out;
+			goto free_blocks;
 	}
 
 	hfs_dbg("ino %llu, start %u, len %u\n", inode->i_ino, start, len);
@@ -626,6 +626,8 @@ int hfsplus_file_extend(struct inode *inode, bool zeroout)
 		} else if (res == -ENOSPC)
 			goto insert_extent;
 	}
+	if (res)
+		goto free_blocks;
 out:
 	if (!res) {
 		hip->alloc_blocks += len;
@@ -642,7 +644,7 @@ insert_extent:
 	hfs_dbg("insert new extent\n");
 	res = hfsplus_ext_write_extent_locked(inode);
 	if (res)
-		goto out;
+		goto free_blocks;
 
 	memset(hip->cached_extents, 0, sizeof(hfsplus_extent_rec));
 	hip->cached_extents[0].start_block = cpu_to_be32(start);
@@ -653,6 +655,10 @@ insert_extent:
 	hip->cached_blocks = len;
 
 	res = 0;
+	goto out;
+
+free_blocks:
+	hfsplus_block_free(sb, start, len);
 	goto out;
 }
 
