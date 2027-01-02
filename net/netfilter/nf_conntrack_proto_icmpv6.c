@@ -193,8 +193,17 @@ int nf_conntrack_icmpv6_error(struct nf_conn *tmpl,
 
 	icmp6h = skb_header_pointer(skb, dataoff, sizeof(_ih), &_ih);
 	if (icmp6h == NULL) {
-		icmpv6_error_log(skb, state, "short packet");
-		return -NF_ACCEPT;
+		/* Multicast Router Solicitations (RFC 4286) end after the
+		 * checksum.
+		 */
+		icmp6h = skb_header_pointer(skb, dataoff,
+					    offsetof(struct icmp6hdr,
+						     icmp6_dataun),
+					    &_ih);
+		if (!icmp6h || icmp6h->icmp6_type != ICMPV6_MRDISC_SOL) {
+			icmpv6_error_log(skb, state, "short packet");
+			return -NF_ACCEPT;
+		}
 	}
 
 	if (state->hook == NF_INET_PRE_ROUTING &&
