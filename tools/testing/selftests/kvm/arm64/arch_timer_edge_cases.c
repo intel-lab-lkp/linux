@@ -605,6 +605,73 @@ static void test_set_cnt_after_tval_max(enum arch_timer timer, irq_wait_method_t
 	local_irq_enable();
 }
 
+/* Enable the timer with 'cval', which must not be met, and check it holds */
+static void check_cval_unmet(enum arch_timer timer, u64 cval)
+{
+	set_cval_irq(timer, cval, CTL_ENABLE);
+	isb();
+	GUEST_ASSERT_EQ(timer_get_cval(timer), cval);
+	GUEST_ASSERT(!(timer_get_ctl(timer) & CTL_ISTATUS));
+
+	/*
+	 * Exit and reload the timer on another physical CPU. A HW timer that
+	 * wrongly fired is injected on the way back, and taken as soon as IRQs
+	 * are unmasked.
+	 */
+	local_irq_enable();
+	userspace_migrate_vcpu();
+	isb();
+	assert_irqs_handled(0);
+	GUEST_ASSERT_EQ(timer_get_cval(timer), cval);
+	GUEST_ASSERT(!(timer_get_ctl(timer) & CTL_ISTATUS));
+	timer_set_ctl(timer, CTL_IMASK);
+}
+
+/*
+ * CVAL is compared with the counter as an unsigned 64-bit value, so a
+ * deadline is not met before the counter reaches it, however far away it
+ * is. Some HW (AmpereOne AC04_CPU_14) inverts the condition when CVAL is
+ * 2^63 or more counts ahead. That is visible as soon as the timer is
+ * enabled, so nothing needs to wait here.
+ */
+static void check_far_ahead(enum arch_timer timer)
+{
+	u64 margin = msec_to_cycles(1000);
+	u64 cnt;
+
+	/* CVAL may be narrower than 64 bits if the counter is: nothing to test */
+	timer_set_cval(timer, UINT64_MAX);
+	if (timer_get_cval(timer) != UINT64_MAX)
+		return;
+
+	/* Just below 2^63 counts ahead */
+	local_irq_disable();
+	cnt = timer_get_cntct(timer);
+	check_cval_unmet(timer, cnt + BIT_ULL(63) - margin);
+
+	/* Just above */
+	local_irq_disable();
+	cnt = timer_get_cntct(timer);
+	check_cval_unmet(timer, cnt + BIT_ULL(63) + margin);
+
+	/* All ones */
+	local_irq_disable();
+	check_cval_unmet(timer, UINT64_MAX);
+}
+
+static void test_timers_far_ahead(enum arch_timer timer)
+{
+	/* Valid counter values for any counter width */
+	u64 cnts[] = { 0, BIT_ULL(55) };
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(cnts); i++) {
+		local_irq_disable();
+		reset_timer_state(timer, cnts[i]);
+		check_far_ahead(timer);
+	}
+}
+
 /* Test timers set for: cval = now + TVAL_MAX + wait_ms / 2 */
 static void test_timers_above_tval_max(enum arch_timer timer)
 {
@@ -831,6 +898,7 @@ static void guest_run_iteration(enum arch_timer timer)
 	test_timers_sanity_checks(timer);
 
 	test_timers_past_counter_wrap(timer);
+	test_timers_far_ahead(timer);
 	test_timers_above_tval_max(timer);
 	test_timers_in_the_past(timer);
 
@@ -844,10 +912,8 @@ static void guest_run_iteration(enum arch_timer timer)
 	test_timer_control_masks(timer);
 }
 
-static void guest_code(enum arch_timer timer)
+static void guest_init(void)
 {
-	int i;
-
 	local_irq_disable();
 
 	gic_init(GIC_V3, 1);
@@ -858,6 +924,13 @@ static void guest_code(enum arch_timer timer)
 	gic_irq_enable(vtimer_irq);
 	gic_irq_enable(ptimer_irq);
 	local_irq_enable();
+}
+
+static void guest_code(enum arch_timer timer)
+{
+	int i;
+
+	guest_init();
 
 	for (i = 0; i < test_args.iterations; i++) {
 		GUEST_SYNC(i);
@@ -865,6 +938,15 @@ static void guest_code(enum arch_timer timer)
 	}
 
 	test_long_timer_delays(timer);
+	GUEST_DONE();
+}
+
+/* AC04_CPU_14 has code of its own for a zero counter offset */
+static void guest_code_zero_offset(enum arch_timer timer)
+{
+	guest_init();
+
+	check_far_ahead(timer);
 	GUEST_DONE();
 }
 
@@ -958,9 +1040,9 @@ static void test_init_timer_irq(struct kvm_vm *vm, struct kvm_vcpu *vcpu)
 }
 
 static void test_vm_create(struct kvm_vm **vm, struct kvm_vcpu **vcpu,
-			   enum arch_timer timer)
+			   enum arch_timer timer, void *guest_fn)
 {
-	*vm = vm_create_with_one_vcpu(vcpu, guest_code);
+	*vm = vm_create_with_one_vcpu(vcpu, guest_fn);
 	TEST_ASSERT(*vm, "Failed to create the test VM\n");
 
 	vm_init_descriptor_tables(*vm);
@@ -980,6 +1062,22 @@ static void test_vm_create(struct kvm_vm **vm, struct kvm_vcpu **vcpu,
 static void test_vm_cleanup(struct kvm_vm *vm)
 {
 	kvm_vm_free(vm);
+}
+
+/* The virtual counter offset is not zero by default, so set both to zero */
+static void test_zero_offset(enum arch_timer timer)
+{
+	struct kvm_arm_counter_offset offset = {};
+	struct kvm_vcpu *vcpu;
+	struct kvm_vm *vm;
+
+	if (!kvm_has_cap(KVM_CAP_COUNTER_OFFSET))
+		return;
+
+	test_vm_create(&vm, &vcpu, timer, guest_code_zero_offset);
+	vm_ioctl(vm, KVM_ARM_SET_COUNTER_OFFSET, &offset);
+	test_run(vm, vcpu);
+	test_vm_cleanup(vm);
 }
 
 static void test_print_help(char *name)
@@ -1068,15 +1166,17 @@ int main(int argc, char *argv[])
 	set_counter_defaults();
 
 	if (test_args.test_virtual) {
-		test_vm_create(&vm, &vcpu, VIRTUAL);
+		test_vm_create(&vm, &vcpu, VIRTUAL, guest_code);
 		test_run(vm, vcpu);
 		test_vm_cleanup(vm);
+		test_zero_offset(VIRTUAL);
 	}
 
 	if (test_args.test_physical) {
-		test_vm_create(&vm, &vcpu, PHYSICAL);
+		test_vm_create(&vm, &vcpu, PHYSICAL, guest_code);
 		test_run(vm, vcpu);
 		test_vm_cleanup(vm);
+		test_zero_offset(PHYSICAL);
 	}
 
 	return 0;
