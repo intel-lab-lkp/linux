@@ -77,6 +77,50 @@ static int scx_cpu_node_if_enabled(int cpu)
 	return cpu_to_node(cpu);
 }
 
+static void scx_idle_set_smt(struct cpumask *idle_smts,
+			     const struct cpumask *smt)
+{
+	unsigned long *dst = cpumask_bits(idle_smts);
+	const unsigned long *src = cpumask_bits(smt);
+	unsigned int i, words = BITS_TO_LONGS(small_cpumask_bits);
+
+	for (i = 0; i < words; i++) {
+		unsigned long mask = src[i];
+
+		if (!mask)
+			continue;
+		if ((READ_ONCE(dst[i]) & mask) != mask)
+			atomic_long_or(mask, (atomic_long_t *)&dst[i]);
+	}
+}
+
+static void scx_idle_clear_smt(struct cpumask *idle_smts,
+			       const struct cpumask *smt, int cpu)
+{
+	unsigned long *dst = cpumask_bits(idle_smts);
+	const unsigned long *src = cpumask_bits(smt);
+	unsigned int i, words = BITS_TO_LONGS(small_cpumask_bits);
+	unsigned int cpu_word = BIT_WORD(cpu);
+	unsigned long cpu_bit = BIT_MASK(cpu);
+
+	for (i = 0; i < words; i++) {
+		unsigned long mask = src[i];
+
+		/*
+		 * If offline, @cpu is not its own sibling and
+		 * scx_pick_idle_cpu() can get caught in an infinite loop as
+		 * @cpu is never cleared from the idle SMT mask. Ensure that
+		 * @cpu is eventually cleared.
+		 */
+		if (i == cpu_word)
+			mask |= cpu_bit;
+		if (!mask)
+			continue;
+		if (READ_ONCE(dst[i]) & mask)
+			atomic_long_andnot(mask, (atomic_long_t *)&dst[i]);
+	}
+}
+
 static bool scx_idle_test_and_clear_cpu(int cpu)
 {
 	int node = scx_cpu_node_if_enabled(cpu);
@@ -87,25 +131,9 @@ static bool scx_idle_test_and_clear_cpu(int cpu)
 	 * cluster is not wholly idle either way. This also prevents
 	 * scx_pick_idle_cpu() from getting caught in an infinite loop.
 	 */
-	if (sched_smt_active()) {
-		const struct cpumask *smt = cpu_smt_mask(cpu);
-		struct cpumask *idle_smts = idle_cpumask(node)->smt;
-
-		/*
-		 * If offline, @cpu is not its own sibling and
-		 * scx_pick_idle_cpu() can get caught in an infinite loop as
-		 * @cpu is never cleared from the idle SMT mask. Ensure that
-		 * @cpu is eventually cleared.
-		 *
-		 * NOTE: Use cpumask_intersects() and cpumask_test_cpu() to
-		 * reduce memory writes, which may help alleviate cache
-		 * coherence pressure.
-		 */
-		if (cpumask_intersects(smt, idle_smts))
-			cpumask_andnot(idle_smts, idle_smts, smt);
-		else if (cpumask_test_cpu(cpu, idle_smts))
-			__cpumask_clear_cpu(cpu, idle_smts);
-	}
+	if (sched_smt_active())
+		scx_idle_clear_smt(idle_cpumask(node)->smt,
+				   cpu_smt_mask(cpu), cpu);
 
 	return cpumask_test_and_clear_cpu(cpu, idle_cpus);
 }
@@ -736,9 +764,9 @@ static void update_builtin_idle(int cpu, bool idle)
 			 */
 			if (!cpumask_subset(smt, idle_cpus))
 				return;
-			cpumask_or(idle_smts, idle_smts, smt);
+			scx_idle_set_smt(idle_smts, smt);
 		} else {
-			cpumask_andnot(idle_smts, idle_smts, smt);
+			scx_idle_clear_smt(idle_smts, smt, cpu);
 		}
 	}
 }
