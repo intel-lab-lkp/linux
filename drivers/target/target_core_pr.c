@@ -3162,7 +3162,7 @@ core_scsi3_emulate_pro_register_and_move(struct se_cmd *cmd, u64 res_key,
 	unsigned char *buf;
 	unsigned char initiator_str[TRANSPORT_IQN_LEN];
 	char *iport_ptr = NULL, i_buf[PR_REG_ISID_ID_LEN] = { };
-	u32 tid_len, tmp_tid_len;
+	u32 tid_len, tmp_tid_len, pr_res_generation;
 	int new_reg = 0, type, scope, matching_iname;
 	sense_reason_t ret;
 	unsigned short rtpi;
@@ -3459,16 +3459,21 @@ after_iport_check:
 	if (!dest_pr_reg) {
 		struct se_lun *dest_lun = dest_se_deve->se_lun;
 
-		spin_unlock(&dev->dev_reservation_lock);
-		if (core_scsi3_alloc_registration(cmd->se_dev, dest_node_acl,
-					dest_lun, dest_se_deve, dest_se_deve->mapped_lun,
-					iport_ptr, sa_res_key, 0, aptpl, 2, 1)) {
+		dest_pr_reg =
+			__core_scsi3_alloc_registration(cmd->se_dev,
+							dest_node_acl,
+							dest_lun, dest_se_deve,
+							dest_se_deve->mapped_lun,
+							iport_ptr, sa_res_key,
+							0, aptpl);
+		if (!dest_pr_reg) {
+			spin_unlock(&dev->dev_reservation_lock);
 			ret = TCM_INSUFFICIENT_REGISTRATION_RESOURCES;
 			goto out;
 		}
-		spin_lock(&dev->dev_reservation_lock);
-		dest_pr_reg = __core_scsi3_locate_pr_reg(dev, dest_node_acl,
-						iport_ptr);
+		atomic_inc_mb(&dest_pr_reg->pr_res_holders);
+		__core_scsi3_add_registration(cmd->se_dev, dest_node_acl,
+					      dest_pr_reg, 2, 1);
 		new_reg = 1;
 	} else {
 		/*
@@ -3498,13 +3503,13 @@ after_iport_check:
 	 */
 	if (!new_reg)
 		dest_pr_reg->pr_res_generation = pr_tmpl->pr_generation++;
+	pr_res_generation = dest_pr_reg->pr_res_generation;
 	spin_unlock(&dev->dev_reservation_lock);
 
 	pr_debug("SPC-3 PR [%s] Service Action: REGISTER_AND_MOVE"
 		" created new reservation holder TYPE: %s on object RTPI:"
 		" %hu  PRGeneration: 0x%08x\n", dest_tf_ops->fabric_name,
-		core_scsi3_pr_dump_type(type), rtpi,
-		dest_pr_reg->pr_res_generation);
+		core_scsi3_pr_dump_type(type), rtpi, pr_res_generation);
 	pr_debug("SPC-3 PR Successfully moved reservation from"
 		" %s Fabric Node: %s%s -> %s Fabric Node: %s %s\n",
 		tf_ops->fabric_name, pr_reg_nacl->initiatorname,
