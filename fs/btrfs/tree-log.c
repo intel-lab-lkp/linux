@@ -3566,7 +3566,8 @@ int btrfs_sync_log(struct btrfs_trans_handle *trans,
 	if (unlikely(ret)) {
 		trace_btrfs_sync_log_exit(trans, root, ctx, ret);
 		btrfs_set_log_full_commit(trans);
-		btrfs_abort_transaction(trans, ret);
+		if (ret != BTRFS_LOG_FORCE_COMMIT)
+			btrfs_abort_transaction(trans, ret);
 		goto out_wake_log_root;
 	}
 
@@ -7668,6 +7669,17 @@ static int btrfs_log_inode_parent(struct btrfs_trans_handle *trans,
 	trace_btrfs_log_inode_parent_enter(trans, inode);
 
 	if (btrfs_test_opt(fs_info, NOTREELOG)) {
+		ret = BTRFS_LOG_FORCE_COMMIT;
+		goto out;
+	}
+
+	/*
+	 * A device missed a superblock write. Commit and don't write the log.
+	 * Also mark the log for a full commit: a rename or link ignores the
+	 * return value, and the log doesn't have the new name.
+	 */
+	if (unlikely(test_bit(BTRFS_FS_MISSED_SUPER_WRITE, &fs_info->flags))) {
+		btrfs_set_log_full_commit(trans);
 		ret = BTRFS_LOG_FORCE_COMMIT;
 		goto out;
 	}

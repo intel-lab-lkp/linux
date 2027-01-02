@@ -4288,12 +4288,23 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 		if (unlikely(ret))
 			total_errors++;
 	}
+	if (unlikely(total_errors))
+		set_bit(BTRFS_FS_MISSED_SUPER_WRITE, &fs_info->flags);
+	else if (max_mirrors == BTRFS_SUPER_MIRROR_MAX)
+		clear_bit(BTRFS_FS_MISSED_SUPER_WRITE, &fs_info->flags);
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
 	if (unlikely(total_errors > max_errors)) {
 		btrfs_abort_transaction(trans, -EIO);
 		btrfs_err(fs_info, "%d errors while writing supers", total_errors);
 		return -EIO;
 	}
+	/*
+	 * A log sync doesn't change the generation, so the next mount could use
+	 * a device that has the old log root.
+	 */
+	if (unlikely(test_bit(BTRFS_FS_MISSED_SUPER_WRITE, &fs_info->flags)) &&
+	    trans->transaction->state < TRANS_STATE_UNBLOCKED)
+		return BTRFS_LOG_FORCE_COMMIT;
 	return 0;
 }
 

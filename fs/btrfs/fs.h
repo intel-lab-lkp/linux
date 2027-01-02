@@ -213,6 +213,9 @@ enum {
 	/* Indicate that we want to commit the transaction. */
 	BTRFS_FS_NEED_TRANS_COMMIT,
 
+	/* A device missed a superblock write, fsync has to commit. */
+	BTRFS_FS_MISSED_SUPER_WRITE,
+
 	/* This is set when active zone tracking is needed. */
 	BTRFS_FS_ACTIVE_ZONE_TRACKING,
 
