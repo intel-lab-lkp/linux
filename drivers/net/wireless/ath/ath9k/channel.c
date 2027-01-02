@@ -1026,9 +1026,11 @@ static void ath_scan_channel_start(struct ath_softc *sc)
 
 	if (!(sc->cur_chan->chandef.chan->flags & IEEE80211_CHAN_NO_IR) &&
 	    req->n_ssids) {
+		/* for ieee80211_tx_prepare_skb() */
+		rcu_read_lock();
 		for (i = 0; i < req->n_ssids; i++)
 			ath_scan_send_probe(sc, &req->ssids[i]);
-
+		rcu_read_unlock();
 	}
 
 	ath_dbg(common, CHAN_CTX,
