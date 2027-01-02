@@ -129,8 +129,10 @@ retry:
 		SDMA_DBG(req, "Evicting: nlocked %u npages %u",
 			 atomic_read(&pq->n_locked), npages);
 		cleared = sdma_cache_evict(pq, npages);
-		if (cleared >= npages)
+		if (cleared)
 			goto retry;
+		kfree(pages);
+		return -ENOMEM;
 	}
 
 	SDMA_DBG(req, "Acquire user pages start_address %lx node->npages %u npages %u",
