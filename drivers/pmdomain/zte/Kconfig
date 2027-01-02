@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config ZTE_ZX297520V3_PM_DOMAIN
+	tristate "ZTE zx297520v3 PM Domain"
+	depends on HAS_IOMEM
+	depends on PM
+	depends on ARCH_ZTE || COMPILE_TEST
+	default SOC_ZX297520V3
+	select PM_GENERIC_DOMAINS
+	select MFD_SYSCON
+	help
+	  Say y to enable the power domain driver for ZTE zx297520v3 boards.
+	  This driver is necessary to enable the USB hardware found on this
+	  SoC. Say y or m if you are building a kernel for a zx297520v3 based
+	  device and plan to use its USB capabilities.
+
+	  If built as a module, it will be called zx297520v3-pm-domain.
