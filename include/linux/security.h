@@ -573,6 +573,7 @@ int security_sem_semctl(struct kern_ipc_perm *sma, int cmd);
 int security_sem_semop(struct kern_ipc_perm *sma, struct sembuf *sops,
 			unsigned nsops, int alter);
 void security_d_instantiate(struct dentry *dentry, struct inode *inode);
+bool security_d_instantiate_xattr(void);
 int security_getselfattr(unsigned int attr, struct lsm_ctx __user *ctx,
 			 u32 __user *size, u32 flags);
 int security_setselfattr(unsigned int attr, struct lsm_ctx __user *ctx,
@@ -1567,6 +1568,11 @@ static inline int security_sem_semop(struct kern_ipc_perm *sma,
 static inline void security_d_instantiate(struct dentry *dentry,
 					  struct inode *inode)
 { }
+
+static inline bool security_d_instantiate_xattr(void)
+{
+	return false;
+}
 
 static inline int security_getselfattr(unsigned int attr,
 				       struct lsm_ctx __user *ctx,

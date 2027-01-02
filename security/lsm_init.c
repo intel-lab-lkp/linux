@@ -286,6 +286,9 @@ static void __init lsm_prepare(struct lsm_info *lsm)
 {
 	struct lsm_blob_sizes *blobs = lsm->blobs;
 
+	if (lsm->flags & LSM_FLAG_INSTANTIATE_XATTR)
+		lsm_instantiate_xattr = true;
+
 	if (!blobs)
 		return;
 

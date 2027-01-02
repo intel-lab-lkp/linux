@@ -27,6 +27,9 @@ extern const struct lsm_id *lsm_idlist[];
 /* LSM blob configuration */
 extern struct lsm_blob_sizes blob_sizes;
 
+/* An enabled LSM has LSM_FLAG_INSTANTIATE_XATTR set */
+extern bool lsm_instantiate_xattr;
+
 /* LSM blob caches */
 extern struct kmem_cache *lsm_file_cache;
 extern struct kmem_cache *lsm_backing_file_cache;

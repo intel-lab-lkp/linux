@@ -82,6 +82,8 @@ const struct lsm_id *lsm_idlist[MAX_LSM_COUNT];
 
 struct lsm_blob_sizes blob_sizes;
 
+bool lsm_instantiate_xattr __ro_after_init;
+
 struct kmem_cache *lsm_file_cache;
 struct kmem_cache *lsm_backing_file_cache;
 struct kmem_cache *lsm_inode_cache;
@@ -3791,6 +3793,22 @@ void security_d_instantiate(struct dentry *dentry, struct inode *inode)
 	call_void_hook(d_instantiate, dentry, inode);
 }
 EXPORT_SYMBOL(security_d_instantiate);
+
+/**
+ * security_d_instantiate_xattr() - Does d_instantiate() read inode xattrs?
+ *
+ * Tell whether an enabled LSM may read xattrs of the inode when it is called
+ * through security_d_instantiate().  A filesystem that can't serve a getxattr
+ * in the context it instantiates a dentry in can use this to find out whether
+ * it has to avoid that.
+ *
+ * Return: true if an enabled LSM reads inode xattrs there, false otherwise.
+ */
+bool security_d_instantiate_xattr(void)
+{
+	return lsm_instantiate_xattr;
+}
+EXPORT_SYMBOL_GPL(security_d_instantiate_xattr);
 
 /*
  * Please keep this in sync with it's counterpart in security/lsm_syscalls.c

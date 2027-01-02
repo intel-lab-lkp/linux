@@ -146,6 +146,8 @@ extern void security_add_hooks(struct security_hook_list *hooks, int count,
 
 #define LSM_FLAG_LEGACY_MAJOR	BIT(0)
 #define LSM_FLAG_EXCLUSIVE	BIT(1)
+/* the LSM reads xattrs of the inode in its d_instantiate hook */
+#define LSM_FLAG_INSTANTIATE_XATTR	BIT(2)
 
 enum lsm_order {
 	LSM_ORDER_FIRST = -1,	/* This is only for capabilities. */
