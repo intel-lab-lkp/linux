@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: (GPL-2.0-or-later OR MIT)
+/*
+ * Device Tree Include for HiSilicon Hi3516CV610 SoC
+ */
+
+#include <dt-bindings/clock/hi3516cv610-clock.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&gic>;
+
+	osc24m: clock-24m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a7";
+			reg = <0>;
+			clocks = <&crg HI3516CV610_CPU_MUX>;
+		};
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		crg: clock-controller@11010000 {
+			compatible = "hisilicon,hi3516cv610-clock";
+			reg = <0x11010000 0x5000>;
+			#clock-cells = <1>;
+			clocks = <&osc24m>;
+			#reset-cells = <1>;
+		};
+
+		uart0: serial@11040000 {
+			compatible = "arm,pl011", "arm,primecell";
+			reg = <0x11040000 0x1000>;
+			clocks = <&crg HI3516CV610_UART0_CLK>,
+				 <&crg HI3516CV610_UART0_CLK>;
+			clock-names = "uartclk", "apb_pclk";
+			interrupts = <GIC_SPI 10 IRQ_TYPE_LEVEL_HIGH>;
+			pinctrl-0 = <&uart0_pins>;
+			pinctrl-names = "default";
+			status = "disabled";
+		};
+
+		pmx1: pinmux@11130000 {
+			compatible = "pinconf-single";
+			reg = <0x11130000 0x6c>;
+			#pinctrl-cells = <1>;
+			pinctrl-single,function-mask = <0x0000000f>;
+			pinctrl-single,register-width = <32>;
+
+			uart0_pins: uart0-pins {
+				pinctrl-single,pins =
+					<0x58 0x1>, /* UART0_RXD */
+					<0x5c 0x1>; /* UART0_TXD */
+			};
+		};
+
+		gic: interrupt-controller@12401000 {
+			compatible = "arm,cortex-a7-gic";
+			reg = <0x12401000 0x1000>,
+			      <0x12402000 0x2000>;
+			#interrupt-cells = <3>;
+			interrupt-controller;
+		};
+	};
+
+	timer {
+		compatible = "arm,armv7-timer";
+		always-on;
+		clock-frequency = <24000000>;
+		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(1) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 14 (GIC_CPU_MASK_SIMPLE(1) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(1) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 10 (GIC_CPU_MASK_SIMPLE(1) | IRQ_TYPE_LEVEL_LOW)>;
+	};
+};
