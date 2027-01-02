@@ -80,6 +80,8 @@
  *
  * CoW-based atomic writes always replace blocks, whether they are shared or
  * not.  So they wait for other direct I/O, and keep it out until they are done.
+ * They also work on files without the reflink flag.  Nobody else uses the CoW
+ * fork of these, so it doesn't matter what an atomic write leaves there.
  *
  * When dirty pages are being written out (typically in writepage), the
  * delalloc reservations are converted into unwritten mappings by

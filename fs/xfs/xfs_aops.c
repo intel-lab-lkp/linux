@@ -113,6 +113,21 @@ xfs_discard_folio(
 }
 
 /*
+ * Check if there can be blocks for writeback in the COW fork.
+ *
+ * Atomic writes also use the COW fork of files without the reflink flag, and
+ * can leave extents there.  But all other direct writes to these files just
+ * overwrite blocks.  So writeback has to do that as well.  If it used these
+ * extents, it would free the blocks that a direct write might be writing to.
+ */
+static inline bool
+xfs_wb_has_cow_data(
+	const struct xfs_inode	*ip)
+{
+	return xfs_is_cow_inode(ip) && xfs_inode_has_cow_data(ip);
+}
+
+/*
  * Fast revalidation of the cached writeback mapping. Return true if the current
  * mapping is valid, false otherwise.
  */
@@ -145,7 +160,7 @@ xfs_imap_valid(
 				XFS_WPC(wpc)->data_seq, XFS_DATA_FORK);
 		return false;
 	}
-	if (xfs_inode_has_cow_data(ip) &&
+	if (xfs_wb_has_cow_data(ip) &&
 	    XFS_WPC(wpc)->cow_seq != READ_ONCE(ip->i_cowfp->if_seq)) {
 		trace_xfs_wb_cow_iomap_invalid(ip, &wpc->iomap,
 				XFS_WPC(wpc)->cow_seq, XFS_COW_FORK);
@@ -212,7 +227,7 @@ retry:
 	 * Check if this is offset is covered by a COW extents, and if yes use
 	 * it directly instead of looking up anything in the data fork.
 	 */
-	if (xfs_inode_has_cow_data(ip) &&
+	if (xfs_wb_has_cow_data(ip) &&
 	    xfs_iext_lookup_extent(ip, ip->i_cowfp, offset_fsb, &icur, &imap))
 		cow_fsb = imap.br_startoff;
 	if (cow_fsb != NULLFILEOFF && cow_fsb <= offset_fsb) {
