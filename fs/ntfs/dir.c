@@ -1190,7 +1190,7 @@ static int ntfs_dir_fsync(struct file *filp, loff_t start, loff_t end,
 	struct ntfs_inode *ni = NTFS_I(vi);
 	struct ntfs_attr_search_ctx *ctx;
 	struct inode *parent_vi, *ia_vi;
-	int err, ret;
+	int err, ret = 0;
 	struct ntfs_attr na;
 
 	ntfs_debug("Entering for inode 0x%llx.", ni->mft_no);
@@ -1221,9 +1221,13 @@ static int ntfs_dir_fsync(struct file *filp, loff_t start, loff_t end,
 			iput(parent_vi);
 			continue;
 		}
-		write_inode_now(ia_vi, 1);
+		err = filemap_write_and_wait(ia_vi->i_mapping);
+		if (err && !ret)
+			ret = err;
 		iput(ia_vi);
-		write_inode_now(parent_vi, 1);
+		err = write_inode_now(parent_vi, 1);
+		if (err && !ret)
+			ret = err;
 		iput(parent_vi);
 	}
 	mutex_unlock(&ni->mrec_lock);
@@ -1244,7 +1248,9 @@ static int ntfs_dir_fsync(struct file *filp, loff_t start, loff_t end,
 		write_inode_now(bmp_vi, !datasync);
 		iput(bmp_vi);
 	}
-	ret = __ntfs_write_inode(vi, 1);
+	err = __ntfs_write_inode(vi, 1);
+	if (err && !ret)
+		ret = err;
 
 	write_inode_now(vi, !datasync);
 
