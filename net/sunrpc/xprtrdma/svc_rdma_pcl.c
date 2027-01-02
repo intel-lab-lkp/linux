@@ -5,6 +5,7 @@
 
 #include <linux/sunrpc/svc_rdma.h>
 #include <linux/sunrpc/rpc_rdma.h>
+#include <linux/sort.h>
 
 #include "xprt_rdma.h"
 #include <trace/events/rpcrdma.h>
@@ -40,16 +41,24 @@ static struct svc_rdma_chunk *pcl_alloc_chunk(u32 segcount, u32 position)
 	return chunk;
 }
 
-static struct svc_rdma_chunk *
-pcl_lookup_position(struct svc_rdma_pcl *pcl, u32 position)
-{
-	struct svc_rdma_chunk *pos;
+struct svc_rdma_read_segment {
+	u32	position;
+	u32	handle;
+	u32	length;
+	u32	order;
+	u64	offset;
+};
 
-	pcl_for_each_chunk(pos, pcl) {
-		if (pos->ch_position == position)
-			return pos;
-	}
-	return NULL;
+static int pcl_read_segment_cmp(const void *a, const void *b)
+{
+	const struct svc_rdma_read_segment *seg_a = a;
+	const struct svc_rdma_read_segment *seg_b = b;
+
+	if (seg_a->position != seg_b->position)
+		return seg_a->position < seg_b->position ? -1 : 1;
+	if (seg_a->order != seg_b->order)
+		return seg_a->order < seg_b->order ? -1 : 1;
+	return 0;
 }
 
 static void pcl_insert_position(struct svc_rdma_pcl *pcl,
@@ -153,32 +162,58 @@ bool pcl_alloc_call(struct svc_rdma_recv_ctxt *rctxt, __be32 *p)
 bool pcl_alloc_read(struct svc_rdma_recv_ctxt *rctxt, __be32 *p)
 {
 	struct svc_rdma_pcl *pcl = &rctxt->rc_read_pcl;
-	unsigned int i, segcount = pcl->cl_count;
+	struct svc_rdma_read_segment *segments;
+	unsigned int i, j, nsegments = 0, segcount = pcl->cl_count;
 
 	pcl->cl_count = 0;
+	if (!segcount)
+		return true;
+
+	segments = kvmalloc_array(segcount, sizeof(*segments), GFP_KERNEL);
+	if (!segments)
+		return false;
+
 	for (i = 0; i < segcount; i++) {
-		struct svc_rdma_chunk *chunk;
-		u32 position, handle, length;
-		u64 offset;
+		struct svc_rdma_read_segment *segment = &segments[nsegments];
 
 		p++;	/* skip the list discriminator */
-		p = xdr_decode_read_segment(p, &position, &handle,
-					    &length, &offset);
-		if (position == 0)
+		p = xdr_decode_read_segment(p, &segment->position,
+					    &segment->handle, &segment->length,
+					    &segment->offset);
+		if (!segment->position)
 			continue;
 
-		chunk = pcl_lookup_position(pcl, position);
-		if (!chunk) {
-			chunk = pcl_alloc_chunk(segcount, position);
-			if (!chunk)
-				return false;
-			pcl_insert_position(pcl, chunk);
-		}
-
-		pcl_set_read_segment(rctxt, chunk, handle, length, offset);
+		segment->order = i;
+		nsegments++;
 	}
 
+	sort(segments, nsegments, sizeof(*segments), pcl_read_segment_cmp, NULL);
+	for (i = 0; i < nsegments; i = j) {
+		struct svc_rdma_read_segment *segment = &segments[i];
+		struct svc_rdma_chunk *chunk;
+
+		for (j = i + 1; j < nsegments; j++)
+			if (segments[j].position != segment->position)
+				break;
+
+		chunk = pcl_alloc_chunk(j - i, segment->position);
+		if (!chunk)
+			goto out_free_segments;
+
+		list_add_tail(&chunk->ch_list, &pcl->cl_chunks);
+		pcl->cl_count++;
+		for (; i < j; i++) {
+			segment = &segments[i];
+			pcl_set_read_segment(rctxt, chunk, segment->handle,
+					     segment->length, segment->offset);
+		}
+	}
+	kvfree(segments);
 	return true;
+
+out_free_segments:
+	kvfree(segments);
+	return false;
 }
 
 /**
