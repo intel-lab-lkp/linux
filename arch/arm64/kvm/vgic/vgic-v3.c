@@ -194,13 +194,18 @@ void vgic_v3_fold_lr_state(struct kvm_vcpu *vcpu)
 	}
 }
 
-void vgic_v3_deactivate(struct kvm_vcpu *vcpu, u64 val)
+/*
+ * Returns false if the interrupt sits in an LR and the caller cannot sleep,
+ * in which case nothing has been done and the deactivation must be retried
+ * from a context that can.
+ */
+static bool __vgic_v3_deactivate(struct kvm_vcpu *vcpu, u64 val, bool can_sleep)
 {
 	struct vgic_cpu *vgic_cpu = &vcpu->arch.vgic_cpu;
 	struct vgic_v3_cpu_if *cpuif = &vgic_cpu->vgic_v3;
 	u32 model = vcpu->kvm->arch.vgic.vgic_model;
 	struct kvm_vcpu *target_vcpu = NULL;
-	bool mmio = false, is_v2_sgi;
+	bool mmio = false, done = true, is_v2_sgi;
 	struct vgic_irq *irq;
 	unsigned long flags;
 	u64 lr = 0;
@@ -219,7 +224,7 @@ void vgic_v3_deactivate(struct kvm_vcpu *vcpu, u64 val)
 	 */
 	if (!(cpuif->vgic_vmcr & ICH_VMCR_EL2_VEOIM_MASK) ||
 	    val >= vcpu->kvm->arch.vgic.nr_spis + VGIC_NR_PRIVATE_IRQS)
-		return;
+		return true;
 
 	/* Make sure we're in the same context as LR handling */
 	local_irq_save(flags);
@@ -263,7 +268,12 @@ void vgic_v3_deactivate(struct kvm_vcpu *vcpu, u64 val)
 		 * observe yet... Big hammer time.
 		 */
 		if (irq->on_lr) {
-			mmio = true;
+			if (can_sleep) {
+				mmio = true;
+			} else {
+				target_vcpu = NULL;
+				done = false;
+			}
 			goto put;
 		}
 
@@ -300,6 +310,19 @@ out:
 	/* Force the ap_list to be pruned */
 	if (target_vcpu)
 		kvm_make_request(KVM_REQ_VGIC_PROCESS_UPDATE, target_vcpu);
+
+	return done;
+}
+
+void vgic_v3_deactivate(struct kvm_vcpu *vcpu, u64 val)
+{
+	might_sleep();
+	__vgic_v3_deactivate(vcpu, val, true);
+}
+
+bool vgic_v3_deactivate_atomic(struct kvm_vcpu *vcpu, u64 val)
+{
+	return __vgic_v3_deactivate(vcpu, val, false);
 }
 
 /* Requires the irq to be locked already */

@@ -1114,6 +1114,13 @@ void kvm_vgic_sync_hwstate(struct kvm_vcpu *vcpu)
 		vgic_prune_ap_list(vcpu);
 }
 
+/* Complete the part of the sync that can't be done with interrupts disabled */
+void kvm_vgic_sync_hwstate_deferred(struct kvm_vcpu *vcpu)
+{
+	if (unlikely(vcpu->arch.vgic_cpu.nested_deact_lrs))
+		vgic_v3_sync_nested_deferred(vcpu);
+}
+
 /* Sync interrupts that were deactivated through a DIR trap */
 void kvm_vgic_process_async_update(struct kvm_vcpu *vcpu)
 {

@@ -305,8 +305,14 @@ void vgic_v3_sync_nested(struct kvm_vcpu *vcpu)
 		 * If we had a HW lr programmed by the guest hypervisor, we
 		 * need to emulate the HW effect between the guest hypervisor
 		 * and the nested guest.
+		 *
+		 * If the L1 interrupt is itself in an LR, deactivating it
+		 * requires stopping the whole VM, which we can't do with
+		 * interrupts disabled. Leave that to
+		 * vgic_v3_sync_nested_deferred().
 		 */
-		vgic_v3_deactivate(vcpu, FIELD_GET(ICH_LR_PHYS_ID_MASK, lr));
+		if (!vgic_v3_deactivate_atomic(vcpu, FIELD_GET(ICH_LR_PHYS_ID_MASK, lr)))
+			vcpu->arch.vgic_cpu.nested_deact_lrs |= BIT(i);
 	}
 
 	/* We need these to be synchronised to generate the MI */
@@ -318,6 +324,25 @@ void vgic_v3_sync_nested(struct kvm_vcpu *vcpu)
 	isb();
 
 	vgic_v3_nested_update_mi(vcpu);
+}
+
+/*
+ * Finish the deactivations that vgic_v3_sync_nested() could not perform.
+ * The guest hasn't run since, so the in-memory LRs still hold the pINTIDs.
+ */
+void vgic_v3_sync_nested_deferred(struct kvm_vcpu *vcpu)
+{
+	struct vgic_cpu *vgic_cpu = &vcpu->arch.vgic_cpu;
+	unsigned long lrs = vgic_cpu->nested_deact_lrs;
+	int i;
+
+	vgic_cpu->nested_deact_lrs = 0;
+
+	for_each_set_bit(i, &lrs, kvm_vgic_global_state.nr_lr) {
+		u64 lr = __vcpu_sys_reg(vcpu, ICH_LRN(i));
+
+		vgic_v3_deactivate(vcpu, FIELD_GET(ICH_LR_PHYS_ID_MASK, lr));
+	}
 }
 
 static void vgic_v3_create_shadow_state(struct kvm_vcpu *vcpu,

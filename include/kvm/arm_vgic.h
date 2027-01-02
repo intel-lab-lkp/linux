@@ -675,6 +675,9 @@ struct vgic_cpu {
 
 	/* Cache guest interrupt ID bits */
 	u32 num_id_bits;
+
+	/* L1 LRs whose HW deactivation must wait until we can sleep */
+	u16 nested_deact_lrs;
 };
 
 extern struct static_key_false vgic_v2_cpuif_trap;
@@ -732,6 +735,7 @@ u64 vgic_v3_get_misr(struct kvm_vcpu *vcpu);
 
 bool kvm_vcpu_has_pending_irqs(struct kvm_vcpu *vcpu);
 void kvm_vgic_sync_hwstate(struct kvm_vcpu *vcpu);
+void kvm_vgic_sync_hwstate_deferred(struct kvm_vcpu *vcpu);
 void kvm_vgic_flush_hwstate(struct kvm_vcpu *vcpu);
 void kvm_vgic_reset_mapped_irq(struct kvm_vcpu *vcpu, u32 vintid);
 void kvm_vgic_process_async_update(struct kvm_vcpu *vcpu);
