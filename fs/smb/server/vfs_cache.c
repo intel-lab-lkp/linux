@@ -2000,8 +2000,12 @@ static inline bool is_reconnectable(struct ksmbd_file *fp)
 	struct oplock_info *opinfo = opinfo_get(fp);
 	bool reconn = false;
 
+	/*
+	 * A persistent handle does not depend on an oplock, and has none when
+	 * oplocks are disabled or a directory was opened without a lease.
+	 */
 	if (!opinfo)
-		return false;
+		return fp->is_persistent;
 
 	if (opinfo->op_state != OPLOCK_STATE_NONE) {
 		opinfo_put(opinfo);

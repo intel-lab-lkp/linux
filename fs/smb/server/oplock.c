@@ -2794,11 +2794,42 @@ int smb2_check_durable_oplock(struct ksmbd_conn *conn,
 		return -EBADF;
 	}
 
-	opinfo = opinfo_get(fp);
-	if (!opinfo)
-		return 0;
+	if (fp->is_persistent &&
+	    memcmp(conn->ClientGUID, fp->client_guid, SMB2_CLIENT_GUID_SIZE)) {
+		ksmbd_debug(SMB, "Client guid of fp is not equal to the one of connection\n");
+		return -EBADF;
+	}
 
-	if (ksmbd_has_other_active_fd(fp)) {
+	opinfo = opinfo_get(fp);
+	if (!opinfo) {
+		/*
+		 * Only a persistent handle is preserved without an oplock
+		 * (see is_reconnectable()).  It still belongs to one owner,
+		 * cannot gain a lease it never had, and must match its name.
+		 */
+		if (!fp->is_persistent)
+			return 0;
+		if (lctx) {
+			ksmbd_debug(SMB, "Durable handle reconnect failed: handle had no lease\n");
+			return -EBADF;
+		}
+		if (!ksmbd_vfs_compare_durable_owner(fp, user)) {
+			ksmbd_debug(SMB, "Durable handle reconnect failed: owner mismatch\n");
+			return -EBADF;
+		}
+		if (!ksmbd_inode_pending_delete(fp))
+			return ksmbd_validate_name_reconnect(share, fp, name);
+		return 0;
+	}
+
+	/*
+	 * A durable handle is only kept with a batch oplock or a
+	 * handle-caching lease, so another open means the handle's caching
+	 * state was broken.  A persistent handle is kept at any caching level,
+	 * where other opens can coexist with it, and they do not compete with
+	 * its reconnect.
+	 */
+	if (!fp->is_persistent && ksmbd_has_other_active_fd(fp)) {
 		ksmbd_debug(SMB, "Durable handle reconnect failed: competing open\n");
 		ret = -EBADF;
 		goto out;
@@ -2817,9 +2848,19 @@ int smb2_check_durable_oplock(struct ksmbd_conn *conn,
 			goto out;
 		}
 
-		if (opinfo->level != SMB2_OPLOCK_LEVEL_BATCH) {
+		/*
+		 * A persistent handle is preserved regardless of its oplock
+		 * level (see is_reconnectable()).  Requiring a batch oplock
+		 * here would refuse to reconnect a handle the server granted
+		 * and kept.
+		 */
+		if (!fp->is_persistent &&
+		    opinfo->level != SMB2_OPLOCK_LEVEL_BATCH) {
 			pr_err("oplock level is not equal to SMB2_OPLOCK_LEVEL_BATCH\n");
 			ret = -EBADF;
+		} else if (fp->is_persistent &&
+			   !ksmbd_inode_pending_delete(fp)) {
+			ret = ksmbd_validate_name_reconnect(share, fp, name);
 		}
 
 		goto out;
@@ -2846,7 +2887,9 @@ int smb2_check_durable_oplock(struct ksmbd_conn *conn,
 		goto out;
 	}
 
-	if (!(opinfo->o_lease->state & SMB2_LEASE_HANDLE_CACHING_LE)) {
+	/* As for an oplock above, a persistent handle needs no handle caching. */
+	if (!fp->is_persistent &&
+	    !(opinfo->o_lease->state & SMB2_LEASE_HANDLE_CACHING_LE)) {
 		ksmbd_debug(SMB, "lease state does not contain SMB2_LEASE_HANDLE_CACHING\n");
 		ret = -EBADF;
 		goto out;

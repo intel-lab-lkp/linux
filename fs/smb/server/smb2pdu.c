@@ -316,6 +316,19 @@ void set_smb2_rsp_status(struct ksmbd_work *work, __le32 err)
 	smb2_set_err_rsp(work);
 }
 
+/*
+ * Persistent handles are negotiated on this connection.  MS-SMB2 3.3.5.4:
+ * the server returns SMB2_GLOBAL_CAP_PERSISTENT_HANDLES for SMB 3.x, and
+ * only to a client that asked for it.  They are durable handles, so they
+ * need "durable handles = yes".
+ */
+static bool smb2_conn_persistent_handles(struct ksmbd_conn *conn)
+{
+	return server_conf.flags & KSMBD_GLOBAL_FLAG_DURABLE_HANDLE &&
+	       conn->dialect >= SMB30_PROT_ID && conn->dialect != BAD_PROT_ID &&
+	       conn->cli_cap & SMB2_GLOBAL_CAP_PERSISTENT_HANDLES;
+}
+
 /**
  * init_smb2_neg_rsp() - initialize smb2 response for negotiate command
  * @work:	smb work containing smb request buffer
@@ -4270,6 +4283,14 @@ struct durable_info {
 	struct ksmbd_file *fp;
 	unsigned short int type;
 	bool persistent;
+	/*
+	 * The request asked for a persistent handle and the share can give it
+	 * one: Continuous Availability is operational and the connection
+	 * negotiated SMB2_GLOBAL_CAP_PERSISTENT_HANDLES.  Decided once here
+	 * because it both relaxes the oplock requirement below and selects the
+	 * reserved persistent id range in smb2_open().
+	 */
+	bool ca_persistent;
 	bool reconnected;
 	bool replay;
 	bool replay_consumed;
@@ -4316,8 +4337,11 @@ static int smb2_check_durable_replay(struct ksmbd_work *work,
 			goto out;
 		}
 
-		/* A live CREATE replay may follow a completed oplock break. */
-		if (!fp->conn && fp->is_durable &&
+		/*
+		 * A live CREATE replay may follow a completed oplock break.
+		 * A persistent handle is kept at any oplock level.
+		 */
+		if (!fp->conn && fp->is_durable && !fp->is_persistent &&
 		    opinfo->level != SMB2_OPLOCK_LEVEL_BATCH)
 			ret = -EACCES;
 	}
@@ -4469,6 +4493,30 @@ static int parse_durable_handle_context(struct ksmbd_work *work,
 				goto out;
 			}
 
+			/*
+			 * MS-SMB2 3.3.5.9.7 keeps the v1 conditions for a v1
+			 * reconnect: a durable open needs a batch oplock or a
+			 * handle-caching lease.  A persistent handle can be
+			 * kept without either (3.3.5.9.10), and its v2
+			 * reconnect is checked in smb2_check_durable_oplock();
+			 * a v1 reconnect of it still has to meet them.
+			 */
+			if (dh_info->fp->is_persistent) {
+				struct oplock_info *op = opinfo_get(dh_info->fp);
+				bool ok = op &&
+					  (op->is_lease ?
+					   op->o_lease->state & SMB2_LEASE_HANDLE_CACHING_LE :
+					   op->level == SMB2_OPLOCK_LEVEL_BATCH);
+
+				if (op)
+					opinfo_put(op);
+				if (!ok) {
+					err = -EBADF;
+					ksmbd_put_durable_fd(dh_info->fp);
+					goto out;
+				}
+			}
+
 			dh_info->type = dh_idx;
 			dh_info->reconnected = true;
 			ksmbd_debug(SMB, "reconnect Persistent-id from reconnect = %llu\n",
@@ -4502,6 +4550,19 @@ static int parse_durable_handle_context(struct ksmbd_work *work,
 			dh_info->persistent =
 				le32_to_cpu(durable_v2_blob->Flags) &
 				SMB2_DHANDLE_FLAG_PERSISTENT;
+			/*
+			 * ksmbd grants a durable handle only with a batch
+			 * oplock or a handle-caching lease, as MS-SMB2
+			 * 3.3.5.9.6 requires for a v1 request.  MS-SMB2
+			 * 3.3.5.9.10 sets no such condition for a persistent
+			 * request on a Continuously Available share, so grant
+			 * that at any oplock level, including none, as Samba
+			 * does.  Decided here, before the replay paths below
+			 * leave.
+			 */
+			dh_info->ca_persistent = dh_info->persistent &&
+				ksmbd_ca_share_ready(work->tcon->share_conf) &&
+				smb2_conn_persistent_handles(work->conn);
 			dh_info->fp = ksmbd_lookup_fd_cguid(durable_v2_blob->CreateGuid);
 			if (dh_info->fp) {
 				if (!memcmp(conn->ClientGUID, dh_info->fp->client_guid,
@@ -4559,7 +4620,8 @@ static int parse_durable_handle_context(struct ksmbd_work *work,
 				dh_info->fp = NULL;
 			}
 
-			if ((lc && (lc->req_state & SMB2_LEASE_HANDLE_CACHING_LE)) ||
+			if (dh_info->ca_persistent ||
+			    (lc && (lc->req_state & SMB2_LEASE_HANDLE_CACHING_LE)) ||
 			    req_op_level == SMB2_OPLOCK_LEVEL_BATCH) {
 				dh_info->timeout =
 					le32_to_cpu(durable_v2_blob->Timeout);
@@ -4786,6 +4848,7 @@ int smb2_open(struct ksmbd_work *work)
 	bool maximal_access_ctxt = false, posix_ctxt = false;
 	bool aapl_ctxt = false;
 	bool durable_rsp = true;
+	bool ca_persistent = false;
 	__u64 aapl_req_bitmap = 0, aapl_client_caps = 0;
 	int s_type = 0;
 	int next_off = 0;
@@ -4922,6 +4985,26 @@ int smb2_open(struct ksmbd_work *work)
 			ksmbd_debug(SMB, "error parsing durable handle context\n");
 			goto err_out2;
 		}
+
+		/*
+		 * parse_durable_handle_context() has already decided whether
+		 * this CREATE can have a persistent handle.  Take that decision
+		 * rather than recomputing it: the answer picks the persistent id
+		 * range (see ksmbd_open_ca_durable_fd()), and the id is handed
+		 * to the oplock layer and to the client long before
+		 * fp->is_persistent is set.
+		 */
+		ca_persistent = dh_info.type == DURABLE_REQ_V2 &&
+				dh_info.ca_persistent && !stream_name;
+		/*
+		 * A stream gets no persistent handle, so it gets a durable one
+		 * only on the usual oplock or lease condition.
+		 */
+		if (!dh_info.replay && !dh_info.reconnected &&
+		    dh_info.ca_persistent && stream_name &&
+		    !(lc && (lc->req_state & SMB2_LEASE_HANDLE_CACHING_LE)) &&
+		    req_op_level != SMB2_OPLOCK_LEVEL_BATCH)
+			dh_info.type = 0;
 
 		if (dh_info.replay == true) {
 			fp = dh_info.fp;
@@ -5525,7 +5608,10 @@ resolve_path:
 	}
 
 	/* Get Persistent-ID */
-	ksmbd_open_durable_fd(fp);
+	if (ca_persistent)
+		ksmbd_open_ca_durable_fd(fp);
+	else
+		ksmbd_open_durable_fd(fp);
 	if (!has_file_id(fp->persistent_id)) {
 		rc = -ENOMEM;
 		goto err_out;
@@ -5881,11 +5967,7 @@ resolve_path:
 	fp->create_action = cpu_to_le32(file_info);
 
 	if (dh_info.type == DURABLE_REQ_V2 || dh_info.type == DURABLE_REQ) {
-		if (dh_info.type == DURABLE_REQ_V2 && dh_info.persistent &&
-		    test_share_config_flag(work->tcon->share_conf,
-					   KSMBD_SHARE_FLAG_CONTINUOUS_AVAILABILITY) &&
-		    (conn->vals->req_capabilities &
-			     SMB2_GLOBAL_CAP_PERSISTENT_HANDLES)) {
+		if (ca_persistent) {
 			/* MS-SMB2 3.3.5.9.10: a persistent open is durable too. */
 			fp->is_durable = true;
 			fp->is_persistent = true;
@@ -5951,8 +6033,10 @@ resolve_path:
 	 * A durable CREATE replay does not modify the existing open. When
 	 * replayed without an oplock, however, its response reflects that
 	 * request and cannot include a new durable-handle response context.
+	 * A persistent handle is granted without an oplock too, so its replay
+	 * keeps the context.
 	 */
-	if (dh_info.replay && !lc &&
+	if (dh_info.replay && !lc && !fp->is_persistent &&
 	    req_op_level == SMB2_OPLOCK_LEVEL_NONE) {
 		rsp->OplockLevel = SMB2_OPLOCK_LEVEL_NONE;
 		durable_rsp = false;
