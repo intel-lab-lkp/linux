@@ -53,7 +53,7 @@ struct files_struct {
 	unsigned long close_on_exec_init[1];
 	unsigned long open_fds_init[1];
 	unsigned long full_fds_bits_init[1];
-	struct file __rcu * fd_array[NR_OPEN_DEFAULT];
+	struct file __rcu *fd_array[NR_OPEN_DEFAULT] ____cacheline_aligned_in_smp;
 };
 
 struct file_operations;
