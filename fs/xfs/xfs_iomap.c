@@ -868,6 +868,22 @@ xfs_bmap_hw_atomic_write_possible(
 	return len <= xfs_inode_buftarg(ip)->bt_awu_max;
 }
 
+/*
+ * Prepare a COW fork extent over a hole in the data fork for a buffered write.
+ *
+ * Without a source mapping, iomap fills the rest of a partially written block
+ * from the extent itself if it isn't unwritten.  But COW fork extents are
+ * converted before the data is written, so if a direct write to it is still in
+ * flight that would bring back what was in the block before it was allocated.
+ * Nothing has been written to the file there yet, so it has to be zeroed.
+ */
+static inline void
+xfs_iomap_cow_over_hole(
+	struct xfs_bmbt_irec	*cmap)
+{
+	cmap->br_state = XFS_EXT_UNWRITTEN;
+}
+
 static int
 xfs_direct_write_iomap_begin(
 	struct inode		*inode,
@@ -1050,6 +1066,8 @@ out_found_cow:
 		error = xfs_bmbt_to_iomap(ip, srcmap, &imap, flags, 0, seq);
 		if (error)
 			goto out_unlock;
+	} else if (!(flags & IOMAP_DIRECT) && !IS_DAX(inode)) {
+		xfs_iomap_cow_over_hole(&cmap);
 	}
 	seq = xfs_iomap_inode_sequence(ip, IOMAP_F_SHARED);
 	xfs_iunlock(ip, lockmode);
@@ -2128,6 +2146,7 @@ found_cow:
 	} else {
 		xfs_trim_extent(&cmap, offset_fsb,
 				imap.br_startoff - offset_fsb);
+		xfs_iomap_cow_over_hole(&cmap);
 	}
 
 	iomap_flags |= IOMAP_F_SHARED;
