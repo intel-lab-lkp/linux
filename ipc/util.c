@@ -57,6 +57,7 @@
 #include <linux/rcupdate.h>
 #include <linux/workqueue.h>
 #include <linux/seq_file.h>
+#include <linux/seqlock.h>
 #include <linux/proc_fs.h>
 #include <linux/audit.h>
 #include <linux/nsproxy.h>
@@ -69,6 +70,8 @@
 #include <asm/unistd.h>
 
 #include "util.h"
+
+static DEFINE_SEQLOCK(ipc_perm_seqlock);
 
 struct ipc_proc_iface {
 	const char *path;
@@ -567,14 +570,25 @@ int ipcperms(struct ipc_namespace *ns, struct kern_ipc_perm *ipcp, short flag)
 {
 	kuid_t euid = current_euid();
 	int requested_mode, granted_mode;
+	kuid_t uid, cuid;
+	kgid_t gid, cgid;
+	unsigned int seq;
 
 	audit_ipc_obj(ipcp);
 	requested_mode = (flag >> 6) | (flag >> 3) | flag;
-	granted_mode = ipcp->mode;
-	if (uid_eq(euid, ipcp->cuid) ||
-	    uid_eq(euid, ipcp->uid))
+	cuid = ipcp->cuid;
+	cgid = ipcp->cgid;
+	do {
+		seq = read_seqbegin(&ipc_perm_seqlock);
+		granted_mode = READ_ONCE(ipcp->mode);
+		uid = KUIDT_INIT(READ_ONCE(ipcp->uid.val));
+		gid = KGIDT_INIT(READ_ONCE(ipcp->gid.val));
+	} while (read_seqretry(&ipc_perm_seqlock, seq));
+
+	if (uid_eq(euid, cuid) ||
+	    uid_eq(euid, uid))
 		granted_mode >>= 6;
-	else if (in_group_p(ipcp->cgid) || in_group_p(ipcp->gid))
+	else if (in_group_p(cgid) || in_group_p(gid))
 		granted_mode >>= 3;
 	/* is there some bit set in requested_mode but not in granted_mode? */
 	if ((requested_mode & ~granted_mode & 0007) &&
@@ -709,10 +723,12 @@ int ipc_update_perm(struct ipc_namespace *ns, struct ipc64_perm *in,
 	    !kgid_has_mapping(ns->user_ns, gid))
 		return -EOVERFLOW;
 
-	out->uid = uid;
-	out->gid = gid;
-	out->mode = (out->mode & ~S_IRWXUGO)
-		| (in->mode & S_IRWXUGO);
+	write_seqlock(&ipc_perm_seqlock);
+	WRITE_ONCE(out->uid.val, __kuid_val(uid));
+	WRITE_ONCE(out->gid.val, __kgid_val(gid));
+	WRITE_ONCE(out->mode, (out->mode & ~S_IRWXUGO)
+		| (in->mode & S_IRWXUGO));
+	write_sequnlock(&ipc_perm_seqlock);
 
 	return 0;
 }
