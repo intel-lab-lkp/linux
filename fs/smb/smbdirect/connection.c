@@ -47,8 +47,25 @@ static void smbdirect_connection_qp_event_handler(struct ib_event *event, void *
 	}
 }
 
+/* kcov remote section, see smbdirect_accept_negotiate_recv_work() */
+static int __smbdirect_connection_rdma_event_handler(struct rdma_cm_id *id,
+						     struct rdma_cm_event *event);
+
 static int smbdirect_connection_rdma_event_handler(struct rdma_cm_id *id,
 						   struct rdma_cm_event *event)
+{
+	struct smbdirect_socket *sc = id->context;
+	bool kcov;
+	int ret;
+
+	kcov = smbdirect_socket_kcov_remote_start(sc);
+	ret = __smbdirect_connection_rdma_event_handler(id, event);
+	smbdirect_socket_kcov_remote_stop(kcov);
+	return ret;
+}
+
+static int __smbdirect_connection_rdma_event_handler(struct rdma_cm_id *id,
+						     struct rdma_cm_event *event)
 {
 	struct smbdirect_socket *sc = id->context;
 	int ret = -ECONNRESET;
@@ -774,7 +791,21 @@ int smbdirect_connection_wait_for_connected(struct smbdirect_socket *sc)
 }
 EXPORT_SYMBOL_GPL(smbdirect_connection_wait_for_connected);
 
+/* kcov remote section, see smbdirect_accept_negotiate_recv_work() */
+static void __smbdirect_connection_idle_timer_work(struct work_struct *work);
+
 void smbdirect_connection_idle_timer_work(struct work_struct *work)
+{
+	struct smbdirect_socket *sc =
+		container_of(work, struct smbdirect_socket, idle.timer_work.work);
+	bool kcov;
+
+	kcov = smbdirect_socket_kcov_remote_start(sc);
+	__smbdirect_connection_idle_timer_work(work);
+	smbdirect_socket_kcov_remote_stop(kcov);
+}
+
+static void __smbdirect_connection_idle_timer_work(struct work_struct *work)
 {
 	struct smbdirect_socket *sc =
 		container_of(work, struct smbdirect_socket, idle.timer_work.work);
@@ -1541,7 +1572,23 @@ int smbdirect_connection_send_iter(struct smbdirect_socket *sc,
 }
 EXPORT_SYMBOL_GPL(smbdirect_connection_send_iter);
 
+/* kcov remote section, see smbdirect_accept_negotiate_recv_work() */
+static void __smbdirect_connection_send_io_done(struct ib_cq *cq,
+						struct ib_wc *wc);
+
 static void smbdirect_connection_send_io_done(struct ib_cq *cq, struct ib_wc *wc)
+{
+	struct smbdirect_send_io *msg =
+		container_of(wc->wr_cqe, struct smbdirect_send_io, cqe);
+	bool kcov;
+
+	kcov = smbdirect_socket_kcov_remote_start(msg->socket);
+	__smbdirect_connection_send_io_done(cq, wc);
+	smbdirect_socket_kcov_remote_stop(kcov);
+}
+
+static void __smbdirect_connection_send_io_done(struct ib_cq *cq,
+						struct ib_wc *wc)
 {
 	struct smbdirect_send_io *msg =
 		container_of(wc->wr_cqe, struct smbdirect_send_io, cqe);
@@ -1625,7 +1672,21 @@ skip_free:
 		wake_up(&sc->send_io.pending.zero_wait_queue);
 }
 
+/* kcov remote section, see smbdirect_accept_negotiate_recv_work() */
+static void __smbdirect_connection_send_immediate_work(struct work_struct *work);
+
 static void smbdirect_connection_send_immediate_work(struct work_struct *work)
+{
+	struct smbdirect_socket *sc =
+		container_of(work, struct smbdirect_socket, idle.immediate_work);
+	bool kcov;
+
+	kcov = smbdirect_socket_kcov_remote_start(sc);
+	__smbdirect_connection_send_immediate_work(work);
+	smbdirect_socket_kcov_remote_stop(kcov);
+}
+
+static void __smbdirect_connection_send_immediate_work(struct work_struct *work)
 {
 	struct smbdirect_socket *sc =
 		container_of(work, struct smbdirect_socket, idle.immediate_work);
@@ -1687,7 +1748,23 @@ int smbdirect_connection_post_recv_io(struct smbdirect_recv_io *msg)
 	return ret;
 }
 
+/* kcov remote section, see smbdirect_accept_negotiate_recv_work() */
+static void __smbdirect_connection_recv_io_done(struct ib_cq *cq,
+						struct ib_wc *wc);
+
 void smbdirect_connection_recv_io_done(struct ib_cq *cq, struct ib_wc *wc)
+{
+	struct smbdirect_recv_io *recv_io =
+		container_of(wc->wr_cqe, struct smbdirect_recv_io, cqe);
+	bool kcov;
+
+	kcov = smbdirect_socket_kcov_remote_start(recv_io->socket);
+	__smbdirect_connection_recv_io_done(cq, wc);
+	smbdirect_socket_kcov_remote_stop(kcov);
+}
+
+static void __smbdirect_connection_recv_io_done(struct ib_cq *cq,
+						struct ib_wc *wc)
 {
 	struct smbdirect_recv_io *recv_io =
 		container_of(wc->wr_cqe, struct smbdirect_recv_io, cqe);
@@ -1956,7 +2033,21 @@ int smbdirect_connection_recv_io_refill(struct smbdirect_socket *sc)
 	return posted;
 }
 
+/* kcov remote section, see smbdirect_accept_negotiate_recv_work() */
+static void __smbdirect_connection_recv_io_refill_work(struct work_struct *work);
+
 static void smbdirect_connection_recv_io_refill_work(struct work_struct *work)
+{
+	struct smbdirect_socket *sc =
+		container_of(work, struct smbdirect_socket, recv_io.posted.refill_work);
+	bool kcov;
+
+	kcov = smbdirect_socket_kcov_remote_start(sc);
+	__smbdirect_connection_recv_io_refill_work(work);
+	smbdirect_socket_kcov_remote_stop(kcov);
+}
+
+static void __smbdirect_connection_recv_io_refill_work(struct work_struct *work)
 {
 	struct smbdirect_socket *sc =
 		container_of(work, struct smbdirect_socket, recv_io.posted.refill_work);

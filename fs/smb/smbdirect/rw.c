@@ -87,7 +87,9 @@ static void smbdirect_connection_rdma_rw_done(struct ib_cq *cq, struct ib_wc *wc
 	struct smbdirect_rw_io *msg =
 		container_of(wc->wr_cqe, struct smbdirect_rw_io, cqe);
 	struct smbdirect_socket *sc = msg->socket;
+	bool kcov;
 
+	kcov = smbdirect_socket_kcov_remote_start(sc);
 	if (wc->status != IB_WC_SUCCESS) {
 		msg->error = -EIO;
 		pr_err("read/write error. opcode = %d, status = %s(%d)\n",
@@ -97,6 +99,7 @@ static void smbdirect_connection_rdma_rw_done(struct ib_cq *cq, struct ib_wc *wc
 	}
 
 	complete(msg->completion);
+	smbdirect_socket_kcov_remote_stop(kcov);
 }
 
 static void smbdirect_connection_rdma_read_done(struct ib_cq *cq, struct ib_wc *wc)

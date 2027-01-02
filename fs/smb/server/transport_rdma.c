@@ -199,6 +199,8 @@ static struct smb_direct_transport *alloc_transport(struct smbdirect_socket *sc)
 	KSMBD_TRANS(t)->conn = conn;
 	KSMBD_TRANS(t)->ops = &ksmbd_smb_direct_transport_ops;
 
+	ksmbd_conn_set_kcov_id(conn, smbdirect_socket_get_kcov_id(sc));
+
 	return t;
 
 conn_alloc_failed:

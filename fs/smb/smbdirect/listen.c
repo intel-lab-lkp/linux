@@ -316,6 +316,7 @@ static int smbdirect_listen_connect_request(struct smbdirect_socket *lsc,
 	size_t psockets;
 	size_t rsockets;
 	size_t osockets;
+	bool kcov;
 	int ret;
 
 	if (!smbdirect_frwr_is_supported(&new_id->device->attrs)) {
@@ -378,6 +379,9 @@ static int smbdirect_listen_connect_request(struct smbdirect_socket *lsc,
 	if (ret)
 		goto socket_init_failed;
 
+	/* Before rdma_accept(), so that the negotiate work is covered too. */
+	smbdirect_socket_set_kcov_id(nsc);
+
 	nsc->logging = lsc->logging;
 	ret = smbdirect_socket_set_initial_parameters(nsc, &lsc->parameters);
 	if (ret)
@@ -421,6 +425,7 @@ static int smbdirect_listen_connect_request(struct smbdirect_socket *lsc,
 	WRITE_ONCE(nsc->accept.listener, lsc);
 	spin_unlock_irqrestore(&lsc->listen.lock, flags);
 
+	kcov = smbdirect_socket_kcov_remote_start(nsc);
 	ret = smbdirect_accept_connect_request(nsc, &event->param.conn);
 	if (ret) {
 		/*
@@ -439,6 +444,7 @@ static int smbdirect_listen_connect_request(struct smbdirect_socket *lsc,
 		 */
 		smbdirect_socket_schedule_cleanup(nsc, ret);
 	}
+	smbdirect_socket_kcov_remote_stop(kcov);
 
 	/*
 	 * Always return 0 so the rdma_cm core keeps new_id: nsc owns it now.

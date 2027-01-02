@@ -73,6 +73,16 @@ int smbdirect_socket_set_kernel_settings(struct smbdirect_socket *sc,
 					 enum ib_poll_context poll_ctx,
 					 gfp_t gfp_mask);
 
+/* KCOV_SUBSYSTEM_SMB instance id of an accepted socket. */
+#ifdef CONFIG_KCOV
+u32 smbdirect_socket_get_kcov_id(struct smbdirect_socket *sc);
+#else
+static inline u32 smbdirect_socket_get_kcov_id(struct smbdirect_socket *sc)
+{
+	return 0;
+}
+#endif
+
 #define SMBDIRECT_LOG_ERR		0x0
 #define SMBDIRECT_LOG_INFO		0x1
 

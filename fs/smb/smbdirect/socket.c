@@ -198,6 +198,14 @@ smbdirect_socket_get_current_parameters(struct smbdirect_socket *sc)
 }
 EXPORT_SYMBOL_GPL(smbdirect_socket_get_current_parameters);
 
+#ifdef CONFIG_KCOV
+u32 smbdirect_socket_get_kcov_id(struct smbdirect_socket *sc)
+{
+	return sc->kcov_id;
+}
+EXPORT_SYMBOL_GPL(smbdirect_socket_get_kcov_id);
+#endif
+
 int smbdirect_socket_set_kernel_settings(struct smbdirect_socket *sc,
 					 enum ib_poll_context poll_ctx,
 					 gfp_t gfp_mask)
@@ -464,10 +472,8 @@ bool smbdirect_socket_set_status(struct smbdirect_socket *sc,
 	return ok;
 }
 
-static void smbdirect_socket_cleanup_work(struct work_struct *work)
+static void __smbdirect_socket_cleanup(struct smbdirect_socket *sc)
 {
-	struct smbdirect_socket *sc =
-		container_of(work, struct smbdirect_socket, disconnect_work);
 	struct smbdirect_socket *psc, *tsc;
 	enum smbdirect_socket_status old_status;
 	bool disconnect = false;
@@ -632,6 +638,23 @@ static void smbdirect_socket_cleanup_work(struct work_struct *work)
 	 * sc->accept.listener is NULL.
 	 */
 	smbdirect_listen_orphan_socket(sc);
+}
+
+/*
+ * Run __smbdirect_socket_cleanup() inside a kcov remote section only when
+ * invoked from the workqueue; smbdirect_socket_destroy_sync() calls
+ * __smbdirect_socket_cleanup() directly and may already be inside a kcov
+ * remote section (for example, __ksmbd_conn_release_work()).
+ */
+static void smbdirect_socket_cleanup_work(struct work_struct *work)
+{
+	struct smbdirect_socket *sc =
+		container_of(work, struct smbdirect_socket, disconnect_work);
+	bool kcov;
+
+	kcov = smbdirect_socket_kcov_remote_start(sc);
+	__smbdirect_socket_cleanup(sc);
+	smbdirect_socket_kcov_remote_stop(kcov);
 }
 
 static void smbdirect_socket_destroy(struct smbdirect_socket *sc)
@@ -911,7 +934,7 @@ void smbdirect_socket_destroy_sync(struct smbdirect_socket *sc)
 	smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
 		"destroying rdma session\n");
 	if (sc->status < SMBDIRECT_SOCKET_DISCONNECTING)
-		smbdirect_socket_cleanup_work(&sc->disconnect_work);
+		__smbdirect_socket_cleanup(sc);
 
 	/*
 	 * We don't wait for RDMA_CM_EVENT_DISCONNECTED,

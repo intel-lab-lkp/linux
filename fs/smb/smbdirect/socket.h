@@ -13,6 +13,8 @@
 #include <linux/spinlock.h>
 #include <linux/mutex.h>
 #include <linux/completion.h>
+#include <linux/in.h>
+#include <linux/in6.h>
 #include <rdma/rw.h>
 
 enum smbdirect_socket_status {
@@ -497,7 +499,78 @@ struct smbdirect_socket {
 				 unsigned int cls,
 				 struct va_format *vaf);
 	} logging;
+
+#ifdef CONFIG_KCOV
+	/*
+	 * KCOV_SUBSYSTEM_SMB instance id of an accepted socket, set from its
+	 * local address when the connect request arrives; 0 for a socket of
+	 * the SMB client.  See kcov_smbdirect_instance_id().
+	 */
+	u32 kcov_id;
+#endif
 };
+
+/*
+ * KCOV_SUBSYSTEM_SMB instance id of a socket accepted on @local: the low 32
+ * bits of the address in host byte order, i.e. the IPv4 address or the last
+ * 32 bits of an IPv6 one (the IPv4 address if it is IPv4-mapped), and 0 for
+ * any other family (such as AF_IB).  See Documentation/dev-tools/kcov.rst;
+ * ksmbd applies the same rule to TCP connections in kcov_smb_instance_id().
+ */
+#ifdef CONFIG_KCOV
+static inline u32
+kcov_smbdirect_instance_id(const struct sockaddr_storage *local)
+{
+	switch (local->ss_family) {
+	case AF_INET:
+		return ntohl(((const struct sockaddr_in *)local)->sin_addr.s_addr);
+	case AF_INET6:
+		return ntohl(((const struct sockaddr_in6 *)local)->sin6_addr.s6_addr32[3]);
+	}
+	return 0;
+}
+
+static inline void smbdirect_socket_set_kcov_id(struct smbdirect_socket *sc)
+{
+	if (sc->rdma.cm_id)
+		sc->kcov_id = kcov_smbdirect_instance_id(&sc->rdma.cm_id->route.addr.src_addr);
+	else
+		sc->kcov_id = 0;
+}
+
+/*
+ * Pair with smbdirect_socket_kcov_remote_stop(), passing the returned value so
+ * the stop side does not need to dereference @sc (which may have been freed or
+ * orphaned).  Skips the kcov lookup when kcov_id is 0 (disabled, e.g. SMB
+ * client sockets and listeners).
+ */
+static inline bool
+smbdirect_socket_kcov_remote_start(struct smbdirect_socket *sc)
+{
+	u32 id = sc->kcov_id;
+
+	if (!id)
+		return false;
+	kcov_remote_start_smb(id);
+	return true;
+}
+
+static inline void smbdirect_socket_kcov_remote_stop(bool active)
+{
+	if (active)
+		kcov_remote_stop();
+}
+#else
+static inline void smbdirect_socket_set_kcov_id(struct smbdirect_socket *sc) {}
+
+static inline bool
+smbdirect_socket_kcov_remote_start(struct smbdirect_socket *sc)
+{
+	return false;
+}
+
+static inline void smbdirect_socket_kcov_remote_stop(bool active) {}
+#endif
 
 static void __smbdirect_socket_disabled_work(struct work_struct *work)
 {

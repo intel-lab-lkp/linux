@@ -9,6 +9,7 @@
 #define DEFAULT_SYMBOL_NAMESPACE "SMBDIRECT"
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/kcov.h>
 #include <linux/smbdirect.h>
 #include "pdu.h"
 

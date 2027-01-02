@@ -356,6 +356,8 @@ void ksmbd_all_conn_set_status(struct ksmbd_session *sess, u32 status);
  * low 32 bits of its local address in host byte order, i.e. the IPv4 address
  * or the last 32 bits of an IPv6 one (the IPv4 address if it is IPv4-mapped),
  * and 0 if the address is not known.  See Documentation/dev-tools/kcov.rst.
+ * SMB Direct applies the same rule in kcov_smbdirect_instance_id() and hands
+ * the result over with smbdirect_socket_get_kcov_id().
  */
 #ifdef CONFIG_KCOV
 static inline u32 kcov_smb_instance_id(struct socket *sock)

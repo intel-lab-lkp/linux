@@ -245,7 +245,22 @@ static int smbdirect_accept_init_params(struct smbdirect_socket *sc)
 
 static void smbdirect_accept_negotiate_recv_work(struct work_struct *work);
 
+static void __smbdirect_accept_negotiate_recv_done(struct ib_cq *cq,
+						   struct ib_wc *wc);
+
 static void smbdirect_accept_negotiate_recv_done(struct ib_cq *cq, struct ib_wc *wc)
+{
+	struct smbdirect_recv_io *recv_io =
+		container_of(wc->wr_cqe, struct smbdirect_recv_io, cqe);
+	bool kcov;
+
+	kcov = smbdirect_socket_kcov_remote_start(recv_io->socket);
+	__smbdirect_accept_negotiate_recv_done(cq, wc);
+	smbdirect_socket_kcov_remote_stop(kcov);
+}
+
+static void __smbdirect_accept_negotiate_recv_done(struct ib_cq *cq,
+						   struct ib_wc *wc)
 {
 	struct smbdirect_recv_io *recv_io =
 		container_of(wc->wr_cqe, struct smbdirect_recv_io, cqe);
@@ -325,7 +340,27 @@ error:
 	smbdirect_socket_schedule_cleanup(sc, -ECONNABORTED);
 }
 
+/*
+ * The work items, CQ completion callbacks, and RDMA CM event handlers of an
+ * accepted socket run detached from the server's connection thread, so each
+ * opens its own kcov remote section with the socket's instance id (see
+ * kcov_smbdirect_instance_id()).  The body is a separate function so that the
+ * section stays balanced across its early returns.
+ */
+static void __smbdirect_accept_negotiate_recv_work(struct work_struct *work);
+
 static void smbdirect_accept_negotiate_recv_work(struct work_struct *work)
+{
+	struct smbdirect_socket *sc =
+		container_of(work, struct smbdirect_socket, connect.work);
+	bool kcov;
+
+	kcov = smbdirect_socket_kcov_remote_start(sc);
+	__smbdirect_accept_negotiate_recv_work(work);
+	smbdirect_socket_kcov_remote_stop(kcov);
+}
+
+static void __smbdirect_accept_negotiate_recv_work(struct work_struct *work)
 {
 	struct smbdirect_socket *sc =
 		container_of(work, struct smbdirect_socket, connect.work);
@@ -714,7 +749,22 @@ not_supported:
 	 */
 }
 
+static void __smbdirect_accept_negotiate_send_done(struct ib_cq *cq,
+						   struct ib_wc *wc);
+
 static void smbdirect_accept_negotiate_send_done(struct ib_cq *cq, struct ib_wc *wc)
+{
+	struct smbdirect_send_io *send_io =
+		container_of(wc->wr_cqe, struct smbdirect_send_io, cqe);
+	bool kcov;
+
+	kcov = smbdirect_socket_kcov_remote_start(send_io->socket);
+	__smbdirect_accept_negotiate_send_done(cq, wc);
+	smbdirect_socket_kcov_remote_stop(kcov);
+}
+
+static void __smbdirect_accept_negotiate_send_done(struct ib_cq *cq,
+						   struct ib_wc *wc)
 {
 	struct smbdirect_send_io *send_io =
 		container_of(wc->wr_cqe, struct smbdirect_send_io, cqe);
@@ -757,8 +807,24 @@ static void smbdirect_accept_negotiate_send_done(struct ib_cq *cq, struct ib_wc 
 		smbdirect_connection_negotiation_done(sc);
 }
 
+static int __smbdirect_accept_rdma_event_handler(struct rdma_cm_id *id,
+						 struct rdma_cm_event *event);
+
 static int smbdirect_accept_rdma_event_handler(struct rdma_cm_id *id,
 					       struct rdma_cm_event *event)
+{
+	struct smbdirect_socket *sc = id->context;
+	bool kcov;
+	int ret;
+
+	kcov = smbdirect_socket_kcov_remote_start(sc);
+	ret = __smbdirect_accept_rdma_event_handler(id, event);
+	smbdirect_socket_kcov_remote_stop(kcov);
+	return ret;
+}
+
+static int __smbdirect_accept_rdma_event_handler(struct rdma_cm_id *id,
+						 struct rdma_cm_event *event)
 {
 	struct smbdirect_socket *sc = id->context;
 	struct smbdirect_socket_parameters *sp = &sc->parameters;
