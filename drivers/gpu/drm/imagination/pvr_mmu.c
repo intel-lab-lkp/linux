@@ -1836,8 +1836,10 @@ struct pvr_mmu_context *pvr_mmu_context_create(struct pvr_device *pvr_dev)
 		return ERR_PTR(-ENOMEM);
 
 	err = pvr_page_table_l2_init(&ctx->page_table_l2, pvr_dev);
-	if (err)
+	if (err) {
+		kfree(ctx);
 		return ERR_PTR(err);
+	}
 
 	ctx->pvr_dev = pvr_dev;
 
