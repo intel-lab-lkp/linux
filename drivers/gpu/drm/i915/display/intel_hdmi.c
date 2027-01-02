@@ -903,6 +903,11 @@ intel_hdmi_compute_avi_infoframe(struct intel_encoder *encoder,
 
 	drm_hdmi_avi_infoframe_colorimetry(frame, conn_state);
 
+	/* we convert with the BT.709 matrix, sinks default to BT.601 in SD modes */
+	if (crtc_state->output_format != INTEL_OUTPUT_FORMAT_RGB &&
+	    conn_state->colorspace == DRM_MODE_COLORIMETRY_DEFAULT)
+		frame->colorimetry = HDMI_COLORIMETRY_ITU_709;
+
 	/* nonsense combination */
 	drm_WARN_ON(encoder->base.dev, crtc_state->limited_color_range &&
 		    crtc_state->output_format != INTEL_OUTPUT_FORMAT_RGB);
