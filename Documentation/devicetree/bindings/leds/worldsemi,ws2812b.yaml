@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/leds/worldsemi,ws2812b.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: WorldSemi WS2812B (NeoPixel) RGB LEDs on an SPI MOSI line
+
+maintainers:
+  - Utsav Balar <utsavbalar1231@gmail.com>
+
+description:
+  The WorldSemi WS2812B, also known as NeoPixel, is an RGB LED with an
+  integrated controller. The parts are chained on one data line. Each part takes
+  the first 24 bits it receives, eight each for green, red and blue, and passes
+  the rest on to the next one. The data input of the chain is connected to the
+  MOSI line of an SPI controller, directly or through a level shifter that the
+  chip select enables. The SPI clock line is not used, a data bit is sent as
+  four clock cycles, and the controller has to send all bytes of a transfer
+  without a pause.
+
+properties:
+  compatible:
+    oneOf:
+      - const: worldsemi,ws2812b
+      - items:
+          - const: xinglight,xl-3210rgbc-ws2812b
+          - const: worldsemi,ws2812b
+
+  reg:
+    maxItems: 1
+
+  spi-max-frequency:
+    minimum: 3000000
+    maximum: 3200000
+
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 0
+
+  vdd-supply: true
+
+patternProperties:
+  "^multi-led@[0-9a-f]+$":
+    type: object
+    $ref: leds-class-multicolor.yaml#
+    unevaluatedProperties: false
+
+    properties:
+      reg:
+        maximum: 1023
+        description:
+          Position of the part in the chain. The part connected to the SPI
+          controller is at position 0.
+
+      color:
+        const: 9  # LED_COLOR_ID_RGB
+
+      max-brightness:
+        maximum: 255
+
+    required:
+      - reg
+      - color
+      - function
+
+required:
+  - compatible
+  - reg
+  - spi-max-frequency
+  - "#address-cells"
+  - "#size-cells"
+
+allOf:
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/leds/common.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        led-controller@0 {
+            compatible = "worldsemi,ws2812b";
+            reg = <0>;
+            spi-max-frequency = <3200000>;
+            vdd-supply = <&vdd_led>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            multi-led@0 {
+                reg = <0>;
+                color = <LED_COLOR_ID_RGB>;
+                function = LED_FUNCTION_STATUS;
+                function-enumerator = <0>;
+            };
+
+            multi-led@1 {
+                reg = <1>;
+                color = <LED_COLOR_ID_RGB>;
+                function = LED_FUNCTION_STATUS;
+                function-enumerator = <1>;
+            };
+        };
+    };
