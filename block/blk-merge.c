@@ -447,12 +447,22 @@ split:
 	 * split size so that each bio is properly block size aligned, even if
 	 * we do not use the full hardware limits.
 	 *
+	 * For encrypted bios also round down to the crypto data unit size
+	 * so that the data unit number (DUN) computed for the remainder by
+	 * bio_advance() -> bio_crypt_advance() stays in sync with its data.
+	 * The data unit size is a power of two, so applying both roundings
+	 * keeps the result aligned to the smaller of it and the split
+	 * alignment.
+	 *
 	 * It is possible to submit a bio that can't be split into a valid io:
 	 * there may either be too many discontiguous vectors for the max
 	 * segments limit, or contain virtual boundary gaps without having a
 	 * valid block sized split. A zero byte result means one of those
 	 * conditions occured.
 	 */
+	if (bc)
+		bytes = ALIGN_DOWN(bytes,
+				   bc->bc_key->crypto_cfg.data_unit_size);
 	bytes = ALIGN_DOWN(bytes, bio_split_alignment(bio, lim));
 	if (!bytes)
 		return -EINVAL;
