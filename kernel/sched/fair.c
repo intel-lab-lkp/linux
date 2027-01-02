@@ -5119,12 +5119,17 @@ static long __calc_smp_shares(struct cfs_rq *cfs_rq, long tg_shares, long shares
 
 static int tg_cpus(struct task_group *tg)
 {
-	int nr = num_online_cpus();
+	int nr;
 
 	if (cpusets_enabled()) {
 		struct cgroup *cgrp = tg->css.cgroup;
+
 		if (cgrp)
 			nr = cpuset_num_cpus(cgrp);
+		else
+			nr = num_online_cpus();
+	} else {
+		nr = num_online_cpus();
 	}
 
 	/*
@@ -5178,8 +5183,12 @@ static long calc_max_shares(struct cfs_rq *cfs_rq)
 static long calc_concur_shares(struct cfs_rq *cfs_rq)
 {
 	struct task_group *tg = cfs_rq->tg;
-	int nr = min(tg_tasks(tg), tg_cpus(tg));
+	int nr = tg_tasks(tg);
 	long tg_shares = READ_ONCE(tg->shares);
+
+	if (nr > 1)
+		nr = min(nr, tg_cpus(tg));
+
 	return __calc_smp_shares(cfs_rq, nr * tg_shares, nr * tg_shares);
 }
 
