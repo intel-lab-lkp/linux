@@ -377,19 +377,6 @@ static ssize_t acpi_tad_wake_read(struct device *dev, char *buf, char *method,
 	return sprintf(buf, "%u\n", (u32)retval);
 }
 
-static const char *alarm_specval = "disabled";
-
-static int acpi_tad_alarm_write(struct device *dev, const char *buf,
-				u32 timer_id)
-{
-	return acpi_tad_wake_write(dev, buf, "_STV", timer_id, alarm_specval);
-}
-
-static ssize_t acpi_tad_alarm_read(struct device *dev, char *buf, u32 timer_id)
-{
-	return acpi_tad_wake_read(dev, buf, "_TIV", timer_id, alarm_specval);
-}
-
 static const char *policy_specval = "never";
 
 static int acpi_tad_policy_write(struct device *dev, const char *buf,
@@ -403,7 +390,7 @@ static ssize_t acpi_tad_policy_read(struct device *dev, char *buf, u32 timer_id)
 	return acpi_tad_wake_read(dev, buf, "_TIP", timer_id, policy_specval);
 }
 
-static int acpi_tad_clear_status(struct device *dev, u32 timer_id)
+static int __acpi_tad_clear_status(struct device *dev, u32 timer_id)
 {
 	acpi_handle handle = ACPI_HANDLE(dev);
 	union acpi_object args[] = {
@@ -418,10 +405,6 @@ static int acpi_tad_clear_status(struct device *dev, u32 timer_id)
 
 	args[0].integer.value = timer_id;
 
-	PM_RUNTIME_ACQUIRE(dev, pm);
-	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
-		return -ENXIO;
-
 	guard(mutex)(&acpi_tad_aml_lock);
 
 	status = acpi_evaluate_integer(handle, "_CWS", &arg_list, &retval);
@@ -429,6 +412,52 @@ static int acpi_tad_clear_status(struct device *dev, u32 timer_id)
 		return -EIO;
 
 	return 0;
+}
+
+static int acpi_tad_clear_status(struct device *dev, u32 timer_id)
+{
+	PM_RUNTIME_ACQUIRE(dev, pm);
+	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
+		return -ENXIO;
+
+	return __acpi_tad_clear_status(dev, timer_id);
+}
+
+static int __acpi_tad_disable_timer(struct device *dev, u32 timer_id)
+{
+	int ret;
+
+	ret = __acpi_tad_wake_set(dev, "_STV", timer_id, ACPI_TAD_WAKE_DISABLED);
+	if (ret)
+		ret = __acpi_tad_wake_set(dev, "_STV", timer_id, 0);
+
+	__acpi_tad_clear_status(dev, timer_id);
+	return ret;
+}
+
+static int acpi_tad_disable_timer(struct device *dev, u32 timer_id)
+{
+	PM_RUNTIME_ACQUIRE(dev, pm);
+	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
+		return -ENXIO;
+
+	return __acpi_tad_disable_timer(dev, timer_id);
+}
+
+static const char *alarm_specval = "disabled";
+
+static int acpi_tad_alarm_write(struct device *dev, const char *buf,
+				u32 timer_id)
+{
+	if (sysfs_streq(buf, alarm_specval))
+		return acpi_tad_disable_timer(dev, timer_id);
+
+	return acpi_tad_wake_write(dev, buf, "_STV", timer_id, alarm_specval);
+}
+
+static ssize_t acpi_tad_alarm_read(struct device *dev, char *buf, u32 timer_id)
+{
+	return acpi_tad_wake_read(dev, buf, "_TIV", timer_id, alarm_specval);
 }
 
 static int acpi_tad_status_write(struct device *dev, const char *buf, u32 timer_id)
@@ -709,37 +738,50 @@ static int acpi_tad_rtc_read_time(struct device *dev, struct rtc_time *tm)
 	return 0;
 }
 
+static void __acpi_tad_rtc_disable_alarms(struct device *dev)
+{
+	struct acpi_tad_driver_data *dd = dev_get_drvdata(dev);
+
+	__acpi_tad_disable_timer(dev, ACPI_TAD_AC_TIMER);
+	if (dd->capabilities & ACPI_TAD_DC_WAKE)
+		__acpi_tad_disable_timer(dev, ACPI_TAD_DC_TIMER);
+}
+
 static int acpi_tad_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *t)
 {
 	struct acpi_tad_driver_data *dd = dev_get_drvdata(dev);
-	s64 value = ACPI_TAD_WAKE_DISABLED;
 	struct rtc_time tm_now;
 	struct acpi_tad_rt rt;
+	s64 value;
 	int ret;
 
 	PM_RUNTIME_ACQUIRE(dev, pm);
 	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
 		return -ENXIO;
 
-	if (t->enabled) {
-		/*
-		 * The value to pass to _STV is expected to be the number of
-		 * seconds between the time when the timer is programmed and the
-		 * time when it expires represented as a 32-bit integer.
-		 */
-		ret = __acpi_tad_get_real_time(dev, &rt);
-		if (ret)
-			return ret;
-
-		acpi_tad_rt_to_tm(&rt, &tm_now);
-
-		value = rtc_tm_to_time64(&t->time) - rtc_tm_to_time64(&tm_now);
-		if (value <= 0 || value >= U32_MAX)
-			return -EINVAL;
+	if (!t->enabled) {
+		__acpi_tad_rtc_disable_alarms(dev);
+		return 0;
 	}
 
+	/*
+	 * The value to pass to _STV is expected to be the number of
+	 * seconds between the time when the timer is programmed and the
+	 * time when it expires represented as a 32-bit integer.
+	 */
+	ret = __acpi_tad_get_real_time(dev, &rt);
+	if (ret)
+		return ret;
+
+	acpi_tad_rt_to_tm(&rt, &tm_now);
+
+	value = rtc_tm_to_time64(&t->time) - rtc_tm_to_time64(&tm_now);
+	if (value <= 0 || value >= U32_MAX)
+		return -EINVAL;
+
+	__acpi_tad_clear_status(dev, ACPI_TAD_AC_TIMER);
 	ret = __acpi_tad_wake_set(dev, "_STV", ACPI_TAD_AC_TIMER, value);
-	if (ret && t->enabled)
+	if (ret)
 		return ret;
 
 	/*
@@ -747,15 +789,28 @@ static int acpi_tad_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *t)
 	 * as the AC alarm timer.
 	 */
 	if (dd->capabilities & ACPI_TAD_DC_WAKE) {
+		__acpi_tad_clear_status(dev, ACPI_TAD_DC_TIMER);
 		ret = __acpi_tad_wake_set(dev, "_STV", ACPI_TAD_DC_TIMER, value);
-		if (ret && t->enabled) {
-			__acpi_tad_wake_set(dev, "_STV", ACPI_TAD_AC_TIMER,
-					    ACPI_TAD_WAKE_DISABLED);
+		if (ret) {
+			__acpi_tad_disable_timer(dev, ACPI_TAD_AC_TIMER);
 			return ret;
 		}
 	}
 
-	/* Assume success if the alarm is being disabled. */
+	return 0;
+}
+
+static int acpi_tad_rtc_alarm_irq_enable(struct device *dev,
+					 unsigned int enabled)
+{
+	if (enabled)
+		return 0;
+
+	PM_RUNTIME_ACQUIRE(dev, pm);
+	if (PM_RUNTIME_ACQUIRE_ERR(&pm))
+		return -ENXIO;
+
+	__acpi_tad_rtc_disable_alarms(dev);
 	return 0;
 }
 
@@ -795,7 +850,7 @@ static int acpi_tad_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *t)
 
 	t->pending = 0;
 
-	if (retval != ACPI_TAD_WAKE_DISABLED) {
+	if (retval && retval != ACPI_TAD_WAKE_DISABLED) {
 		t->enabled = 1;
 		rtc_time64_to_tm(rtc_tm_to_time64(&tm_now) + retval, &t->time);
 	} else {
@@ -811,6 +866,7 @@ static const struct rtc_class_ops acpi_tad_rtc_ops = {
 	.set_time = acpi_tad_rtc_set_time,
 	.set_alarm = acpi_tad_rtc_set_alarm,
 	.read_alarm = acpi_tad_rtc_read_alarm,
+	.alarm_irq_enable = acpi_tad_rtc_alarm_irq_enable,
 };
 
 static void acpi_tad_register_rtc(struct device *dev, unsigned long long caps)
@@ -838,11 +894,6 @@ static inline void acpi_tad_register_rtc(struct device *dev,
 
 /* Platform driver interface */
 
-static int acpi_tad_disable_timer(struct device *dev, u32 timer_id)
-{
-	return acpi_tad_wake_set(dev, "_STV", timer_id, ACPI_TAD_WAKE_DISABLED);
-}
-
 static void acpi_tad_remove(void *data)
 {
 	struct device *dev = data;
@@ -852,14 +903,11 @@ static void acpi_tad_remove(void *data)
 
 	guard(pm_runtime_noresume)(dev);
 
-	if (dd->capabilities & ACPI_TAD_AC_WAKE) {
+	if (dd->capabilities & ACPI_TAD_AC_WAKE)
 		acpi_tad_disable_timer(dev, ACPI_TAD_AC_TIMER);
-		acpi_tad_clear_status(dev, ACPI_TAD_AC_TIMER);
-	}
-	if (dd->capabilities & ACPI_TAD_DC_WAKE) {
+
+	if (dd->capabilities & ACPI_TAD_DC_WAKE)
 		acpi_tad_disable_timer(dev, ACPI_TAD_DC_TIMER);
-		acpi_tad_clear_status(dev, ACPI_TAD_DC_TIMER);
-	}
 
 	pm_runtime_disable(dev);
 	/* Allow the parent and suppliers (if any) to suspend. */
