@@ -51,6 +51,7 @@ static DECLARE_WORK(attach_usb_driver_work, onboard_dev_attach_usb_driver);
 
 struct usbdev_node {
 	struct usb_device *udev;
+	struct onboard_dev *onboard_dev;
 	struct list_head list;
 };
 
@@ -188,6 +189,22 @@ static inline void get_udev_link_name(const struct usb_device *udev, char *buf,
 	snprintf(buf, size, "usb_dev.%s", dev_name(&udev->dev));
 }
 
+static void onboard_dev_remove_usbdev(void *data)
+{
+	struct usbdev_node *node = data;
+	struct onboard_dev *onboard_dev = node->onboard_dev;
+	char link_name[64];
+
+	get_udev_link_name(node->udev, link_name, sizeof(link_name));
+	sysfs_remove_link(&onboard_dev->dev->kobj, link_name);
+
+	mutex_lock(&onboard_dev->lock);
+	list_del(&node->list);
+	mutex_unlock(&onboard_dev->lock);
+
+	kfree(node);
+}
+
 static int onboard_dev_add_usbdev(struct onboard_dev *onboard_dev,
 				  struct usb_device *udev)
 {
@@ -209,6 +226,7 @@ static int onboard_dev_add_usbdev(struct onboard_dev *onboard_dev,
 	}
 
 	node->udev = udev;
+	node->onboard_dev = onboard_dev;
 
 	list_add(&node->list, &onboard_dev->udev_list);
 
@@ -218,34 +236,17 @@ static int onboard_dev_add_usbdev(struct onboard_dev *onboard_dev,
 	WARN_ON(sysfs_create_link(&onboard_dev->dev->kobj, &udev->dev.kobj,
 				  link_name));
 
-	return 0;
+	/*
+	 * Do not keep the pointer in the driver data of the USB device:
+	 * snd-usb-audio, which binds to the interfaces, stores its own there.
+	 */
+	return devm_add_action_or_reset(&udev->dev, onboard_dev_remove_usbdev,
+					node);
 
 error:
 	mutex_unlock(&onboard_dev->lock);
 
 	return err;
-}
-
-static void onboard_dev_remove_usbdev(struct onboard_dev *onboard_dev,
-				      const struct usb_device *udev)
-{
-	struct usbdev_node *node;
-	char link_name[64];
-
-	get_udev_link_name(udev, link_name, sizeof(link_name));
-	sysfs_remove_link(&onboard_dev->dev->kobj, link_name);
-
-	mutex_lock(&onboard_dev->lock);
-
-	list_for_each_entry(node, &onboard_dev->udev_list, list) {
-		if (node->udev == udev) {
-			list_del(&node->list);
-			kfree(node);
-			break;
-		}
-	}
-
-	mutex_unlock(&onboard_dev->lock);
 }
 
 static ssize_t always_powered_in_suspend_show(struct device *dev,
@@ -644,28 +645,13 @@ static bool onboard_dev_usbdev_match(struct usb_device *udev)
 
 static int onboard_dev_usbdev_probe(struct usb_device *udev)
 {
-	struct device *dev = &udev->dev;
 	struct onboard_dev *onboard_dev;
-	int err;
 
-	onboard_dev = _find_onboard_dev(dev);
+	onboard_dev = _find_onboard_dev(&udev->dev);
 	if (IS_ERR(onboard_dev))
 		return PTR_ERR(onboard_dev);
 
-	dev_set_drvdata(dev, onboard_dev);
-
-	err = onboard_dev_add_usbdev(onboard_dev, udev);
-	if (err)
-		return err;
-
-	return 0;
-}
-
-static void onboard_dev_usbdev_disconnect(struct usb_device *udev)
-{
-	struct onboard_dev *onboard_dev = dev_get_drvdata(&udev->dev);
-
-	onboard_dev_remove_usbdev(onboard_dev, udev);
+	return onboard_dev_add_usbdev(onboard_dev, udev);
 }
 
 static const struct usb_device_id onboard_dev_id_table[] = {
@@ -730,7 +716,6 @@ static struct usb_device_driver onboard_dev_usbdev_driver = {
 	.name = "onboard-usb-dev",
 	.match = onboard_dev_usbdev_match,
 	.probe = onboard_dev_usbdev_probe,
-	.disconnect = onboard_dev_usbdev_disconnect,
 	.generic_subclass = 1,
 	.supports_autosuspend =	1,
 	.id_table = onboard_dev_id_table,
