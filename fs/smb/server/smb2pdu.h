@@ -429,6 +429,7 @@ int smb2_session_logoff(struct ksmbd_work *work);
 int smb2_open(struct ksmbd_work *work);
 struct ksmbd_file;
 struct ksmbd_share_config;
+u32 smb2_server_capabilities(struct ksmbd_conn *conn);
 void smb2_load_fattr(struct ksmbd_share_config *share, struct ksmbd_file *fp);
 int smb2_query_info(struct ksmbd_work *work);
 int smb2_query_dir(struct ksmbd_work *work);

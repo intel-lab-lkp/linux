@@ -14,6 +14,7 @@
 #include "user_session.h"
 #include "user_config.h"
 #include "tree_connect.h"
+#include "../smb2pdu.h"
 #include "share_config.h"
 #include "../transport_ipc.h"
 #include "../connection.h"
@@ -163,7 +164,7 @@ static int show_proc_session(struct seq_file *m, void *v)
 		ksmbd_proc_show_flag_names(m,
 				ksmbd_sess_cap_const_names,
 				ARRAY_SIZE(ksmbd_sess_cap_const_names),
-				chan->conn->vals->req_capabilities);
+				smb2_server_capabilities(chan->conn));
 		seq_putc(m, '\n');
 		seq_printf(m, "posix_extensions:\t%s\n",
 			   chan->conn->posix_ext_supported ? "yes" : "no");

@@ -329,6 +329,21 @@ static bool smb2_conn_persistent_handles(struct ksmbd_conn *conn)
 	       conn->cli_cap & SMB2_GLOBAL_CAP_PERSISTENT_HANDLES;
 }
 
+/*
+ * Capabilities the server returns to this client.  conn->vals is shared by
+ * every connection of a dialect, so SMB2_GLOBAL_CAP_PERSISTENT_HANDLES,
+ * which depends on the client, is added here rather than in the
+ * init_smb3_*_server() functions.
+ */
+u32 smb2_server_capabilities(struct ksmbd_conn *conn)
+{
+	u32 caps = conn->vals->req_capabilities;
+
+	if (smb2_conn_persistent_handles(conn))
+		caps |= SMB2_GLOBAL_CAP_PERSISTENT_HANDLES;
+	return caps;
+}
+
 /**
  * init_smb2_neg_rsp() - initialize smb2 response for negotiate command
  * @work:	smb work containing smb request buffer
@@ -367,7 +382,7 @@ int init_smb2_neg_rsp(struct ksmbd_work *work)
 	/* Not setting conn guid rsp->ServerGUID, as it
 	 * not used by client for identifying connection
 	 */
-	rsp->Capabilities = cpu_to_le32(conn->vals->req_capabilities);
+	rsp->Capabilities = cpu_to_le32(smb2_server_capabilities(conn));
 	/* Default Max Message Size till SMB2.0, 64K*/
 	rsp->MaxTransactSize = cpu_to_le32(conn->vals->max_trans_size);
 	rsp->MaxReadSize = cpu_to_le32(conn->vals->max_read_size);
@@ -2258,7 +2273,7 @@ int smb2_handle_negotiate(struct ksmbd_work *work)
 		rc = -EINVAL;
 		goto err_out;
 	}
-	rsp->Capabilities = cpu_to_le32(conn->vals->req_capabilities);
+	rsp->Capabilities = cpu_to_le32(smb2_server_capabilities(conn));
 
 	/* For stats */
 	conn->connection_type = conn->dialect;
@@ -3415,10 +3430,18 @@ int smb2_tree_connect(struct ksmbd_work *work)
 	rsp->StructureSize = cpu_to_le16(16);
 out_err1:
 	/*
-	 * A configured CA share is not continuously available until persistent
-	 * open recovery, ownership fencing, and failover are implemented.
+	 * MS-SMB2 3.3.5.7: set SMB2_SHARE_CAP_CONTINUOUS_AVAILABILITY for an
+	 * SMB 3.x connection to a share with Share.IsCA.  A share counts as
+	 * CA only once its persistent handle journal is open and its recorded
+	 * opens have been recovered.  Whether this connection gets persistent
+	 * handles and write-through on it still depends on
+	 * SMB2_GLOBAL_CAP_PERSISTENT_HANDLES (MS-SMB2 3.3.5.9, 3.3.5.9.10).
 	 */
-	rsp->Capabilities = 0;
+	if (share && ksmbd_ca_share_ready(share) &&
+	    conn->dialect >= SMB30_PROT_ID && conn->dialect != BAD_PROT_ID)
+		rsp->Capabilities = SMB2_SHARE_CAP_CONTINUOUS_AVAILABILITY;
+	else
+		rsp->Capabilities = 0;
 	rsp->Reserved = 0;
 	/* default manual caching */
 	rsp->ShareFlags = SMB2_SHAREFLAG_MANUAL_CACHING;
@@ -12387,7 +12410,7 @@ static int fsctl_validate_negotiate_info(struct ksmbd_conn *conn,
 		goto err_out;
 	}
 
-	neg_rsp->Capabilities = cpu_to_le32(conn->vals->req_capabilities);
+	neg_rsp->Capabilities = cpu_to_le32(smb2_server_capabilities(conn));
 	memset(neg_rsp->Guid, 0, SMB2_CLIENT_GUID_SIZE);
 	neg_rsp->SecurityMode = cpu_to_le16(conn->srv_sec_mode);
 	neg_rsp->Dialect = cpu_to_le16(conn->dialect);
