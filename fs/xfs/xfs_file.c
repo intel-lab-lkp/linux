@@ -35,6 +35,7 @@
 #include <linux/backing-dev.h>
 #include <linux/mman.h>
 #include <linux/mount.h>
+#include <linux/rmap.h>
 #include <linux/filelock.h>
 #include <linux/bio-integrity.h>
 
@@ -563,6 +564,78 @@ xfs_zoned_write_space_reserve(
 }
 
 /*
+ * A store through a shared mapping can put data anywhere in the page that
+ * straddles EOF, while ->page_mkwrite only reserves blocks up to EOF.  If the
+ * block size is smaller than the page size, the blocks behind the EOF block in
+ * that page can be holes: data stored there is beyond EOF, and nothing is
+ * reserved to write it back.  A direct write that starts beyond EOF moves
+ * these blocks inside i_size without touching the folio.
+ *
+ * So before such a write updates i_size, write-protect the folio and zero it
+ * from EOF to the start of the write or to the end of the folio.  No stale data
+ * is exposed then, and the next store calls ->page_mkwrite again, which
+ * reserves blocks up to the new EOF.  Page faults are locked out from here
+ * until the caller has updated i_size and drops the MMAPLOCK.
+ *
+ * This is what pagecache_isize_extended() does after an i_size update, with
+ * the same test for when there is nothing to do.  Here it is done before the
+ * update and atomically with it: after the update, the folio could be written
+ * back and a task could store to these blocks before the folio is handled.
+ *
+ * Such a write holds the IOLOCK exclusively until it has completed, see
+ * xfs_dio_write_extends_eof_folio().  So i_size is stable here, this runs in
+ * the context of the task that submitted the write, and no task that holds the
+ * MMAPLOCK can be waiting for direct I/O to drain.
+ *
+ * Returns true if the MMAPLOCK was taken.
+ */
+static bool
+xfs_dio_write_zero_eof_folio(
+	struct xfs_inode	*ip,
+	loff_t			pos)
+{
+	struct inode		*inode = VFS_I(ip);
+	unsigned int		bsize = i_blocksize(inode);
+	loff_t			isize = i_size_read(inode);
+	loff_t			rounded_isize;
+	struct folio		*folio;
+
+	if (bsize >= PAGE_SIZE)
+		return false;
+	/* Is there a block behind the EOF block in the page with EOF? */
+	rounded_isize = round_up(isize, bsize);
+	if (pos <= rounded_isize || !(rounded_isize & (PAGE_SIZE - 1)))
+		return false;
+
+	xfs_assert_ilocked(ip, XFS_IOLOCK_EXCL);
+	xfs_ilock(ip, XFS_MMAPLOCK_EXCL);
+
+	folio = filemap_lock_folio(inode->i_mapping, isize >> PAGE_SHIFT);
+	if (IS_ERR(folio))
+		return true;
+
+	/*
+	 * See folio_clear_dirty_for_io() for details why folio_mark_dirty()
+	 * is needed.
+	 */
+	if (folio_mkclean(folio))
+		folio_mark_dirty(folio);
+
+	/* Writeback has zeroed a clean folio beyond EOF already. */
+	if (folio_test_dirty(folio)) {
+		size_t		offset = isize - folio_pos(folio);
+		size_t		end = min_t(loff_t, pos - folio_pos(folio),
+					    folio_size(folio));
+
+		folio_zero_segment(folio, offset, end);
+	}
+
+	folio_unlock(folio);
+	folio_put(folio);
+	return true;
+}
+
+/*
  * We need to lock the test/set EOF update as we can be racing with
  * other IO completions here to update the EOF. Failing to serialise
  * here can result in EOF moving backwards and Bad Things Happen when
@@ -608,6 +681,7 @@ xfs_zoned_dio_write_end_io(
 	struct inode		*inode = file_inode(iocb->ki_filp);
 	struct xfs_inode	*ip = XFS_I(inode);
 	unsigned int		nofs_flag;
+	bool			mmap_locked;
 
 	ASSERT(!(flags & (IOMAP_DIO_UNWRITTEN | IOMAP_DIO_COW)));
 
@@ -622,7 +696,10 @@ xfs_zoned_dio_write_end_io(
 	XFS_STATS_ADD(ip->i_mount, xs_write_bytes, size);
 
 	nofs_flag = memalloc_nofs_save();
+	mmap_locked = xfs_dio_write_zero_eof_folio(ip, iocb->ki_pos);
 	error = xfs_dio_endio_set_isize(inode, iocb->ki_pos, size);
+	if (mmap_locked)
+		xfs_iunlock(ip, XFS_MMAPLOCK_EXCL);
 	memalloc_nofs_restore(nofs_flag);
 
 	return error;
@@ -639,6 +716,7 @@ xfs_dio_write_end_io(
 	struct xfs_inode	*ip = XFS_I(inode);
 	loff_t			offset = iocb->ki_pos;
 	unsigned int		nofs_flag;
+	bool			mmap_locked;
 
 	ASSERT(!xfs_is_zoned_inode(ip));
 
@@ -664,6 +742,7 @@ xfs_dio_write_end_io(
 	 * task-wide nofs context for the following operations.
 	 */
 	nofs_flag = memalloc_nofs_save();
+	mmap_locked = xfs_dio_write_zero_eof_folio(ip, offset);
 
 	if (flags & IOMAP_DIO_COW) {
 		if (iocb->ki_flags & IOCB_ATOMIC)
@@ -694,6 +773,8 @@ xfs_dio_write_end_io(
 	error = xfs_dio_endio_set_isize(inode, offset, size);
 
 out:
+	if (mmap_locked)
+		xfs_iunlock(ip, XFS_MMAPLOCK_EXCL);
 	memalloc_nofs_restore(nofs_flag);
 	return error;
 }
@@ -735,6 +816,29 @@ static const struct iomap_dio_ops xfs_dio_zoned_write_ops = {
 };
 
 /*
+ * A direct write that starts beyond EOF has to handle the folio that straddles
+ * the old EOF when it updates i_size, see xfs_dio_write_zero_eof_folio().  For
+ * that, nothing else may move i_size while the write is in flight, and its
+ * completion must be able to take the MMAPLOCK.  So such a write keeps the
+ * exclusive IOLOCK that xfs_file_write_checks() took for it, and waits for its
+ * completion.
+ *
+ * Whether the folio needs anything depends on where EOF is once the write
+ * completes, and a write at EOF that runs at the same time could move it.  So
+ * the test here does not look at where in its page EOF is now.
+ */
+static inline bool
+xfs_dio_write_extends_eof_folio(
+	struct xfs_inode	*ip,
+	struct kiocb		*iocb,
+	unsigned int		iolock)
+{
+	return iolock == XFS_IOLOCK_EXCL &&
+	       i_blocksize(VFS_I(ip)) < PAGE_SIZE &&
+	       iocb->ki_pos > i_size_read(VFS_I(ip));
+}
+
+/*
  * Handle block aligned direct I/O writes.
  */
 static noinline ssize_t
@@ -771,9 +875,12 @@ xfs_file_dio_write_aligned(
 	/*
 	 * We don't need to hold the IOLOCK exclusively across the IO, so demote
 	 * the iolock back to shared if we had to take the exclusive lock in
-	 * xfs_file_write_checks() for other reasons.
+	 * xfs_file_write_checks() for other reasons.  The exception is a write
+	 * that has to handle the folio with the old EOF when it completes.
 	 */
-	if (iolock == XFS_IOLOCK_EXCL) {
+	if (xfs_dio_write_extends_eof_folio(ip, iocb, iolock)) {
+		dio_flags |= IOMAP_DIO_FORCE_WAIT;
+	} else if (iolock == XFS_IOLOCK_EXCL) {
 		xfs_ilock_demote(ip, XFS_IOLOCK_EXCL);
 		iolock = XFS_IOLOCK_SHARED;
 	}
@@ -834,9 +941,9 @@ xfs_file_dio_write_atomic(
 	struct kiocb		*iocb,
 	struct iov_iter		*from)
 {
-	unsigned int		iolock = XFS_IOLOCK_SHARED;
+	unsigned int		iolock;
 	ssize_t			ret, ocount = iov_iter_count(from);
-	unsigned int		dio_flags = 0;
+	unsigned int		dio_flags;
 	iomap_iter_next_fn	next;
 
 	/*
@@ -849,6 +956,8 @@ xfs_file_dio_write_atomic(
 		next = xfs_direct_write_iomap_next;
 
 retry:
+	iolock = XFS_IOLOCK_SHARED;
+	dio_flags = 0;
 	ret = xfs_ilock_iocb_for_write(iocb, &iolock);
 	if (ret)
 		return ret;
@@ -857,8 +966,10 @@ retry:
 	if (ret)
 		goto out_unlock;
 
-	/* Demote similar to xfs_file_dio_write_aligned() */
-	if (iolock == XFS_IOLOCK_EXCL) {
+	/* Demote or not as in xfs_file_dio_write_aligned() */
+	if (xfs_dio_write_extends_eof_folio(ip, iocb, iolock)) {
+		dio_flags |= IOMAP_DIO_FORCE_WAIT;
+	} else if (iolock == XFS_IOLOCK_EXCL) {
 		xfs_ilock_demote(ip, XFS_IOLOCK_EXCL);
 		iolock = XFS_IOLOCK_SHARED;
 	}
