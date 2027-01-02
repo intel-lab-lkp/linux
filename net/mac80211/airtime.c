@@ -817,7 +817,8 @@ u32 ieee80211_rate_expected_tx_airtime(struct ieee80211_hw *hw,
 		agg_shift = 3;
 	else if (duration > 70 * 1024) /* <= VHT20 MCS5 2S */
 		agg_shift = 4;
-	else if (stat.encoding != RX_ENC_HE ||
+	else if ((stat.encoding != RX_ENC_HE &&
+		  stat.encoding != RX_ENC_EHT) ||
 		 duration > 20 * 1024) /* <= HE40 MCS6 2S */
 		agg_shift = 5;
 	else
