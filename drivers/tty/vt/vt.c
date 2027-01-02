@@ -5188,6 +5188,18 @@ static int con_font_get(struct vc_data *vc, struct console_font_op *op)
 	return 0;
 }
 
+/*
+ * Only hide the cursor for a currently visible console, otherwise
+ * a hidden console may draw a character to the visible console.
+ */
+static void con_font_hide_cursor(struct vc_data *vc)
+{
+	if (con_is_visible(vc))
+		hide_cursor(vc);
+	else if (vc_is_sel(vc))
+		clear_selection();
+}
+
 static int con_font_set(struct vc_data *vc, const struct console_font_op *op)
 {
 	struct console_font font;
@@ -5223,7 +5235,7 @@ static int con_font_set(struct vc_data *vc, const struct console_font_op *op)
 		return -ENOSYS;
 
 	/* hide selection and cursor prior font changes */
-	hide_cursor(vc);
+	con_font_hide_cursor(vc);
 
 	return vc->vc_sw->con_font_set(vc, &font, vpitch, op->flags);
 }
@@ -5248,7 +5260,7 @@ static int con_font_default(struct vc_data *vc, struct console_font_op *op)
 			return -ENOSYS;
 
 		/* hide selection and cursor prior font changes */
-		hide_cursor(vc);
+		con_font_hide_cursor(vc);
 
 		int ret = vc->vc_sw->con_font_default(vc, &font, s);
 		if (ret)
